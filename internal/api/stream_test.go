@@ -20,6 +20,7 @@ import (
 
 func newStreamTestAPI(t *testing.T) (*core.Engine, *store.Store, http.Handler) {
 	t.Helper()
+	resetPublicTries()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "db"))
 	if err != nil {
@@ -121,5 +122,87 @@ func TestStreamGivesUpOnAStalledClient(t *testing.T) {
 		case <-tick.C:
 			e.Emit("p", "t", "assistant_delta", map[string]any{"text": big}, true)
 		}
+	}
+}
+
+// TestStreamEndsWhenDeviceRevoked: a revoked device's open stream ends at once — the
+// auth.revoked event, then the connection closes. A stolen phone stops reading the moment
+// the Owner revokes it, instead of streaming until the TCP connection drops.
+func TestStreamEndsWhenDeviceRevoked(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, core.AuthModeEnforced)
+	owner := claimOwner(t, e, h, secret)
+	phone := pairDevice(t, e, h, owner, "device", secret)
+	var phoneID string
+	var ds []map[string]any
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("GET", "/api/v1/auth/devices", nil)
+	req.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, req)
+	if rec.Code != 200 {
+		t.Fatalf("devices: %d %s", rec.Code, rec.Body.String())
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &ds); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range ds {
+		if d["name"] == "phone" {
+			phoneID, _ = d["id"].(string)
+		}
+	}
+	if phoneID == "" {
+		t.Fatal("the paired phone is not in the device list")
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	sreq, _ := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/v1/stream?since=0", nil)
+	sreq.Header.Set("Authorization", "Bearer "+phone)
+	res, err := http.DefaultClient.Do(sreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	sc := bufio.NewScanner(res.Body)
+	sc.Buffer(nil, 1<<20)
+	ready := false
+	for sc.Scan() {
+		if strings.HasPrefix(sc.Text(), "event: ready") {
+			ready = true
+			break
+		}
+	}
+	if !ready {
+		t.Fatal("the stream never became ready")
+	}
+	// the Owner revokes the phone (a Device-scope device needs no confirmation)
+	rec = httptest.NewRecorder()
+	rq := httptest.NewRequest("POST", "/api/v1/auth/devices/"+phoneID+"/revoke", nil)
+	rq.Header.Set("Authorization", "Bearer "+owner)
+	h.ServeHTTP(rec, rq)
+	if rec.Code != 200 {
+		t.Fatalf("revoke: %d %s", rec.Code, rec.Body.String())
+	}
+	// the stream ends: the auth.revoked event goes with it, then the connection closes
+	sawRevoked := false
+	ended := false
+	deadline := time.Now().Add(5 * time.Second)
+	for !ended && time.Now().Before(deadline) {
+		if !sc.Scan() {
+			ended = true
+			break
+		}
+		if strings.Contains(sc.Text(), "auth.revoked") {
+			sawRevoked = true
+		}
+	}
+	if err := sc.Err(); err != nil {
+		t.Fatalf("reading the stream: %v", err)
+	}
+	if !ended {
+		t.Error("the stream is still open five seconds after the revoke")
+	}
+	if !sawRevoked {
+		t.Error("the stream ended without the auth.revoked event")
 	}
 }

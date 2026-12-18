@@ -26,6 +26,8 @@ nothing to Anthropic but the agents' model requests.
    account: treat it like a password.
 2. In the app: **Settings → Models** (Ctrl+Shift+S) → **Add a provider** → **Anthropic** →
    **Claude subscription**. Give it a name, paste the token, and press **Add provider**.
+   On a server with paired devices this needs an Owner device and a confirmation, as for
+   any provider's key.
 
 From the terminal (the token is asked for without echo, or read from stdin):
 
@@ -81,6 +83,8 @@ made with its token but the agents'):
 - **The advisor**: a subscription's model can't be the server's or a project's advisor. Pick
   one of an API key, or a self-hosted one.
 - **Memory search**: a subscription's model can't embed memory.
+- **Operator**: a subscription's model can't be Operator's model (Settings → Operator). Operator
+  runs on Switchboard's own model client, not through Claude Code.
 
 **Usage** shows the tokens each chat used, at no cost (your plan covers them) unless you set
 prices on the models. When you hit
@@ -99,8 +103,10 @@ error until it's replaced.
 
 ## Who can use it
 
-Everyone who reaches the server, like every provider: they can run any project's agents on
-your plan, replace its token or remove it. See [Access decisions](../concepts/access-decisions.md).
+Like every provider: adding it, replacing its token and removing it are an Owner device's,
+with a confirmation (device auth); any device that can use the server can run any project's
+agents on your plan, and sees when the token runs out, never the token. See
+[Access decisions](../concepts/access-decisions.md#device-auth).
 
 ## Not checked yet
 

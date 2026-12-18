@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"log"
 	"net"
 	"net/http"
@@ -73,9 +75,12 @@ type threadRT struct {
 
 	toldIdle time.Time    // wait_for_messages last said at once that no helper is at work (tools.go)
 	advisor  advisorState // this turn's consultations and reminders (advisor.go)
-	loop     loopState    // this turn's tool calls, watched for a loop (loopguard.go)
-	calls    *seenCalls   // the tool calls it has had (replayed.go)
-	spoke    bool         // the agent wrote to the user in this turn (spawn_agent reminds a coordinator that hasn't)
+	// agentConsults: consult agents this chat asked itself this turn (consult.go's
+	// request_consult, its per-turn cap; reset at run_started)
+	agentConsults int
+	loop          loopState  // this turn's tool calls, watched for a loop (loopguard.go)
+	calls         *seenCalls // the tool calls it has had (replayed.go)
+	spoke         bool       // the agent wrote to the user in this turn (spawn_agent reminds a coordinator that hasn't)
 	// toldParent: in this turn the agent wrote to the agent that started it (endedSilently)
 	toldParent bool
 	turnReply  string // the user's message that starts the turn being handed out (replywatch.go: armed at run_started)
@@ -120,6 +125,14 @@ func (e *Engine) awaitingReport(rt *threadRT) bool {
 	started := rt.started
 	rt.mu.Unlock()
 	return time.Since(started) < 2*time.Minute && !e.conn(rt.machine).polledSince(started)
+}
+
+// machineHold: the Reconcile tick leaves a machine's chat alone this tick: the machine
+// hasn't reported its container, but the chat started too recently for it to have reported
+// it (awaitingReport), or the machine is offline within its grace (machineGrace): its
+// container, status and mail wait for the machine, and nothing is taken as dead.
+func (e *Engine) machineHold(rt *threadRT) bool {
+	return e.awaitingReport(rt) || e.conn(rt.machine).inGrace()
 }
 
 // moreWorkMidTurn: its coordinator handed it more (a message, not a note) during the turn, so
@@ -284,22 +297,56 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 			}
 		}()
 	}
-	if t, err := e.st.Thread(threadID); err == nil && e.vms != nil && !leanChat(t) && !isConsult(t) { // Docker for agents (resources.go)
-		if p, err := e.st.Project(t.ProjectID); err == nil && dockerOn(p) {
-			if err := e.vms.Attach(threadID, p.ID, dir, filepath.Join(e.threadDir(threadID), "work"), chatvm.Owner(owner)); err != nil {
-				log.Printf("chat %s: docker.sock: %v", threadID, err)
-			}
-		}
-	}
-	if t, err := e.st.Thread(threadID); err == nil && e.devs != nil && !leanChat(t) && !isConsult(t) { // Android devices (devices.go)
-		if p, err := e.st.Project(t.ProjectID); err == nil && androidOn(p) {
-			if err := e.devs.Attach(threadID, p.ID, dir, chatdev.Owner(owner)); err != nil {
-				log.Printf("chat %s: adb.sock: %v", threadID, err)
-			}
-		}
-	}
+	e.serveResourceSockets(threadID, dir, owner, false)
 	e.rts[threadID] = rt
 	e.goBG(e.machinesChanged) // its machine's load
+	return rt, nil
+}
+
+// serveResourceSockets serves a chat's sockets for Docker for agents (resources.go), its
+// Android device (devices.go) and its browser (browser.go) in dir, each by its project's switch
+// as it is now: a chat whose switch went off and on again gets its socket back with its next
+// start (dockerChats and the rest still say "off" until chatSpec, which runs after this).
+// missing: only those not served now (a runtime kept from the chat's last container).
+func (e *Engine) serveResourceSockets(threadID, dir string, owner Owner, missing bool) {
+	t, err := e.st.Thread(threadID)
+	if err != nil || leanChat(t) || isConsult(t) {
+		return
+	}
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil {
+		return
+	}
+	if e.vms != nil && dockerOn(p) && !(missing && e.vms.Serves(threadID)) {
+		if err := e.vms.Attach(threadID, p.ID, dir, filepath.Join(e.threadDir(threadID), "work"), chatvm.Owner(owner)); err != nil {
+			log.Printf("chat %s: docker.sock: %v", threadID, err)
+		}
+		e.goBG(func() { e.syncRegistryLogins(store.LocalMachine) }) // (its project's registry logins for the image cache, once e.mu is let go)
+	}
+	if e.devs != nil && androidOn(p) && !(missing && e.devs.Serves(threadID)) {
+		if err := e.devs.Attach(threadID, p.ID, dir, chatdev.Owner(owner)); err != nil {
+			log.Printf("chat %s: adb.sock: %v", threadID, err)
+		}
+	}
+	if e.webs != nil && browserOn(p) && !(missing && e.webs.Serves(threadID)) {
+		if err := e.webs.Attach(threadID, p.ID, dir, chatweb.Owner(owner)); err != nil {
+			log.Printf("chat %s: cdp.sock: %v", threadID, err)
+		}
+	}
+}
+
+// startRuntime is runtime for a start of the chat's container. A runtime kept from its last
+// container (one that died, or was renewed, while the chat went on) was made while a switch
+// may have been off, which took that socket away: the start serves it again.
+func (e *Engine) startRuntime(threadID string) (*threadRT, error) {
+	e.mu.Lock()
+	_, kept := e.rts[threadID]
+	e.mu.Unlock()
+	rt, err := e.runtime(threadID)
+	if err != nil || !kept {
+		return rt, err
+	}
+	e.serveResourceSockets(threadID, e.sockDir(threadID), threadOwner(filepath.Join(e.threadDir(threadID), "work")), true)
 	return rt, nil
 }
 
@@ -313,7 +360,8 @@ func (e *Engine) liveRuntime(threadID string) *threadRT {
 }
 
 func (e *Engine) dropRuntime(threadID string) {
-	startSpans.Delete(threadID) // (stopped before its "ready")
+	e.midTurnDropped.Delete(threadID) // (a start, a stop or an idle stop supersedes what a machine's drop remembered; the death path stores its own after this)
+	startSpans.Delete(threadID)       // (stopped before its "ready")
 	prepareTook.Delete(threadID)
 	e.mu.Lock()
 	if g, ok := e.guests[threadID]; ok { // a consult agent's: no sockets, no container (consult.go)
@@ -513,6 +561,9 @@ func (e *Engine) startChat(threadID string, warm bool) {
 				if e.devs != nil { // (and its Android device's)
 					_ = e.devs.Forget(ctx, t.ID)
 				}
+				if e.webs != nil { // (and its browser's profile)
+					_ = e.webs.Forget(ctx, t.ID)
+				}
 				td := e.threadDir(t.ID)
 				_ = RemoveTree(filepath.Join(td, "work"), e.images.BaseTag())
 				_ = RemoveTree(filepath.Join(td, "home"), e.images.BaseTag())
@@ -626,6 +677,10 @@ type ChatSpec struct {
 	// ClaudeModel: the chat's own model is the subscription's: it doesn't start without Claude
 	// Code (any other chat starts without it when it can't be had: MountClaude)
 	ClaudeModel bool `json:"claude_model,omitempty"`
+	// Browser: its agents have a browser (internal/chatweb), with these options: the machine
+	// serves cdp.sock, mounts the browser's files at /sb/browser and starts it on the agent's
+	// first debugging request (nil: the project's browser is off)
+	Browser *BrowserOpts `json:"browser,omitempty"`
 	// Lean: a project's orchestrator: no repositories, no checkout (leanChat)
 	Lean bool `json:"lean,omitempty"`
 	// Only: the chat sees just Repos (an automation's choice), and only their upstream copies
@@ -654,20 +709,36 @@ func (e *Engine) chatSpec(ctx context.Context, t *store.Thread, p *store.Project
 	e.dockerChats.Store(t.ID, docker)                      // (before its config: the preamble says so)
 	android := androidOn(p) && !leanChat(t) && !isConsult(t)
 	e.androidChats.Store(t.ID, android)
+	// (on a machine that can't run one too: its tools and prompt line say why, plan §9.2)
+	browser := browserOn(p) && !leanChat(t) && !isConsult(t)
+	e.browserChats.Store(t.ID, browser)
 	files, err := e.agentFiles(p, t)
 	if err != nil {
 		return nil, err
 	}
 	spec := &ChatSpec{ThreadID: t.ID, ProjectID: p.ID, Branch: t.Branch, Config: files, StartSecrets: map[string]string{},
 		Image:  ImageRequest{ProjectID: p.ID, Bootstrap: p.Bootstrap, BuildSecrets: map[string]string{}},
-		Policy: NetPolicy{Network: p.Network, Allow: p.Allow}}
+		Policy: e.policyFor(t, p)} // the project's policy with this chat's network grants (netask.go)
 	lean := leanChat(t) // the base image, no repositories, no start hook (nor its secrets)
 	if lean {
 		spec.Image.Bootstrap, spec.Lean = "", true
 	}
 	spec.Docker = docker
 	spec.Android = android
+	if browser {
+		o, err := e.browserOpts(p, cmp.Or(t.MachineID, store.LocalMachine), "")
+		if err != nil {
+			return nil, err
+		}
+		spec.Browser = &o
+	}
 	secs, _ := e.st.Secrets(p.ID)
+	// Every chat's: a browser library never downloads one (the agent's browser is the one at
+	// 127.0.0.1:9222; a downloaded Chrome wouldn't run in the container anyway)
+	spec.Env = append(spec.Env, browserSkipEnv...)
+	if !browser { // (the runner's web tools say why there is none: runner/browser.ts)
+		spec.Env = append(spec.Env, "SB_BROWSER_NONE="+e.noBrowserWhy(t))
+	}
 	if !lean { // (first: the project's own variables override them)
 		spec.Env = append(spec.Env, cacheEnv()...)
 	}
@@ -759,6 +830,7 @@ type ChatPaths struct {
 	Docker                                                                   string // the Docker command's folder (chatvm's pub, mounted at /sb/docker; "": Docker is off)
 	Android                                                                  string // adb's folder (chatdev's pub, mounted at /sb/android; "": Android devices are off)
 	Claude                                                                   string // Claude Code's folder (claudecode.Installer.Dir, mounted at /sb/claude; "": none)
+	Browser                                                                  string // the browser's files (chatweb's share, mounted at /sb/browser; "": no browser)
 }
 
 // owner is who the chat runs as: Owner, or this process's user when it isn't set (a zero
@@ -825,13 +897,17 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 		"-v", paths.Memory + ":/sb/memory:ro"}
 	if paths.Docker != "" { // Docker for agents: the command, and the chat's Docker at /sb/sock/docker.sock (internal/chatvm)
 		args = append(args, "-v", paths.Docker+":/sb/docker:ro", "-e", "DOCKER_HOST=unix:///sb/sock/docker.sock",
-			"-e", "DOCKER_CONFIG=/home/sb/.docker") // (the chat's own: its logins stay with it; the shim sets the VM's settings in it)
+			"-e", "DOCKER_CONFIG=/home/sb/.docker", // (the chat's own: its logins stay with it; the shim sets the VM's settings in it)
+			"-e", "SB_REGISTRY_MIRROR="+chatvm.ContainerMirrorURL) // (the registry cache, for what runs in its containers: /sb/docker/registry)
 	}
 	if paths.Android != "" { // Android devices: adb (the runner relays 127.0.0.1:5555 to /sb/sock/adb.sock: internal/chatdev)
 		args = append(args, "-v", paths.Android+":/sb/android:ro")
 	}
 	if paths.Claude != "" { // a Claude subscription's model: Claude Code, read-only (claudesub.go)
 		args = append(args, "-v", paths.Claude+":"+claudecode.MountPath+":ro")
+	}
+	if paths.Browser != "" { // agents' browser: its downloads and uploads (the runner relays 127.0.0.1:9222 to /sb/sock/cdp.sock: internal/chatweb)
+		args = append(args, "-v", paths.Browser+":/sb/browser")
 	}
 	if paths.Skills != "" { // (the folder, not each skill: a skill added later shows up in running chats)
 		if err := os.MkdirAll(paths.Skills, 0o755); err == nil {
@@ -842,20 +918,18 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 	args = append(args, shadowArgs(paths)...)
 	// Each repository's mirror is mounted on its own, never their parent read-write: a chat
 	// that could write the parent could put a link in place of a mirror, which Docker would
-	// follow on the host when it mounts that mirror for the next chat. A chat limited to some
-	// repositories sees only theirs.
+	// follow on the host when it mounts that mirror for the next chat. The upstream copies are
+	// mounted on their own too, read-only — never their parent: a repository leaving the
+	// project has its upstream copy deleted, and a chat that mounted the parent would keep
+	// seeing it (repocleanup.go). A chat limited to some repositories sees only theirs.
+	// (A copy not there at the start is not mounted: Docker would make an empty directory
+	// for it.)
 	if !spec.Lean { // (a lean chat has no checkout and sees no repositories)
 		for _, r := range spec.Repos {
 			args = append(args, "-v", filepath.Join(paths.Repos, r+".git")+":/sb/repos/"+r+".git")
-			if !spec.Only {
-				continue
-			}
 			if fi, err := os.Stat(filepath.Join(paths.Upstream, r+".git")); err == nil && fi.IsDir() {
 				args = append(args, "-v", filepath.Join(paths.Upstream, r+".git")+":/sb/upstream/"+r+".git:ro")
 			}
-		}
-		if !spec.Only { // (host-only, read-only)
-			args = append(args, "-v", paths.Upstream+":/sb/upstream:ro")
 		}
 	}
 	if !spec.Lean {
@@ -1165,6 +1239,7 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 		}
 		spec.ImageID = withClaudeMark(spec.ImageID, spec.Claude)
 		res, err := e.startRemote(ctx, t, p, spec)
+		e.endStartAttempt(t.ID, err) // (the machine flushed its build log before answering: the start's attempt ends here either way)
 		if err != nil {
 			return err
 		}
@@ -1213,6 +1288,12 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	if e.devs != nil && spec.Android {
 		paths.Android = e.devs.PubDir()
 	}
+	if e.webs != nil && spec.Browser != nil {
+		if paths.Browser, err = e.webs.ShareDir(t.ID, chatweb.Owner(paths.owner())); err != nil {
+			log.Printf("chat %s: the browser's files: %v", t.ID, err) // (the browser runs; its downloads stay in it)
+			paths.Browser = ""
+		}
+	}
 	wantClaude := spec.Claude // (MountClaude turns it off when the download failed: noteClaudeStart below)
 	if err := MountClaude(ctx, e.claude, spec, &paths); err != nil {
 		// (its old container goes, as on a machine: left running, its runner would ask for this
@@ -1233,7 +1314,7 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 		return err
 	}
 	defer os.Remove(paths.EnvFile)
-	if _, err := e.runtime(t.ID); err != nil {
+	if _, err := e.startRuntime(t.ID); err != nil {
 		return err
 	}
 	if err := ownSockets(paths.Sock, paths.owner()); err != nil { // (a running chat's were its old container's)
@@ -1264,7 +1345,7 @@ func (e *Engine) chatImage(ctx context.Context, t *store.Thread, p *store.Projec
 		tag, _, err := e.EnsureBaseImage(ctx, func(string) {})
 		return tag, err
 	}
-	return e.EnsureProjectImage(ctx, p.ID, false)
+	return e.EnsureProjectImage(ctx, p.ID, false, t.ID)
 }
 
 // prepareProject readies what a chat's container mounts from its project: the repositories
@@ -1324,6 +1405,11 @@ func (e *Engine) StopContainer(threadID string) {
 		if e.devs != nil { // its Android device too (devices.go)
 			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 			e.devs.Detach(ctx, threadID, chatdev.ByChat)
+			cancel()
+		}
+		if e.webs != nil { // and its browser (browser.go)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			e.webs.Detach(ctx, threadID, chatweb.ByChat)
 			cancel()
 		}
 	}
@@ -1440,14 +1526,16 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 		if n == 0 {
 			e.resumePreviews() // (documents' previews a restart stopped: previews.go)
 		}
-		e.sweepStranded()   // (before docker is asked: it needs only the database)
-		e.sweepModelWaits() // (chats waiting for a model that couldn't be reached: modelwait.go)
+		e.sweepStranded()     // (before docker is asked: it needs only the database)
+		e.sweepModelWaits()   // (chats waiting for a model that couldn't be reached: modelwait.go)
+		e.opExpireProposals() // (Operator's proposals past their 24 hours: operatorproposals.go)
 		e.sweepHeld()
 		e.sweepFreeSlots()
 		if n%8 == 0 { // every 2 minutes: how the open pull requests stand (pulls.go)
 			e.watchPulls()
 		}
 		if n%240 == 0 { // every hour: images no project needs any more, caches grown too big
+			e.opPruneEvents() // (and Operator's old events of no conversation: operator.go)
 			e.sweepImages()
 			e.goBG(e.sweepCaches)
 		}
@@ -1455,6 +1543,11 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 			e.sweepFinished()
 			e.sweepUploads()
 			e.goBG(e.sweepBases) // (up to minutes a project: not in the way of noticing dead chats)
+			e.goBG(func() {       // (removed repos' mirrors a running chat held: repocleanup.go)
+				sweepCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+				defer cancel()
+				e.SweepRemovedRepos(sweepCtx)
+			})
 			e.machineConns.Range(func(k, _ any) bool {
 				if id := k.(string); id != store.LocalMachine && e.machineOnline(id) {
 					e.machineGC(id)
@@ -1483,8 +1576,8 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 				// a machine reports its containers when it polls; one that's gone quiet has
 				// lost them as far as its chats are concerned (they're taken back if it returns)
 				up = e.conn(rt.machine).isRunning(id)
-				if !up && e.awaitingReport(rt) {
-					continue // started there, or this control plane just restarted: not reported yet
+				if !up && e.machineHold(rt) {
+					continue // started there, this control plane just restarted, or the machine is within its grace: nothing about the chat changes
 				}
 				if _, seen := removing[rt.machine]; !seen {
 					removing[rt.machine] = e.removing(rt.machine)
@@ -1598,6 +1691,11 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 			})
 		}
 		e.dropRuntime(id)
+		if midTurn && rt.machine != store.LocalMachine {
+			// taken as gone while its machine was away: remembered until the machine reports
+			// it running again, so its status comes back as it was (machines.go)
+			e.midTurnDropped.Store(id, e.conn(rt.machine).currentBoot())
+		}
 		_ = e.st.RequeueMail(id)
 		if midTurn {
 			e.diedMidTurn(t, true)
@@ -1609,6 +1707,9 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 	rt.mu.Unlock()
 	pending, _ := e.st.PendingMail(id)
 	if busy || working || pending > 0 { // (working: a render that outlives its turn, ctl POST /working)
+		return
+	}
+	if e.browserHeld(id) { // (a user in control of its browser: its container isn't idled under it)
 		return
 	}
 	if (t.Status == "done" && idleFor > 2*time.Minute) || idleFor > idleStop {
@@ -1636,6 +1737,13 @@ func (e *Engine) PostUserMessage(threadID, text string, grant store.Grant, attac
 // everything is checked first; in a chat other than the coordinator the message then asks a
 // consult agent on the mentioned model (consult.go).
 func (e *Engine) PostUserMessageWith(threadID, text string, grant store.Grant, attachments []store.Attachment, mentions []Mention) error {
+	return e.postUserMessage(threadID, text, grant, attachments, mentions, "")
+}
+
+// postUserMessage is the user's message, by whichever way it came: via "" from an app or
+// swbctl, "operator" for one Operator proposed and the user approved (operatorproposals.go:
+// the same message in every other way, its user_message event says `via`).
+func (e *Engine) postUserMessage(threadID, text string, grant store.Grant, attachments []store.Attachment, mentions []Mention, via string) error {
 	t, err := e.st.Thread(threadID)
 	if err != nil {
 		return err
@@ -1680,7 +1788,16 @@ func (e *Engine) PostUserMessageWith(threadID, text string, grant store.Grant, a
 	if len(plan.snaps) > 0 {
 		payload["mentions"] = plan.snaps
 	}
-	if err := e.putUserMail(t, payload, &store.Mail{ThreadID: t.ID, FromThread: "user", Kind: "user", Body: body, Grant: grant, Attachments: atts}); err != nil {
+	if via != "" {
+		payload["via"] = via
+	}
+	m := &store.Mail{ThreadID: t.ID, FromThread: "user", Kind: "user", Body: body, Grant: grant, Attachments: atts}
+	if leanChat(t) { // (the turn it starts gives them to a spawn_agent without `model`: spawnguard.go)
+		for _, s := range plan.snaps {
+			m.Mentions = append(m.Mentions, s.ModelID)
+		}
+	}
+	if err := e.putUserMail(t, payload, m); err != nil {
 		return err
 	}
 	if len(atts) > 0 {
@@ -1780,20 +1897,28 @@ func (e *Engine) wake(threadID string) {
 
 // Stop interrupts a chat (and optionally all its descendants) and drops what the user queued
 // for it (StopMail).
-func (e *Engine) Stop(threadID string, tree bool) error {
+func (e *Engine) Stop(threadID string, tree bool) error { return e.stop(threadID, tree, "") }
+
+// stop is Stop; by: "" the user's (or Switchboard's), else the chat that started it
+// (stop_agent: spawnguard.go), which keeps what the user queued for it, and says who stopped it.
+func (e *Engine) stop(threadID string, tree bool, by string) error {
 	t, err := e.st.Thread(threadID)
 	if err != nil {
 		return err
 	}
 	if isConsult(t) { // a consult agent stopped is ended (consult.go)
 		if openConsult(t) {
-			e.endConsult(t.ID, outcomeCancelled, "the user stopped it")
+			why := "the user stopped it"
+			if by != "" {
+				why = "its chat was stopped by " + e.agentLabel(by)
+			}
+			e.endConsult(t.ID, outcomeCancelled, why)
 		}
 		return nil
 	}
-	_ = e.stopMail(t)      // (its agents' reports and messages stay, for its next turn)
-	e.starts.giveUp(t.ID)  // (a start under way: the user stopped it)
-	e.endWait(t.ID, false) // (no longer waiting for its model: modelwait.go; "stopped" follows)
+	_ = e.stopMail(t, by != "") // (its agents' reports and messages stay, for its next turn)
+	e.starts.giveUp(t.ID)       // (a start under way: the user stopped it)
+	e.endWait(t.ID, false)      // (no longer waiting for its model: modelwait.go; "stopped" follows)
 	e.st.EndGrant(t.ID)
 	e.denyPermissions(t.ID)
 	e.declineMcpApprovals(t.ID) // its connected-tool calls waiting for the user (mcp.go)
@@ -1806,12 +1931,13 @@ func (e *Engine) Stop(threadID string, tree bool) error {
 	} else {
 		e.setStatus(t, "stopped")
 	}
-	e.dropTimers(t.ID)         // (after "stopped": a set_timer still in flight is refused. A stop by the user takes what the chat waited for; an idle pause keeps them)
-	e.stopDeviceWithChat(t.ID) // (its Android device stops at once, its disk kept: devicequiet.go)
+	e.dropTimers(t.ID)          // (after "stopped": a set_timer still in flight is refused. A stop by the user takes what the chat waited for; an idle pause keeps them)
+	e.stopDeviceWithChat(t.ID)  // (its Android device stops at once, its disk kept: devicequiet.go)
+	e.stopBrowserWithChat(t.ID) // (its browser too, its profile kept: browser.go)
 	if tree {
 		kids, _ := e.st.Children(t.ID)
 		for _, k := range kids {
-			_ = e.Stop(k.ID, true)
+			_ = e.stop(k.ID, true, by)
 		}
 	}
 	return nil
@@ -1822,8 +1948,8 @@ func (e *Engine) Stop(threadID string, tree bool) error {
 // (from no chat: tellParent, pull requests, a container that exited), and a model switch's
 // handoff brief. What the user queued goes, and so do Switchboard's nudges to carry on (a
 // timer, a todo or rate-limit continue, a free slot, an automation's task): the user stopped
-// that.
-func (e *Engine) stopMail(t *store.Thread) error {
+// that. keepUser: what the user queued stays too (its coordinator stopped it, not the user).
+func (e *Engine) stopMail(t *store.Thread, keepUser bool) error {
 	ms, err := e.st.WaitingMail(t.ID)
 	if err != nil || len(ms) == 0 {
 		return err
@@ -1833,7 +1959,7 @@ func (e *Engine) stopMail(t *store.Thread) error {
 	var kept []store.Mail
 	for _, m := range ms {
 		upTo = max(upTo, m.ID)
-		if e.keptOnStop(t, m) {
+		if e.keptOnStop(t, m) || keepUser && m.Kind == "user" {
 			kept = append(kept, m)
 		}
 	}

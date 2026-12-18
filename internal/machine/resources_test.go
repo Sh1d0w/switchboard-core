@@ -69,7 +69,7 @@ func TestTheFirstReportFollowsBothManagers(t *testing.T) {
 	}))
 	defer cp.Close()
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
-	a := &Agent{Server: cp.URL, Token: "sbm_x", DataDir: t.TempDir(), RunDir: t.TempDir()}
+	a := &Agent{Server: cp.URL, Token: testTokOld, DataDir: t.TempDir(), RunDir: t.TempDir()}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)

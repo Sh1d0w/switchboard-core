@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // noMemoryCap is why a device (or a base's first boot) isn't run where its unit's memory
@@ -128,6 +130,14 @@ func (m *Manager) Release(thread string) {
 	}
 }
 
+// Serves says whether the chat's adb.sock is served (Attach, until a Release or Detach).
+func (m *Manager) Serves(thread string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	d := m.devs[thread]
+	return d != nil && d.ln != nil
+}
+
 // Detach stops serving a chat's socket and stops its device (the chat stopped; its disk is
 // kept).
 func (m *Manager) Detach(ctx context.Context, thread, by string) {
@@ -191,7 +201,8 @@ func (m *Manager) serveEgress(d *device) error {
 	m.mu.Lock()
 	d.egress = srv
 	m.mu.Unlock()
-	go func() { _ = srv.Serve(ln) }()
+	// (the unit's side is not trusted with this process's descriptors)
+	go func() { _ = srv.Serve(sidecar.LimitListener(ln, sidecar.MaxProxyConns)) }()
 	return nil
 }
 
@@ -334,6 +345,7 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 		boot := make(chan struct{})
 		bctx, cancel := context.WithTimeout(context.Background(), startTimeout)
 		d.boot, d.bootErr, d.cancelBoot, d.stopBy, d.stopWhy = boot, nil, cancel, "", ""
+		d.gen++
 		d.state, d.reason, d.by, d.progress = Preparing, "", "", nil
 		m.mu.Unlock()
 		go func() {

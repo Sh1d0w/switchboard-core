@@ -29,8 +29,8 @@ Some calls are checked inside the container before they reach the control plane,
 | `report` | Refused if any repository in `/work` has uncommitted changes, including new files git doesn't ignore. A repository whose `git status` fails counts as not clean. Your branch is what gets merged, so uncommitted work would be lost. Then the runner adds `changed_files`: the files the branch changed since it started (`repo/path`, against its base, `upstream/HEAD`, `origin/sb/main` or `origin/HEAD`, the first that exists), for the proof check below. |
 | `spawn_agent`, `push_branch`, `open_pull_request`, `report`, `mark_done` | The chat's committed work is published to its branch on the project mirror first, so the new agent, push, PR, report or Done check sees the latest commits. The runner then tells the control plane which commits it published, so a branch another agent rewrites can be put back. If publishing fails, the call is refused (except `spawn_agent`, which goes ahead; the new agent just doesn't see the unpublished commits). |
 | `attach` | The runner reads the file itself (the control plane can't see inside the container) and streams it to the control plane (`PUT /blob` on the control socket; relayed by a remote machine), then makes the call naming it. The path must resolve, after symlinks, to a regular file under `/work`, at most the server's per-file limit (4 GB by default, the same as the apps' uploads). A file streamed out is held for the chat for an hour until a call names it; a chat holds at most three times the per-file limit in files no call named yet (the oldest go first), and a file that went is streamed again, once. A picture or video is checked first (`ffprobe`): one that is unreadable, blank, under 0.5 s or not playable H.264 is refused with why. When the agent's model sees images, a picture or video it hasn't looked at comes back to it first ("Not sent yet: look first", with the picture or a sheet of the video's frames) and goes when attached again; a video `record` made and showed without problems goes at once. Unreadable files are refused; a picture or video that looks wrong (blank, under 32 px, too short, a codec the apps may not play) is refused once and goes when attached again (an icon, a plain picture on purpose). An animated GIF counts as a picture. `upload_image` gets the same look. A document (`.pdf`, `.docx`, `.pptx`, `.doc`, `.ppt`, `.odt`, `.odp`, `.rtf`) attached into the chat is drawn page by page first (`runner/document.ts`: `sbdoc look`, LibreOffice and poppler, up to 12 pages on one sheet): one that isn't a document inside (a `.docx` that is no zip or fails its checksums, a `.pdf` without `%PDF`, an empty file) is refused with why, each time; one LibreOffice or poppler couldn't open, or with a blank page or a shape running off a slide, is refused once and goes when attached again; an unseen one comes back to a model that sees images as the sheet of its pages, and goes when attached again. So a document goes by the second `attach` of the same file. One protected by a password goes at once (there is nothing to draw), as does any document when the look runs out of time (170 s) or in a chat whose image predates the document tools. LibreOffice runs for the look with a profile of its own per run, set to run no macros and to follow no links out of the document, with 4 GB of address space, and is stopped with the look; a zip that unpacks past 1 GB isn't opened. A document that goes is sent with the PDF the look drew its pages from (`preview_b64`, its page count `preview_pages`; a PDF only its count), when the look ran on these bytes in this runner and the PDF fits the request (at most 50 MB; the document itself is streamed, so its size doesn't count); the server keeps it as the document's preview for the apps, or makes one itself without it (`internal/core/previews.go`). The path goes as an absolute path under `/work`, the name as the agent gave it: the user's comments on the pages name it. |
-| `motion` | Answered in the container (runner/motion/). Renders in headless Chromium, two pages at a time, frame by frame (a page that is a pure function of time: nothing depends on how fast the machine is), each into an H.264 segment, joined with the music as AAC. A render runs on in the runner when the call returns at 200 s; the next `render` call for the same composition waits for it, and a changed `video.js` starts it again. At most 600 s of video; the bitrate keeps the file under ~40 MB. A final render counts as looked at: `attach` sends it at once. |
-| `graphic` | Answered in the container (runner/graphic/). Draws each page in headless Chromium from the agent's source (`engine.js` with the plan blocks, `blocks.js`): pictures named in it must be under `/work` (PNG, JPEG, WebP, GIF or SVG, at most 15 MB each and 60 MB together) and go into the page as data, nothing else is read; at most 12 pages, a source of at most 256 KB, 30 s a page (a page that doesn't answer, such as one with a picture too large to decode, has its browser killed and the call fails). Each run replaces the pages and the sheet of the run before. The pages count as looked at: `attach` sends them at once. |
+| `motion` | Answered in the container (runner/motion/). Renders in Switchboard's renderer (Chrome for Testing's `chrome-headless-shell` at the chat's browser's version, `/usr/lib/switchboard/render`, off `PATH`, started only by `runner/render.ts`; offline: an environment without the proxy variables, a proxy that refuses, loopback only to the render's own page server, no name resolved, no WebRTC datagrams past the proxy; it keeps the chat user's language, time zone and fonts), two pages at a time, frame by frame (a page that is a pure function of time: nothing depends on how fast the machine is), each into an H.264 segment, joined with the music as AAC. A render runs on in the runner when the call returns at 200 s; the next `render` call for the same composition waits for it, and a changed `video.js` starts it again. At most 600 s of video; the bitrate keeps the file under ~40 MB. A final render counts as looked at: `attach` sends it at once. |
+| `graphic` | Answered in the container (runner/graphic/). Draws each page in Switchboard's renderer (as `motion`'s, offline) from the agent's source (`engine.js` with the plan blocks, `blocks.js`): pictures named in it must be under `/work` (PNG, JPEG, WebP, GIF or SVG, at most 15 MB each and 60 MB together) and go into the page as data, nothing else is read; at most 12 pages, a source of at most 256 KB, 30 s a page (a page that doesn't answer, such as one with a picture too large to decode, has its renderer killed and the call fails). Each run replaces the pages and the sheet of the run before. The pages count as looked at: `attach` sends them at once. |
 | `video` | Answered in the container (runner/video/). The tool owns a project per video in `/work/.scratch/video/<project>/`; ffmpeg and whisper.cpp run there, on argument lists (no shell), on files under `/work` only. Long work (ingest, speech to text, render, delivery) runs as a job in the runner: a call waits up to 200 s and says how far it is, the next call waits again, and a message for the agent ends the wait (the job goes on). While a job runs the runner tells the control plane every 30 s that the chat is working (`POST /working`, 120 s at a time), so the container isn't stopped as idle mid-render. `deliver` streams the file, review copy, poster and captions out like `attach`, then writes the artifact version (`video_deliver`, the runner's own call, not offered to the model). |
 | `record` | Answered in the container (runner/record.ts). Its own virtual screen (Xvfb, OpenGL in software, a window manager), ffmpeg x11grab into a crash-safe Matroska file (x264 ultrafast, CRF 17, 2 threads, niced), the command run with `DISPLAY` set; one recording at a time per chat, at most 200 s and 45 MB; ffmpeg also stops itself past that, and the runner kills what a recording started if it exits mid-recording. Stops when the command ends, at its timeout, or when a message arrives for the agent. |
 
@@ -42,13 +42,14 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 
 | Tool | Main chat | Plain chat | Agent |
 |---|---|---|---|
-| `spawn_agent` | yes | yes | no (asks its coordinator) |
+| `spawn_agent`, `stop_agent` | yes | yes | no (asks its coordinator) |
 | `send_message`, `wait_for_messages`, `list_agents`, `team_status` | yes | yes | yes |
 | `report` | no | no | yes |
 | `mark_done` | its agents only | its agents only | itself |
 | `memory_read`, `memory_write`, `memory_edit`, `memory_search`, `memory_list` | yes | yes | yes |
 | `artifact_create`, `artifact_update`, `artifact_read`, `artifact_list`, `artifact_search` | yes | yes | yes |
 | `artifact_delete` | yes, in a turn you spoke in | yes, in a turn you spoke in | no |
+| `feed_post`, `feed_dismiss` | yes | yes | yes |
 | `attach` | yes | yes | yes |
 | `push_branch`, `open_pull_request` | listed, but refused | yes | yes |
 | `accept` | yes | no | no |
@@ -60,11 +61,12 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 | `skill`, `skill_save`, `skill_import`, `skill_delete` | yes | yes | yes |
 | `wait_for`, `design_kit`, `record`, `motion`, `video`, `graphic` | no (no shell) | yes | yes |
 | `device_start`, `device_status`, `device_stop` | no (no shell) | when the project's Android devices are on | the same |
+| `browser_start`, `browser_status`, `browser_stop` | no (no shell) | when the project's browser is on (on a machine that can't run it, they answer its reason) | the same |
 | `review_reply` | listed (no branch: never reviewed) | yes | yes |
 | `project_bootstrap` | yes | yes | yes |
 | `project_bootstrap_save` | yes (not in a chat an automation started) | yes (not in a chat an automation started) | yes (not in a chat an automation started, nor an agent of one) |
 | `automation_list`, `automation_save`, `automation_pause`, `automation_delete` | yes | yes (not in a chat an automation started) | no |
-| `hand_over`, `ack_consult` | no (a mention there starts an agent) | yes | yes |
+| `hand_over`, `ack_consult`, `request_consult` | no (a mention there starts an agent) | yes | yes |
 
 How the list is filtered:
 
@@ -76,7 +78,7 @@ How the list is filtered:
 - `project_bootstrap` is offered to every kind of chat, automation runs included. It also leaves the current script in the agent's `/work/.scratch/bootstrap.sh`, exactly as saved, and `project_bootstrap_save` takes `file` (a file in the workspace, read in the container like an artifact's) instead of `script`: an agent edits the file instead of retyping a long script into the call. The image's own copy, `/sb/bootstrap.sh`, is readable by root only. `project_bootstrap_save` is offered to every kind of chat except one an automation started (even one you later write in) and an agent such a chat started (any ancestor started by an automation), because someone has to be there to approve it; a call anyway is refused.
 - `web_search` is offered only while web search is on (Settings → Web search) and the project's network policy isn't **No network**.
 - `mcp_tools` and `mcp_call` are offered only when the project's network policy isn't **No network** and at least one [connected tool server](../concepts/connected-tools.md) is on for the project (its own, switched on there, or on everywhere and not switched off there). Every kind of chat gets them (the main chat, plain chats, agents and automation runs), but never a memory tidy.
-- A **consult agent** (kind `sub`, role `consult`: a model asked with `@` in a plain chat or an agent's chat, see [Consult agents](../concepts/consult-agents.md)) gets an agent's tools without `spawn_agent`, `team_status`, `drop_pending`, `push_branch`, `open_pull_request`, `update_pull_request`, `set_pull_request_state`, `merge_pull_request`, `accept`, `mark_done`, `set_timer`, `cancel_timer`, the automation tools, `project_bootstrap_save` and `artifact_delete`: the chat that asked it commits, pushes and opens requests. Its own shell's `git` refuses staging, committing, stashing, resetting, switching branches and pushing (the runner's wrapper).
+- A **consult agent** (kind `sub`, role `consult`: a model asked with `@` in a plain chat or an agent's chat, or one an agent asked for itself with `request_consult`, see [Consult agents](../concepts/consult-agents.md)) gets an agent's tools without `spawn_agent`, `team_status`, `stop_agent`, `drop_pending`, `push_branch`, `open_pull_request`, `update_pull_request`, `set_pull_request_state`, `merge_pull_request`, `accept`, `mark_done`, `set_timer`, `cancel_timer`, the automation tools, `project_bootstrap_save`, `artifact_delete`, `feed_post` and `feed_dismiss`: the chat that asked it commits, pushes, opens requests and writes to the project's feed. Its own shell's `git` refuses staging, committing, stashing, resetting, switching branches and pushing (the runner's wrapper). One an agent asked for itself additionally has no `comment_pull_request` — the only tool the strip takes, not its others (issue comments, image uploads and the rest stay): its report carries the findings, and the asking chat decides what to post.
 - A call to a tool that isn't in the chat's list fails with `tool "x" is not available to this agent`.
 
 Other limits are checked when the tool runs. They are covered under each tool below.
@@ -88,11 +90,11 @@ Other limits are checked when the tool runs. They are covered under each tool be
 Every agent gets the same shared instructions plus one role section. They decide when an agent reaches for which tool. The shared instructions' part on Switchboard's tools speaks only of the tools that chat has (by the same rule that gives it its tools): a coordinator reads nothing about `record`, `wait_for` or pushing, an agent nothing about automations, and no chat about web search or connected tools while they're off.
 
 - **Everyone** (shared instructions): save your decisions to memory as soon as you make them, without being asked, mostly with `memory_edit`, and search memory first. Use an artifact for anything longer than a chat reply, and update it rather than making near-duplicates. Use `attach` to show you a screenshot, chart, video or other file, looking at each picture or video before it goes. Show a change on screen as a screenshot for how it looks and as a video (`record`) for how it behaves. Use `push_branch` and `open_pull_request` only when you ask, after committing and testing. Use `ask_user` only for decisions that are really yours, with 2 to 6 options when there are clear choices. Keep a todo list for any task with more than one step. When a task matches a skill in the list, load it with `skill` first and follow it. Save, import or delete a skill (`skill_save`, `skill_import`, `skill_delete`) only when you ask, after loading the `skill-creator` skill (never copying a whole repository: an import is read, checked for prompt injection and unsafe scripts, and adapted first); a skill's files are at `/sb/skills/<name>/`. Read the bootstrap script with `project_bootstrap`, and change it with `project_bootstrap_save` only when you ask.
-- **Main chat**: never reads code or runs commands itself. It doesn't choose an agent's model itself: it passes `model` to `spawn_agent` only when one of your messages anywhere in the conversation names a model for that work, when memory holds a rule for that kind of work, or when an agent asks for a model for a reason your instructions allow; otherwise agents run on its model. It answers what it already knows, asks a running agent with `send_message`, and gives everything else to agents with `spawn_agent`, with a planner agent first when the work isn't obvious. It works from Switchboard's state note at the start of each turn (its agents, free slots, the project's other open requests, your open questions, pending spawns), starting or dropping (`drop_pending`) each spawn the agent limit refused. It waits with `wait_for_messages`, answers progress questions with `team_status`, forwards your changes to the agents they affect, accepts verified work with `accept`, manages artifacts itself (including deletes you ask for), and marks agents done with `mark_done` once you confirm the job is finished.
-- **Plain chat**: works with you directly, and may start agents with `spawn_agent` when a task splits into independent parts, then wait with `wait_for_messages`. "Independent" means unrelated work: related work on one feature stays with one agent, which has the project's repositories in its workspace and verifies the feature end to end with every part present.
-- **Agent**: writes its todo list first. It asks its parent with `send_message` when blocked, then waits with `wait_for_messages`, and tells its parent about changes other work depends on. It attaches the screenshots, videos and files you should see with `attach` (they appear in the main chat too) and names them in its report. Before it reports, it reviews its own work with the `code-review` skill (its part "Reviewing your own work"), fixes what that finds and retakes its proof. It ticks off its todo list, finishes with `report`, and calls `mark_done` on itself only once told the job is delivered.
+- **Main chat**: never reads code or runs commands itself. It doesn't choose an agent's model itself: it passes `model` to `spawn_agent` only when one of your messages anywhere in the conversation names a model for that work, when memory holds a rule for that kind of work, or when an agent asks for a model for a reason your instructions allow; otherwise agents run on its model. (The advisor review no longer goes through a spawn: an agent with an advisor starts its own consult reviewer on the advisor with `request_consult`, ADV-006.) It answers what it already knows, asks a running agent with `send_message`, and gives everything else to agents with `spawn_agent`, with a planner agent first when the work isn't obvious. It works from Switchboard's state note at the start of each turn (its agents, free slots, the project's other open requests, your open questions, pending spawns), starting or dropping (`drop_pending`) each spawn the agent limit refused. It waits with `wait_for_messages`, answers progress questions with `team_status`, forwards your changes to the agents they affect, accepts verified work with `accept`, manages artifacts itself (including deletes you ask for), and marks agents done with `mark_done` once you confirm the job is finished.
+- **Plain chat**: works with you directly, and may start agents with `spawn_agent` when a task splits into independent parts, then wait with `wait_for_messages`. "Independent" means unrelated work: related work on one feature stays with one agent, which has the project's repositories in its workspace and verifies the feature end to end with every part present. It can also start consult agents for itself with `request_consult` ("Sub-agents with instructions" in its shared instructions): when the project has an advisor, it starts the reviewer on the advisor model itself and has it review changed work before handing it over (ADV-006).
+- **Agent**: writes its todo list first. It asks its parent with `send_message` when blocked, then waits with `wait_for_messages`, and tells its parent about changes other work depends on. It attaches the screenshots, videos and files you should see with `attach` (they appear in the main chat too) and names them in its report. Before it reports, it reviews its own work with the `code-review` skill (its part "Reviewing your own work"), fixes what that finds and retakes its proof; when the project has an advisor, the advisor model reviews the finished work before the report — it starts the reviewer itself with `request_consult` on the advisor named in its instructions (it can't start agents of its own; a consult is not an agent), waits for its report (or ends its turn: the report wakes it), and fixes what the review finds and re-runs its checks (ADV-006). It ticks off its todo list, finishes with `report`, and calls `mark_done` on itself only once told the job is delivered.
 
-<!-- source: internal/core/prompts/common.md:16-61, internal/core/prompts/common.md:74-92, internal/core/agentcfg.go (toolBullets), internal/core/prompts/orchestrator.md:7-70, internal/core/prompts/chat.md:1-7, internal/core/prompts/subagent.md:5-31, internal/core/prompts/workspace-lean.md:1-12, internal/core/agentcfg.go:146-226 -->
+<!-- source: internal/core/prompts/common.md:16-61, internal/core/prompts/common.md:74-92, internal/core/agentcfg.go (toolBullets), internal/core/prompts/orchestrator.md:7-73,217-232, internal/core/prompts/chat.md:1-7, internal/core/prompts/subagent.md:5-31,42-48,73-106, internal/core/prompts/workspace-lean.md:1-12, internal/core/advisor.go (advisorSection), internal/core/agentcfg.go:146-226 -->
 
 ## Agents and coordination
 
@@ -104,7 +106,7 @@ Starts an agent with its own container and git branch to do one self-contained t
 |---|---|---|---|
 | `role` | string | yes | Short role name, for example `tester`, `backend`, `reviewer`. Defaults to `agent` if empty. Kept as one line of at most 40 letters, digits, spaces and `_ . -` (anything else becomes `-`): it appears in other agents' messages and lists. |
 | `task` | string | yes | Complete task description: goal, relevant files, constraints, definition of done. |
-| `model` | string | no | A model id or name ("Opus 5.5", "fable 5.2") from the "Models you can give agents" list in the agent's instructions. Without it, the agent runs on the caller's model. An exact id is taken as is; a name is matched against the models that call tools, and an ambiguous, too vague or unknown name is refused with the candidates, never substituted (see [Choose a model for an agent](../how-to/agent-model.md)). A model the user @mentioned reaches the coordinator as `[model "<label>" on account "<account>", id "<id>"]`: that id picks exactly that model on that account. The prompts count that form only in a message from the user, never in an agent's message or report. |
+| `model` | string | no | A model id or name ("Opus 5.5", "fable 5.2") from the "Models you can give agents" list in the agent's instructions. Without it, the agent runs on the caller's model. An exact id is taken as is; a name is matched against the models that call tools, and an ambiguous, too vague or unknown name is refused with the candidates, never substituted (see [Choose a model for an agent](../how-to/agent-model.md)). A model the user @mentioned reaches the coordinator as `[model "<label>" on account "<account>", id "<id>"]`: that id picks exactly that model on that account. The prompts count that form only in a message from the user, never in an agent's message or report. In the coordinator, a mentioned model stays open until an agent is started on it (the user's next message replaces what's open, with its own mentions or none; an answer or a report doesn't; 2 hours at most), and the state note lists it. Left out, the agent runs the one open mention; with several open the spawn is refused with their ids, and once an agent runs the mention another without `model` is refused too (pass the id again, or `default`). `default` asks for the default model in spite of a mention. |
 | `effort` | string | no | The agent's reasoning effort: one of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, and a level the agent's model takes (its range is in the "Models you can give agents" list, e.g. "effort low–max"); otherwise refused with the levels it takes. Without it, an agent on the caller's model gets the caller's effort, one on another model its model's default. The prompts pass it only when the user asks for one, like `model`. |
 | `pending` | string | no | The id of a pending spawn (`ps_…`, from Switchboard's state note) this agent is for; it's then no longer listed. Without it, only a pending spawn with the very same task is cleared. |
 
@@ -115,6 +117,8 @@ Starts an agent with its own container and git branch to do one self-contained t
 - At most 4 agents may be active (`running` or `starting`) in a project at once. Idle and finished agents don't count, nor an agent that has reported and is only ending its turn (its report wakes the coordinator before its status changes), for 60 seconds after its report: one that goes on working longer counts again. Past the limit you get `N agents are already active in this project (limit 4); wait for one to report`.
 - For a project's coordinator, a spawn refused at the limit is **tracked, not queued**: the refusal names it as pending spawn `ps_…` (role, model and effort if given, task, the time, the chat that asked), and Switchboard's state note lists it at the start of each of the coordinator's turns until the coordinator starts it or drops it (`switchboard_drop_pending`), or you drop it from the sidebar. Nothing starts it on its own. A retry with the same role and task (case and spacing aside) counts against the same one ("refused 2 times") instead of adding another; at most 20 are pending per chat (past that the refusal says it isn't tracked either). When the coordinator starts an agent, one pending spawn is cleared: the one named by `pending` (its id), else the oldest with the same task; never one by its role alone (an agent of the same role may be for other work); the result says which ("It takes the place of pending spawn ps_…"). A spawn that names a pending one and is refused again counts against it. Other chats get the plain refusal.
 - `model` is resolved among the models that call tools and aren't embedding models: exact id, exact name or label, the same words, then every word with the fewest left over (only when the name gives a family and a version, or all but one of its words). A tie between providers goes to the caller's provider. An ambiguous, too vague or unknown name is refused with the candidates; a model without tool calling, named exactly, is refused with the reason. See [Choose a model for an agent](../how-to/agent-model.md). An empty `task` is refused. A model id that no longer exists (`pv_…/…`) is refused as removed ("ask the user which model to use instead"), never matched by its words.
+- A second agent with the same task (case and spacing aside, whatever the role) is refused while the caller's first one is there (not stopped, done, failed or archived), checked under the project's spawn lock so parallel calls can't both pass; it isn't tracked as a pending spawn: `not started: your agent <id> (<role>) (<status>, on <model>) already has this very task. More work on it goes to it with send_message; to replace it (another model, a changed task), stop it with stop_agent first, then start the new one`.
+- The result adds ` That is the model the user mentioned for this work.` when the model came from a mention, and ` Note: the user mentioned <model>, id "<id>" for work no agent has started yet, and this agent runs <model>. …` when a mention is still open and the agent runs another model.
 - The task reaches the agent as its first message, framed as a message from the parent agent, followed by a Switchboard reminder to write a todo list and finish with `switchboard_report`.
 - When the main chat starts an agent during a turn you started, the push or PR permission your message gave is passed on to that agent, for its own branch only. The parent's chat shows it on the agent's card (`subagent_started` carries a `grant`, and the agent's `effort`).
 - The "Models you can give agents" list names a model's account (`on account "Work"`) when two accounts have a model with the same label, and shows each model's effort range.
@@ -167,7 +171,7 @@ Record a video of a flow in the app: a drawer opening and closing, steps through
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
-| `command` | string | yes | A shell command that starts the app on the recorded screen and drives it, then ends: a Node script using `/sb/runner/browser.ts` for a web app, or the app in the background and `xdotool` for anything else (a Qt, GTK or Electron app, the Android emulator's window, a Unity or Godot player). |
+| `command` | string | yes | A shell command that starts the app and drives it, then ends: a Node script using `/sb/runner/browser.ts` for a web app (filmed by the chat's browser), or the app in the background and `xdotool` for anything else (a Qt, GTK or Electron app, the Android emulator's window, a Unity or Godot player). |
 | `name` | string | no | The file's name (letters, digits, `-`, `_`). |
 | `size` | string | no | The screen, `WIDTHxHEIGHT`: default `1280x800`, at most 2560 a side (footage for a vertical video: `1080x1920`). |
 | `fps` | integer | no | 10 to 30, default 25. |
@@ -177,7 +181,7 @@ Record a video of a flow in the app: a drawer opening and closing, steps through
 | `pace` | boolean | no | Pace the video for viewing (default true): the state after each step stays on screen at least 0.7 s (1.5 s before the next window and at the end), the empty screen between two windows is cut. `false` keeps real time (to show how fast something is): nothing held or cut, no Qt Test delays, and `browser.ts` pauses as it did before pacing (0.35 s an action, 45 ms a letter, no pause for a new page). |
 | `device` | boolean | no | Record the chat's Android device's screen instead (after `device_start`): `adb shell screenrecord` (H.264, 4 Mbit/s, the device's size) runs on the device while the command drives it through adb and ends; screenrecord stops by itself at 180 s, so a longer flow is recorded in parts of 170 s, joined without encoding again; the files are pulled, removed from the device, and paced, checked and shown like a screen recording (its last frame in the device's pixels, for `adb shell input`). The same limits as a screen recording: at most 200 s and 45 MB (it stops there, keeping what it has). `size`, `fps`, `show_pointer` and `window_manager` don't apply. It waits up to 8 s for the device (a fresh adb server shows it offline for a moment); without a running device it answers so, with how to start one. |
 
-The command runs with `DISPLAY`, `SB_RECORDING=1`, `SB_RECORD_SIZE`, and `QT_QPA_PLATFORM=xcb`, `GDK_BACKEND=x11`, `SDL_VIDEODRIVER=x11` (so toolkits that prefer Wayland or offscreen draw on the screen), and `QTEST_MOUSEEVENT_DELAY=300`, `QTEST_KEYEVENT_DELAY=40` in a paced recording, unless the environment or the command sets any Qt Test delay (Qt Test then waits 300 ms before each mouse event of a QML `TestCase`, so a click's result shows before the next, and 40 ms before each key event sent to a widget, ~12 letters a second; Qt 6 doesn't wait for events sent to a window such as a `QQuickView`, so a test like that pauses itself while `SB_RECORDING` is set). A window manager (matchbox, when the image has it) gives each app window the whole screen and the keyboard focus: without one a Qt app takes no keys. `browser.ts` opens Chromium in kiosk mode on the screen when recording (headless otherwise), moves the real pointer to each target in glides, shows a ring at each click, pauses 0.7 s after each action (`slowMo`) and 1.5 s after opening a page, types 90 ms a letter (`typeDelay`; with `pace: false`, which sets `SB_RECORD_PACE=0`: 0.35 s, no longer pause for a page, 45 ms a letter), and holds the last state a moment before closing; `open(url, { zoom })` magnifies the page, laid out at the screen's width ÷ zoom (on a 1080×1920 screen, `zoom: 2.77` is the page's 390 px phone layout filling the screen, sharp; `scale` only sharpens screenshots); it has `goto`, `click`, `dblclick`, `hover`, `type`, `press`, `scroll`, `drag`, `select`, `waitFor`, `visible`, `text`, `eval`, `wait`, `screenshot`, and `errors` (the page's exceptions and console errors).
+The command runs with `DISPLAY`, `SB_RECORDING=1`, `SB_RECORD_SIZE`, and `QT_QPA_PLATFORM=xcb`, `GDK_BACKEND=x11`, `SDL_VIDEODRIVER=x11` (so toolkits that prefer Wayland or offscreen draw on the screen), and `QTEST_MOUSEEVENT_DELAY=300`, `QTEST_KEYEVENT_DELAY=40` in a paced recording, unless the environment or the command sets any Qt Test delay (Qt Test then waits 300 ms before each mouse event of a QML `TestCase`, so a click's result shows before the next, and 40 ms before each key event sent to a widget, ~12 letters a second; Qt 6 doesn't wait for events sent to a window such as a `QQuickView`, so a test like that pauses itself while `SB_RECORDING` is set). A window manager (matchbox, when the image has it) gives each app window the whole screen and the keyboard focus: without one a Qt app takes no keys. `browser.ts` drives the chat's browser (over the DevTools protocol at `SB_BROWSER_CDP`, default `http://127.0.0.1:9222`; it never starts one): each `open()` gets a browser context of its own, disposed when the page closes or the script ends (the browser is never closed), sized by `Emulation.setDeviceMetricsOverride` (the recording's size when recording, 1280×800 otherwise), and a `file://` page is served to the browser from the container's loopback, with the files of its folder (the whole workspace for a page in it) and nothing else of the container's. When recording (`SB_RECORD_SOCK` is set; `open(url, { headless: true })` keeps a page out), the page names its target to the recorder, which films it on a DevTools session of its own: the browser's screencast (JPEG frames, the newest written to ffmpeg at the recording's fps, the last repeated while nothing changes), or at device scale above 1 screenshots at a fixed rate (sharp, about 10 a second), fitted into the recording's size, never enlarged; the newest open page is filmed, the one before it again when it closes, and the virtual screen's own recording stops once a page is filmed (it stays for apps with windows). A pointer drawn in the page (left out with `show_pointer: false`) glides to each target, a ring shows at each click; `browser.ts` pauses 0.7 s after each action (`slowMo`) and 1.5 s after opening a page, types 90 ms a letter (`typeDelay`; with `pace: false`, which sets `SB_RECORD_PACE=0`: 0.35 s, no longer pause for a page, 45 ms a letter), and holds the last state a moment before closing; `open(url, { zoom })` magnifies the page, laid out at the screen's width ÷ zoom (on a 1080×1920 screen, `zoom: 2.77` is the page's 390 px phone layout filling the screen, sharp; `scale` only sharpens screenshots); it has `goto`, `click`, `dblclick`, `hover`, `type`, `press`, `scroll`, `drag`, `select`, `waitFor`, `visible`, `text`, `eval`, `wait`, `screenshot`, and `errors` (the page's exceptions and console errors). Without a browser (the project's is off, or the machine can't run one: no `cdp.sock`) `open()` fails with "no browser on this machine" and the reason, and `record` answers "Web recordings need the chat's browser, which this chat doesn't have"; a browser that doesn't start answers its own reason.
 
 **Returns** `Recorded /work/.scratch/recordings/<name>.mp4 (7.1 s, 1280×800, 25 fps, h264, 26 KB; the command ran 9.1 s). Its last frame at full size …: <name>.last.png. The screen changed at 0.8–2.0 s, 2.4–2.9 s.`, the page's errors, problems (every frame empty, the command failed, with its output's last lines) and notes (nothing changed, a blank start), and a sheet of up to 12 frames (the start, the state before and after each burst of change, the end) with each frame's time above it, as an image the agent looks at. The video is cut to the frames where the app is on screen and encoded once (x264 veryfast, CRF 22, High profile, yuv420p, `+faststart`), so every Switchboard app plays it.
 
@@ -208,6 +212,23 @@ A stopped device is ordinary: the next `device_start` brings it back with its ap
 **Returns.** `device_start` waits until the device has booted (about 20 seconds; up to 4 minutes) and answers `Android 15 (API 35) Phone 720x1600 is running as emulator-5554: use adb from your shell …`, with what stops it. A first use on a machine that hasn't set the version up yet answers `still preparing: … call switchboard_device_start again in a few minutes` while the download goes on. It is refused, with why, when the project's switch is off, the Android SDK licence isn't accepted in Settings, the machine can't run devices (no KVM, missing packages), or the machine's **Android devices at once** is reached (with the chats holding them). `device_status` gives the state, the stop rule, and the versions ready on this machine. Another version or shape than the running device's is refused (stop it first); a stopped device started with another version or shape (or after its system image's pin moved) starts fresh, and the answer says its apps and data went.
 
 <!-- source: internal/core/devices.go (deviceTools, deviceTool, RunDeviceRequest), internal/core/skills/android-device.md -->
+
+### `switchboard_browser_start`, `switchboard_browser_status`, `switchboard_browser_stop`
+
+The chat's own sandboxed Chrome ([A browser for agents](../how-to/browser-for-agents.md)). Offered only in a project with the **Browser** on, to chats with a shell (on a machine that can't run a browser, `browser_start` answers its reason at once, and the prompt says there is none). The agent drives it over the DevTools protocol at `127.0.0.1:9222` (Playwright's `connectOverCDP`, Puppeteer's `connect`); its first request starts it, so the tools are for options, state and stopping. The system skill `browser` has the recipes. Every chat's environment has `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1` and `PUPPETEER_SKIP_DOWNLOAD=1`, and the prompt tells the agent never to install a browser; the first browser download the chat's network sees anyway brings the agent one fixed note pointing at its browser (not a block).
+
+| Tool | Parameter | Type | Description |
+|---|---|---|---|
+| `browser_start` | `shape` | string | `desktop` (1280×800), `laptop` (1440×900) or `tablet` (820×1180); the project's by default. A phone's viewport is set per page |
+| | `fresh` | boolean | Start from an empty profile: sign-ins, site data, downloads and uploads go. A running browser is stopped and started again for it |
+| `browser_status` | none | | |
+| `browser_stop` | `wipe` | boolean | Also free its profile and `/sb/browser` |
+
+**Returns.** Fixed words and numbers only (state, endpoint, Chrome's version, viewport, start time, uptime, what stops it, whether the user stopped it): never a page's title or address. `browser_start` is refused with why when the machine can't run a browser, or its **Browsers at once** is reached (with the chats holding them); a `shape` other than the running browser's is refused (stop it first); without `shape`, a running browser is answered as it is. An argument of the wrong type is refused. After the user's **Stop**, debugging requests don't start it again; `browser_start` does.
+
+**Stops by itself** after 20 minutes without use during a turn, 5 minutes (the setting) while its chat isn't working, up to 30 minutes while someone watches it, and with its chat. A turn's end with it still running brings one note, once per start.
+
+<!-- source: internal/core/browser.go (browserTools, browserTool, RunBrowserRequest), internal/core/skills/browser.md -->
 
 ### `switchboard_motion`
 
@@ -356,6 +377,26 @@ Drops one of the coordinator's pending spawns (a `switchboard_spawn_agent` refus
 
 <!-- source: internal/core/tools.go (drop_pending), internal/core/state.go (dropPending) -->
 
+### `switchboard_stop_agent`
+
+Stops an agent the caller started, and that agent's own agents, as the user's Stop does: its turn ends, its timers and Switchboard's nudges go (the user's queued messages to it stay, as notes), and Switchboard doesn't start it again for its own notes. Its chat shows `Stopped: <reason>.` from the caller. Its workspace and branch are kept; a message from the caller (or the user) brings it back. For an agent started by mistake (the wrong model, the same task twice) or work the user called off. The main chat and plain chats (the chats that have `spawn_agent`).
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `agent` | string | yes | The id of an agent the caller started. |
+| `reason` | string | yes | Why it's stopped, in a sentence. The agent reads it (a Switchboard note) when it's brought back. |
+
+**Returns** `Stopped <id> (<role>) (its own agents too). Its workspace and branch are kept: a message from you brings it back. Tell the user why, and update your todo list.`
+
+**Rules**
+
+- Refused: an empty reason; an id that isn't an agent the caller started; a consult agent (it ends by itself); the memory tidy.
+- An agent marked done or archived, one that failed, or one stopped already: `<id> is done already: nothing to stop.`, `<id> has failed already: nothing to stop.`, `<id> is stopped already.` An agent that only reported (status `done`, not marked done) is stopped.
+- A consult agent under the stopped one ends with "its chat was stopped by <the caller>".
+- The coordinator isn't told of it as of a change you made (that note is for your own Stop, Done, archive or delete).
+
+<!-- source: internal/core/spawnguard.go (stopAgent), internal/core/tools.go (stop_agent) -->
+
 ### `switchboard_report`
 
 An agent's final action: delivers its result to the chat that started it. Agents (kind `sub`) only.
@@ -388,7 +429,7 @@ The asking chat's summary for a consult agent the user asked with `@model` in it
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `consult` | string | yes | The consult agent's id. |
-| `summary` | string | yes | What the chat was doing, what it tried and what happened, where it's stuck, the files and commands that matter. Switchboard adds the user's words and the chat's facts. |
+| `summary` | string | yes | What the chat was doing, what it tried and what happened, where it's stuck, the files and commands that matter. When the user asked for a review or an investigation, name its target — the pull request, branch, diff or files — and what to look at: the consult has the whole checkout and can read far beyond what is pasted. Switchboard adds the user's words and the chat's facts. |
 
 The consult then starts in the chat's container and workspace and works alongside it; the chat carries on with its own work. Without a summary within 3 minutes, or when the chat's turn ends, fails or is stopped without one, the consult starts on Switchboard's record of the chat instead (`handover: record` on the `consult` event, with why). A second call, or one for a consult that isn't waiting for one, is refused.
 
@@ -404,7 +445,26 @@ The asking chat's answer to a consult agent's report, once it has acted on it.
 
 Required for every consult report: until then the chat's own `report` is refused, and the end of each of its turns brings a reminder (at most 3; then the user sees an error line in the chat). The cards show "Adopted / Partly adopted / Declined: <note>" (`consult_ack` event).
 
-<!-- source: internal/core/tools.go (hand_over, ack_consult, consultOff), internal/core/consult.go (handOverTool, ackConsult, consultAckGate), runner/mcp.ts (report in a guest) -->
+### `switchboard_request_consult`
+
+A consult agent the chat asks for itself, with instructions of its own: it starts at once in the chat's container and workspace (no handover to wait for) and reports back. Offered to plain chats, agents and consults below the last level (not the coordinator, where a mention starts an agent) — the tool a chat's advisor review runs on (ADV-006), and the way a chat gets a second pair of eyes on work in place.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `task` | string | yes | What the consult agent should do: the goal, the files and the branch it should look at, what to check and what counts as done. For a review: name the target (the branch, the diff, the files) and that it should load the `code-review` skill and go wide, not just your diff. |
+| `model` | string | no | A model id or name. Left out, the chain picks: the project's advisor when it can run agents, else the project's default agent model, else the asking chat's own model. A named one resolves against the project's models and the chat's allowed ones; a name that matches none is refused (`default` isn't a name here — leave it out for the chain). |
+
+**Returns** `Started consult agent <id> on <model>: …`, and the consult starts at once: its first message is the task, framed as the agent's instructions, with Switchboard's record of the chat (branch, open todos, artifacts, latest steps) as for a `@`-asked consult (`handover: agent` on the `consult` event). An agent asking chat's own `report` is refused while one it asked works (`consultLiveGate`; a plain chat has no report tool): wait for the report (or end the turn: it wakes the chat), act on it, acknowledge it with `ack_consult`, then report.
+
+**Rules**
+
+- At most **3 a turn and 2 at a time, per chat** (consults the chat asked itself only; the user's `@`-asked ones are never counted). Past either, the call is refused with the cap and what to do instead; the turn's count starts afresh each turn.
+- The model chain: the one named, else the project's advisor when it can run agents, else the project's default agent model, else the asking chat's own. A no-tools advisor falls through to the next link.
+- The guest is a consult like any other (same container, workspace, `git` wrapper, rights; no agent slot; freed when it reports), with one thing more left out: an agent-asked consult has no `comment_pull_request` (decision 5 — the only tool taken; its other tools stay). Its report carries the findings; the asking chat decides what to post.
+- Levels are as for `@`-asked consults (three at most): an agent's guest is the last level and gets no consult tools of its own; a plain chat's guest may ask one.
+- Refused: an empty `task`; a chat at the last level or the coordinator (no workspace); the asking chat's container's machine offline; the caps above.
+
+<!-- source: internal/core/tools.go (hand_over, ack_consult, request_consult, consultOff), internal/core/consult.go (handOverTool, requestConsult, agentConsultCap, consultModel, consultLiveGate, ackConsult, consultAckGate), runner/mcp.ts (report in a guest) -->
 
 ### `switchboard_set_pull_request_state`
 
@@ -506,7 +566,7 @@ Makes one of the main chat's agents' verified work the project's base, `sb/main`
 
 Memory is a folder of Markdown files per project, kept in git and shared by every chat and model in the project: `RULES.md` (the user's rules, in every agent's instructions), `MEMORY.md` and `notes/` (facts), `work/` (the work log, written by Switchboard from reports: agents can't write it) and `archive/` (retired facts). Passages of facts, notes and the work log that a message is about come with it, under "From project memory". Paths must end in `.md`, can't escape the memory folder, and can't start with `.git`. Every write is a git commit and emits a `memory_write` event.
 
-<!-- source: internal/core/env.go:482-580, internal/core/prompts/common.md:18-39 -->
+<!-- source: internal/core/env.go:703-780, internal/core/env.go:928-982, internal/core/prompts/common.md:18-39 -->
 
 ### `switchboard_memory_read`
 
@@ -520,40 +580,58 @@ Reads a memory file.
 
 ### `switchboard_memory_write`
 
-Creates or replaces a whole memory file.
+Creates or replaces a whole memory file — the validated bulk replace: a file being reworked
+throughout goes in one call, up to 64 KB.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `path` | string | yes | Path ending in `.md`, for example `notes/testing.md`. |
-| `content` | string | yes | Full new file content. |
+| `content` | string | yes | Full new file content (at most 64 KB). |
 | `reason` | string | yes | One-line reason, used as the commit message. |
 | `force` | boolean | no | Save even though it looks like an existing entry. |
 
-**Returns** `Saved to project memory: <path>`. Like `memory_edit`, it refuses near-duplicates,
-an empty `MEMORY.md`, a Rules heading in `MEMORY.md`, anything but rule lines in `RULES.md`,
-and any write to `work/`.
+**Returns** `Saved to project memory: <path>` followed by a summary of the change (bytes and
+lines before→after, lines added and removed, and a short unified diff, capped), plus a note
+pointing at `notes/` when a line the call writes to `MEMORY.md` or `RULES.md` is over 240
+characters (a warning, never a refusal — the write stands). The write is
+verified before it's committed: if the file doesn't hold the content afterwards, it's rolled
+back to its previous state, nothing is committed, and the error says so — a write is never
+reported saved unless it was. A payload holding a tool-call markup fragment (a leaked
+`</parameter`, `<parameter=` or `antml:` tag) is refused with advice to reformat. Like
+`memory_edit`, it refuses near-duplicates, an empty `MEMORY.md`, a Rules heading in
+`MEMORY.md`, anything but rule lines in `RULES.md`, and any write to `work/`.
 
 ### `switchboard_memory_edit`
 
-Changes memory in place, safely alongside other agents. It replaces `old` (exact text that occurs once) with `new`, or appends `new` as a line when `old` is empty. The file is created if missing. The prompts prefer it to `memory_write` for `RULES.md` and `MEMORY.md`.
+Changes memory in place, safely alongside other agents. It replaces `old` (exact text that occurs once) with `new`, appends `new` as a line when `old` is empty, or removes `old` when `new` is empty. The file is created if missing. The prompts prefer it to `memory_write` for `RULES.md` and `MEMORY.md`.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `path` | string | yes | Path ending in `.md`: `RULES.md`, `MEMORY.md` or `notes/<topic>.md`. |
 | `old` | string | no | Exact text to replace; empty to append. |
-| `new` | string | yes | Replacement text, or the line to append. |
+| `new` | string | yes | Replacement text, the line to append, or empty to remove `old`. |
 | `reason` | string | yes | One-line reason, used as the commit message. |
 | `force` | boolean | no | Save even though it looks like an existing entry (`true` or `"true"`). |
 
-**Returns** `Saved to project memory: <path>`. It fails if `old` isn't found, or occurs more
-than once. A line it adds to `RULES.md` or `MEMORY.md` that is very like an existing entry
+**Returns** `Saved to project memory: <path>` followed by a summary of the change (bytes and
+lines before→after, lines added and removed, and a short unified diff, capped), plus a note
+pointing at `notes/` when a line the edit results in is over 240 characters in `MEMORY.md` or
+`RULES.md` (a warning, never a refusal — the write stands). The change is
+verified before it's committed, two ways: the result is re-derived from `old`/`new`
+independently and compared for equality — a computed result that differs in any way (truncated,
+garbage appended) is refused before anything is written — and after the write the file is read
+back; a write that didn't take is rolled back to its previous state (the restore is verified
+too, and a restore that fails is reported as such), nothing is committed, and the error says so. A `new` payload holding a
+tool-call markup fragment is refused with advice to reformat (`old` isn't scanned, so a line
+corrupted by such a fragment can still be removed). It fails if `old` isn't found, or occurs
+more than once. A line it adds to `RULES.md` or `MEMORY.md` that is very like an existing entry
 (or, in `MEMORY.md`, like one of the user's rules) is refused, with that entry quoted and its
 line number: update it instead, or pass `force`. For one of the user's rules the refusal says
 to ask the user. A change to `RULES.md` that adds, rewords or removes a rule is refused, even
 with `force`, unless the user's own message started the turn. Removing a whole line (`new` empty) takes its
 line break with it. See [Memory hygiene](../concepts/memory-hygiene.md).
 
-<!-- source: internal/core/memdedup.go:23-60, internal/core/memdedup.go:356-385, internal/core/env.go:547-576, internal/core/env.go:578-598 -->
+<!-- source: internal/core/memverify.go:15-160, internal/core/env.go:852-1055, internal/core/memdedup.go:279-338 -->
 
 ### The memory tidy's tools
 
@@ -562,8 +640,9 @@ other tools, and messages from agents, are refused. Whatever it asks, the server
 write that drops, changes or adds a line of `RULES.md`, or grows `MEMORY.md` by more than a
 tenth (256 bytes for a small one); and one that drops a fact or folds different facts into
 one (a fact may go only when a line saying the same stays, a corrected version replaces it in
-the same edit, it moved in full to a note the tidy wrote, with a pointer left, or it moved in
-full to an `archive/` file the tidy wrote).
+the same edit, it moved in full to a note the tidy wrote with a pointer left, or its line
+stands word for word in an `archive/` file — whoever wrote it and whenever: archive first,
+retire second).
 
 - **`switchboard_memory_delete`** (`path`, `reason`): deletes a notes file (not `RULES.md` or `MEMORY.md`).
 - **`switchboard_ask_user`** (`rule`, `found`, optional `update_to`): asks the user about one
@@ -1121,6 +1200,35 @@ Proposes a new bootstrap script for the project. Nothing is saved until you appr
 - A failure (`build_failed`, `stale`, `failed`) or a decline wakes the agent with a message to act on; a failed build's message carries the end of the build log (quoted, masked as above) so it can fix the script and propose again. Success ("Saved the bootstrap script; the image is ready (Ns)") and an interruption wake it too: every outcome of an approval it was told to expect starts its next turn, since it may have ended its turn waiting for it. A lean coordinator that started the agent gets a one-line summary: a decline or a failure wakes it, a success goes with its next turn (the agent's report starts that).
 
 <!-- source: internal/core/bootstrap_tools.go:26-100, internal/core/bootstrap_tools.go:150-324, internal/core/tools.go:137-140, internal/core/tools.go:405-406, internal/core/tools.go:846-849 -->
+
+## The project's feed
+
+The **feed** is the Dashboard's news page: short items the project's chats and automations post for you to read (a repo digest, a table of promo products from a connected tool, a reminder, an alert, a note). It is display-only: there is no tool that reads it back into an agent's context, so nothing in it ever becomes an instruction.
+
+An item is a plain-text title (120 characters), a markdown body of at most 8 KB (the apps' own renderer, tables included), up to 6 labels, and an optional artifact or `https` link. Long reports stay artifacts, linked from the item.
+
+<!-- source: internal/core/feed.go, internal/store/feed.go, internal/core/tools.go (feed_post) -->
+
+### `switchboard_feed_post`
+
+Everything a chat posts goes to **its own project's** feed: `project_id` and `source` come from the chat record, never from the arguments, and the source line shows the automation's name or the chat's title.
+
+| Argument | Meaning |
+| --- | --- |
+| `kind` | `digest`, `list`, `alert`, `reminder` or `note`. Picks the item's icon and colour; urgent alerts sit in the feed's *Needs a look* band. |
+| `title` | One line of plain text, at most 120 characters. |
+| `body` | Markdown, at most 8 KB: paragraphs, lists, tables, quotes, inline code, links. |
+| `severity` | Alerts only: `info`, `attention` or `urgent`. `info` otherwise. |
+| `labels` | At most 6, each at most 24 characters. |
+| `key` | A stable key (`[a-z0-9._/-]`, at most 64): posting it again **replaces** that item and marks it unread again, so a daily digest doesn't stack up. The same content again writes nothing (`Unchanged`) while the item is live and unread; once it was read or dismissed, the same content comes back as news (a failure that recurred). The item belongs to the run that posted it last. Keys starting `operator/` are Operator's: an agent's post with one is refused, and an item Operator posted is never replaced by an agent's (nor the other way round). |
+| `due`, `tz` | Reminders only: `YYYY-MM-DD HH:MM` in an IANA zone (the server's when none is given), stored as Unix ms. |
+| `artifact`, `url` | At most one: an artifact id (`ar_…`) or an `https` address, shown as a link in the item's footer. Opening it is always the user's click. |
+
+A post is capped at 30 an hour per chat, and a project holds 200 live unpinned items: over either, the call is refused with what to do (put the next ones in one item, dismiss some, post later), never silently dropped. A pinned item doesn't count.
+
+### `switchboard_feed_dismiss`
+
+Removes one of **this chat's own** items from the feed (by `id` or by the `key` it was posted with): a promo that ended, an alert that's resolved. Another chat's item, and Operator's, is refused; the user can dismiss any item in the app.
 
 ## Automations
 

@@ -93,8 +93,8 @@ func TestChatSpeedIsDecodeSpeed(t *testing.T) {
 	var tps float64
 	for i, s := range steps {
 		u, tm := step(t, compatStream(s.prefill, s.decode, s.gen, true))
-		if u.output != int64(s.gen) {
-			t.Fatalf("step %d: output %d, want %d", i, u.output, s.gen)
+		if u.Output != int64(s.gen) {
+			t.Fatalf("step %d: output %d, want %d", i, u.Output, s.gen)
 		}
 		if got := tm.first.Sub(tm.start); got != s.prefill {
 			t.Errorf("step %d: first token after %v, want the end of prefill", i, got)
@@ -109,8 +109,8 @@ func TestChatSpeedIsDecodeSpeed(t *testing.T) {
 func TestChatSpeedWithoutUsage(t *testing.T) {
 	// no usage chunk: tokens are counted by the events that carried output
 	u, tm := step(t, compatStream(300*time.Millisecond, 4*time.Second, 1000, false))
-	if u.output != 0 || tm.chunks != 1000 {
-		t.Fatalf("output %d, chunks %d; want 0 and 1000", u.output, tm.chunks)
+	if u.Output != 0 || tm.chunks != 1000 {
+		t.Fatalf("output %d, chunks %d; want 0 and 1000", u.Output, tm.chunks)
 	}
 	if _, tps := decodeSpeed(nil, u, tm); !near(tps, 250, 3) {
 		t.Errorf("speed %.1f tok/s, want about 250", tps)

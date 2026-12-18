@@ -101,6 +101,13 @@ func (e *Engine) removeChatFiles(id string) {
 		}
 		cancel()
 	}
+	if e.webs != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		if err := e.webs.Forget(ctx, id); err != nil {
+			log.Printf("cleanup %s: browser: %v", id, err)
+		}
+		cancel()
+	}
 	for _, p := range []string{e.threadDir(id), e.sockDir(id), filepath.Join(e.cfg.RunDir, "s", id), filepath.Join(e.cfg.RunDir, "s", id+".env")} {
 		if err := RemoveTree(p, e.images.BaseTag()); err != nil {
 			log.Printf("cleanup %s: %v", p, err)
@@ -129,6 +136,11 @@ func RemoveTree(dir, image string) error {
 // sweepBudget bounds one sweep (checks can take minutes on machines); what's left waits
 // for the next one, which starts there.
 var sweepBudget = 3 * time.Minute
+
+// retentionBudget bounds one retention pass of a sweep (the patch comparison scans each
+// branch's and base's whole history in containers); what's left waits for the next sweep,
+// which starts there, with the checks it ran cached.
+var retentionBudget = 15 * time.Minute
 
 // sweepFinished frees finished chats' disk here and on machines, each checked first, in the
 // background (one sweep at a time).
@@ -425,11 +437,13 @@ func (e *Engine) DeleteProject(id string) error {
 			e.reclaim(&late[i])
 		}
 	}
-	ownMcp := e.projectOwnMcp(id) // its own connected-tool servers go with it
+	ownMcp := e.projectOwnMcp(id)  // its own connected-tool servers go with it
+	ops := e.opProjectDeleting(id) // (its Operator conversations' turns end first: the delete takes them)
 	more, err := e.st.DeleteProject(id)
 	if err != nil {
 		return err
 	}
+	e.opProjectDeleted(ops)
 	e.forgotProjectMcp(ownMcp) // (their sign-ins revoked once they're gone)
 	e.removeBlobs(append(blobs, more...))
 	for _, dir := range []string{e.projectDir(id), filepath.Join(e.cfg.DataDir, "build", id)} {
@@ -437,7 +451,8 @@ func (e *Engine) DeleteProject(id string) error {
 			log.Printf("cleanup %s: %v", dir, err)
 		}
 	}
-	e.InvalidateSecrets(id)
+	e.RegistryLoginsChanged(id) // (its registry logins leave the machines' image caches)
+	e.masks.forget(id)          // (its secrets leave the masks' memory)
 	e.memIndexed.Delete(id)
 	e.forgetProject(id)
 	go pruneImages("switchboard/p-"+id, "", e.hostLabel()) // all of its images this server built

@@ -49,8 +49,11 @@ On start, both directories must be real directories owned by the user running Sw
 │       │   └── <name>.git.damaged-<t> a mirror found damaged and set aside
 │       ├── upstream/
 │       │   └── <name>.git             host-only copy of the real remote
-│       └── stage/
-│           └── <name>.git             host-only staging repository pushes go from
+│       ├── stage/
+│       │   └── <name>.git             host-only staging repository pushes go from
+│       └── removed/
+│           └── <name>.git[.damaged-<t>] a removed repository's mirror, kept out of
+│                                      every container's reach until you delete the project
 ├── threads/
 │   └── <chat id>/
 │       ├── work/                      the chat's workspace, mounted at /work
@@ -89,10 +92,11 @@ On start, both directories must be real directories owned by the user running Sw
 | `blobs/` | Attachments you send, images agents make, and other files in messages, media and artifacts. | Control plane | No | **Yes** |
 | `projects/<id>/memory/` | The project's memory: Markdown files under git, so it has a history. Agents change it only through their memory tools, which the control plane carries out. | Control plane | No (read-only mount at `/sb/memory`) | **Yes** (it isn't in the database) |
 | `projects/<id>/skills/` | The project's skills: one Markdown file per skill under git, which records who changed each one. Read by the control plane only and served to agents through their skill tool. | Control plane (your edits, and agents' proposals once you approve them) | No (never mounted) | **Yes** (it isn't in the database) |
-| `projects/<id>/repos/` | One bare mirror per repository, shared by all the project's chats. Each chat's committed branch `sb/<chat id>` is published here after every turn, and `sb/main` is the coordinator's base. Host git never runs inside it. | Containers (agents and throwaway git containers) | **Yes** (`/sb/repos`) | Yes, for work not pushed yet |
+| `projects/<id>/repos/` | One bare mirror per repository, shared by all the project's chats. Each chat's committed branch `sb/<chat id>` is published here after every turn, and `sb/main` is the coordinator's base. Host git never runs inside it. | Containers (agents and throwaway git containers) | **Yes** — each mirror at `/sb/repos/<name>.git`, mounted one by one, never the directory | Yes, for work not pushed yet |
 | `projects/<id>/repos/<name>.git.damaged-<t>` | A mirror that lost its `HEAD`, moved aside rather than repaired. The first and the latest are kept. | Control plane | Yes (it was a mirror) | Optional |
-| `projects/<id>/upstream/` | A host-only bare clone of each repository that has a URL, made with your credentials. | Control plane | No (read-only mount at `/sb/upstream`) | No, cloned again |
+| `projects/<id>/upstream/` | A host-only bare clone of each repository that has a URL, made with your credentials. | Control plane | No — each copy at `/sb/upstream/<name>.git`, mounted one by one, read-only, never the directory | No, cloned again |
 | `projects/<id>/stage/` | A host-only staging repository per repository. A chat's branch is imported here, with object checks, and pushed from here. | Control plane | No (never mounted) | No |
+| `projects/<id>/removed/` | The mirror of a repository that left the project, moved out of `repos/` (and of its damaged copies): kept because it may hold branches agents published but never pushed, and no container mounts it. Gone when the project is deleted. | Control plane | No (never mounted) | No (backups leave it out, like `upstream/` and `stage/`) |
 | `threads/<id>/work/` | The chat's workspace: one checkout per repository plus `.attachments/` and the agent's `.scratch/`. Uncommitted work lives here. | Agent | **Yes** (`/work`) | Yes, for uncommitted work |
 | `threads/<id>/work-before-lean/` | Checkouts a project's main chat had before it became a lean coordinator. Nothing is deleted. `work.lean` next to it marks the move as done and lists the checkouts that had work not committed or not published. | Control plane (moved once) | No | Optional |
 | `threads/<id>/home/` | The agent's home directory, including its OpenCode session. Places where OpenCode would read configuration (`.opencode`, `.claude/skills`, `.claude/CLAUDE.md`, `.agents/skills`, `.config/opencode`) are covered by read-only mounts. | Agent | **Yes** (`/home/sb`) | Optional |
@@ -108,9 +112,9 @@ On start, both directories must be real directories owned by the user running Sw
 
 A `token` file left by older versions is deleted when the server starts.
 
-A chat's `threads/<id>/` folder goes when its disk is freed: when the chat is archived and checked, or deleted. A project's `projects/<id>/` and `build/<id>/` go when you delete the project.
+A chat's `threads/<id>/` folder goes when its disk is freed: when the chat is archived and checked, or deleted. A project's `projects/<id>/` and `build/<id>/` go when you delete the project. A repository's data goes when it leaves the project: its mirror is moved to `projects/<id>/removed/` (kept until the project is deleted, because it may hold branches agents published but never pushed), its upstream copy and staging are deleted, and its recorded tips go with it — a mirror a running chat still mounts waits for that chat. Renaming a repository (the same URL under a new name) is a removal and a fresh add: the new name's mirror starts from the remote, without the old name's history; the old name's mirror goes to `removed/` like any other.
 
-<!-- source: internal/store/store.go:20-97, internal/store/store.go:134-146, internal/store/vault.go:16-60, internal/core/engine.go:112-123, internal/core/runtime.go:411-440, internal/core/runtime.go:445-466, internal/core/env.go:341-390, internal/core/env.go:460-478, internal/core/upstream.go:1-35, internal/core/upstream.go:145-160, internal/core/runtime.go:538-561, internal/core/agentcfg.go:26-60, internal/core/shadow.go:11-86, internal/core/skills.go:229-260, internal/core/skills.go:356-420, internal/core/base.go:19-24, internal/core/cleanup.go:69-76, internal/core/cleanup.go:352-362, internal/api/update.go:45-150, internal/daemon/serve.go -->
+<!-- source: internal/store/store.go:20-97, internal/store/store.go:134-146, internal/store/vault.go:16-60, internal/core/engine.go:112-123, internal/core/runtime.go:411-440, internal/core/runtime.go:445-466, internal/core/env.go:341-390, internal/core/env.go:460-478, internal/core/upstream.go:1-35, internal/core/upstream.go:145-160, internal/core/runtime.go:538-561, internal/core/repocleanup.go (removed/, the cleanup on a repository's leaving), internal/core/agentcfg.go:26-60, internal/core/shadow.go:11-86, internal/core/skills.go:229-260, internal/core/skills.go:356-420, internal/core/base.go:19-24, internal/core/cleanup.go:69-76, internal/core/cleanup.go:352-362, internal/api/update.go:45-150, internal/daemon/serve.go -->
 
 ### Keep vault.key with the database
 
@@ -215,11 +219,15 @@ A pool machine (`swbctl machine serve`) keeps the same kind of layout for the ch
 │   ├── work/                          /work (agent-writable)
 │   ├── home/                          /home/sb (agent-writable)
 │   └── cfg/                           agent config (read-only mount)
-└── android/                           Android devices (when used)
-    ├── shared/                        the emulator, adb, system images, fresh devices; dl/ downloads
-    ├── pub/bin/                       adb for the chats (/sb/android, read-only)
-    ├── chats/<chat id>/               a chat's device: its disks (apps and data) and sockets
-    └── state/<chat id>.json           what a running device needs to be adopted after a restart
+├── android/                           Android devices (when used)
+│   ├── shared/                        the emulator, adb, system images, fresh devices; dl/ downloads
+│   ├── pub/bin/                       adb for the chats (/sb/android, read-only)
+│   ├── chats/<chat id>/               a chat's device: its disks (apps and data) and sockets
+│   └── state/<chat id>.json           what a running device needs to be adopted after a restart
+└── browser/                           agents' browser (when used)
+    ├── shared/                        images/<id>/root (the browsers' read-only root, Chrome in it), downloads/, specs/
+    ├── chats/<chat id>/               a chat's browser: profile/ (cookies, unencrypted), cache/, share/ (/sb/browser), run/, net/
+    └── state/<chat id>.json           what a running browser needs to be adopted after a restart
 
 $XDG_RUNTIME_DIR/sbm/                  machine -run
 ├── t/<chat id>/                       gw.sock, ctl.sock, egress.sock
@@ -234,6 +242,8 @@ $XDG_RUNTIME_DIR/sbm/                  machine -run
 A machine pulls the base image from the control plane's registry and builds the projects' images on it (see [Containers → Built on the machine that runs it](../concepts/containers.md#built-on-the-machine-that-runs-it)); the build secrets are written to the runtime directory's `b/` for a build only. The machine agent runs a read-only proxy for the pull on `127.0.0.1`. `registry-port` keeps its port, so the images Docker already has keep their names (`127.0.0.1:<port>/sb/…`) across restarts. Each pulled image also gets a tag, the first 12 characters of its digest (`127.0.0.1:<port>/sb/base:<digest>`): Docker counts an image known only by its digest as dangling, and any image prune would remove it, so the next chat would fetch it again. If that port is taken at a start, it gets another, and the old one goes to `registry-port.old` so the images pulled under it are still tidied away. Its password is made anew at each start and written only to `docker/config.json` in the runtime directory, which only the machine agent's own `docker pull` uses. `pulled.json` records the digest pulled last for each repository: the images the clean-up keeps (a machine that ran an older server also has a project's pulled image there until it builds its own). A machine with another kind of CPU than the server builds its base image too.
 
 `android/` (the server keeps the same folder in its data directory for its own chats) holds [Android devices](../how-to/android-devices.md): `shared/` what each machine downloads once (the emulator and adb in `emulator/` and `platform-tools/`, the system images in `images/`, a fresh device per version and shape in `bases/`, the SDK layout the emulator reads in `sdk/`, the units' launch files in `specs/`; partial downloads in `dl/`), readable by the chats' user; `chats/<chat id>/` a device's own copy-on-write disks and its sockets (`adb.sock`, `ctl.sock`, `egress.sock`), mode `0700` and owned by the chats' user on a root install; `state/` one file per running device. A chat's folder goes when its disk is freed, its chat is done or deleted, or the sweep finds its chat gone; Settings → Docker & devices → **Remove** frees a version from `shared/`.
+
+`browser/` (the server keeps the same folder for its own chats) holds [agents' browsers](../how-to/browser-for-agents.md): `shared/` the root every browser runs from, built once per machine and Chrome version from Switchboard's image (about 1 GB; Settings → Docker & devices → **Remove**), Chrome's download and the units' launch files; `chats/<chat id>/` a browser's profile, cache, its shared folder (mounted at `/sb/browser` in the chat: `downloads/`, `uploads/`) and the unit's sockets (`net/`: `egress.sock`, `loop.sock`; the chat's own `cdp.sock` and `web.sock` are in its socket folder), the profile kept while the chat lives and stored unencrypted; `state/` one file per running browser. **Free disk** empties a chat's folder but its shared folder itself (a running container has it mounted); the folder goes when the chat is done or deleted, or the sweep finds its chat gone.
 
 The machine's installer also writes:
 

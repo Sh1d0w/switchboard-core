@@ -19,20 +19,10 @@ import (
 // composition fitted to a track and its stills; a composition that flashes white on every beat,
 // rendered with its sound, whose flashes land on the beats heard in the MP4 itself (the analysis,
 // the renderer and the mux agree); clear errors for a broken composition. In the chat image
-// (Chromium, ffmpeg); elsewhere it skips.
+// (its renderer, ffmpeg; no browser: render.ts), where a missing one fails; elsewhere it skips.
 func TestMotion(t *testing.T) {
-	if _, err := os.Stat("/.dockerenv"); err != nil && os.Getenv("SB_TEST_RECORD") == "" {
-		t.Skip("runs in a container (the chat image) or with SB_TEST_RECORD=1")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	for _, tool := range []string{"ffmpeg", "ffprobe", "chromium"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is not installed (it is in the chat image)", tool)
-		}
-	}
+	needImage(t, "SB_TEST_RECORD", "node", "ffmpeg", "ffprobe", renderer)
+	node := "node"
 	work := t.TempDir()
 	// click tracks: a kick on every beat from 0.5 s, the bar's first beat louder, a hat between
 	click := func(name string, bpm float64, secs int) string {
@@ -227,6 +217,11 @@ const nw = await motion({ action: "new", name: "song", audio: "c120.wav", title:
 out.new = { text: nw.text, isError: nw.isError };
 const st = await motion({ action: "stills", name: "song", times: ["bar 2", "drop", 3.5] });
 out.stills = { text: st.text, isError: st.isError, image: !!st.image };
+// the templates without music: their scenes fit the duration they set
+for (const [k, template] of [["pres", "presentation"], ["promo", "promo"]]) {
+  const n = await motion({ action: "new", name: k, template, title: "No Music", lines: ["one", "two"] });
+  out[k] = n.isError ? n : await motion({ action: "stills", name: k });
+}
 out.clips = await motion({ action: "stills", name: "clips", times: [1, 3.5, 5.5] });
 out.mask = await motion({ action: "stills", name: "mask", times: [0.5, 1.9, 3.5] });
 out.lines = await motion({ action: "stills", name: "lines", times: [0.9, 1.9, 2.5, 3.9, 5.9, 7.9, 8.9, 9.9] });
@@ -269,7 +264,9 @@ console.log(JSON.stringify(out));
 `
 	cmd := exec.Command(node, "--input-type=module", "-e", script)
 	cmd.Dir = "."
-	cmd.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work, "SB_MOTION_PAGE_WAIT=3000")
+	// (a page's wait, short for the loop's sake; 3 s was too short for a sheet with the whole
+	// runner suite drawing beside it)
+	cmd.Env = append(noBrowserEnv(t), "SB_WORK_DIR="+work, "HOME="+work, "SB_MOTION_PAGE_WAIT=8000")
 	b, err := cmd.CombinedOutput()
 	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
 	var out struct {
@@ -277,7 +274,7 @@ console.log(JSON.stringify(out));
 			Bpm              float64
 			Beats, Downbeats []float64
 		}
-		Analyze, New, Bad, Syntax, Nothing, Clips, Mask, Lines, Low, Serif, Caps, Long, Terminal, Seek, Heads, Placeholder, Loop, Every0, Percent, Exit, Later1, Later2 struct {
+		Analyze, New, Pres, Promo, Bad, Syntax, Nothing, Clips, Mask, Lines, Low, Serif, Caps, Long, Terminal, Seek, Heads, Placeholder, Loop, Every0, Percent, Exit, Later1, Later2 struct {
 			Text    string
 			IsError bool
 		}
@@ -488,7 +485,8 @@ console.log(JSON.stringify(out));
 			t.Errorf("a two-line chart heading at a large size runs into the chart: its ink ends at row %d, the bar starts at %d", titleEnd, barTop)
 		}
 	}
-	// a font that never loads: the build goes on with its fallback, in about 5 s, saying so
+	// a font that never loads (from the network: the renderer is offline and refuses it at once;
+	// one that takes too long is dropped after 4 s): the build goes on with its fallback, saying so
 	{
 		st := exec.Command(node, "--input-type=module", "-e", `
 import { motion } from "./motion/tool.ts";
@@ -496,7 +494,7 @@ const t0 = Date.now();
 const r = await motion({ action: "stills", name: "stall", times: [0.9, 1.9] });
 console.log(JSON.stringify({ text: r.text, isError: r.isError, ms: Date.now() - t0 }));`)
 		st.Dir = "."
-		st.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work, "SB_MOTION_PAGE_WAIT=20000")
+		st.Env = append(noBrowserEnv(t), "SB_WORK_DIR="+work, "HOME="+work, "SB_MOTION_PAGE_WAIT=20000")
 		b, _ := st.CombinedOutput()
 		ls := strings.Split(strings.TrimSpace(string(b)), "\n")
 		var r struct {
@@ -506,7 +504,7 @@ console.log(JSON.stringify({ text: r.text, isError: r.isError, ms: Date.now() - 
 		}
 		if err := json.Unmarshal([]byte(ls[len(ls)-1]), &r); err != nil {
 			t.Errorf("stall: %v\n%s", err, b)
-		} else if r.IsError || r.Ms > 7500 || !strings.Contains(r.Text, `font "Stall" didn't load in 4 s`) || !strings.Contains(r.Text, `font "Later" didn't load in 4 s`) {
+		} else if r.IsError || r.Ms > 7500 || !strings.Contains(r.Text, `font "Stall" didn't load`) || !strings.Contains(r.Text, `font "Later" didn't load`) {
 			t.Errorf("a font file that never answers: %d ms, error %v: %s", r.Ms, r.IsError, r.Text)
 		} else {
 			t.Logf("a font file that never answers: built and shot in %d ms", r.Ms)
@@ -564,6 +562,14 @@ console.log(JSON.stringify({ text: r.text, isError: r.isError, ms: Date.now() - 
 	}
 	if out.Stills.IsError || !out.Stills.Image || !strings.Contains(out.Stills.Text, "Timeline") || !strings.Contains(out.Stills.Text, "EDIT ME") {
 		t.Errorf("stills: %+v", out.Stills)
+	}
+	for name, r := range map[string]struct {
+		Text    string
+		IsError bool
+	}{"presentation": out.Pres, "promo": out.Promo} {
+		if r.IsError {
+			t.Errorf("the %s template without music doesn't build: %s", name, r.Text)
+		}
 	}
 	// errors that say what's wrong
 	if !out.Bad.IsError || !strings.Contains(out.Bad.Text, `layout "nope" doesn't exist`) {

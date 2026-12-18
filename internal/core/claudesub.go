@@ -40,7 +40,10 @@ const (
 	claudeOAuthBeta = "oauth-2025-04-20"
 )
 
-var errClaudeSubOwnCalls = errors.New("a Claude subscription's models answer agents only (through Claude Code), not Switchboard's own calls (titles, advisor, model tests, memory search)")
+var errClaudeSubOwnCalls = errors.New("a Claude subscription's models answer agents only (through Claude Code), not Switchboard's own calls (titles, advisor, Operator, model tests, memory search)")
+
+// errClaudeSubOperator: Operator runs on Switchboard's own model client, never through Claude Code.
+var errClaudeSubOperator = errors.New("a Claude subscription's model can't run Operator: it answers agents only, through Claude Code; choose a model of an API key or a self-hosted one in Settings → Operator")
 
 // claudeSubAuth sends the provider's token in place of the placeholder, with the OAuth beta
 // (Claude Code sends it already; a request without it would be refused).

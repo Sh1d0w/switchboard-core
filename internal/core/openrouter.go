@@ -23,6 +23,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -562,7 +563,7 @@ func exchangeOpenRouterCode(ctx context.Context, code, verifier string) (string,
 		return "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	openRouterHeaders(req.Header)
+	llm.SetHeaders(req.Header, KindOpenRouter, "") // (Switchboard's attribution; no key yet)
 	resp, err := httpClient.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("couldn't reach OpenRouter: %v", redactURL(err.Error()))

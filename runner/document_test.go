@@ -21,7 +21,7 @@ import (
 
 // The document tools (bin/sbdoc, the documents skill's commands) and the look at a document before
 // attach (document.ts), run where the chat image's tools are (LibreOffice, poppler, qpdf,
-// python-docx, pypdf, ImageMagick, ffmpeg, Chromium; elsewhere it skips): a Word file and a deck
+// python-docx, pypdf, ImageMagick, ffmpeg, the renderer; there a missing one fails, elsewhere it skips): a Word file and a deck
 // made from Markdown, read back, laid out by LibreOffice and drawn; text replaced across runs;
 // slides duplicated, deleted and reordered, the results still opened by LibreOffice; a PDF form
 // filled; PDFs merged with qpdf; a web page printed; the user's attachment left as it was; a
@@ -33,19 +33,12 @@ import (
 // with a password at once). A deck is changed with python-pptx as the skill shows (a picture, a
 // table, a chart and its data, a text box, notes), and sbdoc's decks open in it.
 func TestDocuments(t *testing.T) {
-	if _, err := os.Stat("/.dockerenv"); err != nil && os.Getenv("SB_TEST_DOCUMENTS") == "" {
-		t.Skip("runs in a container (the chat image) or with SB_TEST_DOCUMENTS=1")
-	}
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	for _, tool := range []string{"soffice", "pdftoppm", "pdftotext", "pdfinfo", "qpdf", "python3", "ffmpeg", "chromium", "fc-match"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			t.Skipf("%s is not installed (it is in the chat image)", tool)
-		}
-	}
+	needImage(t, "SB_TEST_DOCUMENTS", "node", "soffice", "pdftoppm", "pdftotext", "pdfinfo", "qpdf", "python3", "ffmpeg", "fc-match", renderer)
+	node := "node"
 	if err := exec.Command("python3", "-I", "-c", "import docx, lxml, pypdf, pptx").Run(); err != nil {
+		if chatImage() {
+			t.Fatal("python3-docx, python3-lxml, python3-pypdf or python-pptx is missing from the chat image")
+		}
 		t.Skip("python3-docx, python3-lxml, python3-pypdf or python-pptx is not installed (they are in the chat image)")
 	}
 	work := t.TempDir()
@@ -53,7 +46,7 @@ func TestDocuments(t *testing.T) {
 	sb := func(args ...string) (string, error) {
 		cmd := exec.Command("python3", append([]string{"-I", sbdoc}, args...)...)
 		cmd.Dir = work
-		cmd.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work)
+		cmd.Env = append(noBrowserEnv(t), "SB_WORK_DIR="+work, "HOME="+work)
 		b, err := cmd.CombinedOutput()
 		return string(b), err
 	}
@@ -570,7 +563,7 @@ console.log(JSON.stringify(out));
 `
 	cmd := exec.Command(node, "--input-type=module", "-e", script)
 	cmd.Dir = "."
-	cmd.Env = append(os.Environ(), "SB_WORK_DIR="+work, "HOME="+work)
+	cmd.Env = append(noBrowserEnv(t), "SB_WORK_DIR="+work, "HOME="+work)
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v\n%s", err, b)

@@ -198,6 +198,9 @@ func (e *Engine) askAboutRule(t *store.Thread, raw json.RawMessage) (string, err
 	}
 	ask := Ask{Kind: "choice", Rule: rule, Options: []AskOption{{Label: "Keep", Description: "Leave the rule as it is"}}}
 	if update != "" {
+		if f := toolCallFragment.FindString(update); f != "" { // (update_to lands in RULES.md once the user says Update)
+			return "", memFragmentError(f)
+		}
 		if strings.ContainsAny(update, "\n\r") || len(update) > 400 {
 			return "", fmt.Errorf("update_to is one line (at most 400 characters)")
 		}
@@ -233,14 +236,18 @@ func (e *Engine) ruleAnswered(it *store.InboxItem) (bool, error) {
 	var err error
 	// the rule's whole line in RULES.md, never text inside another line
 	replaceRule := func(to, reason string) error {
-		return e.agentMemoryChange(it.ProjectID, "", rulesFile, reason, true, func(cur string) (string, error) {
+		_, err := e.agentMemoryChange(it.ProjectID, "", rulesFile, reason, true, nil, func(cur string) (string, error) {
 			return replaceRuleLine(cur, ask.Rule, to)
 		})
+		return err
 	}
 	switch it.Answer {
 	case "Update":
 		if ask.UpdateTo == "" {
 			return true, fmt.Errorf("that question had no new wording to update to")
+		}
+		if f := toolCallFragment.FindString(ask.UpdateTo); f != "" { // (askAboutRule refuses these; a crafted inbox item can't slip one into RULES.md)
+			return true, memFragmentError(f)
 		}
 		err = replaceRule(ask.UpdateTo, "rule updated: your answer to the memory tidy")
 	case "Remove":
@@ -590,6 +597,10 @@ type TidyResult struct {
 
 const tidyDiffMax = 12000
 
+// tidyReportMax is the tidy's report as it rides the memory_tidied line: whole, because the
+// tidy's verdict list runs one line per MEMORY.md entry (~4 KB for a full one).
+const tidyReportMax = 12000
+
 // tidyChanges works out a TidyResult's counts and diff from the memory's history.
 func (e *Engine) tidyChanges(projectID, before, after string, res *TidyResult) {
 	d := e.memoryDir(projectID)
@@ -740,7 +751,7 @@ func (e *Engine) finishTidy(t *store.Thread, report string, failed bool) {
 		return
 	}
 	res := TidyResult{Child: t.ID, Questions: questions, Changes: len(commits), Commits: commits, Before: base, After: head,
-		Summary: clip(strings.TrimSpace(report), 4000)}
+		Summary: clip(strings.TrimSpace(report), tidyReportMax)}
 	if res.Commits == nil {
 		res.Commits = []string{}
 	}

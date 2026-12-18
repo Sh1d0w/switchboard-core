@@ -47,7 +47,7 @@ func TestAgentSaysByeWhenItStops(t *testing.T) {
 			}
 		}))
 		t.Setenv("DOCKER_HOST", "unix:///nonexistent")
-		a := &Agent{Server: cp.URL, Token: "sbm_x", DataDir: t.TempDir(), RunDir: t.TempDir()}
+		a := &Agent{Server: cp.URL, Token: testTokOld, DataDir: t.TempDir(), RunDir: t.TempDir()}
 		if !connects { // (paired by an earlier process: this one still never connected)
 			if err := os.WriteFile(filepath.Join(a.DataDir, "id"), []byte("mc_0123456789\n"), 0o600); err != nil {
 				t.Fatal(err)
@@ -76,7 +76,7 @@ func TestAgentSaysByeWhenItStops(t *testing.T) {
 		cp.Close()
 		mu.Lock()
 		switch {
-		case connects && (byeBoot == "" || byeBoot != helloBoot || byeAuth != "Bearer sbm_x"):
+		case connects && (byeBoot == "" || byeBoot != helloBoot || byeAuth != "Bearer "+testTokOld):
 			t.Errorf("goodbye: boot %q (hello's %q), auth %q", byeBoot, helloBoot, byeAuth)
 		case !connects && byeBoot != "":
 			t.Errorf("a goodbye from an agent that never connected: %q", byeBoot)
@@ -106,7 +106,7 @@ func TestAgentStopDoesNotWaitForItsGoodbye(t *testing.T) {
 	defer cp.Close()
 	defer close(hang)
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
-	a := &Agent{Server: cp.URL, Token: "sbm_x", DataDir: t.TempDir(), RunDir: t.TempDir()}
+	a := &Agent{Server: cp.URL, Token: testTokOld, DataDir: t.TempDir(), RunDir: t.TempDir()}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()

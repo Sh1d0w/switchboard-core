@@ -36,11 +36,15 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 		`DELETE FROM mailbox WHERE thread_id IN ` + in,
 		`DELETE FROM todos WHERE thread_id IN ` + in,
 		`DELETE FROM grants WHERE thread_id IN ` + in,
+		`DELETE FROM net_grants WHERE thread_id IN ` + in, // the chat's network leave ends with it (netgrant.go)
 		`DELETE FROM inbox WHERE thread_id IN ` + in,
-		`DELETE FROM mcp_calls WHERE thread_id IN ` + in,      // (the call log follows its chat)
-		`DELETE FROM pull_requests WHERE thread_id IN ` + in,  // (pulls.go: the request itself stays on its host)
-		`DELETE FROM pending_spawns WHERE thread_id IN ` + in, // (pending.go)
-		`DELETE FROM timers WHERE thread_id IN ` + in,         // (timers.go)
+		`DELETE FROM mcp_calls WHERE thread_id IN ` + in,              // (the call log follows its chat)
+		`DELETE FROM pull_requests WHERE thread_id IN ` + in,          // (pulls.go: the request itself stays on its host)
+		`DELETE FROM pending_spawns WHERE thread_id IN ` + in,         // (pending.go)
+		`DELETE FROM open_mentions WHERE thread_id IN ` + in,          // (mentions.go)
+		`DELETE FROM timers WHERE thread_id IN ` + in,                 // (timers.go)
+		`DELETE FROM build_attempts WHERE thread_id IN ` + in,         // (buildattempts.go: its starts' build logs go with it)
+		`UPDATE feed_items SET thread_id='' WHERE thread_id IN ` + in, // (feed.go: a posted item outlives its chat)
 		`DELETE FROM artifact_versions WHERE artifact_id IN (SELECT id FROM artifacts WHERE thread_id IN ` + in + `)`,
 		`DELETE FROM artifacts WHERE thread_id IN ` + in,
 		`DELETE FROM threads WHERE id IN ` + in,
@@ -48,6 +52,9 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 		if _, err := tx.Exec(q, args...); err != nil {
 			return nil, err
 		}
+	}
+	if err := opForgetChats(tx, in, args); err != nil { // (what Operator read of them: operator.go)
+		return nil, err
 	}
 	for _, id := range ids {
 		if _, err := tx.Exec(`DELETE FROM settings WHERE key IN (?,?,?,?,?) OR key LIKE ? OR key LIKE ?`, "fresh:"+id, "lean:"+id, "memory_tidy_run:"+id, "clearing:"+id, "refreshing:"+id, "tip:"+id+"/%", "pin:"+id+"/%"); err != nil {
@@ -65,6 +72,7 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged() // (its secrets, registry logins and connected tools go with it)
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err
@@ -92,6 +100,7 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		`DELETE FROM review_replies WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM review_comments WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM grants WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
+		`DELETE FROM net_grants WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`, // (netgrant.go; the audit log stays)
 		`DELETE FROM threads WHERE project_id=?`,
 		`DELETE FROM events WHERE project_id=?`,
 		`DELETE FROM inbox WHERE project_id=?`,
@@ -101,20 +110,27 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		`DELETE FROM mcp_calls WHERE project_id=?`, // connected tools (mcp.go), with its own servers
 		`DELETE FROM pull_requests WHERE project_id=?`,
 		`DELETE FROM pending_spawns WHERE project_id=?`,
+		`DELETE FROM feed_items WHERE project_id=?`,
+		`DELETE FROM net_grant_log WHERE project_id=?`, // its network decisions' audit goes with it (netgrant.go)
 		`DELETE FROM mcp_project_servers WHERE project_id=?1 OR server_id IN (SELECT id FROM mcp_servers WHERE project_id=?1)`,
 		`DELETE FROM mcp_tool_policy WHERE project_id=?1 OR server_id IN (SELECT id FROM mcp_servers WHERE project_id=?1)`,
 		`DELETE FROM mcp_servers WHERE project_id=?`,
 		`DELETE FROM schedules WHERE project_id=?`,
 		`DELETE FROM automation_runs WHERE project_id=?`,
 		`DELETE FROM memory_fts WHERE project_id=?`,
+		`DELETE FROM build_attempts WHERE project_id=?`, // (buildattempts.go)
 		// its memory tidy's settings and state (core/memtidy.go)
 		`DELETE FROM settings WHERE key IN ('memory_tidy:' || ?1, 'memory_tidy_schedule:' || ?1, 'memory_tidy_model:' || ?1)`,
+		`DELETE FROM settings WHERE key = 'registry_gen:' || ?`,                                         // (its registry logins' generation: registry.go)
 		`DELETE FROM settings WHERE substr(key, 1, length('base:' || ? || '/')) = 'base:' || ?1 || '/'`, // (its base's recorded tips)
 		`DELETE FROM projects WHERE id=?`,
 	} {
 		if _, err := tx.Exec(q, id); err != nil {
 			return nil, err
 		}
+	}
+	if err := opForgetProject(tx, id); err != nil { // (its Operator conversations, and what others read of it: operator.go)
+		return nil, err
 	}
 	// embeddings no project's memory uses any more
 	if _, err := tx.Exec(`DELETE FROM memory_vectors WHERE hash NOT IN (SELECT hash FROM memory_fts)`); err != nil {

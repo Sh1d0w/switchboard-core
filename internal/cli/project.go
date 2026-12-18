@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,7 +147,7 @@ func projectCmd(args []string) error {
 		return err
 	}
 	if len(args) == 0 {
-		return usagef("usage: swbctl project create|list|show|set|secret|build|cache-clear|rm|mcp")
+		return usagef("usage: swbctl project create|list|show|set|secret|registry-login|build|cache-clear|rm|mcp")
 	}
 	sub, args := args[0], args[1:]
 	switch sub {
@@ -239,6 +240,8 @@ func projectCmd(args []string) error {
 			return usagef("no value for %s: run it on a terminal to be asked, or pass it on stdin with --value-stdin", pos[1])
 		}
 		return call("PUT", "/projects/"+pos[0]+"/secrets/"+pos[1], map[string]string{"value": value, "scope": *scope}, nil)
+	case "registry-login":
+		return projectRegistryLogin(args)
 	case "cache-clear":
 		if err := need(args, 1, "project cache-clear <id>"); err != nil {
 			return err
@@ -274,6 +277,61 @@ func projectCmd(args []string) error {
 		return followBuild(pos[0], since)
 	}
 	return usagef("unknown project command %q", sub)
+}
+
+const registryLoginUsage = "project registry-login <id> [<host> --username U [--password-stdin] | rm <host>]"
+
+// projectRegistryLogin lists, sets or removes a project's registry logins (the image cache's:
+// what it pulls with them is cached for the project's chats).
+func projectRegistryLogin(args []string) error {
+	fs := flag.NewFlagSet("registry-login", flag.ContinueOnError)
+	username := fs.String("username", "", "the registry account (_json_key for a Google service account's key file)")
+	passwordStdin := fs.Bool("password-stdin", false, "read the password or token from all of stdin (a key file's several lines are fine)")
+	pos, err := parse(fs, args)
+	if err != nil {
+		return err
+	}
+	if err := need(pos, 1, registryLoginUsage); err != nil {
+		return err
+	}
+	logins := "/projects/" + url.PathEscape(pos[0]) + "/registry-logins"
+	switch {
+	case len(pos) == 1:
+		var ls []map[string]any
+		if err := call("GET", logins, nil, &ls); err != nil {
+			return err
+		}
+		if len(ls) == 0 {
+			fmt.Fprintln(cmdOut, "no registry logins")
+		}
+		for _, l := range ls {
+			fmt.Fprintf(cmdOut, "%v  %v\n", l["host"], l["username"])
+		}
+		return nil
+	case pos[1] == "rm" && len(pos) == 3:
+		if err := call("DELETE", logins+"/"+url.PathEscape(pos[2]), nil, nil); err != nil {
+			return err
+		}
+		fmt.Fprintln(cmdOut, "registry login removed")
+		return nil
+	case len(pos) != 2 || pos[1] == "rm":
+		return usagef("usage: swbctl %s", registryLoginUsage)
+	case *username == "":
+		return usagef("--username is needed (_json_key with a Google service account's key file)")
+	}
+	password, asked, err := secretArg("--password", "", *passwordStdin, "Password or token for "+pos[1]+": ")
+	if err != nil {
+		return err
+	}
+	if !asked || password == "" {
+		return usagef("no password for %s: run it on a terminal to be asked, or pass it on stdin with --password-stdin", pos[1])
+	}
+	var out map[string]any
+	if err := call("PUT", logins+"/"+url.PathEscape(pos[1]), map[string]string{"username": *username, "password": password}, &out); err != nil {
+		return err
+	}
+	fmt.Fprintln(cmdOut, "registry login set for", out["host"])
+	return nil
 }
 
 func followBuild(projectID string, since int64) error {

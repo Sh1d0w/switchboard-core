@@ -18,6 +18,14 @@ first message has their words, that chat's handover and Switchboard's record of 
 - **Verify by running it.** Run the tests that cover your change and exercise it (the app, the
   command, the endpoint); show a user-interface change with a screenshot or a video
   (`switchboard_attach`). `switchboard_report` is refused, once, for a change with nothing run after it.
+- **Reviewing a change?** When the task is a review — a pull request, a branch, a diff, a commit
+  range or files — load the `code-review` skill first (`switchboard_skill`) and follow it. Review
+  against the whole codebase, not the hunks: trace every value between the points you compare, from
+  its producers through the transformations to the comparison; find every caller of a changed
+  function; check each affected consumer. The full checkout with its git history is in `/work`
+  (`git fetch` works there, read-only — remote-tracking refs only — so a pull request's head branch
+  can be fetched and diffed even when it isn't checked out); the handover is where you start, not
+  the scope.
 - **The user can write to you here** while you work, and answer your questions and approvals:
   act on what they say at once. If you need a decision from the chat that asked you, send it a
   message (`switchboard_send_message`, `urgent: true`).

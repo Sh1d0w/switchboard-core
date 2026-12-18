@@ -44,12 +44,13 @@ type Resource struct {
 	CPUs       int          `json:"cpus,omitempty"`
 	Disk       ResDisk      `json:"disk"`
 	Stops      *ResStops    `json:"stops,omitempty"`
-	// Detail is the kind's detail: the docker kind's here, the android kind's in Device;
-	// both go out as "detail" (MarshalJSON, devices.go)
-	Detail *DockerDetail `json:"-"`
-	Device *DeviceDetail `json:"-"`
-	Stale  bool          `json:"stale,omitempty"`
-	Now    int64         `json:"now,omitempty"`
+	// Detail is the kind's detail: the docker kind's here, the android kind's in Device, the
+	// browser kind's in Browser; each goes out as "detail" (MarshalJSON, devices.go)
+	Detail  *DockerDetail  `json:"-"`
+	Device  *DeviceDetail  `json:"-"`
+	Browser *BrowserDetail `json:"-"`
+	Stale   bool           `json:"stale,omitempty"`
+	Now     int64          `json:"now,omitempty"`
 }
 
 // ResProgress is a preparation's step. Unit is "bytes" or "steps"; Total 0: not known yet.
@@ -113,6 +114,8 @@ type SharedItem struct {
 	LastUsedAt int64    `json:"last_used_at,omitempty"`
 	Kept       bool     `json:"kept,omitempty"`
 	Disks      int      `json:"disks,omitempty"` // chats' device disks that build on it (it isn't tidied under them)
+	// Chrome: the browser-root's Chrome version
+	Chrome string `json:"chrome,omitempty"`
 }
 
 // ResTotals sums a list: shared items once each.
@@ -129,6 +132,7 @@ type ResTotals struct {
 type Capability struct {
 	Docker  *DockerCapability  `json:"docker,omitempty"`
 	Android *AndroidCapability `json:"android,omitempty"`
+	Browser *BrowserCapability `json:"browser,omitempty"`
 }
 
 // DockerCapability: Tier vm (a VM per chat), compose (a compose-only Docker), none (Reason
@@ -144,6 +148,9 @@ type DockerCapability struct {
 	// Offer "compose": tier none for want of KVM, but the machine can run Docker without a VM
 	// (the compose tier) once its owner turns it on (the machine's docker_no_vm).
 	Offer string `json:"offer,omitempty"`
+	// RegistryLogins: its image cache takes the projects' registry logins (registrylogins.go).
+	// false: it runs an older Switchboard, and is never sent any ("update this machine").
+	RegistryLogins bool `json:"registry_logins"`
 }
 
 // ResourceReport is a machine's whole report: its resources, shared items and capability.

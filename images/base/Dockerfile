@@ -19,7 +19,7 @@ RUN case "$(uname -m)" in \
       x86_64) v=x64-baseline sum=1bf509e8055b00693bf14d1623fd74712a7c6c107565e2acf38044944e7535d7 ;; \
       aarch64) v=arm64 sum=6c7390a391917b0c241a1530b2efb40ac7255d9a2c49dd363f5c7dc8178adaeb ;; \
       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
- && node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/opencode.tgz", Buffer.from(b)))' \
+ && NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/opencode.tgz", Buffer.from(b)))' \
       "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE}/opencode-linux-$v.tar.gz" \
  && echo "$sum  /tmp/opencode.tgz" | sha256sum -c - \
  && mkdir -p /out && tar -xzf /tmp/opencode.tgz -C /out opencode && chmod 0755 /out/opencode && rm /tmp/opencode.tgz \
@@ -79,7 +79,7 @@ RUN case "$(uname -m)" in \
       x86_64) a=amd64 sum="$GH_SHA256_AMD64" ;; \
       aarch64) a=arm64 sum="$GH_SHA256_ARM64" ;; \
       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
- && node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/gh.tgz", Buffer.from(b)))' \
+ && NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/gh.tgz", Buffer.from(b)))' \
       "https://github.com/cli/cli/releases/download/v${GH}/gh_${GH}_linux_${a}.tar.gz" \
  && echo "$sum  /tmp/gh.tgz" | sha256sum -c - \
  && mkdir -p /out /tmp/gh \
@@ -88,21 +88,50 @@ RUN case "$(uname -m)" in \
  && rm -rf /tmp/gh.tgz /tmp/gh \
  && /out/gh --version
 
+# Switchboard's renderer (runner/render.ts: switchboard_graphic, switchboard_motion, sbdoc's HTML
+# to PDF): Chrome for Testing's chrome-headless-shell, the version of agents' browser (one pin:
+# switchboard-core: internal/chatweb/browser.lock, whose sums these are; a test keeps them equal), in a
+# stage of its own: only its folder is kept, off PATH (/usr/lib/switchboard/render). Agents' browser
+# is the chat's, beside its container: this one only draws Switchboard's own pages, offline. To
+# move on, change the lock and these three together (Google publishes no sums: the lock's are ours,
+# its MD5s Google's).
+FROM ${NODE} AS render
+ARG RENDER_CHROME=159.0.8154.59
+ARG RENDER_SHA256_AMD64=175781202ddace36fc99c5f7ea3d610bb43a6e0bebe318ac61fd4480b0d3f693
+ARG RENDER_SHA256_ARM64=d5ab64c278bdc6902aa45101a5b35901436e6f1334c4792a5272a1f1976f1359
+RUN case "$(uname -m)" in \
+      x86_64) p=linux64 sum="$RENDER_SHA256_AMD64" ;; \
+      aarch64) p=linux-arm64 sum="$RENDER_SHA256_ARM64" ;; \
+      *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
+ && apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/* \
+ && NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/render.zip", Buffer.from(b)))' \
+      "https://storage.googleapis.com/chrome-for-testing-public/${RENDER_CHROME}/$p/chrome-headless-shell-$p.zip" \
+ && echo "$sum  /tmp/render.zip" | sha256sum -c - \
+ && unzip -q /tmp/render.zip -d /tmp/render && mkdir -p /out && mv "/tmp/render/chrome-headless-shell-$p" /out/render \
+ && rm -rf /tmp/render /tmp/render.zip
+
 FROM ${NODE}
 LABEL org.opencontainers.image.title="switchboard-base" \
       org.opencontainers.image.description="The image every Switchboard chat starts from" \
       org.opencontainers.image.base.name="docker.io/library/node:24.22.3-trixie-slim"
 
-# Two layers, the big and rarely changed one first (browser, media, X for screenshots), then
-# the everyday tools: a pull fetches them side by side, and a change to the tools leaves the
-# big one as it was built. With them, what drives and inspects any app on a virtual screen
-# (switchboard_record): xdotool (clicks, scrolls, typing, keys, windows), xwininfo/xprop,
+# Two layers, the big and rarely changed one first (media, X for recordings, what the renderer
+# needs), then the everyday tools: a pull fetches them side by side, and a change to the tools
+# leaves the big one as it was built. With them, what drives and inspects any app on a virtual
+# screen (switchboard_record): xdotool (clicks, scrolls, typing, keys, windows), xwininfo/xprop,
 # xsetroot, a window manager (a Qt app takes no keys until a window manager activates its
 # window; this one fills the screen with it, without a title bar), and the Liberation fonts web
-# pages expect (Arial, Times, Courier metrics).
+# pages expect (Arial, Times, Courier metrics). The libraries after the fonts are the renderer's
+# (the render stage above; spike S6: what it lacks on node's image, by ldd), GTK 3 is kept for
+# apps with windows that need it at run time (an Electron app; it came with Debian's Chromium,
+# 32 MB), and the URW faces
+# (Nimbus Sans, URW Gothic, P052, C059: motion's themes name them) are named, not left to come
+# with ImageMagick's Ghostscript.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      chromium ffmpeg imagemagick scrot xvfb xauth x11-apps dbus-x11 fonts-dejavu \
+      ffmpeg imagemagick scrot xvfb xauth x11-apps dbus-x11 fonts-dejavu fonts-urw-base35 \
+      libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libdbus-1-3 libexpat1 libgbm1 libglib2.0-0t64 \
+      libnspr4 libnss3 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 libgtk-3-0t64 \
  && rm -rf /var/lib/apt/lists/*
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
@@ -112,7 +141,7 @@ RUN apt-get update \
 # (Sora's and Courier Prime's files give wrong weights, which fontconfig takes as they are: every
 # Sora under Regular but ExtraBold, so 400, 700 and 800 all get ExtraBold with bold made up on top;
 # every Courier Prime file Light, its Bold and Italic too. Set as their styles and names say, for
-# Chromium and anything else that asks fontconfig.)
+# the renderer and anything else that asks fontconfig.)
 COPY <<'EOF' /etc/fonts/conf.d/60-switchboard-weights.conf
 <?xml version="1.0"?>
 <!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
@@ -167,7 +196,7 @@ RUN apt-get update \
 # the build if one of them is missing. To move on, change PPTX and its sum together.
 ARG PPTX=1.0.2
 ARG PPTX_SHA256=160838e0b8565a8b1f67947675886e9fea18aa5e795db7ae531606d68e785cba
-RUN node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/pptx.whl", Buffer.from(b)))' \
+RUN NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/pptx.whl", Buffer.from(b)))' \
       "https://files.pythonhosted.org/packages/py3/p/python-pptx/python_pptx-${PPTX}-py3-none-any.whl" \
  && echo "${PPTX_SHA256}  /tmp/pptx.whl" | sha256sum -c - \
  && site="$(python3 -c 'import site; print(site.getsitepackages()[0])')" \
@@ -186,6 +215,12 @@ RUN whisper-cli --help 2>&1 | grep -q -- '--vad-model' && ls -l /opt/whisper/mod
 
 COPY --from=gh /out/gh /usr/local/bin/gh
 
+# The renderer (the render stage), off PATH; the last line fails the build if a library it needs
+# is missing or it doesn't start.
+COPY --from=render /out/render /usr/lib/switchboard/render
+RUN ! ldd /usr/lib/switchboard/render/chrome-headless-shell | grep 'not found' \
+ && /usr/lib/switchboard/render/chrome-headless-shell --version
+
 # apt in a chat: an agent that runs as root (uid 0: a machine whose server runs as root) has no
 # capabilities, so apt can neither drop to its _apt user for downloads (setgroups) nor write the
 # folder that user owns. Root does both. (Agents found this out again and again, and worked around it.)
@@ -193,12 +228,22 @@ RUN printf '%s\n' 'APT::Sandbox::User "root";' > /etc/apt/apt.conf.d/00switchboa
  && chown root:root /var/cache/apt/archives/partial
 
 # Agents run as the host user's uid with HOME=/home/sb (bind-mounted per chat).
+# (opencode --version leaves /tmp/opencode root-owned, which agents can't write in: it goes,
+# and the runner's scratch check covers images that still carry one)
 RUN mkdir -p /home/sb /sb && chmod 1777 /home/sb \
  && git config --system safe.directory '*' \
  && git config --system init.defaultBranch main \
- && opencode --version
+ && opencode --version \
+ && rm -rf /tmp/opencode
 
-ENV OPENCODE_DISABLE_AUTOUPDATE=1 \
+# NODE_USE_ENV_PROXY: node's fetch ignores HTTP(S)_PROXY without it, so a download in a chat
+# behind the egress proxy dies with EAI_AGAIN (the build stages' fetches carry the knob inline).
+ENV NODE_USE_ENV_PROXY=1 \
+    OPENCODE_DISABLE_AUTOUPDATE=1 \
+    OPENCODE_DISABLE_MODELS_FETCH=1 \
     NPM_CONFIG_UPDATE_NOTIFIER=false
+
+# (The regression check: the build fails if the models-fetch switch above is ever dropped.)
+RUN test "$OPENCODE_DISABLE_MODELS_FETCH" = "1"
 
 WORKDIR /work

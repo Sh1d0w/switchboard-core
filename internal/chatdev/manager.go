@@ -3,8 +3,6 @@ package chatdev
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // Android devices for agents (docs/site/concepts/android-devices.md): each chat may run one
@@ -139,6 +139,7 @@ type device struct {
 	stopBy            string             // who stopped it while it started
 	stopWhy           string             // and why, when told ("": the reason stopBy gives)
 	conns             int
+	gen               int // its starts, counted: which run of it a tick looked at
 }
 
 // Owner is who a chat runs as (its adb socket's owner).
@@ -178,7 +179,7 @@ func New(cfg Config) (*Manager, error) {
 	}
 	system := os.Geteuid() == 0
 	if cfg.Units == nil {
-		cfg.Units = systemdUnits{user: !system}
+		cfg.Units = systemdUnits{user: !system, systemd: sidecar.SystemdVersion()}
 	}
 	for _, d := range []string{cfg.Dir, filepath.Join(cfg.Dir, "chats"), filepath.Join(cfg.Dir, "state"), filepath.Join(cfg.Dir, "shared")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -190,9 +191,8 @@ func New(cfg Config) (*Manager, error) {
 		_ = os.Chmod(d, 0o711)
 	}
 	_ = os.Chmod(filepath.Join(cfg.Dir, "shared"), 0o755)
-	sum := sha256.Sum256([]byte(filepath.Clean(cfg.Dir)))
 	m := &Manager{cfg: cfg, units: cfg.Units, system: system, devs: map[string]*device{}, jobs: map[string]*prepJob{},
-		lastUse: map[string]time.Time{}, closed: make(chan struct{}), rotEvery: rotationEvery, unitPre: unitPrefix + hex.EncodeToString(sum[:3]) + "-"}
+		lastUse: map[string]time.Time{}, closed: make(chan struct{}), rotEvery: rotationEvery, unitPre: sidecar.UnitPrefix(unitPrefix, cfg.Dir)}
 	return m, nil
 }
 
@@ -384,9 +384,11 @@ func (m *Manager) lastState(t string) launchState {
 func (m *Manager) tick(ctx context.Context) {
 	m.mu.Lock()
 	var run []*device
+	gens := map[*device]int{}
 	for _, d := range m.devs {
 		if d.state == Running {
 			run = append(run, d)
+			gens[d] = d.gen
 		}
 	}
 	m.mu.Unlock()
@@ -406,18 +408,27 @@ func (m *Manager) tick(ctx context.Context) {
 		if ok, _ := m.units.Active(ctx, m.UnitName(d.thread)); ok {
 			continue // (stopping, or the launcher didn't answer this once: the next tick sees)
 		}
-		m.ended(ctx, d)
+		m.ended(ctx, d, gens[d])
 	}
 }
 
 // ended records a device whose unit is gone by itself (its launcher's idle rule or agent
-// rule, a crash).
-func (m *Manager) ended(ctx context.Context, d *device) {
+// rule, a crash): the run the tick looked at (gen). One stopped and started again since is
+// another run, whose unit and network aren't this one's to take down; the state is taken
+// (Stopping) before anything is, so no start of the chat begins under the cleaning up.
+func (m *Manager) ended(ctx context.Context, d *device, gen int) {
+	m.mu.Lock()
+	if d.state != Running || d.gen != gen {
+		m.mu.Unlock()
+		return
+	}
+	d.state = Stopping
+	m.mu.Unlock()
 	ls := m.lastState(d.thread)
 	_ = m.units.Stop(ctx, m.UnitName(d.thread)) // (a failed unit's leftovers)
 	m.stopEgress(d)
 	m.mu.Lock()
-	if d.state != Running {
+	if d.state != Stopping { // (a stop asked for meanwhile has said how it ended)
 		m.mu.Unlock()
 		return
 	}

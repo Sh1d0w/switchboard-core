@@ -326,7 +326,7 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 	}
 	network := map[string]string{
 		"open":       "public internet through Switchboard's proxy (HTTP_PROXY is set). Local network and mesh addresses are blocked.",
-		"restricted": "restricted to an allowlist (" + strings.Join(p.Allow, ", ") + "). Other hosts are refused by the proxy; if you need one, ask the user to add it.",
+		"restricted": "restricted to an allowlist (" + strings.Join(p.Allow, ", ") + "). Other hosts are refused by the proxy. If a refusal blocks your work, you can ask the user for access with ask_user's network subject ({\"network\": {\"host\": \"...\"}}, exact host only, right after the refusal): the user sees a card with Deny, Allow for this chat and Always allow, and their answer comes back as a message. Don't ask for a host the allowlist already covers, and don't retry after a denial.",
 		"none":       "none. This project has no network access.",
 	}[p.Network]
 	vision := "- You cannot see images; if a user or tool gives you one, work from its file path and say so."
@@ -377,6 +377,7 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 	common := strings.Replace(prompt("common"), "{{WORKSPACE}}\n", prompt(workspace), 1) // (before r: it has placeholders)
 	common = strings.Replace(common, "{{DOCKER}}\n", e.dockerPreamble(p, t), 1)
 	common = strings.Replace(common, "{{ANDROID}}\n", e.androidPreamble(p, t), 1)
+	common = strings.Replace(common, "{{BROWSER}}\n", e.browserPreamble(p, t), 1)
 	common = toolBullets(common, have)
 	out := r.Replace(common + "\n" + prompt(kind))
 	if e.CanSpawn(t) { // an agent that can start helpers knows what it can give them

@@ -28,7 +28,8 @@ import (
 //	switchboard.db  projects, chats and transcripts, artifacts, settings, providers and
 //	                keys, Git connections, schedules, machines (their token hashes), usage,
 //	                inbox — a consistent copy (VACUUM INTO), taken while the server runs
-//	vault.key       opens the credentials sealed in the database
+//	                (the vault key that opens its sealed credentials is not in the archive:
+//	                export it beside the backup, Settings → Security → Export vault key)
 //	machine-id      the identity chats see as /etc/machine-id (tools license against it)
 //	instance        this control plane's id (labels its containers)
 //	blobs/          attachments and media
@@ -39,8 +40,10 @@ import (
 //
 // Left out: threads/ (chat workspaces and homes: scratch; committed work is in repos/),
 // projects/<id>/upstream (re-cloned from the Git host), projects/<id>/stage (push staging),
-// build/, registry/ and images (rebuilt from each project's bootstrap), assets/ (written at start),
-// tmp/, update/, and damaged repository copies set aside.
+// projects/<id>/removed (mirrors of repositories that left the project: kept out like the
+// copies they came from), build/, registry/ and images (rebuilt from each project's
+// bootstrap), assets/ (written at start), tmp/, update/, and damaged repository copies set
+// aside.
 
 // BackupRun is one backup's outcome.
 type BackupRun struct {
@@ -90,7 +93,7 @@ func (b *backupState) start(kind, name string) (*BackupJob, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.job != nil && b.job.Finished == 0 {
-		return nil, fmt.Errorf("a %s is already under way", map[string]string{"backup": "backup", "verify": "check", "restore": "restore"}[b.job.Kind])
+		return nil, fmt.Errorf("a %s is already under way", map[string]string{"backup": "backup", "verify": "check", "restore": "restore", "rotate": "vault key rotation"}[b.job.Kind])
 	}
 	b.job = &BackupJob{Kind: kind, Name: name, Phase: "preparing", Started: time.Now().UnixMilli()}
 	return b.job, nil
@@ -566,7 +569,9 @@ func (e *Engine) WriteBackup(ctx context.Context, w io.Writer, key []byte, creat
 		}
 	}
 	add("switchboard.db", filepath.Join(stage, "switchboard.db"))
-	for _, f := range []string{"vault.key", "machine-id", "instance"} {
+	// (vault.key stays out: the credentials it opens are only as safe as the archive that
+	// carries it. backup.json says so, with the key's fingerprint for the restore to match.)
+	for _, f := range []string{"machine-id", "instance"} {
 		add(f, filepath.Join(e.cfg.DataDir, f))
 	}
 	_ = filepath.WalkDir(filepath.Join(stage, "projects"), func(p string, d fs.DirEntry, err error) error {
@@ -586,7 +591,8 @@ func (e *Engine) WriteBackup(ctx context.Context, w io.Writer, key []byte, creat
 	}
 	hostname, _ := os.Hostname()
 	aw, err := backup.NewWriter(w, key, backup.Meta{Created: created.UTC(), Build: Build, Schema: store.SchemaVersion(), Hostname: hostname,
-		Projects: counts.Projects, Chats: counts.Chats})
+		Projects: counts.Projects, Chats: counts.Chats,
+		VaultKey: "external", VaultKeyID: e.VaultKeyID()})
 	if err != nil {
 		return res, err
 	}
@@ -667,6 +673,9 @@ func (e *Engine) snapshotProject(id, dst string) (skipped []string, err error) {
 		err := backup.SnapshotRepoIn(repos, name+".git", filepath.Join(dst, "repos", name+".git"))
 		l.Unlock()
 		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				continue // (the repository left the project between the listing and the lock: its mirror was moved aside, repocleanup.go)
+			}
 			skipped = append(skipped, fmt.Sprintf("project %s, %s: %v", id, name, err))
 		}
 	}

@@ -7,6 +7,7 @@ import http from "node:http";
 import net from "node:net";
 import path from "node:path";
 import { SOCK_DIR, sleep } from "./ctl.ts";
+import { listenTCP } from "./listeners.ts";
 
 const HOSTS = ["127.0.0.1", "::1"];
 
@@ -96,19 +97,15 @@ export async function forwardDockerPorts(sock = path.join(SOCK_DIR, "docker.sock
       const servers: net.Server[] = [];
       for (const host of HOSTS) {
         const srv = net.createServer({ allowHalfOpen: true }, (c) => through(sock, p, c));
-        await new Promise<void>((resolve) => {
-          srv.once("error", (e: any) => {
-            if (host === HOSTS[0] && e?.code === "EADDRINUSE" && !refused.has(p)) {
-              refused.add(p);
-              process.stderr.write(`docker ports: ${p} is in use in this container: not forwarded\n`);
-            }
-            resolve();
-          });
-          srv.listen(p, host, () => {
-            servers.push(srv);
-            resolve();
-          });
-        });
+        try {
+          await listenTCP(srv, "stack", p, host); // (the stack's: the chat's browser reaches them)
+          servers.push(srv);
+        } catch (e: any) {
+          if (host === HOSTS[0] && e?.code === "EADDRINUSE" && !refused.has(p)) {
+            refused.add(p);
+            process.stderr.write(`docker ports: ${p} is in use in this container: not forwarded\n`);
+          }
+        }
       }
       open.set(p, servers);
     }

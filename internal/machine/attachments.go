@@ -22,7 +22,7 @@ func (a *Agent) attachment(w http.ResponseWriter, r *http.Request, threadID, sha
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+a.token())
 	resp, err := a.client.Do(req)
 	if err != nil {
 		http.Error(w, "control plane unreachable", http.StatusBadGateway)
@@ -68,7 +68,7 @@ func (a *Agent) putBlob(w http.ResponseWriter, r *http.Request, threadID, consul
 	}
 	req.ContentLength = r.ContentLength
 	req.Header.Set("Content-Type", "application/octet-stream")
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+a.token())
 	a.relayStream(w, req)
 }
 
@@ -89,7 +89,7 @@ func (a *Agent) videoBlob(w http.ResponseWriter, r *http.Request, threadID, cons
 			req.Header.Set(h, v)
 		}
 	}
-	req.Header.Set("Authorization", "Bearer "+a.Token)
+	req.Header.Set("Authorization", "Bearer "+a.token())
 	a.relayStream(w, req)
 }
 

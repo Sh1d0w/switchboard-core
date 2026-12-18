@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -38,6 +39,12 @@ from the command line (others on this computer can read that):
 or -config FILE, a JSON file with endpoint, region, bucket, prefix, access_key,
 secret_key, path_style and key; and -key-file FILE for the key alone.
 
+Backups made since the vault key left them don't carry the key that seals the stored
+credentials (provider keys, tokens, secrets): -vault-key-file FILE gives it (the .sbvk
+file from Settings → Security → Export vault key, or the sbvk1-… text itself), and the
+restore checks it against the backup's. Without it, -discard-credentials blanks those
+credentials (everything else is kept; the server makes a fresh key at its start).
+
 The data directory must be empty or missing: with -force, what's there is moved aside to
 DIR.before-restore-<time>, never deleted. Stop the server first (systemctl --user stop switchboard).
 
@@ -54,6 +61,8 @@ func Restore(args []string) error {
 	file := fs.String("file", "", "restore from this downloaded backup file instead of the storage")
 	cfgFile := fs.String("config", "", "JSON file with the storage settings and key")
 	keyFile := fs.String("key-file", "", "file holding the backup key")
+	vaultFile := fs.String("vault-key-file", "", "file holding the backup's vault key (the .sbvk file, or the sbvk1-… text)")
+	discardCreds := fs.Bool("discard-credentials", false, "restore without the vault key: the stored credentials (provider keys, tokens, secrets) are blanked")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -104,6 +113,19 @@ func Restore(args []string) error {
 	if err != nil {
 		return err
 	}
+	var vault core.RestoreVault
+	if *discardCreds {
+		vault.Discard = true
+	} else if *vaultFile != "" {
+		b, err := os.ReadFile(*vaultFile)
+		if err != nil {
+			return err
+		}
+		if _, err := core.ParseVaultKeys(b); err != nil { // the file is a key, checked before the download
+			return err
+		}
+		vault.Raw = b
+	}
 
 	var src io.Reader
 	var size int64
@@ -142,7 +164,7 @@ func Restore(args []string) error {
 	}
 	fmt.Fprintf(Stderr, "restoring %s (%.1f MB) into %s\n", what, float64(size)/1e6, dir)
 	pr := &progressReader{r: src, total: size, last: time.Now()}
-	meta, err := core.RestoreArchive(pr, key, dir)
+	meta, err := core.RestoreArchive(pr, key, dir, vault)
 	pr.done()
 	if err != nil {
 		return err
@@ -156,16 +178,64 @@ func Restore(args []string) error {
 	if aside != "" {
 		fmt.Fprintf(Stdout, "the data that was there is in %s (delete it when you're sure)\n", aside)
 	}
-	fmt.Fprint(Stdout, `
+	fmt.Fprint(Stdout, restoreNextSteps)
+	if names := restoredMachineNames(dir); len(names) > 0 {
+		fmt.Fprintf(Stdout, "\nMachines in this backup: %s\n", joinNames(names))
+	}
+	return nil
+}
+
+// restoredMachineNames lists the machines a restored data directory knows (their tokens are
+// the ones from the backup; best effort — nil when the database can't be read read-only).
+func restoredMachineNames(dir string) []string {
+	db, err := sql.Open("sqlite", "file:"+filepath.Join(dir, "switchboard.db")+"?mode=ro&_pragma=busy_timeout(500)")
+	if err != nil {
+		return nil
+	}
+	defer db.Close()
+	rows, err := db.Query(`SELECT name FROM machines WHERE token_hash != '' ORDER BY created`)
+	if err != nil {
+		return nil
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil
+		}
+		out = append(out, n)
+	}
+	return out
+}
+
+// restoreNextSteps is what a restore prints after it: the paths in it are a machine's (its
+// service user's), not the computer's that runs the restore.
+const restoreNextSteps = `
 Next:
   - start the server (systemctl --user restart switchboard; from a source checkout, make start)
+  - the restored server has no paired devices: claim it again with the bootstrap secret it
+    prints at its first start (kept in <data>/bootstrap-secret)
   - chats come back stopped; they start again from their branches when you message them
-  - machines reconnect by themselves if this server has the old address; otherwise set
-    SB_SERVER in ~/.config/switchboard-machine/env on each machine and restart
-    switchboard-machine there
+  - machines reconnect by themselves if this server has the old address. A machine that
+    rotated its token after this backup was taken (they rotate about every 83 days) can't:
+    the restored server doesn't know its new token, and it waits with "doesn't know this
+    machine's token". Rotate it here (swbctl machine rotate <id>) and, on the machine, put
+    the new token in SB_TOKEN in ~/.config/switchboard-machine/env (or
+    $XDG_CONFIG_HOME/switchboard-machine/env) of the user its service runs as, or in the
+    file its SB_TOKEN_FILE names: it picks it up within 5 minutes. Or re-enrol it
+    (swbctl machine add). If the address changed, set SB_SERVER in that env file on each
+    machine and restart switchboard-machine there
   - scheduled backups are paused: resume them in Settings → Backups
-`)
-	return nil
+`
+
+// joinNames lists machine names for the restore's output: up to five, then the rest counted.
+func joinNames(names []string) string {
+	const max = 5
+	if len(names) <= max {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:max], ", ") + fmt.Sprintf(" and %d others", len(names)-max)
 }
 
 func orDash(s string) string {
@@ -256,11 +326,7 @@ func BackupReset(args []string) error {
 		return err
 	}
 	defer st.Close()
-	k, err := store.LoadVaultKey(filepath.Join(*data, "vault.key"))
-	if err != nil {
-		return err
-	}
-	if err := st.UseVaultKey(k); err != nil {
+	if err := openVault(st, *data); err != nil {
 		return err
 	}
 	if err := st.PutBackupConfig(nil); err != nil {

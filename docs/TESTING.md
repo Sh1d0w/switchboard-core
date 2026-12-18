@@ -361,7 +361,8 @@ Use any S3-compatible storage: a bucket on R2 or B2, or MinIO on another machine
 ## 9. Things that should never happen
 
 - Agents can't see your Git tokens or API keys (`docker exec` into a chat container and
-  look: there are none; `/sb/upstream` is read-only).
+  look: there are none; each repository's upstream copy at `/sb/upstream/<repo>.git` is
+  read-only).
 - Containers can't reach your LAN or tailnet (`curl http://192.168.1.1` from a chat → refused).
 - Agent markdown can't make the app load remote images or open non-web links.
 

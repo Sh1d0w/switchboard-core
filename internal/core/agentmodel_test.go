@@ -46,7 +46,7 @@ func TestDefaultAgentModel(t *testing.T) {
 	}
 
 	// none set: the parent's model, and its effort with it (as before)
-	if k := spawn(lead, `{"role":"a","task":"t"}`); k.ModelID != opus || k.Effort != "xhigh" {
+	if k := spawn(lead, `{"role":"a","task":"task a 1"}`); k.ModelID != opus || k.Effort != "xhigh" {
 		t.Errorf("no default: %s %q", k.ModelID, k.Effort)
 	}
 	if sec := e.helperModelsSection(lead); !strings.Contains(sec, "An agent runs on your model (the project has no default agent model)") {
@@ -54,20 +54,20 @@ func TestDefaultAgentModel(t *testing.T) {
 	}
 
 	setDefault(haiku)
-	k := spawn(lead, `{"role":"b","task":"t"}`)
+	k := spawn(lead, `{"role":"b","task":"task b 2"}`)
 	if k.ModelID != haiku || k.Effort != "" {
 		t.Errorf("default: %s %q", k.ModelID, k.Effort)
 	}
 	// an explicit model (a name, or the id an @-mention carries) wins
-	if k := spawn(lead, `{"role":"c","task":"t","model":"Plain"}`); k.ModelID != plain {
+	if k := spawn(lead, `{"role":"c","task":"task c 3","model":"Plain"}`); k.ModelID != plain {
 		t.Errorf("named: %s", k.ModelID)
 	}
-	if k := spawn(lead, `{"role":"d","task":"t","model":"`+opus+`"}`); k.ModelID != opus {
+	if k := spawn(lead, `{"role":"d","task":"task d 4","model":"`+opus+`"}`); k.ModelID != opus {
 		t.Errorf("mentioned id: %s", k.ModelID)
 	}
 	// an agent started by an agent (itself on another model) gets the default too
-	mid := spawn(lead, `{"role":"mid","task":"t","model":"Plain"}`)
-	if k := spawn(mid, `{"role":"e","task":"t"}`); k.ModelID != haiku {
+	mid := spawn(lead, `{"role":"mid","task":"task mid 5","model":"Plain"}`)
+	if k := spawn(mid, `{"role":"e","task":"task e 6"}`); k.ModelID != haiku {
 		t.Errorf("agent's agent: %s", k.ModelID)
 	}
 	sec := e.helperModelsSection(lead)
@@ -81,7 +81,7 @@ func TestDefaultAgentModel(t *testing.T) {
 	// a default that's gone, or can't call tools: the parent's model, no error
 	for _, stale := range []string{pv.ID + "/deleted", pv.ID + "/chatty"} {
 		setDefault(stale)
-		if k := spawn(lead, `{"role":"f","task":"t"}`); k.ModelID != opus {
+		if k := spawn(lead, `{"role":"f","task":"task f for `+stale+`"}`); k.ModelID != opus {
 			t.Errorf("stale default %s: %s", stale, k.ModelID)
 		}
 		if sec := e.helperModelsSection(lead); !strings.Contains(sec, "An agent runs on your model") {

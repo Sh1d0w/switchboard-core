@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"log"
 	"strings"
+
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
 )
 
 // ContextBreakdown is where a chat's context went: the gateway classifies every agent step's
@@ -91,7 +93,7 @@ func (e *categoryEstimate) order() []*bucket {
 // sizes. Only the system prompt, the conversation and the tools are read; the body itself is
 // not kept, so a step's estimate is all that lives on while the response streams.
 func classifyBody(kind string, body []byte) *categoryEstimate {
-	fields, err := topLevel(body)
+	fields, err := llm.TopLevel(body)
 	if err != nil {
 		return nil
 	}
@@ -99,14 +101,14 @@ func classifyBody(kind string, body []byte) *categoryEstimate {
 	var tools []map[string]any
 	var oddTools bucket        // (a tools entry that isn't an object: the agent's, by its size)
 	for _, f := range fields { // (the spellings parseRequest reads; it refuses a repeated field)
-		switch f.key {
+		switch f.Key {
 		case "messages", "input", "contents":
-			messages = f.raw
+			messages = f.Raw
 		case "system", "systemInstruction", "system_instruction", "instructions": // Anthropic, Google, OpenAI's Responses
-			system = f.raw
+			system = f.Raw
 		case "tools":
 			var list []json.RawMessage
-			_ = json.Unmarshal(f.raw, &list)
+			_ = json.Unmarshal(f.Raw, &list)
 			for _, raw := range list {
 				var t map[string]any
 				if json.Unmarshal(raw, &t) == nil && t != nil {
@@ -789,7 +791,7 @@ func jsonOf(v any) []byte {
 // and New are the vendor's exact cache split of the same total. nil when there is nothing to
 // fit: no reported input, or nothing classified in the request.
 func scaleBreakdown(est *categoryEstimate, u tokenUsage) *ContextBreakdown {
-	vendorInput := u.input + u.cached + u.cacheWrite
+	vendorInput := u.Input + u.Cached + u.CacheWrite
 	if est == nil || vendorInput <= 0 {
 		return nil
 	}
@@ -801,7 +803,7 @@ func scaleBreakdown(est *categoryEstimate, u tokenUsage) *ContextBreakdown {
 	if total <= 0 {
 		return nil
 	}
-	out := &ContextBreakdown{Cached: u.cached, New: u.input + u.cacheWrite}
+	out := &ContextBreakdown{Cached: u.Cached, New: u.Input + u.CacheWrite}
 	vals := []*int64{&out.System, &out.Instructions, &out.AgentTools, &out.MCPServers, &out.Conversation, &out.ToolResults}
 	type remainder struct {
 		i int

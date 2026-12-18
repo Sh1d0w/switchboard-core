@@ -191,6 +191,14 @@ Projects
   swbctl project secret <id> <NAME> [--value-stdin] [--scope chat|start|build]
                                                        the value: asked for without echo on a terminal,
                                                        or all of stdin with --value-stdin
+  swbctl project registry-login <id> <host> --username U [--password-stdin]
+                                                       the project's login for a registry (gcr.io, ghcr.io,
+                                                       docker.io…): the image cache pulls its private images
+                                                       with it, for this project's chats. Use a pull-only
+                                                       token or account. The password: asked for without echo
+                                                       on a terminal, or all of stdin with --password-stdin
+                                                       (a key file: --username _json_key)
+  swbctl project registry-login <id> [rm <host>]       list the project's registry logins, or remove one
   swbctl project build <id> [--force]
   swbctl project cache-clear <id>                     empty the project's shared package caches on this server (Go, npm, pip…)
   swbctl project rm <id>                              delete a project with everything in it
@@ -256,6 +264,7 @@ Machines
   swbctl machine list | drain <id> | resume <id> | rm <id> [--now]  (drain pauses it; rm drains, then uninstalls it from the machine; --now doesn't wait)
   swbctl machine docker-no-vm <id> on|off            Docker for agents without a VM where it has no KVM
                                                        (weaker isolation; off by default)
+  swbctl machine image-cache <id> SIZE|default       how much its image cache keeps (20GB by default)
   this computer, as one of a server's machines:
   swbctl machine serve [-data DIR] [-run DIR]         the machine service (SB_SERVER, SB_TOKEN, SB_PLAIN_OK
                                                        from the environment; exit 3: removed from the pool)
@@ -512,8 +521,9 @@ This calls `GET /api/v1/projects`. It prints one line per project: the id, name,
 swbctl project show <id>
 ```
 
-This calls `GET /api/v1/projects/{id}` and prints the answer as JSON. The answer has two parts:
-`project` (all its settings) and `secrets` (each secret's name and scope, never its value).
+This calls `GET /api/v1/projects/{id}` and prints the answer as JSON. Its parts include
+`project` (all its settings), `secrets` (each secret's name and scope, never its value) and
+`registry_logins` (each registry login's host and username, never its password).
 
 ```sh
 swbctl project show "$PROJ" | jq -r .project.image
@@ -636,6 +646,34 @@ swbctl has no command to delete a secret. The API has
 `DELETE /api/v1/projects/{id}/secrets/{name}`.
 
 <!-- source: internal/api/api.go:199-202 -->
+
+### swbctl project registry-login
+
+<!-- source: internal/cli/project.go (projectRegistryLogin), internal/core/registrylogins.go -->
+
+```text
+swbctl project registry-login <id> <host> --username U [--password-stdin]
+swbctl project registry-login <id>
+swbctl project registry-login <id> rm <host>
+```
+
+Sets, lists or removes the project's logins to container registries. The machines' image cache
+pulls the registry's private images with them, once per machine, for the project's chats; agents
+never see them ([Docker for agents](../how-to/docker-for-agents.md#registry-logins)). One login
+per registry host: setting it again replaces it. The host is kept as the cache names registries:
+lower case, without `:443`, Docker Hub as `docker.io`.
+
+The password or token is asked for without echo on a terminal, or read from all of stdin with
+`--password-stdin` (a key file's lines are kept; the last newline isn't). It's never shown again:
+the list prints each login's host and username. **Use pull-only credentials**: the cache only
+pulls.
+
+```sh
+swbctl project registry-login "$PROJ" gcr.io --username _json_key --password-stdin < key.json
+swbctl project registry-login "$PROJ" ghcr.io --username my-bot --password-stdin < ghcr-token.txt
+swbctl project registry-login "$PROJ"                 # gcr.io  _json_key, ghcr.io  my-bot
+swbctl project registry-login "$PROJ" rm ghcr.io
+```
 
 ## Network policy
 
@@ -1600,6 +1638,20 @@ machine (`local`: the server's own computer) with `PATCH /api/v1/machines/{id}` 
 On a machine without KVM, each chat's Docker then runs as a rootless engine of its own, with weaker
 isolation than a VM; it's off by default. Off stops the machine's engines at once.
 
+### swbctl machine image-cache
+
+<!-- source: internal/cli/machine.go, internal/api/machines.go, internal/core/machines.go (applyCacheMax) -->
+
+```text
+swbctl machine image-cache <id> SIZE|default
+```
+
+This sets how much a machine's [image cache](../how-to/docker-for-agents.md#the-image-cache) keeps
+(`local`: the server's own computer), with `PATCH /api/v1/machines/{id}` `{"docker_cache_max"}`:
+a size such as `50GB` or `50GiB` (the same: sizes are binary, 1 GB = 1024 MB; 1 GB to 64 TB), or
+`default` (20 GB). A smaller size takes effect at once: the least recently used images go, down
+to 90% of it.
+
 ### swbctl machine rm
 
 <!-- source: internal/cli, internal/api/machines.go:99-108, internal/core/machines.go:418-425 -->
@@ -1910,6 +1962,7 @@ Every command the program dispatches, with the REST call it makes:
 | `project show` | `GET /api/v1/projects/{id}` |
 | `project set` | `PATCH /api/v1/projects/{id}` |
 | `project secret` | `PUT /api/v1/projects/{id}/secrets/{name}` |
+| `project registry-login` | `GET /api/v1/projects/{id}/registry-logins`, `PUT`/`DELETE /api/v1/projects/{id}/registry-logins/{host}` |
 | `project build` | `GET /api/v1/projects/{id}/last_event`, `POST /api/v1/projects/{id}/build`, then `GET /api/v1/stream` (and `GET /api/v1/projects/{id}` while it's quiet) |
 | `project rm` | `DELETE /api/v1/projects/{id}` |
 | `chat new` | `GET /api/v1/projects/{id}/last_event`, `POST /api/v1/projects/{id}/threads` (with `--wait`: `GET /api/v1/stream`, `GET /api/v1/projects/{id}/threads`) |
@@ -1953,7 +2006,7 @@ Every command the program dispatches, with the REST call it makes:
 | `project mcp calls` | `GET /api/v1/projects/{id}/mcp/calls` |
 | `machine add` | `POST /api/v1/machines` |
 | `machine list` | `GET /api/v1/machines` |
-| `machine drain`, `machine resume`, `machine docker-no-vm` | `PATCH /api/v1/machines/{id}` |
+| `machine drain`, `machine resume`, `machine docker-no-vm`, `machine image-cache` | `PATCH /api/v1/machines/{id}` |
 | `machine rm` | `DELETE /api/v1/machines/{id}` |
 
 ## `swbctl advisor`

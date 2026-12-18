@@ -136,22 +136,193 @@ instructions drop it at their next turn. On again: each chat gets it when its co
   directly, as on any Docker network.
 - Ports the containers publish (`docker run -p 8080:80`, a compose file's `ports:`) reachable
   from the chat's shell at `localhost:8080`, as with Docker on one's own computer, while they
-  run. A port something in the chat's container already listens on is left to it.
+  run, and from the chat's [browser](browser-for-agents.md) at the same address, in both tiers
+  (a second or three after the container starts). A port something in the chat's container
+  already listens on is left to it. A compose service's name (`http://web:3000`), a
+  container's own address and a port it doesn't publish aren't reachable from the chat's shell
+  or its browser: publish the port.
 - `docker login` for private registries: the login is saved in the chat's own Docker
   configuration (`~/.docker/config.json` in its home, `DOCKER_CONFIG`), never seen by other
   chats or projects, and deleted with the chat. Like everything in the chat's home it is
-  readable by the agent; use a token with only the access the chat needs.
-- A registry cache on each machine: an image one chat pulled is there for the next, by its
-  digest (tags are always asked of the registry), from Docker Hub and every other registry.
-  Public images are shared by all of the machine's chats; private ones (those that need
-  `docker login`) are never kept, as Docker gives a login only to its registry, so they come
-  from the registry each time. The chat's network policy applies to cached images as to
-  pulls. It keeps up to 20 GB, letting the least recently used go; **Empty** in Settings →
-  Docker & devices or the machine's storage view empties it, also while chats use Docker.
+  readable by the agent; use a token with only the access the chat needs. A project's
+  [registry logins](#registry-logins) are kept from the agents instead, and cache what they pull.
+- An [image cache](#the-image-cache) on each machine: an image one chat pulled is there for
+  the next, from Docker Hub and every other registry, for `docker pull`, `docker build` and
+  (when told) k3d, kind and BuildKit inside the containers.
 - Its images, containers, volumes and build cache on a disk of its own, kept while the chat
   lives: a stopped VM starts again with everything there.
 
-Not yet: no Docker for agents on machines without KVM.
+On a machine that can't run it (no KVM and Docker without a VM off, or the packages
+missing), the agent's instructions say so, with the reason its `docker` command gives, and
+tell it to ask you rather than install a Docker of its own.
+
+## The image cache
+
+Each machine keeps one image cache for all its chats: what a registry gives without a login
+(public images), kept once by its digest, checked against that digest as it arrives and again
+the first time it's served after the machine restarts. Tags are always asked of the registry
+(they move); what they point at comes from the cache when it's there. However many chats ask
+a registry for the same layer at once, it's downloaded once. A chat that gives up halfway
+doesn't stop it, nor does a chat that stops: the download goes on through a chat that still
+waits for it, under that chat's own network policy, and one that breaks off goes on from
+where it stopped. At most 8 downloads into the cache run at once on a machine (6 of them one
+chat's, so one chat's slow registry never keeps all the others waiting; a ninth waits for its
+turn), so a machine on a slow link isn't swamped. A layer larger than a quarter of the cache's
+size isn't kept, nor one that wouldn't leave 1 GB of the disk free: each chat pulls it itself.
+A manifest from the cache is served as what it says itself it is, and a layer as plain bytes,
+never as what the registry it came from called it.
+
+- **Who gets what.** A chat gets an image from the cache only if its network policy allows the
+  registry it asked; a registry it refuses isn't fetched for it, cached or not. An image is
+  kept by its digest only, so the same layer asked of another registry comes from the cache
+  too. Private images (those that need `docker login`) are kept only with the project's
+  [registry login](#registry-logins) for that registry: Docker gives its own login only to the
+  registry, never to a cache.
+- **Its size.** Up to 20 GB by default, set per machine with
+  `swbctl machine image-cache <id> 50GB` (the apps don't have the setting yet). Past it, the least recently used images go until
+  it's at 90%; an image unused for 30 days goes; when the machine's disk has under 5 GB free,
+  it shrinks to half, at most once an hour. **Empty** in Settings → Docker & devices or the machine's storage view
+  empties it, also while chats use Docker (images already pulled stay on the chats' disks).
+
+`docker pull`, `docker run` and `docker build` (the default builder too) use it without
+anything to set. Container runtimes that run *inside* a chat's containers (k3d and k3s, kind,
+BuildKit in a container of its own) pull with their own settings, so they use it only when
+told. It's at `$SB_REGISTRY_MIRROR` (`http://198.18.0.1:31998`), an address inside the chat's
+VM: every container of the chat's Docker reaches it, the chat's own shell doesn't.
+`/sb/docker/registry` in the chat has the files to pass on (with a README the agents are
+pointed to). The same works in [Docker without a VM](#docker-without-a-vm).
+
+**Their proxy.** The chat's shell has its own proxy (`HTTP_PROXY=http://127.0.0.1:3128`);
+inside its Docker the proxy is `http://198.18.0.1:3128`. The `docker` command sets that one in
+the containers *it* starts, but k3d's nodes and `buildx create`'s builder get no proxy
+settings, and kind copies the shell's into its nodes, where `127.0.0.1:3128` is nothing. What
+the cache serves needs no proxy (it's an address inside the VM); anything else does: a private
+image, a registry the cache doesn't serve, a node's or builder's own requests. So the commands
+below give them the right one.
+
+**k3d** (its k3s asks the cache first for every registry, then the registry itself):
+
+```sh
+k3d cluster create dev --api-port 127.0.0.1:6550 \
+  --registry-config /sb/docker/registry/registries.yaml \
+  -e HTTPS_PROXY=http://198.18.0.1:3128@server:0 -e HTTP_PROXY=http://198.18.0.1:3128@server:0 \
+  -e NO_PROXY=198.18.0.1,localhost,127.0.0.1,10.42.0.0/16,10.43.0.0/16,.svc,.cluster.local@server:0
+```
+
+`--api-port 127.0.0.1:…`: without it k3d's kubeconfig says `https://0.0.0.0:<port>`, which
+`kubectl` sends to the chat's proxy, and the proxy refuses it.
+
+**kind** (containerd in each node reads `hosts.toml`; kind passes the proxy variables it's
+run with on to its nodes):
+
+```sh
+HTTP_PROXY=http://198.18.0.1:3128 HTTPS_PROXY=http://198.18.0.1:3128 NO_PROXY=198.18.0.1 \
+http_proxy= https_proxy= no_proxy= kind create cluster --config=- <<'KIND'
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+- |-
+  [plugins."io.containerd.grpc.v1.cri".registry]
+    config_path = "/etc/containerd/certs.d"
+KIND
+for n in $(kind get nodes); do
+  docker exec "$n" mkdir -p /etc/containerd/certs.d/_default
+  docker exec -i "$n" cp /dev/stdin /etc/containerd/certs.d/_default/hosts.toml < /sb/docker/registry/hosts.toml
+done
+```
+
+**BuildKit in a container** (`buildx`'s docker-container driver; the default builder needs
+nothing):
+
+```sh
+docker buildx create --use --config /sb/docker/registry/buildkitd.toml \
+  --driver-opt env.http_proxy=http://198.18.0.1:3128 \
+  --driver-opt env.https_proxy=http://198.18.0.1:3128 --driver-opt env.no_proxy=198.18.0.1
+```
+
+(A build's `RUN` steps get the proxy without the `--driver-opt`s; the builder's own pulls
+don't.) BuildKit takes a cache per registry, so `buildkitd.toml` names Docker Hub, `ghcr.io`,
+`gcr.io`, `quay.io`, `registry.k8s.io`, `public.ecr.aws`, `mcr.microsoft.com` and
+`registry.gitlab.com`; another registry is pulled through the proxy. Copy the file and add a
+block for it with the same mirror, the cache's address alone (BuildKit says which registry it
+asks for; a path after the address would end up in the image's name):
+
+```toml
+[registry."registry.example.com"]
+  mirrors = ["198.18.0.1:31998"]
+```
+
+Anything else that speaks the registry API can use it too, from a container. The registry's
+name is required: `http://198.18.0.1:31998/v2/<name>/manifests/<tag>?ns=<registry>`
+(containerd and BuildKit add `?ns=` by themselves), or
+`http://198.18.0.1:31998/ns/<registry>/v2/...` where a query can't be added. Without it the
+answer is 404 and the client goes to the registry itself: a tag of `gcr.io/x` is never looked
+up at Docker Hub. `198.18.0.1` is in `NO_PROXY` of the containers the `docker` command starts;
+a client that sends it through the proxy anyway still reaches the cache.
+
+### Registry logins
+
+A project's registry logins let the cache fetch what a registry keeps private (an image you'd
+`docker login` for), so the project's chats pull it once per machine, k3d, kind and BuildKit
+through the cache included, instead of each chat from the registry. Add them in the apps'
+Project settings, under **Registry logins** (a row per login with **Remove**; **Add** takes the
+registry, the username and the password or token, a key file pasted whole), or with swbctl:
+
+```sh
+# gcr.io and Artifact Registry: a service account's key file, user _json_key
+swbctl project registry-login <project> gcr.io --username _json_key --password-stdin < key.json
+swbctl project registry-login <project> europe-docker.pkg.dev --username _json_key --password-stdin < key.json
+# GitHub's registry: a token with read:packages only
+swbctl project registry-login <project> ghcr.io --username <github-user> --password-stdin < token.txt
+# Docker Hub: an access token with Read-only access
+swbctl project registry-login <project> docker.io --username <docker-id> --password-stdin < token.txt
+
+swbctl project registry-login <project>             # list them: host and username
+swbctl project registry-login <project> rm gcr.io   # remove one
+```
+
+On a terminal, leave out `--password-stdin` to be asked without echo. `swbctl project show`
+lists them too.
+
+- **Use pull-only credentials.** The cache only pulls with a login, so give it one that can't
+  do more: a Google service account with the Artifact Registry Reader role (Storage Object
+  Viewer on the bucket for `gcr.io`), a GitHub token with only `read:packages`, a Docker Hub
+  access token with Read-only access, a deploy token with `read_registry` on GitLab.
+- **One login per registry host**, written as the cache names it: lower case, without `:443`;
+  `docker.io`, `index.docker.io`, `registry-1.docker.io` and `registry.hub.docker.com` are all
+  `docker.io`. A login for `gcr.io` isn't one for `eu.gcr.io` or `europe-docker.pkg.dev`: add
+  each host the project pulls from.
+- **Where it goes.** A login is a project secret, kept encrypted with the others, but it never
+  reaches a chat: not its environment, its start hook or the image's build. It goes to the
+  image cache of each machine that runs one of the project's chats with Docker, held there in
+  memory only (never on its disk, never in a log), and leaves when the project's chats leave
+  the machine, Docker is turned off for the project, the machine goes over to Docker without a
+  VM, or the login or the project is removed.
+  A machine that runs an older Switchboard isn't given any (Settings → Machines says to update
+  it): its chats pull private images from the registry, as before.
+- **Where its passwords and tokens go.** The username and password go only to the registry's
+  token service, the one it named the first time the login was used on that machine (a
+  registry that later names another one gets nothing), or, for a registry that asks for the
+  login itself, to the registry. Only the registry's own host can ask for them: a host it
+  sends a download on to can't. The tokens go only to the registry's own host: a download
+  sent elsewhere (a signed URL on a storage service) goes there without them, and never from
+  `https` to `http`.
+- **Who gets what it brings.** An image the registry gives only with a login is fetched with
+  the project's login and kept as that registry's private content. It goes to the chats of
+  every project that holds a login for that registry, and to no other chat (Switchboard's
+  projects are one owner's: a project with a login for `gcr.io` gets what another project
+  pulled privately from `gcr.io`, without the registry being asked again; see the
+  [access decisions](../concepts/access-decisions.md)). What the registry gives without a
+  login stays public: the cache asks it once, without the login, for each layer and manifest
+  it fetches with one (not for a tag's manifest, which it keeps as private).
+- **A pull that needs a login the project doesn't have** goes past the cache to the registry
+  itself (the agent's own `docker login` still works there), and the chat gets a line, once
+  per project and registry: "add a registry login for gcr.io in Project settings". A login the registry
+  refuses gets "check it in Project settings". Each is said again, once, after the project's
+  login for that registry is added, changed or removed.
+- **Docker without a VM** doesn't use logins: its cache socket belongs to the user every chat
+  runs as there, so the cache can't tell which chat asks. Such a machine isn't given any, and
+  private images come from the registry each time.
 
 ## What runs, and stopping it
 
@@ -211,7 +382,7 @@ machine's **Storage → Build cache → Clear** and the hourly tidy-up remove it
 
 | The agent sees | Why, and what to do |
 |---|---|
-| `Docker for agents can't run on this machine: no KVM: no /dev/kvm …` | The machine has no hardware virtualisation. Turn on [Docker without a VM](#docker-without-a-vm) for it, or run the project's chats elsewhere ([labels](add-machines.md)). |
+| `Docker can't run on <machine>: no KVM: no /dev/kvm …` (and the agent's instructions say Docker is none there) | The machine has no hardware virtualisation. Turn on [Docker without a VM](#docker-without-a-vm) for it, or run the project's chats elsewhere ([labels](add-machines.md)). |
 | `… Docker without a VM can't run either: <why>` | The machine has no KVM, and the compose tier's needs aren't met either (see [Docker without a VM](#docker-without-a-vm)). |
 | `Docker's engine exited while starting (…)` | Docker without a VM: the engine's own words follow. The engine's log is `<data>/vm/chats/<chat>/run/dockerd.log` on that machine. A start that failed isn't tried again for 10 seconds. |
 | `… qemu isn't installed` / `virtiofsd isn't installed` | Run the [setup command](#machines-that-cant-run-it), then **Check again**. |

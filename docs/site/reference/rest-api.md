@@ -27,15 +27,24 @@ Every response carries `Switchboard-Api: <api_min>-<api>` (today `1-2`): the cli
 
 <!-- source: internal/daemon/network.go; internal/api/network.go -->
 
-### No tokens, and the two guards
+### Device tokens, and the two guards
 
-There are no accounts, sessions or tokens on `/api/v1/`. Anything that can reach the server may use and manage it. That's safe only because the server is reachable from this computer or your tailnet or mesh alone, and agents can't reach it (their containers have no network, and their proxy refuses local, tailnet and mesh addresses).
+Since 2026-12-16 every `/api/v1/` caller is checked against the server's paired devices
+(device auth): a caller presents its device token — `Authorization: Bearer sbd_…` — and the
+routes that hand over the server or its secrets need an **Owner**-scope token, the most
+sensitive a **confirm token** on top (`X-Switchboard-Confirm`; see
+[Device auth](#device-auth)). Unpaired callers (no token) are served with a warning while an
+upgraded server is in `optional` or `grace`, until the Owner enforces, and refused with
+`401 {"error": "pair_required"}` on an enforced or fresh server; a revoked device's token is
+refused with `401 {"error": "device_revoked"}` in every mode. There are still no accounts: a device is the whole identity. The server is reachable
+from this computer or your tailnet or mesh alone, and agents can't reach it (their containers
+have no network, and their proxy refuses local, tailnet and mesh addresses).
 
 A web page open in your browser could still try to send the server requests. Two checks stop that:
 
 | Check | Applies to | Refuses | Answer |
 | --- | --- | --- | --- |
-| Host check (`HostGuard`) | Every request, on every path | A `Host` header that isn't `localhost` or a public URL's host name; with today's flags only, also any IP address or a name ending in `.ts.net` pass; with the newer network flags only loopback addresses and the mesh listeners' current addresses do. `X-Forwarded-*` never counts | `421 Misdirected Request`, plain text `unknown host` |
+| Host check (`HostGuard`) | Every request, on every path | A `Host` header that isn't `localhost` or a public URL's host name; with today's flags only, also any IP address or a name ending in `.ts.net` pass; with the newer network flags only loopback addresses and the mesh listeners' current addresses do. `X-Forwarded-Host` and the like never count | `421 Misdirected Request`, plain text `unknown host` |
 | Web page check (`guard`) | Requests under `/api/v1/` that change something (any method but `GET` and `HEAD`) | An `Origin` header that isn't one of the server's own public URLs (with the newer flags, or a mesh listener's `http://` address; `null` never is), or `Sec-Fetch-Site: cross-site` / `same-site` | `403`, JSON `{"error": "requests from web pages aren't accepted"}` |
 
 Why both:
@@ -46,6 +55,38 @@ Why both:
 Tools like `curl` and `swbctl` send neither header, so they pass. The GitHub connect pages (`/connect/github/...`) and the machine routes (`/machine/...`) sit outside the web page check but inside the host check.
 
 <!-- source: internal/api/api.go:659-664, internal/api/api.go:709-726, internal/api/machines.go:138-160 -->
+
+### Device auth
+
+The routes a device pairs, signs out and is managed with. The rules (scopes, the confirm
+credential, the canonical target, the error codes) are the
+[client contract's](client-contract.md#device-tokens-and-pairing); why they are what they are,
+the [access decisions](../concepts/access-decisions.md#device-auth).
+
+| Method | Path | Scope | What it does |
+| --- | --- | --- | --- |
+| `POST` | `/api/v1/auth/claim` | public | The first Owner device, with the bootstrap secret: `{secret, name, kind}` → `201 {device, token}` |
+| `POST` | `/api/v1/auth/pair` | public | A device, with a pairing code: `{code, name, kind}` → `201 {device, token}` |
+| `POST` | `/api/v1/auth/pair/code` | Owner (an Owner-scope code: + confirm) | A pairing code: `{scope, caps, minutes}` → `201 {code, scope, caps, expires_at}` |
+| `GET` | `/api/v1/auth/devices` | Owner | The devices not revoked, newest first: `[{id, name, kind, scope, caps, created, last_seen, revoked_at}]` |
+| `PATCH` | `/api/v1/auth/devices/{id}` | Owner (promoting, or demoting another Owner: + confirm) | `{name?, scope?, caps?}` → the device; `409 last_owner` for the last Owner's scope |
+| `POST` | `/api/v1/auth/devices/{id}/revoke` | Device for its own id (signing out), Owner for another's (another Owner: + confirm) | → `{ok: true}`; `409 last_owner` for the last Owner |
+| `POST` | `/api/v1/auth/confirm` | public (an Owner device, or `secret`) | A confirm token: `{purpose, method, path, body_sha256, secret?}` → `201 {confirmation_id, token, expires_at}` |
+| `GET` | `/api/v1/auth/confirmations` | Owner | The cards, newest first (at most 100) |
+| `POST` | `/api/v1/auth/confirmations` | Owner | Raise a card for a guarded request: `{purpose, method, path, body_sha256}` → `201 {confirmation_id}` |
+| `GET` | `/api/v1/auth/confirmations/{id}` | Owner | One card, to poll while it waits: `{id, device_id, purpose, method, path, body_sha256, status, expires_at, answered_by, answered_at, created}` |
+| `POST` | `/api/v1/auth/confirmations/{id}/answer` | Owner (another device than the one that raised it) | `{approve}` → `{ok: true}` |
+| `DELETE` | `/api/v1/auth/confirmations/{id}` | Owner (the device that raised or issued it) | Cancel a `pending` or `issued` card (an issued card's token dies with it) |
+| `POST` | `/api/v1/auth/enforce` | Owner | End `optional`/`grace` now: unpaired callers are refused, their streams end |
+| `GET` | `/api/v1/auth/audit` | Owner | The last 200 auth events |
+
+A card's `status` is `pending` (waiting for another Owner device), `issued` (a confirm token's
+record: nothing to answer), `approved`, `denied`, `expired`, `cancelled` or `used` (its request
+ran). Errors with a fixed `error` string a client acts on: `pair_required` (401),
+`device_revoked` (401), `confirm_required` (409), `confirm_pending` (409, with
+`confirmation_id`) and `last_owner` (409); each comes with a `detail` to show.
+
+<!-- source: internal/api/auth.go (deviceAuth, authorize, deviceAdminRoutes, confirmRoutes); internal/api/scope.go -->
 
 ### Requests and errors
 
@@ -67,7 +108,8 @@ The status code is:
 | Status | When |
 | --- | --- |
 | `404` | The thing named in the path doesn't exist |
-| `409` | A version conflict (an artifact edited from an older version, an inbox item already answered) |
+| `409` | A version conflict (an artifact edited from an older version, an inbox item or an Operator proposal already answered) |
+| `429` | Operator has used its daily tokens (a message to it; the error says so) |
 | `400` | Any other error, including validation failures and errors from Docker, git or a provider |
 
 A few routes use other codes; they're listed with the route. A path that doesn't exist, or a method a path doesn't take, gets Go's standard plain-text `404` or `405`.
@@ -80,14 +122,26 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 | --- | --- | --- |
 | `GET` | `/api/v1/whoami` | The server's build, whether it can update itself, and its network (read-only) |
 | `GET` | `/api/v1/health` | A liveness check |
+| `GET` | `/api/v1/log?lines=&grep=&before=` | The server's own recent log, masked and scrubbed: `{lines, more}` |
 
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 2, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 2, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
+ "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
 ```
+
+`security` says the server's device auth state: `mode` (`none` — a server that doesn't check
+devices — `locked`, `optional`, `grace` or `enforced`), `claimed` (an Owner device exists),
+`grace_until` (ms; when the grace was planned to end, 0: none), `grace_expired` and
+`claim_available` (a server with no Owner yet can be claimed with its bootstrap secret).
+For a paired caller it also names the caller's own device: `device` (`{id, name, scope, caps}`,
+as the server has it now; absent for an unpaired caller).
+**`network` is trimmed for unpaired callers**: a server serving unpaired requests (`grace`,
+`optional`) answers them without its network map, so a client that isn't paired yet sees
+`security` and little else until it pairs.
 
 `network` says how the server is reached: its kind (the `-network` label, or inferred), its public URLs (the main one first), whether other computers can join as machines, and each listener (a mesh one with `interface`, `port`, `addresses`, the `sources` it accepts, `up` and an `error` when it's down). It's read-only: the network changes only from the server's shell. See the [client contract](client-contract.md#health-whoami-and-versions).
 
@@ -97,7 +151,28 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 
 `api` is the client API level this server speaks, `api_min` the oldest it still serves (the same two numbers as the `Switchboard-Api` header).
 
-<!-- source: internal/api/api.go (whoami, health), internal/api/network.go (Summary), internal/api/update.go (info) -->
+`feed` and `log` say the server has [the feed](#the-feed) and its own log (below): both are additive, so no API level marks them, and a server that doesn't say one hasn't it.
+
+### The server's log
+
+`GET /api/v1/log` answers the last lines `swbctl serve` logged (the journal's lines, kept in memory: about 2 MB, so the last few thousand), oldest first:
+
+```json
+{"lines": [{"seq": 4180, "ts": 1765790805123, "text": "project pj_…: image built on box"}], "more": true}
+```
+
+- `seq` goes up by one a line, across the server's life (it starts again at 1 on a restart); `ts` is when the line was logged (Unix ms). A message of several lines is that many lines, each with its own `seq`; a line over 8 KB is cut, with `…`.
+- `lines` is how many to answer: 300 when left out, at most 2000 (more is taken as 2000); 0, a negative number or not a number is a `400`.
+- `grep` keeps the lines that contain it, in any case (plain text, not a pattern).
+- `before` answers the lines older than that `seq`: pass the first line's `seq` back for the page before it. `more` is true while older lines (that match `grep`) are kept.
+
+Every line is cleaned before it is kept, never as it is read: every project's secrets and every credential the server holds (provider keys, connection tokens, connected tools' sign-ins, the backup's keys) are masked as `•••`, and what looks like a secret nobody registered (a private key, a token with a vendor's prefix, a password in a URL or an assignment, a long random string) is scrubbed the same way (core's `ScrubSecrets`). Lines logged while the server starts wait until it has read its credentials, and are cleaned the same way. A secret that is removed or replaced stays masked here for ten more minutes (a line logged just before is cleaned just after). While the credentials can't be read (the database fails), lines are masked with the ones read last, or withheld when none were. A message over 512 KB is cut at a line's end, and says so. The log is in memory only: a restart starts it empty (the journal keeps it: `journalctl --user -u switchboard`). Like every other read it is open to whatever can reach the API ([access decisions](../concepts/access-decisions.md)).
+
+```sh
+curl -s "$SB/api/v1/log?lines=100&grep=image"
+```
+
+<!-- source: internal/api/api.go (whoami, health), internal/api/network.go (Summary), internal/api/update.go (info), internal/api/log.go, internal/logring/logring.go, internal/core/scrub.go -->
 
 ## Providers and models
 
@@ -116,7 +191,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 | `POST` | `/api/v1/openrouter/connect` | Finish it: exchange the code for the key |
 | `GET` | `/api/v1/models/resolve` | What a model name resolves to (`?q=`, optional `prefer=` provider id) |
 | `GET` | `/api/v1/models` | All known models |
-| `PATCH` | `/api/v1/models/{id...}` | Set a model's prices and context size |
+| `PATCH` | `/api/v1/models/{id...}` | Set a model's prices, context size and display name |
 | `POST` | `/api/v1/models/test` | Check that a model answers |
 
 A **provider** is `{id, name, kind, base_url, has_key, created, service_tier, key_set, expires}`. The API key is never returned; `has_key` says whether one is set, `key_set` when it was saved (ms: made or replaced), and `expires` (left out for kinds whose keys don't run out) when it runs out: a `claude-subscription` token a year after it was saved. `name` is unique among providers, whatever the case (a server that had two with the same name renamed the later ones "Name (2)", "Name (3)"… once, by creation order). `service_tier` is OpenRouter's tier sent with every request of the provider (`""` for the others, and for OpenRouter's own default).
@@ -129,9 +204,11 @@ A **provider** is `{id, name, kind, base_url, has_key, created, service_tier, ke
 
 It answers `201` with `{"provider": {...}, "models": [...]}`. If the provider was saved but its models couldn't be listed, the answer also has a `warning`.
 
-A **model** is `{id, provider_id, name, caps, tested, untested, testing}` (the last two only when true). Its `id` is `<provider id>/<model name>`, which contains a slash: that's why the `PATCH` path ends in `{id...}`. `caps` may hold `tools`, `vision`, `context`, `reasoning`, `note`, `price_in`, `price_out`, `price_cached`, `context_user`, `label`, `priced` and `efforts` (each left out when unset), and always has `default_effort` (`""` when unknown). `efforts` are the reasoning effort levels the model takes, low to high (a subset of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; absent: no effort choice), from Anthropic's model list (`capabilities.effort`) and OpenRouter's catalog (`reasoning.supported_efforts`), and `low`, `medium`, `high` for a self-hosted (`openai-compatible`) model whose capability test saw reasoning (`reasoning` true); `default_effort` is the vendor's default (OpenRouter says it; Anthropic's list doesn't, so it's `""` there).
+A **model** is `{id, provider_id, name, caps, tested, untested, testing}` (the last two only when true). Its `id` is `<provider id>/<model name>`, which contains a slash: that's why the `PATCH` path ends in `{id...}`. `caps` may hold `tools`, `vision`, `context`, `reasoning`, `note`, `price_in`, `price_out`, `price_cached`, `context_user`, `label`, `label_user`, `priced` and `efforts` (each left out when unset), and always has `default_effort` (`""` when unknown). `efforts` are the reasoning effort levels the model takes, low to high (a subset of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`; absent: no effort choice), from Anthropic's model list (`capabilities.effort`) and OpenRouter's catalog (`reasoning.supported_efforts`), and `low`, `medium`, `high` for a self-hosted (`openai-compatible`) model whose capability test saw reasoning (`reasoning` true); `default_effort` is the vendor's default (OpenRouter says it; Anthropic's list doesn't, so it's `""` there).
 
-`PATCH /api/v1/models/{id...}` takes any of `price_in`, `price_out`, `price_cached` (USD per million tokens, 0 to 10000) and `context` (4096 to 10,000,000 tokens, or 0 to use what the endpoint reports). Everything is checked before anything is saved. Changing the context size reloads running chats on that provider.
+`PATCH /api/v1/models/{id...}` takes any of `price_in`, `price_out`, `price_cached` (USD per million tokens, 0 to 10000), `context` (4096 to 10,000,000 tokens, or 0 to use what the endpoint reports) and `label`. Everything is checked before anything is saved. Changing the context size reloads running chats on that provider. A change sends the transient `models` event, `{provider_id}`; the answer is `{"ok": true}` (list the models again for the model as it is now).
+
+`label` is the model's display name, the user's own: at most 60 characters after trimming, one line of plain text (no line breaks, tabs, backticks, control or invisible characters: `400` "a display name is one line of plain text, without backticks, control or invisible characters", or "a display name is at most 60 characters (this one has N)"); `""` clears it. It is kept as `caps.label_user` and survives every refresh of the provider's models, and `caps.label` is the name to show: the user's when there is one, else the vendor's (OpenRouter's catalog, Anthropic's list). Everywhere a model is named (the pickers, a chat's header, `@` mentions, the coordinator's list of models) it is by that name.
 
 `POST /api/v1/models/test` takes `{"id": "<model id>"}` and answers the updated model, with the result in `caps.note` (a Claude subscription's models can't be tested: `400`, as they answer agents only). A test of the model already running (the server's own) is joined, not run twice. A failed call (a timeout, a 5xx, an unreachable endpoint) is an error that saves nothing. When the result changes what chats are told, the provider's running chats reload.
 
@@ -164,7 +241,7 @@ curl -s -X POST $SB/api/v1/providers \
 | --- | --- | --- |
 | `GET` | `/api/v1/projects` | List projects |
 | `POST` | `/api/v1/projects` | Create a project (and its main chat) |
-| `GET` | `/api/v1/projects/{id}` | A project and the names of its secrets |
+| `GET` | `/api/v1/projects/{id}` | A project, the names of its secrets and its registry logins' hosts |
 | `PATCH` | `/api/v1/projects/{id}` | Change a project's settings |
 | `DELETE` | `/api/v1/projects/{id}` | Delete a project and everything it made |
 | `POST` | `/api/v1/projects/{id}/build` | Build the project's container image |
@@ -194,11 +271,11 @@ A **project** has these fields:
 
 `POST /api/v1/projects` takes any of the settable fields above and answers `201` with the project. `network` defaults to `open`. Without `default_model`, the first model that can use tools is picked. Once there is a default model, the project's main chat is created too.
 
-`PATCH /api/v1/projects/{id}` takes the same fields; only the ones you send change. It answers the updated project. Changing `bootstrap` rebuilds the image in the background (running chats keep their container; an idle one is restarted on the new image when it's next given work). Changing `permission` makes running chats switch after their current turn.
+`PATCH /api/v1/projects/{id}` takes the same fields; only the ones you send change. It answers the updated project. Changing `bootstrap` rebuilds the image in the background (running chats keep their container; an idle one is restarted on the new image when it's next given work). Changing `permission` makes running chats switch after their current turn. Removing a repository from `repos` cleans its data on the save: its mirror is moved to the project's `removed/` folder (kept — a mirror may hold branches agents published but never pushed — and never mounted by a container; a mirror a running chat still holds waits for that chat), its upstream copy and push staging are deleted, and its recorded tips go with it. A chat that was already started keeps its own `/work` checkout until it is deleted or moved — but its `upstream` remote for the removed repository stops working as soon as the copy is deleted. Renaming a repository (the same URL under a new name) is a removal and a fresh add: the new name starts from the remote, without the old name's mirror history.
 
 Both refuse repository URLs that carry credentials (connect GitHub or GitLab instead), invalid or duplicate repository names, unknown models, and repository URLs the [repository policy](#repository-policy) doesn't allow. `PATCH` checks only repositories that are new or whose URL changed, so a project with a flagged repository can still change its other settings.
 
-`GET /api/v1/projects/{id}` answers `{"project": {...}, "secrets": [{"name", "scope"}], "repo_problems": {"<repo name>": "<message>"}, "mcp_hosts": [...], "mcp_reach": [{"host", "name"}]}`. Secret values are never returned. `repo_problems` lists the repositories the repository policy doesn't allow (empty `{}` when all pass); the project's chats won't start until each passes or changes. `mcp_hosts` and `mcp_reach` are the hosts of the [connected tool servers](#connected-tools-mcp-servers) the project's agents get (its own, those it switched on, and those on everywhere it didn't switch off; none for a project with no network), `mcp_reach` with each server's name, for the Network section's line "Also reachable through Switchboard: mcp.atlassian.com (Jira)".
+`GET /api/v1/projects/{id}` answers `{"project": {...}, "secrets": [{"name", "scope"}], "registry_logins": [{"host", "username"}], "repo_problems": {"<repo name>": "<message>"}, "mcp_hosts": [...], "mcp_reach": [{"host", "name"}]}`. Secret values are never returned. `repo_problems` lists the repositories the repository policy doesn't allow (empty `{}` when all pass); the project's chats won't start until each passes or changes. `mcp_hosts` and `mcp_reach` are the hosts of the [connected tool servers](#connected-tools-mcp-servers) the project's agents get (its own, those it switched on, and those on everywhere it didn't switch off; none for a project with no network), `mcp_reach` with each server's name, for the Network section's line "Also reachable through Switchboard: mcp.atlassian.com (Jira)".
 
 ### Repository policy
 
@@ -247,6 +324,30 @@ curl -s -X POST $SB/api/v1/projects -d '{
 ```sh
 curl -s -X PUT $SB/api/v1/projects/<project id>/secrets/NPM_TOKEN \
   -d '{"value": "npm_...", "scope": "build"}'
+```
+
+### Registry logins
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/projects/{id}/registry-logins` | The project's registry logins: `[{"host", "username"}]`, by host |
+| `PUT` | `/api/v1/projects/{id}/registry-logins/{host}` | Set the login for a registry |
+| `DELETE` | `/api/v1/projects/{id}/registry-logins/{host}` | Remove it (`{"ok": true}`; none is no error) |
+
+A project's logins to container registries, for the machines' image cache
+([Docker for agents](../how-to/docker-for-agents.md#registry-logins)). They're project secrets of
+the scope `registry` that never reach a chat, and aren't in `secrets` (the secrets' routes refuse
+them). `PUT` takes `{"username": "...", "password": "..."}` and answers `{"host", "username"}`,
+the host as kept: lower case, without `:443`, Docker Hub's other names as `docker.io`. It's 400
+for a host that isn't a registry's, an empty username (or one with a colon, a line break or
+another control character, or over 256 characters), an empty password, one over 64 KiB, or a 65th
+login; 404 for a project that isn't there. The username is kept without the spaces around it. The
+password is never returned. Machines whose agent takes them say so in
+`capability.docker.registry_logins`; only those that run their chats' Docker in VMs are sent any.
+
+```sh
+curl -s -X PUT $SB/api/v1/projects/<project id>/registry-logins/ghcr.io \
+  -d '{"username": "my-bot", "password": "<a token with read:packages>"}'
 ```
 
 <!-- source: internal/api/api.go:198-202, internal/api/api.go:939-963, internal/store/store.go:559-563 -->
@@ -548,6 +649,65 @@ curl -s "$SB/api/v1/projects/<project id>/artifacts?q=release&kind=plan,markdown
 
 <!-- source: internal/api/artifacts.go:12-104, internal/api/api.go:540-566, internal/store/store.go:1275-1292, internal/store/store.go:1318-1376, internal/store/artifacts.go:15-35, internal/core/artifacts.go:17-53 -->
 
+## The feed
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/feed?project=&limit=&before=&unread=&kinds=` | One page of the feed, newest content first, with its counts: `{items, next, unread, open_alerts}` |
+| `PATCH` | `/api/v1/feed/{id}` | Change what you own on one item: `{read?, pinned?, dismissed?}`; answers the item |
+| `POST` | `/api/v1/feed/read-all` | Mark every unread item read (`{"project": "<id>"}` for one project): `{"changed": n}` |
+
+The **feed** is where the project's agents and automations post short things you should read (a
+digest, a list, an alert, a reminder, a note); the Dashboard shows it beside *On it now*. An
+item is:
+
+```json
+{"id": "fi_…", "project_id": "pj_…", "thread_id": "t…", "source": "Morning repo digest",
+ "kind": "digest", "severity": "info", "title": "Weekend digest · 12–13 Dec",
+ "body": "markdown", "labels": ["storefront"], "key": "digest/storefront",
+ "due": 0, "tz": "", "artifact": "ar_…", "url": "",
+ "read": false, "pinned": false, "dismissed": false, "rev": 1,
+ "created": 1764300000000, "updated": 1764300000000}
+```
+
+`kind` is `digest`, `list`, `alert`, `reminder` or `note`; `severity` (`info`, `attention`,
+`urgent`) is `alert`'s alone. `source` is filled by the server from the chat that posted it (its
+automation's name, or its title). `from` is `"operator"` on an item [Operator](operator.md)
+posted (its `source` is "Operator", its `thread_id` empty), and left out on an agent's: Operator's
+items carry no `artifact` or `url`, and their title and body hold no link of any kind (no URL,
+markdown link or image, HTML tag, email address or domain name, written plainly or with
+escapes, character references or emphasis marks that render as one) and no control or invisible
+character, so an app shows them as they are. Their keys start `operator/`, which an agent's post can't use. `key` is the poster's dedupe key: an item posted again with the
+same key replaces this one and goes unread again. `due` is Unix ms (reminders). `updated` moves
+only when the content changes, so reading, pinning or dismissing an item never reorders the
+page; `rev` goes up on every change.
+
+`GET` answers live items only (dismissed ones are gone), ordered by `updated` (newest first),
+then `id`. `limit` is 50 by default, at most 100. `next` is an opaque cursor: pass it back as
+`before` for the following page ("" when there is no more). `unread=1` leaves out read items;
+`kinds=digest,alert` keeps those kinds. `unread` and `open_alerts` count the scope's live items
+(every project without `project`), whatever the page.
+
+`PATCH` bumps `rev`, leaves `updated` alone, and answers the item; `{"dismissed": false}` brings
+one back (the app's Undo). A body with none of the three is a `400`. Every change goes out on the
+stream as an ephemeral `feed` event (see [Events](events.md#work-the-agents-produce)), so open
+Dashboards patch in place rather than poll.
+
+The feed is additive: no API level was raised for it, and `/whoami` advertises it with
+`"feed": true`, which the apps gate their Dashboard card on (a server that doesn't say it gets
+no card and no request). Items are written by a chat's `feed_post` tool, never through the
+API: a page can't post on a chat's behalf. Deleting a project removes its items; deleting a chat keeps them (its items show
+no chat). Items are pruned by the server: read or dismissed ones 30 days after they were read or
+dismissed, unread ones 90 days after they were posted, pinned ones never (unpinning starts that
+window); a project holds 200 live unpinned items, and a post over that is refused.
+
+```sh
+curl -s "$SB/api/v1/feed?project=<project id>&limit=20"
+curl -s -X PATCH "$SB/api/v1/feed/fi_0a1b2c3d4e" -H 'Content-Type: application/json' -d '{"read": true}'
+```
+
+<!-- source: internal/api/feed.go, internal/store/feed.go, internal/core/feed.go -->
+
 ## Automations
 
 | Method | Path | What it does |
@@ -614,11 +774,31 @@ An item that was already answered gets `409`.
 | --- | --- | --- |
 | `GET` | `/api/v1/usage` | Tokens and cost per project and model |
 
-`?days=` is the number of days, counted from local midnight (1 is today). The default is 30, at most 366. It answers rows of `{project_id, model_id, input, output, cached, cache_write, cost, requests}`. `cost` is in USD, from the prices you set on the model.
+`?days=` is the number of days, counted from local midnight (1 is today). The default is 30, at most 366. It answers rows of `{project_id, model_id, input, output, cached, cache_write, cost, requests}`. `cost` is in USD, from the prices you set on the model. Operator's own requests are rows of their own with `"operator": true` and `project_id` `""` (shown as **Operator**, apart from the projects).
 
 Per-chat stats (context used, tokens per second, time to first token) are in `GET /api/v1/threads/{id}` and the `chat_stats` event.
 
 <!-- source: internal/api/api.go:345-356, internal/core/usage.go:27-37, internal/store/store.go:869-879 -->
+
+## Operator
+
+The assistant built into the server ([guide](../concepts/operator.md)). Its objects, events and rendering rules are in [its contract](operator.md); `/whoami` says `"operator": true` when these are served.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/operator` | `{"settings", "conversations", "last_event"}`: the newest 50 conversations, and the newest id of Operator's stream |
+| `PUT` | `/api/v1/operator/settings` | Any of `{"enabled", "model_id", "daily_cap"}`; answers the settings |
+| `POST` | `/api/v1/operator/conversations` | `{"scope": "" \| "pj_…", "chat"?}`; answers the conversation |
+| `DELETE` | `/api/v1/operator/conversations/{id}` | Delete one (its turn ends, its proposals go with it) |
+| `DELETE` | `/api/v1/operator/conversations` | Delete every conversation |
+| `GET` | `/api/v1/operator/conversations/{id}/events` | Its events, `last=N`, `before=id`, `since=id` as a chat's |
+| `POST` | `/api/v1/operator/conversations/{id}/messages` | `{"text"}` (at most 16 KB); during a turn it waits for the next. `429` at the daily cap |
+| `POST` | `/api/v1/operator/conversations/{id}/stop` | End the turn now, dropping the messages it hadn't read |
+| `GET` | `/api/v1/operator/proposals` | Proposals, newest first; `state=waiting` for those waiting |
+| `POST` | `/api/v1/operator/proposals/{id}/answer` | `{"answer": "approve" \| "deny"}`; answers the proposal in its new state (`stale` or `expired` when nothing was applied). `409` when it was answered already |
+| `GET` | `/api/v1/operator/stream` | SSE, as `/stream`, with Operator's own ids (`since=`) |
+
+<!-- source: internal/api/operator.go, internal/core/operator.go, internal/core/operatorproposals.go -->
 
 ## Export
 
@@ -673,7 +853,7 @@ An **event** is:
 {"id": 1234, "project_id": "...", "thread_id": "...", "type": "assistant_text", "payload": {}, "ts": 1764300000000}
 ```
 
-Most events are stored and have an increasing `id`. Some are **ephemeral**: sent live only, never stored, with `"ephemeral": true` and no `id` (for example `assistant_delta`, `reasoning_delta`, `tool_progress`, `chat_stats`, `build_log` and `archive_deleted`).
+Most events are stored and have an increasing `id`. Some are **ephemeral**: sent live only, never stored, with `"ephemeral": true` and no `id` (for example `assistant_delta`, `reasoning_delta`, `tool_progress`, `chat_stats`, `build_log`, `feed` and `archive_deleted`).
 
 The two `events` routes answer up to 5000 stored events with an id above `since` (default 0), oldest first. `last_event` answers `{"id": 1234}`.
 
@@ -802,7 +982,7 @@ A **machine** in the list is `{id, name, labels, capacity, state, info, created,
 
 The token is shown this once; the server keeps only its hash. Run the install command on the new machine and give it the token. `plain_ok` is `true` when the server's main address is one of its mesh listeners' IP addresses: the install command then runs the installer with `SB_PLAIN_OK=1` (`… | SB_PLAIN_OK=1 sh -s -- <server>`), which lets the machine reach it over plain http on the mesh; a client that sets a machine up itself passes it on.
 
-`PATCH /api/v1/machines/{id}` takes any of `{"name", "labels", "capacity", "state", "price", "docker_no_vm"}`. `capacity` is 1 to 256; labels are lower-cased and de-duplicated. Setting `state` back to `active` cancels a pending removal. `docker_no_vm` (bool, off by default) turns on [Docker without a VM](../how-to/docker-for-agents.md#docker-without-a-vm) where the machine has no KVM; turning it off stops the machine's compose engines.
+`PATCH /api/v1/machines/{id}` takes any of `{"name", "labels", "capacity", "state", "price", "docker_no_vm", "docker_cache_max"}`. `capacity` is 1 to 256; labels are lower-cased and de-duplicated. Setting `state` back to `active` cancels a pending removal. `docker_no_vm` (bool, off by default) turns on [Docker without a VM](../how-to/docker-for-agents.md#docker-without-a-vm) where the machine has no KVM; turning it off stops the machine's compose engines. `docker_cache_max` is how much the machine's [image cache](../how-to/docker-for-agents.md#the-image-cache) keeps, in bytes: `0` (the default, 20 GiB) or 1 GiB to 64 TiB.
 
 `GET /api/v1/machines/{id}/usage` answers `{taken, hostname, os, kernel, arch, uptime_s, cpu, memory, disks, docker}`. It answers `503` when the machine can't be read now (offline, restarting, out of date, or not Linux).
 
@@ -881,11 +1061,16 @@ What runs beside the chats (today: each chat's Docker VM), per chat, project and
 | `GET` | `/api/v1/resources` | Everything, every machine |
 | `GET` | `/api/v1/resources/setup` | Each machine's set-up state, per kind |
 | `POST` | `/api/v1/resources/setup` | Set up on every machine that can (`{kind, machines?}`) |
-| `GET`, `PUT` | `/api/v1/settings/resources` | `{docker_keep, android_keep}`: new machines set them up |
+| `GET`, `PUT` | `/api/v1/settings/resources` | `{docker_keep, android_keep, android_idle_quiet_min, browser_on, browser_memory_gb, browser_disk_gb, browser_idle_quiet_min}`: new machines set them up; the browser's server-wide settings |
 | `GET` | `/api/v1/threads/{id}/resources/android/screen` | The live screen of a chat's Android device (records; the `Switchboard-Client-Api` header required) |
 | `PUT` | `/api/v1/machines/{id}/resources/android-limit` | `{limit}`: the machine's Android devices at once (0: no limit) |
+| `POST` | `/api/v1/threads/{id}/resources/browser/start` | Start a live chat's browser with the project's options; ends the hold of the user's own Stop (`409`: the project's browser is off, or the chat isn't running) |
+| `GET` | `/api/v1/threads/{id}/resources/browser/screen` | The live view of a chat's browser (records, with the action log; the `Switchboard-Client-Api` header required) |
+| `POST` | `/api/v1/threads/{id}/resources/browser/control` | Take control of the chat's browser or hand it back (`{action:"take", viewer[, control]}` / `{action:"release", control}`), one viewer at a time: `409` held by another viewer or not running, `400` no client header or not watched ([contract](client-contract.md#take-control)) |
+| `POST` | `/api/v1/threads/{id}/resources/browser/input` | The controlling viewer's input (`{control, seq, m, events}`): `204`; `409` not in control, `429` too fast or too much text, `400` not an input message ([contract](client-contract.md#take-control)) |
+| `PUT` | `/api/v1/machines/{id}/resources/browser-limit` | `{limit}`: the machine's browsers at once (0: no limit) |
 
-A project's `docker` (`on` or `off`), `android` (`on` or `""`), `android_api` and `android_profile` are set with `PATCH /api/v1/projects/{id}`. Android's set-up (`{kind: "android", accept_license, apis}`) and the screen's records are in the [client contract](client-contract.md), "Android devices". The machine storage report has the resources' disks (`resources`), with the clean-up kinds `resource_disk` (`id` `<chat>/<kind>`, refused while it runs) and `resource_shared` (the VM image, refused while a VM uses it).
+A project's `docker` (`on` or `off`), `android` (`on` or `""`), `android_api`, `android_profile`, `browser` (`on`, `off` or `""`: the server's default), `browser_shape` and `browser_webgl` are set with `PATCH /api/v1/projects/{id}`. Android's set-up (`{kind: "android", accept_license, apis}`) and the screen's records are in the [client contract](client-contract.md), "Android devices"; the browser's in "Agents' browser" and "The live screen". The machine storage report has the resources' disks (`resources`), with the clean-up kinds `resource_disk` (`id` `<chat>/<kind>`, refused while it runs) and `resource_shared` (the VM image, refused while a VM uses it).
 
 <!-- source: internal/api/resources.go, internal/core/resources.go -->
 
@@ -922,6 +1107,28 @@ Backups go to S3-compatible storage, encrypted with a key the server makes ([Bac
 **Restoring** works only into a server with nothing set up yet (no projects, chats, models or machines); a server in use answers `this server is already in use …` (replace one with `swbctl restore -force` on it). `POST /api/v1/restore/list` takes a destination and answers its backups as above. `POST /api/v1/restore` `{…destination, key, name}` checks the backup (one made by a newer Switchboard is refused: update this server first), downloads it, and restarts the server into it; a server that can't restart itself answers ``this server can't restart itself: restore with `swbctl restore` instead``. Restored backups stay paused until resumed. `GET /api/v1/restore` answers `{job}`: `{kind: "backup" | "verify" | "restore", phase: "preparing" | "uploading" | "downloading" | "checking" | "finishing" | "restarting" | "done" | "failed", name, done, total, started, finished, error, result}`, or `{job: null}`. One job runs at a time (`a backup is already under way`, `a check …`, `a restore …`).
 
 <!-- source: internal/api/backup.go, internal/core/backup.go, internal/core/restore.go, internal/backup/s3.go, internal/backup/names.go -->
+
+### The vault key
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/vault` | The vault key's metadata (Owner): never a key's text |
+| `POST` | `/api/v1/vault/export` | The `.sbvk` file: the key in use and the retired keys (Owner + confirm) |
+| `POST` | `/api/v1/vault/export/ack` | The client kept that file: the export counts (Owner) |
+| `POST` | `/api/v1/vault/rotate` | A new key: everything sealed is re-sealed under it (Owner + confirm) |
+| `POST` | `/api/v1/vault/retired-keys/forget` | Forget retired keys (Owner + confirm) |
+
+The vault key seals every stored credential and is kept out of the backups, so a restore asks for it ([security model](../concepts/security-model.md)). These are the hardening's admin routes: an unpaired caller gets `401 pair_required` in every mode.
+
+**`GET /api/v1/vault`** answers `{key_id, rotating, exported_at, exported_stale, old_keys, retired_keys, format}`: `key_id` is the fingerprint of the key in use; `rotating` says a rotation is under way or didn't finish (the server's next start adopts or discards it); `exported_at` (ms, `0`: never) is when a client last **acknowledged** an export as kept, and `exported_stale` says that export was under a key rotated away since (it can't restore later backups); `retired_keys` is `[{key_id, created}]`, the keys rotations left behind, oldest first (`[]` when none; `created` is when the rotation kept it), and `old_keys` their count; `format` is `"sbvk1"`.
+
+**Exporting.** `POST /api/v1/vault/export` (body `{}`) answers the file, `Cache-Control: no-store`, as an attachment: `{format: "sbvk1", instance, key_id, created, keys: [{key_id, key, created}]}`, the key in use first. It is audited, but it doesn't count as an export yet: the server records it as the export it prepared last. Once the file is written and synced to disk, the client sends `POST /api/v1/vault/export/ack` `{key_id, created}` — the file's own — and gets the `GET /api/v1/vault` object, with `exported_at` now set. The acknowledgement needs no confirm; it counts only for the last export prepared under the key still in use: anything else (a rotation since, another export since, or none) is `409 {"error": "export_stale", "detail": …}` and records nothing — export again. A body without `key_id` or `created`, or one that isn't JSON, is a 400. A download that never landed therefore never reads as a kept key.
+
+**Rotating.** `POST /api/v1/vault/rotate` (body `{}`) answers `{ok: true, key_id}` with the new key's fingerprint. It runs in the backup job's slot (`a backup is already under way`, …), and is refused while a previous rotation is unresolved (`a previous rotation didn't finish: … restart the server first`). The old key is kept, sealed under the new one, for the archives it still opens; export again afterwards.
+
+**Forgetting retired keys.** `POST /api/v1/vault/retired-keys/forget` takes exactly one of `{"key_ids": ["…"]}` and `{"all": true}` and answers `{ok: true, forgotten: n, retired_keys: [{key_id, created}]}` (what is left). An archive sealed under a forgotten key can't be restored with this server's exports any more (only with an older `.sbvk` that still holds it). The key in use can't be forgotten (400); an id that isn't a retired key is a 404 and nothing is forgotten; a body with both, neither, or an empty id is a 400. While a rotation is under way or unresolved it answers `409 {"error": "rotation in progress", "detail": …}`, and no rotation starts while it runs. Audited.
+
+<!-- source: internal/api/vault.go, internal/core/vault.go (VaultStatus, VaultExport, VaultExportAck, ForgetRetiredVaultKeys), internal/store/vault.go -->
 
 ## Server update and restart
 
@@ -1104,7 +1311,7 @@ Each machine gets one token when you add it (`POST /api/v1/machines`): `sbm_` pl
 - A token not starting with `sbm_`, or one that matches no machine (for example, a removed one), gets `401`.
 - Routes under `/machine/v1/t/<chat id>/` answer only for chats currently placed on that machine, and `/machine/v1/p/<project id>/` only for projects with a chat there; anything else gets `403`.
 - Errors here are plain text, not JSON, except under `/machine/v1/registry/`, which answers registry errors as JSON (`{"errors": [{"code", "message"}]}`), as Docker expects.
-- On `hello`, a machine running a different build gets `409`; it then downloads this server's binary (`swbctl`) and restarts into it. A machine on another CPU needs only the same runner and protocol (`core.Version`), since it can't run this binary; when those differ it stays `outdated` in `GET /api/v1/machines` until someone updates it by hand. The machine protocol is version 5 (`core.ProtocolVersion`; 2: images come from the control plane's registry, 3: consult agents, 4: machines build their projects' images, 5: Claude Code for a Claude subscription); it's part of the build, so a machine and its control plane always match.
+- On `hello`, a machine running a different build gets `409`; it then downloads this server's binary (`swbctl`) and restarts into it. A machine on another CPU needs only the same runner and protocol (`core.Version`), since it can't run this binary; when those differ it stays `outdated` in `GET /api/v1/machines` until someone updates it by hand. The machine protocol is version 7 (`core.ProtocolVersion`; 2: images come from the control plane's registry, 3: consult agents, 4: machines build their projects' images, 5: agents' browser, 6: machine token rotation, 7: Claude Code for a Claude subscription); it's part of the build, so a machine and its control plane always match.
 - `POST /machine/v1/bye` `{boot}` → `204`: the agent is stopping (its service stopped or restarting). The machine reads `online: false` at once and nothing new is placed there until its next `hello`; its chats still count as running meanwhile. Only the `boot` of the agent's last `hello` counts (an older process's late goodbye changes nothing). It's best effort: the agent waits 3 s for the answer, sends none when this process never said `hello`, and one that is killed or can't reach the server reads offline after 45 s without a poll, as before. A project image no machine was online to build is built at that `hello`, and a chat's start, its workspace's check (Done) and a consult in its container wait up to 10 s for a machine that said goodbye a moment ago (a restart). A `poll` from another agent process than the one that said goodbye (two running with one token) ends the goodbye.
 - `/machine/v1/registry/` serves the base image (`sb/base`) to every machine, and a project's image (`sb/p-<project id>`) only to a machine where a chat of that project lives; another project's image gets `403` (`no chat of this project runs on this machine`). It's read-only: nothing can be pushed through it. The control plane pushes through its own loopback listener, which isn't under `/machine/v1/`.
 
@@ -1114,7 +1321,7 @@ Each machine gets one token when you add it (`POST /api/v1/machines`): `sbm_` pl
 | `GET` | `/machine/v1/binary.sig` | The release's manifest and signature for that binary (the `swbctl.sig` form: `{"manifest": "<base64>", "signature": "<line>"}`), found among the `swbctl.sig`, `swbctl.prev.sig` and `swbctl.old.sig` kept beside the server's binary by the one that matches the running build; `404` when none does (a development build, or the signature wasn't kept). A machine that isn't a development build runs the binary only when it checks out, and the machine installer checks its first download against it |
 | `POST` | `/machine/v1/hello` | Register on connect: report host facts and build |
 | `POST` | `/machine/v1/bye` | The agent is stopping (`{boot}` → `204`): offline at once, until its next `hello` |
-| `POST` | `/machine/v1/poll` | Long poll (`boot`: the agent process, as in `hello`): report running chats (`running`; `old_runner`: those whose container runs an older runner; `images`: chat id → its container's image label, `switchboard.image`), receive commands (`start`, which answers the image it started from and whether it built it; `build`: build a project's image ahead or to check a script, `{build_id, project_id, image, base}`, answering `{tag, hash, built, seconds}`) |
+| `POST` | `/machine/v1/poll` | Long poll (`boot`: the agent process, as in `hello`): report running chats (`running`; `busy`: the ones of them whose runner is mid-turn — a newer machine's answer, its absence saying the machine doesn't report its turns' state; `old_runner`: those whose container runs an older runner; `images`: chat id → its container's image label, `switchboard.image`; `registry_logins`: project id → the generation of its registry logins the machine's image cache holds, `null` without Docker for agents), receive commands (`start`, which answers the image it started from and whether it built it; `build`: build a project's image ahead or to check a script, `{build_id, project_id, image, base}`, answering `{tag, hash, built, seconds}`; `registry_logins`: `{sets: {<project id>: {gen, logins: [{host, username, password}]}}}`, the whole set the image cache should hold, replacing what it held, kept in memory only; sent when what the poll reports differs, and only to a machine whose capability says `registry_logins` and tier `vm`) |
 | `POST` | `/machine/v1/results/{id}` | Return a command's result |
 | `POST` | `/machine/v1/start-progress` | A start's progress on the machine, for the apps: `thread_id`, `phase` (`pulling` with `done`/`total` layers, `building`, or `workspace`). Counted only for a start under way on that machine, and not after its container is up; `204` |
 | `GET` | `/machine/v1/base` | The base image to pull (`repo`, `digest`, `id`, `tag`) for the machine's git work and clean-ups; `204` for a machine that builds its own (another kind of CPU than the server); `202` while the control plane builds or pushes it: ask again |

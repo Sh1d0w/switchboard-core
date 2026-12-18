@@ -480,7 +480,8 @@ func (e *Engine) runnerTool(t *store.Thread, name string, raw json.RawMessage) (
 		if _, streamed := a["sha"]; !streamed || !e.offers(t, "attach") {
 			return "", false, nil
 		}
-		out, err := e.attachStreamed(t, s("sha"), s("path"), s("caption"), s("preview_b64"), int(num(a["preview_pages"])), s("poster_sha"))
+		pages, _ := a["preview_pages"].(float64) // (agentPreview takes 0 to 100000)
+		out, err := e.attachStreamed(t, s("sha"), s("path"), s("caption"), s("preview_b64"), int(max(0, min(pages, 1e6))), s("poster_sha"))
 		return out, true, err
 	case "artifact_read":
 		ar, err := e.st.Artifact(s("id"), 0)

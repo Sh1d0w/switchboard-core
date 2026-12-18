@@ -1,7 +1,7 @@
 {
   "api": 2,
   "api_min": 1,
-  "protocol": 5,
+  "protocol": 7,
   "setup_schema": 1,
   "levels": [
     {"api": 1, "since": "0.1.0", "what": "the first level"},
@@ -13,6 +13,6 @@
   },
   "keys": {
     "health": ["api", "api_min", "mode", "ok", "time", "version"],
-    "whoami": ["api", "api_min", "arch", "network", "restartable", "updatable", "url", "version"]
+    "whoami": ["api", "api_min", "arch", "feed", "log", "network", "operator", "restartable", "security", "updatable", "url", "version"]
   }
 }

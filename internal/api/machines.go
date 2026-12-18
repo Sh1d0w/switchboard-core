@@ -1,8 +1,10 @@
 package api
 
 import (
+	"context"
 	_ "embed"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strings"
@@ -58,6 +60,8 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 			Price    *float64  `json:"price"` // per hour; 0: costs nothing extra
 			// Docker without a VM where the machine has no KVM (the compose tier)
 			DockerNoVM *bool `json:"docker_no_vm"`
+			// how much its registry cache keeps, in bytes (0: the default)
+			DockerCacheMax *int64 `json:"docker_cache_max"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
@@ -82,10 +86,12 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		if req.DockerNoVM != nil {
 			m.DockerNoVM = *req.DockerNoVM
 		}
+		if req.DockerCacheMax != nil {
+			m.DockerCacheMax = *req.DockerCacheMax
+		}
 		if err := a.e.UpdateMachine(m); err != nil {
 			return err
 		}
-		a.e.Emit("", "", "machines", nil, true)
 		writeJSON(w, 200, m)
 		return nil
 	})
@@ -138,31 +144,47 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		writeJSON(w, 200, map[string]bool{"removed": removed})
 		return nil
 	})
+	// A machine's token, rotated: the new one is shown once and the machine can't fetch it —
+	// it has to be put on the machine by hand (its token file), or the machine re-enrolled.
+	// An expired machine's own rotation no longer reaches it, so this is how it gets a token
+	// again; until then the machine waits with its work intact.
+	h("POST /api/v1/machines/{id}/rotate", func(w http.ResponseWriter, r *http.Request) error {
+		id := r.PathValue("id")
+		tok, err := a.e.RotateMachineToken(id) // the Owner replaces it: the old token ends at once
+		if err != nil {
+			return err
+		}
+		a.st.LogAuthAudit(deviceID(r), "machine", id, "ok", clientIP(r))
+		writeJSON(w, 200, map[string]any{"ok": true, "token": tok})
+		return nil
+	})
 
 	// what a new machine fetches: the script (public; it asks for the token) and this binary
+	recordRegistered("GET /machine/install.sh")
 	root.HandleFunc("GET /machine/install.sh", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/x-shellscript; charset=utf-8")
 		_, _ = w.Write(installScript)
 	})
-	machineOnly := func(w http.ResponseWriter, r *http.Request) bool {
-		tok, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		if _, err := a.st.MachineByToken(tok); tok == "" || err != nil {
-			if err != nil && strings.HasPrefix(tok, "sbm_") && a.e.Empty() { // a new server, perhaps about to be restored
-				http.Error(w, "this control plane is new and doesn't know any machines yet", http.StatusServiceUnavailable)
-				return false
-			}
-			http.Error(w, "unknown machine", http.StatusUnauthorized)
-			return false
-		}
-		return true
+	// machineOnly: the same gate the machine's own routes apply (shape, lookup, age, replaced
+	// token, and the request registered so an Owner's rotation ends it). The binary and its
+	// signature are let through on a token in its rotate-only grace and on a replaced one, like
+	// hello and the rotation: an outdated machine updates first (its hello answers 409 before it
+	// says rotate), and its new build's hello rotates — refused here, an older agent couldn't do
+	// either and would die at 120 days. They serve the server's own public program.
+	machineOnly := func(w http.ResponseWriter, r *http.Request) (*http.Request, func(), bool) {
+		_, r, done, ok := core.MachineTokenGate(a.e, w, r, true)
+		return r, done, ok
 	}
 	// the release's manifest and signature for the binary below (the swbctl.sig upload's form):
 	// a machine that isn't a development build runs the binary only when it checks out. 404 when
 	// the running build has none (a development build, or its swbctl.sig wasn't kept).
+	recordRegistered("GET /machine/v1/binary.sig")
 	root.HandleFunc("GET /machine/v1/binary.sig", func(w http.ResponseWriter, r *http.Request) {
-		if !machineOnly(w, r) {
+		_, done, ok := machineOnly(w, r)
+		if !ok {
 			return
 		}
+		defer done()
 		sig := a.up.runningSig()
 		if sig == nil {
 			http.Error(w, "this control plane's build ("+core.Build+") has no release signature", http.StatusNotFound)
@@ -171,10 +193,13 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(sig)
 	})
+	recordRegistered("GET /machine/v1/binary")
 	root.HandleFunc("GET /machine/v1/binary", func(w http.ResponseWriter, r *http.Request) {
-		if !machineOnly(w, r) {
+		r, done, ok := machineOnly(w, r)
+		if !ok {
 			return
 		}
+		defer done()
 		f, err := runningBinary()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -187,10 +212,29 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 			return
 		}
 		w.Header().Set("Content-Type", "application/octet-stream")
-		http.ServeContent(w, r, "swbctl", fi.ModTime(), f)
+		// (read under the request's context: an Owner's rotation ends a download on the token
+		// it replaced mid-way)
+		http.ServeContent(w, r, "swbctl", fi.ModTime(), ctxReadSeeker{r.Context(), f})
 	})
+	recordRegistered("/machine/v1/")
 	root.Handle("/machine/v1/", a.e.MachineAPI())
 }
+
+// ctxReadSeeker reads rs until ctx ends: a stream that the context's cancel stops mid-way
+// (http.ServeContent copies to the end otherwise).
+type ctxReadSeeker struct {
+	ctx context.Context
+	rs  io.ReadSeeker
+}
+
+func (c ctxReadSeeker) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.rs.Read(p)
+}
+
+func (c ctxReadSeeker) Seek(off int64, whence int) (int64, error) { return c.rs.Seek(off, whence) }
 
 var errMachineName = &apiError{"give the machine a name (up to 60 characters)"}
 

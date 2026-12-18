@@ -137,16 +137,16 @@ func TestSpawnEffort(t *testing.T) {
 	call := func(args string) (string, error) {
 		return e.callTool(context.Background(), nil, lead, "spawn_agent", json.RawMessage(args))
 	}
-	if _, err := call(`{"role":"a","task":"t","model":"Haiku","effort":"max"}`); err == nil || !strings.Contains(err.Error(), "Haiku takes effort low, high") {
+	if _, err := call(`{"role":"a","task":"task a 1","model":"Haiku","effort":"max"}`); err == nil || !strings.Contains(err.Error(), "Haiku takes effort low, high") {
 		t.Errorf("a level Haiku lacks: %v", err)
 	}
-	if _, err := call(`{"role":"a","task":"t","model":"Haiku","effort":"low"}`); err != nil {
+	if _, err := call(`{"role":"a","task":"task a 2","model":"Haiku","effort":"low"}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := call(`{"role":"b","task":"t"}`); err != nil {
+	if _, err := call(`{"role":"b","task":"task b 3"}`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := call(`{"role":"c","task":"t","model":"Haiku"}`); err != nil {
+	if _, err := call(`{"role":"c","task":"task c 4","model":"Haiku"}`); err != nil {
 		t.Fatal(err)
 	}
 	kids, _ := e.st.Children(lead.ID)

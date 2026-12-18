@@ -131,16 +131,19 @@ too.
 
 | Tool | What it does |
 |---|---|
-| `switchboard_memory_edit` | Replace exact text that occurs once, or append a line. Safe while other agents save at the same time (preferred for `RULES.md` and `MEMORY.md`). |
-| `switchboard_memory_write` | Create or replace a whole file (for new notes files). |
+| `switchboard_memory_edit` | Replace exact text that occurs once, append a line, or remove one. Safe while other agents save at the same time (preferred for `RULES.md` and `MEMORY.md`). Every write is verified after it's written and rolled back if it didn't take; the result reports what changed (lines and a short diff). |
+| `switchboard_memory_write` | Create or replace a whole file in one verified call (at most 64 KB): for new notes files, and for a file a tidy reworks throughout. |
 | `switchboard_memory_read` | Read one file. |
 | `switchboard_memory_search` | Search by words and meaning. |
 | `switchboard_memory_list` | List the files. |
 
+A line over 240 characters that a call writes to `MEMORY.md` or `RULES.md` earns a note in the
+result pointing at `notes/` — memory is one bullet per row. The note never refuses the write.
+
 Agents are told never to store secrets in memory, and the work log masks the project's
 secrets in reports.
 
-<!-- source: internal/core/tools.go; internal/core/env.go -->
+<!-- source: internal/core/tools.go; internal/core/env.go; internal/core/memverify.go -->
 
 ## Search
 

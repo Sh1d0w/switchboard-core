@@ -12,7 +12,7 @@ machine") and any others you added in **Settings → Machines**. When a chat sta
 nowhere to run yet, Switchboard picks the machine with the most room for it. Once a chat
 has started somewhere, that machine is its *home*.
 
-<!-- source: internal/core/placement.go; internal/core/imageshare.go (machineSharesImages); internal/core/machines.go (placeChat, pickMachine); Sh1d0w/switchboard:src/ChatPane.qml (on <machine> tooltip); Sh1d0w/switchboard:src/MachinesPane.qml (price) -->
+<!-- source: internal/core/placement.go; internal/core/imageshare.go (machineSharesImages); internal/core/machines.go (placeChat, pickMachine, machineGrace); Sh1d0w/switchboard:src/ChatPane.qml (on <machine> tooltip); Sh1d0w/switchboard:src/MachinesPane.qml (price) -->
 
 ## A chat stays on its home machine
 
@@ -20,7 +20,12 @@ A chat's workspace, its uncommitted work and the agent's session live on its hom
 so it always starts there again. It moves only when its machine is drained (**Runs chats**
 off), removed, or loses a label the project needs. It then starts on another machine from
 its branch, with a hand-off brief, and the uncommitted work stays behind. If the home
-machine is offline, the chat waits for it. A machine whose service is stopping or restarting
+machine is offline, the chat waits for it: up to a minute, or for the rest of the machine's
+**five-minute grace** when it has stopped polling but is within it (a flaky link keeps the
+machine's containers running — see
+[Adding machines → How the pool works](../how-to/add-machines.md#how-the-pool-works)): a
+start or a message waits rather than fails, and the machine's chats are taken as gone only
+past the grace. A machine whose service is stopping or restarting
 reads offline from that moment (its agent says so as it goes), so a new chat isn't placed
 on it then. An agent that is killed, or can't reach the server as it stops, can't say so: that
 machine reads offline after 45 seconds without a sign of life.
@@ -52,6 +57,7 @@ extra time.
 | Disk | 0.10 | free ÷ total, on the disk Docker keeps images and containers on |
 | Chats | 0.30 | 1 − (chats there ÷ its capacity) |
 | Image | +0.10 | the project's current image (for its current bootstrap) is already there: no pull needed |
+| Browser | +0.15 | the machine hasn't said it can't run [agents' browser](../how-to/browser-for-agents.md) (it runs it, or hasn't reported since it connected), or the project's browser is off |
 | Repositories | +0.03 | the project's repositories are already there (always true on the server) |
 | Price | up to +0.03 | cheaper machines score more; a machine without a price counts as free |
 
@@ -65,6 +71,12 @@ loses to an idle one without it. A new bootstrap script, or a new base image, me
 machine has the current image until it pulls the new one. (A machine with another kind of
 CPU than the server builds its own images; for it, the bonus means it has built the current
 one.)
+
+**The browser** is a preference, not a rule. New chats of a project with the browser on lean to
+machines that can run it (a chat on one that can't has no browser): the bonus is a little more
+than the image's, so a much busier machine that can run it still loses to an idle one that
+can't, and a project whose machines can't run it still gets one of them. The placement's
+reason says "it can run the project's browser" when that decided it.
 
 **Price** is a tie-breaker. Set a machine's cost per hour in **Settings → Machines** (the machine's pencil button),
 in any currency (use the same one for every machine). It decides between machines with

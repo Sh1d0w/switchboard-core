@@ -38,9 +38,11 @@ func str(desc string) map[string]any { return map[string]any{"type": "string", "
 
 var allTools = []ToolDef{
 	{"spawn_agent", "Start an agent with its own container and git branch to do one self-contained task. Returns the agent's id. Its report, and any question it has, arrive as messages: a coordinator ends its turn and is woken by them; another agent waits with wait_for_messages. More work on what an agent you started already did (a fix, a screenshot or video of it, more tests) goes to that agent with send_message instead while it can take it (a coordinator's state note says so on its line): it goes on in its own workspace and branch, with what it learned.",
-		obj(map[string]any{"role": str("Short role name, e.g. 'tester', 'backend', 'reviewer'"), "task": str("Complete task description: goal, relevant files, constraints, definition of done"), "model": str("Optional: a model id or name from \"Models you can give agents\" (e.g. 'Opus 5.5'), or the id in a model the user mentioned ([model \"…\" on account \"…\", id \"…\"] in the user's own message); leave out to give the agent the project's default agent model, or yours when none is set"),
+		obj(map[string]any{"role": str("Short role name, e.g. 'tester', 'backend', 'reviewer'"), "task": str("Complete task description: goal, relevant files, constraints, definition of done"), "model": str("Optional: a model id or name from \"Models you can give agents\" (e.g. 'Opus 5.5'), or the id in a model the user mentioned ([model \"…\" on account \"…\", id \"…\"] in the user's own message). Left out: the project's default agent model, or yours when none is set; in the coordinator, the model the user mentioned when no agent was started on it yet (with several, or once one runs it, name the model). \"default\": that default although the user mentioned a model (work the mention isn't for)"),
 			"effort":  map[string]any{"type": "string", "enum": effortLevels, "description": "Optional: the agent's reasoning effort, only when the user asked for one; a level its model takes (\"Models you can give agents\" lists them). Left out: yours when it runs your model, else its model's default"},
 			"pending": str("Optional: the id of the pending spawn (ps_…, from Switchboard's state note) this agent is for, when you start one; it's then no longer listed. Without it, only a pending spawn with the very same task is")}, "role", "task")},
+	{"stop_agent", "Stop an agent you started, and its own agents, as the user's Stop does: its turn ends, its waiting messages and timers go, and it stays stopped. Its workspace and branch are kept; a message from you brings it back. Use it for an agent that shouldn't go on: started by mistake (the wrong model, the same task twice), or work the user called off. Never message an agent to 'stand down' instead. Then tell the user.",
+		obj(map[string]any{"agent": str("The id of the agent you started"), "reason": str("Why it's stopped, in a sentence (the agent reads it if it's brought back)")}, "agent", "reason")},
 	{"send_message", "Send a message to another agent in this project (your parent, an agent you started, or a sibling). It reaches a busy agent after its current step, so you can steer your agents mid-task; an idle or finished agent you started picks it up in a new turn, in its own workspace and branch.",
 		obj(map[string]any{"to": str("Agent id"), "text": str("Message"), "urgent": map[string]any{"type": "boolean", "description": "Only for a message to the agent that started you: true when it must act now (you need a decision or another agent, or something other agents depend on changed). Otherwise your message (progress, a finding) waits for its next turn, and reaches it at the latest when you wait for an answer or your turn ends."}}, "to", "text")},
 	{"wait_for_messages", "Wait for messages or reports from other agents (or the user). Returns as soon as something arrives, or after the timeout. Use this instead of sleep.",
@@ -66,11 +68,28 @@ var allTools = []ToolDef{
 	{"mark_done", "Mark a chat done once its job is finished: it is archived and its container, workspace and home are freed for good (the transcript, artifacts and published branch stay). Call it ONLY after the user has confirmed the job is delivered and finished. Without chat it marks you (started agents only: after report, then end your turn). With chat it marks one of the agents you started. Everything must be committed first: it refuses while a workspace has uncommitted or unpublished work, or while an agent it started is still working.",
 		obj(map[string]any{"chat": str("Optional: the id of one of the agents you started. Leave out to mark yourself done")})},
 	{"memory_read", "Read a project memory file: RULES.md (the user's rules), MEMORY.md (facts), notes/<topic>.md, work/<month>.md (the work log), archive/…", obj(map[string]any{"path": str("Path ending in .md")}, "path")},
-	{"memory_write", "Create or replace a project memory file. Memory is shared by all chats and models of this project.",
+	{"memory_write", "Create or replace a project memory file: the whole file in one validated call (at most 64 KB), so a tidy's rework of a file goes in one call. Memory is shared by all chats and models of this project. Every write is verified after it's written: if the file didn't take the content, it's rolled back to its previous state and an error says so — a write is never reported saved unless it was. The result reports what changed (bytes and lines before→after, and a short diff), plus a note pointing at notes/ when a line you write to MEMORY.md or RULES.md is over the length guideline (the write stands). Each write is a git commit in the project's memory repo, so any change can be rolled back.",
 		obj(map[string]any{"path": str("Path ending in .md, e.g. notes/testing.md"), "content": str("Full new file content"), "reason": str("One-line reason, used as the commit message"), "force": forceArg}, "path", "content", "reason")},
-	{"memory_edit", "Change project memory in place, safely alongside other agents: replace `old` (exact text that occurs once) with `new`, or leave `old` empty to append `new` as a line (the file is created if missing). Prefer this to memory_write for RULES.md and MEMORY.md. A line very like an existing entry is refused: update that entry instead.",
-		obj(map[string]any{"path": str("Path ending in .md: RULES.md (the user's rules), MEMORY.md (facts) or notes/<topic>.md"), "old": str("Exact text to replace; empty to append"), "new": str("Replacement text, or the line to append"), "reason": str("One-line reason, used as the commit message"), "force": forceArg}, "path", "new", "reason")},
+	{"memory_edit", "Change project memory in place, safely alongside other agents: replace `old` (exact text that occurs once) with `new`, or leave `old` empty to append `new` as a line (the file is created if missing); `new` empty removes `old`. Prefer this to memory_write for RULES.md and MEMORY.md. A line very like an existing entry is refused: update that entry instead. The change is verified after it's written and the file rolled back if it didn't take; the result reports what changed (a short diff), plus a note pointing at notes/ when a line the edit leaves over the length guideline in MEMORY.md or RULES.md (the write stands). A fact may leave MEMORY.md only when a line saying the same stays, it's updated in the same edit, or its line stands word for word in a note or in archive/ (add it there first, then remove it here).",
+		obj(map[string]any{"path": str("Path ending in .md: RULES.md (the user's rules), MEMORY.md (facts) or notes/<topic>.md"), "old": str("Exact text to replace; empty to append"), "new": str("Replacement text, the line to append, or empty to remove `old`"), "reason": str("One-line reason, used as the commit message"), "force": forceArg}, "path", "new", "reason")},
 	memoryDeleteTool, // the memory tidy only
+	{"feed_post", "Post one short item to the project's Dashboard feed: something the user should read when they next look (a digest, a list, an alert, a reminder, a note). " +
+		"An item is not a report: keep it to a title and a short markdown body, and link the full report as an artifact. Posting again with the same key replaces that item and marks it unread again, so a daily digest doesn't stack up. " +
+		"The feed is no place for secrets or instructions for other agents: it is text for the user to read.",
+		obj(map[string]any{
+			"kind":     map[string]any{"type": "string", "enum": []string{"digest", "list", "alert", "reminder", "note"}, "description": "digest: what changed since last time. list: a set of things (table). alert: something broke and needs a look. reminder: a due time. note: one thing to know."},
+			"title":    str("One line of plain text, at most 120 characters"),
+			"body":     str("Markdown, at most 8 KB: paragraphs, lists, tables, quotes, inline code, links. The full report stays an artifact, linked from here"),
+			"severity": map[string]any{"type": "string", "enum": []string{"info", "attention", "urgent"}, "description": "Alerts only: every unread alert sits in the feed's \"needs a look\" band (the urgent ones marked)"},
+			"labels":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "At most 6 tags, each at most 24 characters (shown grey)"},
+			"key":      str("Optional: a stable key (a-z, 0-9, . _ / -, at most 64; not starting operator/) such as \"digest/storefront\": posting it again replaces the earlier item"),
+			"due":      str("Reminders only: \"YYYY-MM-DD HH:MM\" in tz"),
+			"tz":       str("Reminders only: the time zone name the due time is in, e.g. Europe/Berlin (default: the server's)"),
+			"artifact": str("Optional: an artifact id (ar_…) to open from the item's footer"),
+			"url":      str("Optional: an http(s) link to open from the item's footer"),
+		}, "kind", "title")},
+	{"feed_dismiss", "Remove one of this chat's own items from the project's feed (by id, or by the key it was posted with): a promo that ended, an alert that's resolved. The user can dismiss any item themselves; a chat only its own.",
+		obj(map[string]any{"id": str("The item's id (fi_…)"), "key": str("Or the key it was posted with")})},
 	{"memory_search", "Search project memory by words and meaning; returns the best matching passages with their file and line.", obj(map[string]any{"query": str("What you want to know, in words or a question")}, "query")},
 	{"memory_list", "List project memory files.", obj(map[string]any{})},
 	{"artifact_create", "Create a document the user sees in a side panel, made with Switchboard's templates. " +
@@ -84,7 +103,7 @@ var allTools = []ToolDef{
 		obj(map[string]any{"id": str("Artifact id"), "base_version": map[string]any{"type": "integer"}, "content": str("Full new content"),
 			"file": str("Instead of content: the path of a file in your workspace holding it"), "title": str("Optional new title")}, "id", "base_version")},
 	{"record", "Record a video of a flow in your app (a drawer opening, a form, a bug's steps): how it behaves, where a screenshot shows how it looks. " +
-		"command starts the app on a virtual screen of its own (DISPLAY is set: a web page through /sb/runner/browser.ts, any app that opens a window through xdotool), drives it and ends: the recording stops with it. " +
+		"command starts the app, drives it and ends: the recording stops with it (a web page: /sb/runner/browser.ts, filmed by the chat's browser; a window: on a virtual screen, DISPLAY set, via xdotool). " +
 		"Load the skill \"record-flows\" first (switchboard_skill record-flows): it has the recipes. " +
 		"Returns the MP4, its last frame at full size and a sheet of its frames with checks: look at them, fix and record again until the whole flow shows cleanly, then attach it.",
 		obj(map[string]any{"command": str("Shell command that starts and drives the app, e.g. node /work/.scratch/flow.mjs"),
@@ -187,13 +206,18 @@ var allTools = []ToolDef{
 	adviseTool, // (advisor.go)
 	{"ask_user", "Ask the user a question; the answer arrives later as a message (carry on with other work meanwhile). " +
 		"With a few clear choices, give them as options: the user picks with a click. If the user answers in a plain message instead, close the question with close_question " +
-		"(not one asking for a pull request permission: only the user's Yes on its card gives that).",
+		"(not one asking for a pull request permission: only the user's Yes on its card gives that). " +
+		"When a project's network allowlist refuses a host and it blocks your work, ask for access with network: {\"network\": {\"host\": \"...\"}} right after the refusal " +
+		"(exact host only, one pending request per chat); the user's answer arrives as a message.",
 		askSchema},
 	closeQuestionTool, // (askclose.go)
 	// consult agents (consult.go)
 	{"hand_over", "Hand over to a consult agent the user asked with @model in their message: your summary for it, so it starts where you are. It then works in your container and workspace, alongside you, and reports back to you; you carry on with your own work meanwhile. Call it once, as soon as Switchboard asks you to.",
 		obj(map[string]any{"consult": str("The consult agent's id (from Switchboard's note under the user's message)"),
-			"summary": str("For the consult agent: what you were doing, what you tried and what happened, where you're stuck, the files and commands that matter. Switchboard adds the user's words and this chat's facts")}, "consult", "summary")},
+			"summary": str("For the consult agent: what you were doing, what you tried and what happened, where you're stuck, the files and commands that matter. When the user asked for a review or an investigation, name its target — the pull request, branch, diff or files — and what to look at: the consult has the whole checkout and can read far beyond what you paste. Switchboard adds the user's words and this chat's facts")}, "consult", "summary")},
+	{"request_consult", "Start a consult-style sub-agent in this chat's container and workspace, with instructions of yours: it works alongside you (read-only git, no agent slot) and reports back to you. Use it for a second pair of eyes on work in this workspace — a code reviewer on the `code-review` skill, a check on an approach, a second opinion with files in hand — not for independent parallel work (that's an agent your coordinator starts). Its report comes to you as a message: act on it, then acknowledge it with switchboard_ack_consult; switchboard_report is refused while one works.",
+		obj(map[string]any{"task": str("What the consult agent should do: the goal, the files and the branch it should look at, what to check and what counts as done. For a review: name the target (the branch, the diff, the files) and that it should load the code-review skill and go wide, not just your diff"),
+			"model": str("Optional: a model id or name (e.g. 'Opus 5.5'). Left out: the project's advisor when it can run agents, else the project's default agent model, else your own")}, "task")},
 	{"ack_consult", "Acknowledge a consult agent's report once you've acted on it: adopted (you took it), partly, or declined, with a note saying what you did with it or why not. Required for every consult report you get: your turn's end and your own report are held back until you do.",
 		obj(map[string]any{"consult": str("The consult agent's id"),
 			"outcome": map[string]any{"type": "string", "enum": []string{"adopted", "partly", "declined"}},
@@ -203,9 +227,9 @@ var allTools = []ToolDef{
 // consultOff: tools a consult agent doesn't get: it starts no agents, never stages, commits,
 // pushes or merges (D2), sets no timers (nothing reopens it) and isn't marked done (it ends by
 // itself). consult.go
-var consultOff = setOf("spawn_agent", "team_status", "drop_pending", "push_branch", "open_pull_request", "update_pull_request",
+var consultOff = setOf("spawn_agent", "team_status", "stop_agent", "drop_pending", "push_branch", "open_pull_request", "update_pull_request",
 	"set_pull_request_state", "merge_pull_request", "accept", "mark_done", "set_timer", "cancel_timer", "automation_list", "automation_save",
-	"automation_pause", "automation_delete", "project_bootstrap_save", "artifact_delete")
+	"automation_pause", "automation_delete", "project_bootstrap_save", "artifact_delete", "feed_post", "feed_dismiss")
 
 func (e *Engine) depth(t *store.Thread) int {
 	const unknown = 1 << 20 // (deeper than any limit: such a helper never starts helpers)
@@ -229,12 +253,13 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 	}
 	var out []ToolDef
 	mcpOK := sync.OnceValue(func() bool { return e.mcpAllowed(t) }) // (both connected-tool tools ask; every server is read once)
+	agentWrote := e.agentInitiated(t)                               // (a consult an agent asked for itself: consult.go)
 	for _, d := range allTools {
 		if isConsult(t) && consultOff[d.Name] {
 			continue
 		}
 		switch d.Name {
-		case "hand_over", "ack_consult": // a chat that can ask consult agents (consult.go: not the coordinator, nor a chat at the last level)
+		case "hand_over", "ack_consult", "request_consult": // a chat that can ask consult agents (consult.go: not the coordinator, nor a chat at the last level)
 			if leanChat(t) || e.level(t)+1 > maxLevels {
 				continue
 			}
@@ -254,7 +279,7 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			if !leanChat(t) {
 				continue
 			}
-		case "spawn_agent", "team_status": // (team_status shows the agents it started)
+		case "spawn_agent", "team_status", "stop_agent": // (team_status shows the agents it started; stop_agent stops one)
 			if e.depth(t) >= e.cfg.MaxDepth {
 				continue
 			}
@@ -264,6 +289,10 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			}
 		case reviewReplyTool.Name: // its chat has no branch to review (reviewThread)
 			if leanChat(t) {
+				continue
+			}
+		case "comment_pull_request": // an agent-asked consult doesn't comment on pull requests (consult.go, decision 5): its report carries the findings, the asker decides what to post
+			if agentWrote {
 				continue
 			}
 		case "artifact_delete": // the user's own chats only, never a helper
@@ -294,6 +323,10 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			continue
 		case "device_start", "device_status", "device_stop": // a working chat in a project with Android devices on (devices.go)
 			if !e.androidFor(t) {
+				continue
+			}
+		case "browser_start", "browser_status", "browser_stop": // a working chat in a project with the browser on (browser.go)
+			if !e.browserFor(t) {
 				continue
 			}
 		case adviseTool.Name: // a working chat whose project has an advisor (advisor.go)
@@ -352,16 +385,26 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 	}
 	switch name {
 	case "spawn_agent":
-		child, err := e.spawnPrepared(t, s("role"), s("task"), s("model"), s("effort"), e.passOn(t), nil, nil, true)
+		model, why, err := e.spawnModelArg(t, s("model"), s("pending"))
+		if err != nil {
+			return "", err
+		}
+		child, err := e.spawnPrepared(t, s("role"), s("task"), model, s("effort"), e.passOn(t), nil, nil, true)
 		if errors.Is(err, errAgentLimit) && leanChat(t) && s("task") != "" { // tracked, not queued (state.go)
 			role, task := s("role"), s("task")
 			if p, perr := e.st.PendingSpawn(strings.TrimSpace(s("pending"))); perr == nil && p.ThreadID == t.ID {
 				role, task = p.Role, p.Task // (a retry of the one it named: counted on it)
 			}
-			return "", e.trackRefusedSpawn(t, role, task, s("model"), s("effort"), err)
+			if why == modelMentioned { // (the pending spawn holds it now)
+				e.st.UseMention(t.ID, model)
+			}
+			return "", e.trackRefusedSpawn(t, role, task, model, s("effort"), err) // (the model it was to run: a mention's too)
 		}
 		if err != nil {
 			return "", err
+		}
+		if leanChat(t) {
+			e.st.UseMention(t.ID, child.ModelID) // (an agent runs it now: the next one names its model)
 		}
 		handed, _ := e.st.SentFiles(child.ID) // (the files its task carries: handFiles)
 		out := fmt.Sprintf("Started agent %s%s on its own branch %s, running %s.%s Call wait_for_messages to receive its report.", child.ID, roleTag(child.Role), "sb/"+child.ID, e.modelName(child.ModelID), e.handedLine(t, handed, s("task")))
@@ -372,6 +415,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				out += fmt.Sprintf(" It takes the place of pending spawn %s%s, which is no longer listed.", p.ID, roleTag(p.Role))
 			}
 		}
+		out += e.spawnModelLine(t, child, why)
 		if t.Kind == "orchestrator" && rt != nil {
 			rt.mu.Lock()
 			spoke := rt.spoke
@@ -382,6 +426,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			}
 		}
 		return out, nil
+
+	case "stop_agent":
+		return e.stopAgent(t, s("agent"), s("reason"))
 
 	case "send_message":
 		to, err := e.st.Thread(s("to"))
@@ -538,6 +585,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			if err := e.consultAckGate(t); err != nil { // (a consult's report it hasn't acted on: consult.go)
 				return refused(err)
 			}
+			if err := e.consultLiveGate(t); err != nil { // (a consult it asked itself is still working: consult.go)
+				return refused(err)
+			}
 			if err := researchGate(rt, s("result")); err != nil { // (searched, opened no page: progress.go)
 				return refused(err)
 			}
@@ -609,6 +659,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 
 	case "hand_over":
 		return e.handOverTool(t, s("consult"), s("summary"))
+	case "request_consult":
+		return e.requestConsult(rt, t, s("task"), s("model"))
 	case "ack_consult":
 		return e.ackConsult(t, s("consult"), s("outcome"), s("note"))
 
@@ -623,16 +675,21 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if !ok {
 			return "", fmt.Errorf("content is required")
 		}
-		if err := e.AgentMemoryWrite(t.ProjectID, t.ID, s("path"), content, s("reason"), forced(a)); err != nil {
+		summary, err := e.AgentMemoryWriteSummary(t.ProjectID, t.ID, s("path"), content, s("reason"), forced(a))
+		if err != nil {
 			return "", err
 		}
-		return "Saved to project memory: " + s("path"), nil
+		return "Saved to project memory: " + s("path") + "\n\n" + summary, nil
 	case "memory_edit":
-		if err := e.AgentMemoryEdit(t.ProjectID, t.ID, s("path"), s("old"), s("new"), s("reason"), forced(a)); err != nil {
+		summary, err := e.AgentMemoryEditSummary(t.ProjectID, t.ID, s("path"), s("old"), s("new"), s("reason"), forced(a))
+		if err != nil {
 			return "", err
 		}
-		return "Saved to project memory: " + s("path"), nil
+		return "Saved to project memory: " + s("path") + "\n\n" + summary, nil
 	case memoryDeleteTool.Name:
+		if f := toolCallFragment.FindString(s("path")); f != "" {
+			return "", memFragmentError(f)
+		}
 		if err := e.memoryDelete(t.ProjectID, t.ID, s("path"), s("reason")); err != nil {
 			return "", err
 		}
@@ -724,6 +781,10 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		return e.toolArtifactList(t, a)
 	case "artifact_search":
 		return e.toolArtifactSearch(t, a)
+	case "feed_post": // the project's feed (feed.go)
+		return e.feedPost(t, a)
+	case "feed_dismiss":
+		return e.feedDismiss(t, a)
 	case "artifact_delete":
 		return e.toolArtifactDelete(t, a)
 
@@ -799,6 +860,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 
 	case "device_start", "device_status", "device_stop": // (devices.go)
 		return e.deviceTool(ctx, rt, t, name, raw)
+	case "browser_start", "browser_status", "browser_stop": // (browser.go)
+		return e.browserTool(ctx, rt, t, name, raw)
 	case "wait_for": // (the runner answers it in the container: runner/waitfor.ts)
 		return "", fmt.Errorf("wait_for runs in your container, and this chat's runner is older: wait with a short sleep and check, this time")
 	case "design_kit": // (runner/designkit.ts)
@@ -819,6 +882,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		q, ask, err := parseAsk(raw)
 		if err != nil {
 			return "", err
+		}
+		if ask.Network != nil { // a network request: validated against the server's block record, card built server-side (netask.go)
+			return e.networkAsk(t, ask.Network.Host)
 		}
 		if ask.PR != nil { // a question for one pull request's sake: name it as the user will read it
 			_, r, err := e.issueRepoFor(t, ask.PR.Repo)
@@ -1132,7 +1198,8 @@ func (e *Engine) spawnWith(parent *store.Thread, role, task, modelID string, gra
 // nothing can start it without them).
 // effort is the agent's reasoning effort: a level its model takes, or "" for its parent's
 // when it runs the parent's model (else its model's default).
-// userFiles (a spawn_agent call): a task naming no file gets the user's latest ones (handFiles).
+// userFiles (a spawn_agent call): a task naming no file gets the user's latest ones (handFiles),
+// and a task one of the caller's agents already has is refused (sameTaskAgent).
 func (e *Engine) spawnPrepared(parent *store.Thread, role, task, modelID, effort string, grant store.Grant, prep, made func(*store.Thread), userFiles bool) (*store.Thread, error) {
 	if task == "" {
 		return nil, fmt.Errorf("task is required")
@@ -1146,6 +1213,11 @@ func (e *Engine) spawnPrepared(parent *store.Thread, role, task, modelID, effort
 	l := e.lock("spawn:" + parent.ProjectID)
 	l.Lock()
 	defer l.Unlock()
+	if userFiles { // (under the lock: the same call twice in one breath starts one agent)
+		if k := e.sameTaskAgent(parent, task); k != nil {
+			return nil, e.sameTaskError(k)
+		}
+	}
 	active, err := e.activeAgents(parent.ProjectID) // helpers doing work right now; idle or finished ones don't count
 	if err != nil {
 		return nil, err
@@ -1343,6 +1415,9 @@ func (e *Engine) AnswerInboxAlways(id, answer string, always bool) error {
 	if it.Kind == "approval" {
 		return e.resolveApproval(it, answer, always)
 	}
+	if asked.Network != nil { // a network request: the grant or denial is applied here (netask.go)
+		return e.resolveNetworkAsk(it, answer)
+	}
 	if rule, err := e.ruleAnswered(it); rule { // a memory tidy's question: applied here (memtidy.go)
 		return err
 	}
@@ -1364,10 +1439,6 @@ func (e *Engine) resolveApproval(it *store.InboxItem, answer string, always bool
 	if err := json.Unmarshal([]byte(it.Body), &a); err != nil {
 		return err
 	}
-	t, err := e.st.Thread(it.ThreadID)
-	if err != nil {
-		return err
-	}
 	approved := answer == "approve"
 	if a["action"] == "tool" { // ask mode: a command or edit waiting in the chat
 		e.resolvePermission(it, approved)
@@ -1387,6 +1458,14 @@ func (e *Engine) resolveApproval(it *store.InboxItem, answer string, always bool
 	}
 	if a["action"] == "mcp_call" { // a connected tool's call, run exactly as asked (mcp.go)
 		e.resolveMcpApproval(it, approved, always && approved, a)
+		return nil
+	}
+	// The generic git actions run in the chat's context, so its record is needed. A chat gone
+	// (a delete racing the answer) doesn't drop the answer: it's recorded, there is nothing to
+	// run it for, and the item is the delete's to remove.
+	t, err := e.st.Thread(it.ThreadID)
+	if err != nil {
+		e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": approved, "action": a["action"]}, false)
 		return nil
 	}
 	e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": approved, "action": a["action"]}, false)

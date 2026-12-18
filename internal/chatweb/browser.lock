@@ -1,0 +1,36 @@
+{
+  "chrome": {
+    "version": "159.0.8154.59",
+    "revision": "1739869",
+    "downloads": {
+      "linux64": {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-linux64.zip",
+        "size": 208943154,
+        "sha256": "90a50ae501264dcba9ebacf3986475a8ca4fc42c455d06e431da85bea4cca423",
+        "md5": "Q4BGXAchstn7gF55U4qXJg=="
+      },
+      "linux-arm64": {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux-arm64/chrome-linux-arm64.zip",
+        "size": 207208211,
+        "sha256": "fe56e982b4c76a71884a0ebc624ad8c0e47a8b64675bca90e588036adfac3fe9",
+        "md5": "e0wzQ1/pAXPmjZ74eMUdzw=="
+      }
+    }
+  },
+  "chrome-headless-shell": {
+    "downloads": {
+      "linux64": {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux64/chrome-headless-shell-linux64.zip",
+        "size": 131910365,
+        "sha256": "175781202ddace36fc99c5f7ea3d610bb43a6e0bebe318ac61fd4480b0d3f693",
+        "md5": "iCCQTYN1SLoP4Z/nYaAlpA=="
+      },
+      "linux-arm64": {
+        "url": "https://storage.googleapis.com/chrome-for-testing-public/159.0.8154.59/linux-arm64/chrome-headless-shell-linux-arm64.zip",
+        "size": 130026028,
+        "sha256": "d5ab64c278bdc6902aa45101a5b35901436e6f1334c4792a5272a1f1976f1359",
+        "md5": "i+s9hS3yylK1qwOgMXlAMg=="
+      }
+    }
+  }
+}

@@ -15,11 +15,12 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Redirects aren't followed: the next host would get the provider's key.
-var httpClient = &http.Client{Timeout: 120 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+var httpClient = &http.Client{Timeout: 120 * time.Second, CheckRedirect: llm.NoRedirect}
 
 // longClient is for a completion that may take minutes (the advisor, thinking first): only
 // its context ends it.
@@ -48,17 +49,9 @@ func providerRequest(ctx context.Context, pv *store.Provider, method, path strin
 		b, _ := json.Marshal(body)
 		rd = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, pv.BaseURL+path, rd)
+	req, err := llm.NewRequest(ctx, providerOf(pv), method, path, rd)
 	if err != nil {
 		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	k := kindOf(pv)
-	if k.headers != nil {
-		k.headers(req.Header)
-	}
-	if pv.APIKey != "" {
-		k.auth(req.Header, pv.APIKey)
 	}
 	resp, err := clientFor(ctx).Do(req)
 	if err != nil {

@@ -75,6 +75,9 @@ func TestConsultAskedInAnAgentChat(t *testing.T) {
 	if !strings.Contains(body, `[consult agent on model "Claude Opus 5.5"`) || !strings.Contains(body, "switchboard_hand_over with consult `"+c.ID+"`") {
 		t.Errorf("the agent's mail:\n%s", body)
 	}
+	if !strings.Contains(body, "the target the user asked it to work on") { // (a review's target: the handover names it)
+		t.Errorf("the agent's mail doesn't ask for the review's target:\n%s", body)
+	}
 	if rec := e.consultRec(c.ID); rec.Asker != agent.ID || !strings.Contains(rec.Task, "flaky test") {
 		t.Errorf("record: %+v", rec)
 	}
@@ -89,9 +92,24 @@ func TestConsultAskedInAnAgentChat(t *testing.T) {
 	if !ct["report"] || !at["hand_over"] || !at["ack_consult"] {
 		t.Errorf("tools: consult report %v, asker hand_over %v ack_consult %v", ct["report"], at["hand_over"], at["ack_consult"])
 	}
+	for _, d := range allTools { // (the handover asks for a review's target: the consult reads far beyond what is pasted)
+		if d.Name != "hand_over" {
+			continue
+		}
+		props, _ := d.InputSchema["properties"].(map[string]any)
+		sum, _ := props["summary"].(map[string]any)
+		desc, _ := sum["description"].(string)
+		if !strings.Contains(desc, "name its target") {
+			t.Errorf("hand_over's summary doesn't ask for the target: %q", desc)
+		}
+	}
 	pr, _ := e.st.Project(c.ProjectID)
-	if p := e.renderPreamble(pr, c, &store.Model{}); !strings.Contains(p, "## Your role: consult agent") || strings.Contains(p, "## Your role: agent") {
+	p := e.renderPreamble(pr, c, &store.Model{})
+	if !strings.Contains(p, "## Your role: consult agent") || strings.Contains(p, "## Your role: agent") {
 		t.Errorf("its preamble isn't the consult's")
+	}
+	if !strings.Contains(p, "Reviewing a change?") || !strings.Contains(p, "code-review` skill") { // (a review consult loads the skill and goes wide)
+		t.Errorf("its preamble lacks the review guidance")
 	}
 
 	call := func(th *store.Thread, name, args string) (string, error) {
@@ -110,6 +128,9 @@ func TestConsultAskedInAnAgentChat(t *testing.T) {
 	ms, _ := e.st.TakeMail(c.ID, 10, false)
 	if len(ms) != 1 || ms[0].Kind != "task" || !strings.Contains(ms[0].Body, "cache.go:40") || !strings.Contains(ms[0].Body, "flaky test") {
 		t.Errorf("its task: %+v", ms)
+	}
+	if len(ms) == 1 && !strings.Contains(ms[0].Body, "read across the codebase rather than working from the handover alone") {
+		t.Errorf("its task doesn't point at the full checkout: %+v", ms)
 	}
 	if _, err := call(agent, "hand_over", `{"consult":"`+c.ID+`","summary":"again"}`); err == nil {
 		t.Error("a second handover was taken")

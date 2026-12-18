@@ -19,11 +19,17 @@ These apply to every project on the server. They are stored in the server's data
 |---|---|---|---|
 | Model providers (name, kind, address, API key) | none | Settings → Models → Add a provider | `POST /api/v1/providers`, `swbctl provider add` |
 | Default advisor (the model agents and plain chats consult) | none | Settings → Models → Advisor; per project: Project settings → Models → Advisor | `PUT /api/v1/settings/advisor` with `model`; `advisor` on `PATCH /projects/{id}`. See [The advisor](../concepts/advisor.md) |
+| Operator (the server's assistant): on, its model, its daily token cap | on, no model (off until one is chosen), 2,000,000 tokens a day | Settings → Operator | `PUT /api/v1/operator/settings` with `enabled`, `model_id`, `daily_cap`. See [Operator](../concepts/operator.md) |
 | Docker for agents: new machines set it up | off | Settings → Docker & devices | `PUT /api/v1/settings/resources` with `docker_keep` |
 | Docker without a VM (weaker isolation), per machine without KVM | off | Settings → Machines (the machine), Settings → Docker & devices | `PATCH /api/v1/machines/{id}` with `docker_no_vm` ([how-to](../how-to/docker-for-agents.md#docker-without-a-vm)) |
+| Docker for agents: how much a machine's image cache keeps | 20 GiB | not in the apps yet (`swbctl`) | `PATCH /api/v1/machines/{id}` with `docker_cache_max` (bytes; 0: the default), `swbctl machine image-cache <id> 50GB` ([how-to](../how-to/docker-for-agents.md#the-image-cache)) |
 | Android devices: the versions kept ready on every machine, and the Android SDK licence | none, not accepted | Settings → Docker & devices → Android devices | `PUT /api/v1/settings/resources` with `android_keep`; `POST /api/v1/resources/setup` with `kind: "android", accept_license: true` |
 | Android devices: stop an idle device after (while its chat isn't working) | 5 minutes (0: only the 20-minute rule) | Settings → Docker & devices → Android devices | `PUT /api/v1/settings/resources` with `android_idle_quiet_min` (0 to 120) |
 | A machine's Android devices at once | 0 (no limit) | Settings → Machines → edit | `PUT /api/v1/machines/{id}/resources/android-limit` |
+| Browser for agents (every project's default) | on | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_on`; per project: `browser` on `PATCH /api/v1/projects/{id}` |
+| Browser: memory and disk per browser | 2 GB each (memory 1 to 8, disk 1 to 20) | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_memory_gb`, `browser_disk_gb` |
+| Browser: stop an idle browser after (while its chat isn't working) | 5 minutes (0: only the 20-minute rule) | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_idle_quiet_min` (0 to 20) |
+| A machine's browsers at once | 0 (no limit) | Settings → Machines → edit | `PUT /api/v1/machines/{id}/resources/browser-limit` |
 | Memory search embedding model | none (keyword search only) | Settings → Models → Memory search | `PUT /api/v1/memory-search` with `embedding_model` |
 | Delete archived chats after (retention) | `0` (never) | Settings → Chat → Delete archived chats after | `PUT /api/v1/settings/retention` with `days` |
 | Git connections (GitHub, GitLab) | none | Settings → Connections | `POST /api/v1/connections/github`, `POST /api/v1/connections/gitlab` |
@@ -87,7 +93,7 @@ Retention never deletes:
 - a chat that isn't archived, or one that is working,
 - a chat whose workspace hasn't been checked and freed yet,
 - a chat holding unsaved work in its workspace,
-- a chat (or one of its agents) whose committed work isn't yet in the project's base branch `sb/main`, its parent's branch, or a branch or tag of the upstream repository. Accept or merge that work first, or delete the chat yourself.
+- a chat (or one of its agents) whose committed work isn't yet in the project's base branch `sb/main`, its parent's branch, or the upstream repository — judged by patch, not commit id, so a squash- or rebase-merged or rebuilt history counts, and a merge's conflict resolution counts by what it leaves in the tree. Accept or merge that work first, or delete the chat yourself.
 
 When retention keeps a chat for one of the last two reasons, it says why once in the chat ("Not deleted after N days in the archive…").
 
@@ -292,6 +298,12 @@ Off (the default) or on, with the Android version (14, 15 or 16; the server's de
 
 <!-- source: internal/api/api.go (projectReq.Android), internal/core/devices.go (AndroidSwitched) -->
 
+### Browser
+
+On or off, following the server's **Browser for agents** (on) until the project sets its own, with the browsers' shape (Desktop 1280×800, Laptop 1440×900, Tablet 820×1180) and **WebGL** (software WebGL, off by default: slower, for pages that need it). On: each chat's agents get a sandboxed Chrome of their own on machines that can run it, reached over the DevTools protocol at `127.0.0.1:9222`. Off: its chats have no browser, and their running browsers stop at once (their profiles are kept until the chats are done). See [A browser for agents](../how-to/browser-for-agents.md). API: `browser` (`on`, `off` or `""` for the default), `browser_shape`, `browser_webgl` on `PATCH /api/v1/projects/{id}`.
+
+<!-- source: internal/core/projectpatch.go, internal/core/browser.go (BrowserSwitched) -->
+
 ### Network
 
 | Mode | In the app | What the container can reach |
@@ -323,7 +335,15 @@ swbctl project set pj_abc --network restricted --allow @npm,@github,api.example.
 
 [Connected tools](../concepts/connected-tools.md) don't go through this policy: the control plane calls them. With **No network** a project has none; with **Allowlist** or **Full internet**, a server being on for the project is its allowance. The Network section lists them: "Also reachable through Switchboard: mcp.atlassian.com (Jira)".
 
-<!-- source: internal/core/net.go:21-38, internal/core/net.go:40-80, internal/api/api.go:816-823, Sh1d0w/switchboard:src/ProjectDialog.qml -->
+When the proxy refuses a host in **Allowlist** mode, the chat's agent may ask you for access instead of giving up: you get a card naming the host — taken from the server's own record of the refusal, never from the agent's text — with three fixed answers:
+
+- **Deny** — the chat is told not to retry this host; it may not ask again for 24 hours.
+- **Allow for this chat** — this chat alone may reach the host for 24 hours, or until it is archived. Other chats stay blocked.
+- **Always allow** — the host joins the project's allowlist: every chat in the project may reach it.
+
+One card per chat at a time; the answer is applied at your click, and the chat is woken with it. Every decision is recorded next to the chat's question and answer events, in the server's `net_grant_log` (what was asked, the host, deny / chat / project, when). See [Open-by-design decisions](../concepts/access-decisions.md) for what the agent can and can't do here.
+
+<!-- source: internal/core/net.go:21-38, internal/core/net.go:40-80, internal/core/netask.go, internal/api/api.go:816-823, Sh1d0w/switchboard:src/ProjectDialog.qml -->
 
 ### Default model, agent model and fallback model
 
@@ -486,6 +506,10 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 | Android devices: a device stops after | 20 minutes without adb use during a turn; 5 minutes (the setting) while its chat isn't working; at once when the user stops the chat, it's done, archived or deleted, or its container stops | `internal/chatdev/manager.go`, `internal/core/devicequiet.go` |
 | Android devices: `switchboard_device_start` waits | 4 minutes, then answers "still preparing" (the preparation goes on) | `internal/core/devices.go` |
 | Android devices: viewers of one screen | 4 | `internal/core/screen.go` |
+| Browser: each browser | 2 GB of memory (the setting) and 2 CPUs; its profile, downloads and uploads up to 2 GB (the setting). Past its memory Chrome ends and the browser fails with the reason; past its disk it fails until freed or started `fresh` | `internal/chatweb` |
+| Browser: a browser stops after | 20 minutes without the agent's use during a turn; 5 minutes (the setting) while its chat isn't working; up to 30 minutes while someone watches it; at once when its chat stops | `internal/core/browser.go` |
+| Browser: viewers of one browser | 4 | `internal/core/screen.go` |
+| Browser: the live view's action log | 20 lines a second per viewer, the rest counted in one line; addresses 300 characters (no query values), text 200 | `internal/core/browserscreen.go` |
 | Push and pull-request permission from your message | the turn it started, and 2 hours at most; a message that waited longer than 2 hours carries none | `internal/store/store.go:1418-1424` |
 | Ask mode: unanswered approval denied after | 30 minutes | `internal/core/permissions.go:16` |
 | Automations checked every | 20 seconds; a failed start is retried every 5 minutes; at most one run every 15 minutes; 50 runs kept | `internal/core/automations.go`, `internal/core/timetable.go` |

@@ -22,6 +22,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 
@@ -578,7 +579,70 @@ func (e *Engine) installationToken(ctx context.Context, connID string, sec githu
 		conns.tokens[key] = cachedToken{r.Token, r.ExpiresAt}
 	}
 	conns.mu.Unlock()
+	tokenMinted(r.Token, r.ExpiresAt) // (the server's masks take it in: servermask.go)
 	return r.Token, nil
+}
+
+// tokensMinted counts the installation tokens made: with Store.CredentialsVersion, the version
+// of the credentials the server's masks were made from.
+var tokensMinted atomic.Uint64
+
+// minted: every installation token made and when it expires. The masks cover a token for as
+// long as GitHub takes it, whether or not it is still cached (one made while its connection
+// was forgotten never is, and a renewed one replaces the last while that still works).
+var minted = struct {
+	sync.Mutex
+	m map[string]time.Time
+}{m: map[string]time.Time{}}
+
+// tokenMinted records an installation token for the masks.
+func tokenMinted(token string, expires time.Time) {
+	if token == "" {
+		return
+	}
+	if expires.IsZero() { // (GitHub's tokens last an hour)
+		expires = time.Now().Add(time.Hour)
+	}
+	minted.Lock()
+	minted.m[token] = expires
+	minted.Unlock()
+	tokensMinted.Add(1)
+}
+
+// installationTokens are the installation tokens that may still work: the cached ones and
+// every one made that hasn't expired.
+func installationTokens() []string {
+	conns.mu.Lock()
+	out := make([]string, 0, len(conns.tokens))
+	for _, t := range conns.tokens {
+		out = append(out, t.token)
+	}
+	conns.mu.Unlock()
+	minted.Lock()
+	defer minted.Unlock()
+	now := time.Now()
+	for tok, exp := range minted.m {
+		if now.After(exp.Add(time.Minute)) {
+			delete(minted.m, tok)
+			continue
+		}
+		out = append(out, tok)
+	}
+	return out
+}
+
+// connectionSecretValues are what a connection's secret holds as secrets (for masking): a
+// GitHub App's private key, a personal access token, a GitLab token; the whole value when it
+// can't be read.
+func connectionSecretValues(secret []byte) []string {
+	var v struct {
+		PEM   string `json:"pem"`
+		Token string `json:"token"`
+	}
+	if json.Unmarshal(secret, &v) != nil {
+		return []string{string(secret)}
+	}
+	return []string{v.PEM, v.Token}
 }
 
 // tokenMints: installation key -> a one-slot channel, held while a token is made

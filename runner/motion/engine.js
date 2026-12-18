@@ -2294,6 +2294,9 @@ export async function build(spec, music, stage, frames = {}) {
 // Faces still loading: out of the page (an @font-face rule is removed from its sheet: CSS faces
 // can't be deleted from document.fonts), each with a note among the page's errors.
 function dropLateFonts() {
+  // (and faces that failed: the renderer is offline, so a face from the network never loads)
+  const failed = new Set([...document.fonts].filter((f) => f.status === "error").map((f) => f.family.replace(/^["']|["']$/g, "")));
+  for (const fam of failed) console.error(`font "${fam}" didn't load (fonts come from this machine: installed, or a file under /work; never from the network): its fallback is used`);
   const late = [...document.fonts].filter((f) => f.status === "loading");
   for (const f of late) {
     const fam = f.family.replace(/^["']|["']$/g, "");

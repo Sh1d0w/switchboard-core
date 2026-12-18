@@ -1,0 +1,314 @@
+#!/usr/bin/env python3
+"""Moves the browser pin (internal/chatweb/browser.lock): Chrome for Testing, the agents'
+browser, and the same version's chrome-headless-shell, the base image's renderer.
+
+  scripts/bump-browser [--version stable|<a.b.c.d>] [--no-checks] [--pr] [--force] [--check]
+
+Reads Chrome for Testing's list (googlechromelabs.github.io, over HTTPS), downloads the four
+archives (chrome and chrome-headless-shell, linux64 and linux-arm64) into a temporary folder,
+checks each against the MD5 Google's storage gives (its x-goog-hash header), and writes its
+size, SHA-256 and MD5 into the lock: machines refuse any file that differs. It moves the
+base image's renderer ARGs (images/base/Dockerfile) and the lock's tests with it, so the
+bump is one commit. It never moves the pin back (a downgrade is refused).
+
+Then the checks the browser spikes asked for (browser-spikes/RESULTS.md, corrections 2, 10
+and 11; browser-sidecar plan §2.4, D3), unless --no-checks:
+
+  - every switch of the launch line (internal/chatweb/flags.go) and every feature it
+    disables is a name in the new chrome binary (159 dropped three the plan had);
+  - the end-to-end run (internal/chatweb/e2e_linux_test.go) with the new pin: Chrome's
+    sandbox active through the real unit, every managed policy (images/browser/policy.json)
+    "OK" or "Deprecated" in chrome://policy (none an error, none unknown), and the ten-tab
+    soak against the unit's syscall filter (a missing call kills late, not at start).
+    It needs what the e2e needs: systemd, Docker, node; as root, SB_BROWSER_E2E_USER and
+    SB_BROWSER_E2E_APPARMOR=1 where AppArmor confines user namespaces. Its scratch folder is
+    SB_BROWSER_E2E_DIR, or a temporary one; its launcher SB_BROWSER_E2E_SWBCTL, or a static
+    swbctl built from this tree. SB_BROWSER_E2E_SUDO=1 runs the test binary with sudo (system
+    units, as a CI runner does) while the rest runs as the user. A skipped run is a failure.
+
+--check only says whether there is a new version (and writes new=<version> to $GITHUB_OUTPUT
+when there is). --pr commits the bump on a branch of its own (bump-browser-<version>; nothing
+is done when that branch is on origin already), pushes it, opens a pull request with gh and
+starts CI on it (ci.yml runs by hand only). Nothing else moves the pin: review the diff, and
+let CI pass, before merging it; a patch release then carries it (docs/RELEASING.md). The
+weekly job is scripts/bump-browser.workflow.yml.
+"""
+import argparse, base64, hashlib, json, os, re, shutil, subprocess, sys, tempfile, urllib.request, zipfile
+
+ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+LOCK = os.path.join(ROOT, "internal", "chatweb", "browser.lock")
+LOCK_TEST = os.path.join(ROOT, "internal", "chatweb", "lock_test.go")
+FLAGS = os.path.join(ROOT, "internal", "chatweb", "flags.go")
+DOCKERFILE = os.path.join(ROOT, "images", "base", "Dockerfile")
+LIST = "https://googlechromelabs.github.io/chrome-for-testing/"
+CFT = "https://storage.googleapis.com/chrome-for-testing-public/"
+PRODUCTS = ("chrome", "chrome-headless-shell")
+PLATFORMS = ("linux64", "linux-arm64")
+VERSION = re.compile(r"^\d+\.\d+\.\d+\.\d+$")
+
+
+def say(msg):
+    print(msg, file=sys.stderr, flush=True)
+
+
+def fetch_json(url):
+    with urllib.request.urlopen(url, timeout=60) as r:
+        return json.load(r)
+
+
+def parts(v):
+    return tuple(int(x) for x in v.split("."))
+
+
+def pick(want):
+    """The version to pin and its list entry: Stable's, or the named one's."""
+    if want == "stable":
+        doc = fetch_json(LIST + "last-known-good-versions-with-downloads.json")
+        e = doc["channels"]["Stable"]
+    else:
+        if not VERSION.match(want):
+            raise SystemExit(f"--version {want}: not a.b.c.d")
+        doc = fetch_json(LIST + "known-good-versions-with-downloads.json")
+        e = next((x for x in doc["versions"] if x["version"] == want), None)
+        if e is None:
+            raise SystemExit(f"{want}: not in Chrome for Testing's list")
+    if not VERSION.match(e["version"]):
+        raise SystemExit(f"the list's version {e['version']!r} isn't a.b.c.d")
+    return e
+
+
+def url_of(entry, product, platform):
+    for d in entry.get("downloads", {}).get(product, []):
+        if d["platform"] == platform:
+            want = f"{CFT}{entry['version']}/{platform}/{product}-{platform}.zip"
+            if d["url"] != want:
+                raise SystemExit(f"{product} {platform}: the list says {d['url']}, not {want}")
+            return want
+    raise SystemExit(f"{entry['version']}: no {product} for {platform} in the list")
+
+
+def download(url, path):
+    """Downloads url to path; returns (size, sha256 hex, md5 base64), the MD5 checked
+    against the storage's own."""
+    say(f"  downloading {url}")
+    h256, hmd5, n = hashlib.sha256(), hashlib.md5(), 0
+    with urllib.request.urlopen(url, timeout=300) as r, open(path, "wb") as f:
+        goog = r.headers.get_all("x-goog-hash") or []
+        while True:
+            b = r.read(1 << 20)
+            if not b:
+                break
+            n += len(b)
+            h256.update(b)
+            hmd5.update(b)
+            f.write(b)
+    md5 = base64.b64encode(hmd5.digest()).decode()
+    theirs = [v.split("=", 1)[1] for h in goog for v in h.split(",") if v.strip().startswith("md5=")]
+    if not theirs:
+        raise SystemExit(f"{url}: the storage gave no MD5 to check it against: not pinned")
+    if md5 not in [t.strip() for t in theirs]:
+        raise SystemExit(f"{url}: its MD5 {md5} isn't the storage's {theirs}: not pinned")
+    if n == 0:
+        raise SystemExit(f"{url}: empty")
+    return n, h256.hexdigest(), md5
+
+
+def write_lock(lock):
+    with open(LOCK, "w") as f:
+        json.dump(lock, f, indent=2)
+        f.write("\n")
+
+
+def rewrite(path, pairs):
+    """Replaces each old text with its new one in a file (the old must be there)."""
+    s = open(path).read()
+    for old, new in pairs:
+        if old == new:
+            continue
+        if old not in s:
+            raise SystemExit(f"{os.path.relpath(path, ROOT)}: {old!r} isn't there to move")
+        s = s.replace(old, new)
+    open(path, "w").write(s)
+
+
+def move_files(old, new):
+    """The Dockerfile's renderer ARGs and the lock's tests, moved with the lock."""
+    rewrite(DOCKERFILE, [
+        (f"ARG RENDER_CHROME={old['chrome']['version']}", f"ARG RENDER_CHROME={new['chrome']['version']}"),
+        (f"ARG RENDER_SHA256_AMD64={old['chrome-headless-shell']['downloads']['linux64']['sha256']}",
+         f"ARG RENDER_SHA256_AMD64={new['chrome-headless-shell']['downloads']['linux64']['sha256']}"),
+        (f"ARG RENDER_SHA256_ARM64={old['chrome-headless-shell']['downloads']['linux-arm64']['sha256']}",
+         f"ARG RENDER_SHA256_ARM64={new['chrome-headless-shell']['downloads']['linux-arm64']['sha256']}"),
+    ])
+    # (TestPinnedChrome names the pin; TestLockRefusesWhatIsNotAPin changes its literals)
+    pairs = [(old["chrome"]["version"], new["chrome"]["version"])]
+    for p in PLATFORMS:
+        o, n = old["chrome"]["downloads"][p], new["chrome"]["downloads"][p]
+        pairs += [(o["sha256"].upper(), n["sha256"].upper()), (o["sha256"], n["sha256"]), (o["md5"], n["md5"]),
+                  (f"Size: {o['size']},", f"Size: {n['size']},"), (f'"size": {o["size"]}`', f'"size": {n["size"]}`')]
+    s = open(LOCK_TEST).read()
+    cut = s.index("func TestOlderVersion")  # (its versions are cases of their own, not the pin)
+    head, tail = s[:cut], s[cut:]
+    for o, n in pairs:
+        head = head.replace(o, n)
+    open(LOCK_TEST, "w").write(head + tail)
+
+
+def launch_names():
+    """The launch line's switch names and the features it disables (flags.go)."""
+    src = open(FLAGS).read()
+    body = src[src.index("func chromeArgs"):src.index("func userAgent")]
+    switches = sorted(set(re.findall(r'"--([a-z0-9][a-z0-9-]*)', body)))
+    feats = re.search(r'"--disable-features=([A-Za-z0-9,]+)"', body)
+    features = feats.group(1).split(",") if feats else []
+    if len(switches) < 20:
+        raise SystemExit(f"flags.go: only {len(switches)} switches read: the script doesn't know the launch line any more")
+    return switches, features
+
+
+def check_switches(chrome_zip, tmp):
+    """Each switch name and disabled feature is a string in the new chrome binary."""
+    with zipfile.ZipFile(chrome_zip) as z:
+        z.extract("chrome-linux64/chrome", tmp)
+    data = open(os.path.join(tmp, "chrome-linux64", "chrome"), "rb").read()
+    switches, features = launch_names()
+    missing = [f"--{s}" for s in switches if b"\0" + s.encode() + b"\0" not in data and s.encode() not in data]
+    missing += [f"feature {f}" for f in features if f.encode() not in data]
+    os.remove(os.path.join(tmp, "chrome-linux64", "chrome"))
+    if missing:
+        raise SystemExit("the new Chrome doesn't know: " + ", ".join(missing) + " (flags.go must change with the bump)")
+    say(f"  {len(switches)} switches and {len(features)} disabled features found in the binary")
+
+
+def run_e2e():
+    """The end-to-end run with the new pin: sandbox, policies, soak (and the rest it checks)."""
+    env = dict(os.environ)
+    env.setdefault("SB_BROWSER_E2E_SOAK", "60")
+    skip = [s for s in env.get("SB_BROWSER_E2E_SKIP", "").split(",") if s]
+    if "soak" in skip or "policy" in skip or env["SB_BROWSER_E2E_SOAK"] == "0" or env.get("SB_BROWSER_E2E_EXPECT"):
+        raise SystemExit("a bump runs the soak and the policy check: SB_BROWSER_E2E_SKIP/SOAK/EXPECT can't leave them out")
+    work = tempfile.mkdtemp(prefix="bump-browser-e2e-")
+    os.chmod(work, 0o755)  # (the units' user reaches the chats' folders under it)
+    scratch = not env.get("SB_BROWSER_E2E_DIR")
+    if scratch:
+        env["SB_BROWSER_E2E_DIR"] = os.path.join(work, "mgr")
+    env["SB_BROWSER_E2E_SRC"] = ROOT
+    try:
+        if not env.get("SB_BROWSER_E2E_SWBCTL"):
+            env["SB_BROWSER_E2E_SWBCTL"] = os.path.join(work, "swbctl")
+            subprocess.run(["go", "build", "-trimpath", "-o", env["SB_BROWSER_E2E_SWBCTL"], "./cmd/swbctl"], cwd=ROOT, check=True,
+                           env=dict(env, CGO_ENABLED="0"))
+        test = os.path.join(work, "chatweb.test")
+        subprocess.run(["go", "test", "-c", "-o", test, "./internal/chatweb/"], cwd=ROOT, check=True)
+        argv = [test, "-test.count=1", "-test.timeout=40m", "-test.v", "-test.run", "^TestE2E$"]
+        if env.get("SB_BROWSER_E2E_SUDO") == "1" and os.geteuid() != 0:
+            keep = ",".join(k for k in env if k.startswith("SB_BROWSER_E2E_"))
+            # (sudo's secure_path would drop the node and go of the user's PATH)
+            argv = ["sudo", "--preserve-env=" + keep, "env", "PATH=" + env.get("PATH", ""), *argv]
+        say("  the end-to-end run (TestE2E, internal/chatweb)")
+        p = subprocess.Popen(argv, cwd=os.path.join(ROOT, "internal", "chatweb"), env=env, stdout=subprocess.PIPE, text=True)
+        passed = skipped = False
+        for line in p.stdout:
+            sys.stdout.write(line)
+            passed |= line.startswith("--- PASS: TestE2E")
+            skipped |= line.startswith("--- SKIP: TestE2E")
+        p.wait()
+    finally:
+        if scratch:
+            subprocess.run(["sudo", "rm", "-rf", work] if env.get("SB_BROWSER_E2E_SUDO") == "1" and os.geteuid() != 0 else ["rm", "-rf", work])
+        else:
+            shutil.rmtree(work, ignore_errors=True)
+    if skipped:
+        raise SystemExit("the end-to-end run was skipped on this machine: not pinned (the lock is written; git checkout to undo)")
+    if p.returncode != 0 or not passed:
+        raise SystemExit("the end-to-end run failed with the new Chrome: not pinned (the lock is written; git checkout to undo)")
+
+
+def open_pr(version):
+    branch = f"bump-browser-{version}"
+    title = f"build: pin Chrome for Testing {version}"
+    files = [os.path.relpath(p, ROOT) for p in (LOCK, LOCK_TEST, DOCKERFILE)]
+    git = lambda *a: subprocess.run(["git", *a], cwd=ROOT, check=True)
+    git("switch", "-c", branch)
+    git("add", *files)
+    git("commit", "-m", title, "-m",
+        f"Chrome for Testing {version} (Stable), chrome and chrome-headless-shell for linux64 and linux-arm64, "
+        "their sizes and SHA-256 taken by scripts/bump-browser, each MD5 checked against Google's storage. "
+        "Checked: the launch line's switches in the binary, the managed policies in chrome://policy, the ten-tab soak.")
+    git("push", "-u", "origin", branch)
+    body = (f"Moves agents' browser and the image's renderer to Chrome for Testing **{version}** "
+            "(`scripts/bump-browser`, one commit).\n\n"
+            "## Testing\n- ✅ every launch switch and disabled feature is in the new binary\n"
+            "- ✅ end-to-end run with the new pin: sandbox active, every managed policy OK or Deprecated, ten-tab soak with no seccomp kill\n"
+            "- CI on this pull request\n\nA patch release carries the new pin once this is merged.")
+    subprocess.run(["gh", "pr", "create", "--title", title, "--body", body, "--head", branch], cwd=ROOT, check=True)
+    # (CI runs by hand only; a dispatch is the one event a workflow's own token may start)
+    subprocess.run(["gh", "workflow", "run", "ci.yml", "--ref", branch], cwd=ROOT, check=False)
+
+
+def branch_on_origin(version):
+    r = subprocess.run(["git", "ls-remote", "--exit-code", "--heads", "origin", f"bump-browser-{version}"], cwd=ROOT,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return r.returncode == 0
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--version", default="stable", help="stable (default) or a.b.c.d")
+    ap.add_argument("--no-checks", action="store_true", help="write the pin without the binary's and the e2e's checks")
+    ap.add_argument("--pr", action="store_true", help="commit on a branch, push it and open a pull request")
+    ap.add_argument("--force", action="store_true", help="download and check even when the pin is that version")
+    ap.add_argument("--check", action="store_true", help="only say whether there is a new version")
+    args = ap.parse_args()
+    old = json.load(open(LOCK))
+    entry = pick(args.version)
+    version, current = entry["version"], old["chrome"]["version"]
+    if parts(version) < parts(current):
+        raise SystemExit(f"{version} is older than the pin's {current}: the pin never goes back")
+    if version == current and not args.force:
+        say(f"the pin is {current} already: nothing to do")
+        return
+    if args.pr and branch_on_origin(version):
+        say(f"bump-browser-{version} is on origin already: nothing to do")
+        return
+    if args.check:
+        say(f"Chrome for Testing {version} is out (the pin: {current})")
+        if os.environ.get("GITHUB_OUTPUT"):
+            with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+                f.write(f"new={version}\n")
+        return
+    new = {"chrome": {"version": version, "revision": entry.get("revision", ""), "downloads": {}},
+           "chrome-headless-shell": {"downloads": {}}}
+    tmp = tempfile.mkdtemp(prefix="bump-browser-")
+    try:
+        chrome_zip = None
+        for product in PRODUCTS:
+            for p in PLATFORMS:
+                url = url_of(entry, product, p)
+                path = os.path.join(tmp, f"{product}-{p}.zip")
+                size, sha, md5 = download(url, path)
+                section = new["chrome"] if product == "chrome" else new["chrome-headless-shell"]
+                section["downloads"][p] = {"url": url, "size": size, "sha256": sha, "md5": md5}
+                if product == "chrome" and p == "linux64":
+                    chrome_zip = path
+                else:
+                    os.remove(path)
+        if not new["chrome"]["revision"]:
+            raise SystemExit(f"{version}: the list gives no revision")
+        if not args.no_checks:
+            check_switches(chrome_zip, tmp)
+        if version != current:
+            move_files(old, new)
+        write_lock(new)
+        say(f"browser.lock: Chrome for Testing {current} → {version}")
+        if not args.no_checks:
+            run_e2e()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    subprocess.run(["go", "test", "-count=1", "-run", "TestPinnedChrome|TestLockRefuses|TestImageRendererIsThePin", "./internal/chatweb/"], cwd=ROOT, check=True)
+    if args.pr:
+        open_pr(version)
+
+
+if __name__ == "__main__":
+    main()

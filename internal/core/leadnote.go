@@ -418,7 +418,8 @@ func (e *Engine) UserSetArchived(id string, archived bool) error {
 
 // The user's Stop is kept apart from an idle pause (both leave a chat "stopped"): Switchboard
 // doesn't restart for its own notes a chat the user stopped, but does one it paused itself.
-// It lasts until the chat's next turn starts (setStatus).
+// It lasts until the chat's next turn starts (setStatus). A coordinator's stop_agent marks its
+// agent the same way (stopped on purpose: spawnguard.go); readers word it as "stopped".
 func userStoppedKey(id string) string { return "user_stopped:" + id }
 
 func (e *Engine) markUserStopped(id string, tree bool) {

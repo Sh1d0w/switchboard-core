@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -25,6 +26,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/api"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/listen"
+	"github.com/Sh1d0w/switchboard-core/internal/logring"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -48,12 +50,19 @@ func Serve(args []string) error {
 	repo := fs.String("repo", "", "use runner/ and images/ from this Switchboard checkout instead of the built-in ones (development)")
 	idle := fs.Duration("idle-stop", 30*time.Minute, "stop chat containers idle this long")
 	allowUnsigned := fs.Bool("allow-unsigned-updates", false, "a development build installs any uploaded update, unsigned too, from any caller (development; a release build ignores it)")
+	authMode := fs.String("auth", "", "device auth mode: locked, optional, grace or enforced (empty: keep the stored mode; the first start infers one — an empty server is locked, one with content is optional)")
+	graceUntil := fs.String("grace", "", "when the grace period ends: a date (2006-01-02) or ms (only with -auth grace)")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
 	if fs.NArg() > 0 {
 		return usageErr("swbctl serve takes flags only (swbctl serve -h), not %q", fs.Arg(0))
 	}
+	// The server's own log goes to stderr (the journal) and is kept in memory too, for
+	// GET /api/v1/log: what is logged before the engine is up waits, and is masked with every
+	// credential and scrubbed like the lines after it (core.Config.Log).
+	logRing := logring.NewHeld(logring.DefaultBytes)
+	log.SetOutput(io.MultiWriter(logRing, os.Stderr))
 	// A release build ignores the flag rather than refusing it: an update restarts the server
 	// with the same command line, so a development server started with it that is updated to a
 	// release must still start (access-decisions.md, 2026-12-09).
@@ -112,11 +121,7 @@ func Serve(args []string) error {
 	}
 	defer st.Close()
 	// Keys and secrets are encrypted with a key kept outside the database file.
-	vaultKey, err := store.LoadVaultKey(filepath.Join(*data, "vault.key"))
-	if err != nil {
-		return err
-	}
-	if err := st.UseVaultKey(vaultKey); err != nil {
+	if err := openVault(st, *data); err != nil {
 		return err
 	}
 	chatUID, chatGID := core.ResolveChatUser() // (root: the sb-chat user, never uid 0)
@@ -125,18 +130,26 @@ func Serve(args []string) error {
 		DataDir: *data, RunDir: *run,
 		RunnerDir: runnerDir, ImagesDir: imagesDir,
 		UID: chatUID, GID: chatGID,
+		Log: logRing,
 	}, st)
 	if err != nil {
 		return err
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Device auth: the mode, the grace period and the bootstrap secret (minted and printed
+	// to the terminal the first time). Before anything serves.
+	if _, err := eng.InitAuth(*authMode, *graceUntil, os.Stderr); err != nil {
+		return err
+	}
 	eng.AfterRestore()
 	eng.Restore()
-	go eng.StartWebSearch() // the built-in SearXNG, when it's in use
+	go eng.SweepRemovedRepos(ctx) // the server's own start: leftovers of removals done before there was a sweep
+	go eng.StartWebSearch()       // the built-in SearXNG, when it's in use
 	go eng.Reconcile(ctx, *idle)
 	go eng.RunResources(ctx) // Docker for agents: this server's chats' VMs
 	go eng.RunDevices(ctx)   // Android devices: this server's chats' devices
+	go eng.RunBrowsers(ctx)  // agents' browser: this server's chats' browsers, every machine's idle rule
 	go eng.RunAutomations(ctx)
 	go eng.RunMemoryTidies(ctx)
 	go eng.RunMcpKeepAlive(ctx) // connected tools' sign-ins, renewed weekly
@@ -213,6 +226,68 @@ func tailLines(s string, n int) string {
 		lines = lines[len(lines)-n:]
 	}
 	return strings.Join(lines, "\n")
+}
+
+// openVault loads the vault key and turns on encryption, finishing a rotation the server
+// didn't survive: when the key in use can't open what's sealed (a column value or a settings
+// row) and a rotation's next key is there, that one opened the database (the re-seal
+// committed before the rename), so it becomes the key. A .next whose re-seal never committed
+// (it's one transaction) is dropped.
+func openVault(st *store.Store, dataDir string) error {
+	keyPath := filepath.Join(dataDir, "vault.key")
+	nextPath := keyPath + ".next"
+	k, err := store.LoadVaultKey(keyPath)
+	if err != nil {
+		return err
+	}
+	first := st.UseVaultKey(k)
+	if first == nil {
+		first = st.CheckSealedSetting()
+	}
+	if first == nil {
+		if _, serr := os.Stat(nextPath); serr == nil {
+			_ = os.Remove(nextPath)
+			_ = st.DeleteSettings(store.VaultRotatingKey)
+			st.LogAuthAudit("", "vault", "rotate", "abandoned (its re-seal never committed)", "")
+			return nil
+		}
+		// the key in use opens the database and no rotation's key waits: a marker left
+		// behind (a crash or a failed delete after the rotation finished, or a lost unsynced
+		// delete) is stale, and would refuse every later rotation for good
+		if st.Setting(store.VaultRotatingKey) != "" {
+			if err := st.DeleteSettings(store.VaultRotatingKey); err != nil {
+				// (the server works without it; only a rotation stays refused until a start clears it)
+				log.Printf("vault: a finished rotation's marker couldn't be cleared: %v", err)
+			} else {
+				st.LogAuthAudit("", "vault", "rotate", "stale marker cleared (the rotation had finished)", "")
+			}
+		}
+		return nil
+	}
+	if _, serr := os.Stat(nextPath); serr != nil {
+		return first
+	}
+	nb, nerr := os.ReadFile(nextPath)
+	if nerr != nil || len(nb) != 32 {
+		return fmt.Errorf("%v (and the half-finished rotation's key, %s, can't be read)", first, nextPath)
+	}
+	if uerr := st.UseVaultKey(nb); uerr != nil {
+		return fmt.Errorf("%v (and neither does the half-finished rotation's %s)", first, nextPath)
+	}
+	if cerr := st.CheckSealedSetting(); cerr != nil {
+		return fmt.Errorf("%v (and the half-finished rotation's %s doesn't open the settings either)", cerr, nextPath)
+	}
+	if rerr := os.Rename(nextPath, keyPath); rerr != nil {
+		return rerr
+	}
+	// the adopted key is in place; making the rename durable is best-effort (a failure here
+	// can only matter to a power loss in the next moments)
+	if ferr := store.FsyncDir(dataDir); ferr != nil {
+		log.Printf("vault: the adopted key is in place, but its directory didn't fsync (%v)", ferr)
+	}
+	_ = st.DeleteSettings(store.VaultRotatingKey)
+	st.LogAuthAudit("", "vault", "rotate", "finished (adopted after an interrupted run)", "")
+	return nil
 }
 
 // passTrial: once this server answers its own /health, an update to this build that was on

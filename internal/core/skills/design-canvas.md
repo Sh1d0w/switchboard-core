@@ -160,8 +160,9 @@ also the `<head>` lines).
 - Each artboard is a real screen: the app's header and footer where they belong, real copy and
   numbers, the real logo and icons. Nothing grey stands in for a picture or an icon.
 - design_kit's answer listed no "NOT found"; every artboard has regions, each with a label.
-- A screenshot you take shows your file, not the canvas: the canvas is built from the file you
-  save and draws each artboard as that file's page would be drawn, so anything only your
-  screenshot script adds (icons, fonts, CSS, a width or a reset) is missing there. Save the file
-  you looked at.
+- A screenshot you take (of your file, in the chat's browser) shows your file, not the canvas:
+  the canvas is built from the file you save and draws each artboard as that file's page would
+  be drawn, so anything only your screenshot script adds (icons, fonts, CSS, a width or a reset)
+  is missing there. Save the file you looked at. In a chat without a browser there is no
+  screenshot to take: the canvas's own check and the user's look are the proof.
 - One artboard per state that matters (empty, filled, error) only when the change is about it.

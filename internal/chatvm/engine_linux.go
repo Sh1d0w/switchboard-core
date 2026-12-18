@@ -98,6 +98,18 @@ func Engine(specPath string) error {
 	return syscall.Exec(argv[0], argv, engineEnv(s))
 }
 
+// clearPidfile removes the pidfile an earlier engine left (one stopped without its shutdown:
+// the machine went down, the unit was killed). Each engine has process ids of its own
+// (--pidns), so the number in it is one of this engine's own few: dockerd took it for itself
+// still running and refused to start, at every try, until the file was removed by hand. The
+// unit runs one engine of the chat at a time.
+func clearPidfile(run string) error {
+	if err := os.Remove(filepath.Join(run, "docker.pid")); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("an earlier engine's pidfile: %v", err)
+	}
+	return nil
+}
+
 // EngineInner runs inside RootlessKit's namespaces (as their root): the proxy's network,
 // Docker's settings, dockerd, and the agent the host talks to.
 func EngineInner(specPath string) error {
@@ -148,6 +160,9 @@ func EngineInner(specPath string) error {
 		return err
 	}
 	guestDocker = filepath.Join(run, "docker.sock")
+	if err := clearPidfile(run); err != nil {
+		return err
+	}
 	args := []string{"--rootless", "--data-root", filepath.Join(s.Chat, "data"), "--exec-root", filepath.Join(run, "exec"),
 		"-H", "unix://" + guestDocker, "--pidfile", filepath.Join(run, "docker.pid"),
 		"--config-file", "/etc/docker/daemon.json", "--userland-proxy-path", filepath.Join(s.Bin, "docker-proxy"),

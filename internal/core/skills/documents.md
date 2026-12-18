@@ -167,7 +167,9 @@ Notes: Mention the survey here.
 **PDF**: build the Word file, then `sbdoc pdf /work/report.docx`. For a designed one-pager
 (an invoice, a flyer, a poster) write an HTML page with its own CSS (`@page { size: A4; margin: 18mm }`,
 fonts installed here: Inter, Lato, Open Sans, Montserrat, Liberation; no web fonts or remote
-pictures) and run `sbdoc pdf page.html`. Any other conversion: `sbdoc convert FILE --to docx|pptx|pdf|odt`.
+pictures: Switchboard's renderer, the tool's own and not yours to run, prints it offline, with
+pictures from files next to it) and run
+`sbdoc pdf page.html`. Any other conversion: `sbdoc convert FILE --to docx|pptx|pdf|odt`.
 
 ## 4. Look, then send
 

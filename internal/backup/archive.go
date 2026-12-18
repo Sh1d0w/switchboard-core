@@ -34,6 +34,11 @@ type Meta struct {
 	Hostname string    `json:"hostname,omitempty"`
 	Projects int       `json:"projects"`
 	Chats    int       `json:"chats"`
+	// VaultKey: "external" when the vault key is kept out of the archive (the user exports
+	// it by hand); empty for the older archives that carried it. VaultKeyID is the key's
+	// fingerprint, for the restore to match the key it was given against.
+	VaultKey   string `json:"vault_key,omitempty"`
+	VaultKeyID string `json:"vault_key_id,omitempty"`
 }
 
 type ManifestEntry struct {

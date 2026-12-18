@@ -5,7 +5,6 @@ package store
 
 import (
 	"cmp"
-	"crypto/cipher"
 	"crypto/rand"
 	"database/sql"
 	"encoding/hex"
@@ -19,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -92,6 +92,7 @@ CREATE TABLE IF NOT EXISTS usage(
   input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL DEFAULT 0, ts INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS usage_ts ON usage(ts);
 CREATE INDEX IF NOT EXISTS usage_thread ON usage(thread_id);
+CREATE INDEX IF NOT EXISTS usage_no_project ON usage(ts) WHERE project_id = '';
 CREATE TABLE IF NOT EXISTS schedules(
   id TEXT PRIMARY KEY, project_id TEXT NOT NULL, name TEXT NOT NULL, cron TEXT NOT NULL,
   task TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1, last_run INTEGER NOT NULL DEFAULT 0,
@@ -231,6 +232,55 @@ var migrations = []struct{ add, then string }{
 	{`ALTER TABLE projects ADD COLUMN android TEXT NOT NULL DEFAULT ''`, ""},
 	{`ALTER TABLE projects ADD COLUMN android_api INTEGER NOT NULL DEFAULT 0`, ""},
 	{`ALTER TABLE projects ADD COLUMN android_profile TEXT NOT NULL DEFAULT ''`, ""},
+	// Docker for agents: how much the machine's registry cache keeps, in bytes (0: the
+	// default, 20 GiB)
+	{`ALTER TABLE machines ADD COLUMN docker_cache_max INTEGER NOT NULL DEFAULT 0`, ""},
+	// Agents' browser: "on" or "off" set for the project ("": the server's default,
+	// BrowserDefaultKey), the default shape and the software WebGL switch (internal/chatweb)
+	{`ALTER TABLE projects ADD COLUMN browser TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE projects ADD COLUMN browser_shape TEXT NOT NULL DEFAULT ''`, ""},
+	{`ALTER TABLE projects ADD COLUMN browser_webgl INTEGER NOT NULL DEFAULT 0`, ""},
+	// the models the user @mentioned in a message to the coordinator (ids, JSON): taken with
+	// it, they are the chat's open mentions (mentions.go)
+	{`ALTER TABLE mailbox ADD COLUMN mentions TEXT NOT NULL DEFAULT ''`, ""},
+	// who posted a feed item: "" an agent, "operator" Operator (feed.go)
+	{`ALTER TABLE feed_items ADD COLUMN from_kind TEXT NOT NULL DEFAULT ''`, ""},
+	// Operator: its conversations, transcript, model messages, queue, the records each tool
+	// result came from, its proposals and their audit (operator.go)
+	{opConversationsTable, opConversationsIndex},
+	{opEventsTable, opEventsIndex},
+	{opMessagesTable, opMessagesIndex},
+	{opQueueTable, opQueueIndex},
+	{opRefsTable, opRefsIndex},
+	{opProposalsTable, opProposalsIndex},
+	{opAuditTable, opAuditIndex},
+	// the image build a chat's start needed and the end of its log (buildattempts.go), so a
+	// start's build — failed, or on a pool machine — stays readable after the fact
+	{buildAttemptsTable, buildAttemptsSchema},
+	// how an approval's answer ended: an approval whose answer is recorded but whose outcome
+	// never is was cut short by the server stopping (bootstrap_tools.go settles them at a start).
+	// The backfill runs once, as the column is added: answered rows from before it existed
+	// ended (or were cut short) under the code then running — reconcile settling them would
+	// wake long-finished chats with messages that aren't true.
+	{`ALTER TABLE inbox ADD COLUMN outcome TEXT NOT NULL DEFAULT ''`,
+		`UPDATE inbox SET outcome='pre-upgrade' WHERE kind='approval' AND answered!=0 AND json_valid(body) AND json_extract(body,'$.action')='bootstrap_save'`},
+	// machine token rotation (protocol 6): when a machine's token was issued (90 days from
+	// then it must rotate; 0 until its first hello under the new scheme), the token it
+	// replaced and until when it still works (the 10-minute rotation window), and the newest
+	// token, sealed, for a rotation's retries to get the same one
+	{`ALTER TABLE machines ADD COLUMN token_issued INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN token_prev TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN token_prev_until INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE machines ADD COLUMN token_pending TEXT NOT NULL DEFAULT '';
+ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""},
+	// the rotation's retry is bound to the id the machine's rotation started with (a token
+	// replaced minutes ago can't collect the pending one from a caller that didn't ask for it)
+	{`ALTER TABLE machines ADD COLUMN token_pending_nonce TEXT NOT NULL DEFAULT ''`, ""},
+	// device auth (this build): the pairing codes' minter, so revoking a device spends the
+	// codes it minted (they would keep pairing new devices until they expired)
+	{`ALTER TABLE pairing_codes ADD COLUMN created_by TEXT NOT NULL DEFAULT ''`, ""},
+	// the replaced token's rotation-window lookup (MachineByToken's second query) is indexed
+	{`CREATE INDEX machines_token_prev ON machines(token_prev)`, ""},
 	// when a provider's key was saved (ms): a Claude subscription's token runs out a year
 	// after (Provider.Expires); providers from before count from when they were made
 	{`ALTER TABLE providers ADD COLUMN key_set INTEGER NOT NULL DEFAULT 0`, `UPDATE providers SET key_set=created`},
@@ -239,8 +289,20 @@ var migrations = []struct{ add, then string }{
 type Store struct {
 	db   *sql.DB
 	path string
-	aead cipher.AEAD // credentials encryption (vault.go); nil in tests
-	mu   sync.Mutex  // serialises writes; SQLite has one writer anyway
+	// credentials encryption (vault.go), published atomically: readers (unseal) don't hold
+	// s.mu, and a rotation swaps the cipher mid-flight. prevAEAD keeps the cipher a rotation
+	// retired, so a read that straddles the re-seal's commit still opens. vaultKey is the
+	// key in use (the export and the rotation work from it, not from the file on disk),
+	// guarded by s.mu.
+	aead     atomic.Pointer[vaultCipher]
+	prevAEAD atomic.Pointer[vaultCipher]
+	// prevAEDSince is when prevAEAD was stored (ms; 0: none): the retired cipher is for reads
+	// straddling the re-seal's commit, and a bounded time after the rotation it goes (vault.go)
+	prevAEDSince atomic.Int64
+	vaultKey     []byte
+	mu           sync.Mutex // serialises writes; SQLite has one writer anyway
+	// creds: CredentialsVersion (vault.go)
+	creds atomic.Uint64
 }
 
 // Durable makes every commit so far survive a power cut (synchronous NORMAL leaves the last
@@ -287,11 +349,26 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(mcpSchema); err != nil { // connected tools (mcp.go)
 		return nil, fmt.Errorf("connected tools schema: %w", err)
 	}
+	if _, err := db.Exec(mentionsSchema); err != nil { // models the user mentioned, open (mentions.go)
+		return nil, fmt.Errorf("open mentions schema: %w", err)
+	}
 	if _, err := db.Exec(pendingSchema); err != nil { // spawns refused at the agent limit (pending.go)
 		return nil, fmt.Errorf("pending spawns schema: %w", err)
 	}
 	if _, err := db.Exec(timerSchema); err != nil { // chats' timers (timers.go)
 		return nil, fmt.Errorf("timers schema: %w", err)
+	}
+	if _, err := db.Exec(feedSchema); err != nil { // the project's feed (feed.go)
+		return nil, fmt.Errorf("feed schema: %w", err)
+	}
+	if _, err := db.Exec(netGrantSchema); err != nil { // network requests' chat grants and their audit (netgrant.go)
+		return nil, fmt.Errorf("net grants schema: %w", err)
+	}
+	if _, err := db.Exec(authSchema); err != nil { // device auth: devices, pairing codes, confirmations, audit (auth.go)
+		return nil, fmt.Errorf("auth schema: %w", err)
+	}
+	if _, err := db.Exec(vaultKeysSchema); err != nil { // vault keys kept from rotations (vault.go)
+		return nil, fmt.Errorf("vault keys schema: %w", err)
 	}
 	for _, f := range []string{path, path + "-wal", path + "-shm"} { // transcripts: this user's only
 		if err := os.Chmod(f, 0o600); err != nil && !os.IsNotExist(err) {
@@ -535,8 +612,12 @@ type Caps struct {
 	PriceCached float64 `json:"price_cached,omitempty"`
 	// The user's context size for the model, over what the endpoint reports (Context).
 	ContextUser int `json:"context_user,omitempty"`
-	// The vendor's name for the model ("Claude Opus 5.5"), when it gives one.
+	// The model's display name. Stored: the vendor's ("Claude Opus 5.5"), when it gives one,
+	// refreshed with the model list. Read (Model, Models): the user's LabelUser when they gave
+	// one, else the vendor's: what every app and message shows.
 	Label string `json:"label,omitempty"`
+	// LabelUser: the user's own display name for the model ("": none), kept through refreshes.
+	LabelUser string `json:"label_user,omitempty"`
 	// Priced: the prices come from the vendor's catalog (OpenRouter) and follow it on every
 	// refresh, rather than being set by the user.
 	Priced bool `json:"priced,omitempty"`
@@ -593,6 +674,7 @@ const modelCols = `id,provider_id,name,caps,tested,
 func (s *Store) CreateProvider(name, kind, baseURL, key string) (*Provider, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	name = strings.TrimSpace(name)
 	if taken, err := s.nameTaken(name, ""); err != nil {
 		return nil, err
@@ -661,6 +743,7 @@ func (s *Store) HasProviderKind(kind string) (bool, error) {
 func (s *Store) SetProviderKey(id, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	res, err := s.db.Exec(`UPDATE providers SET api_key=?,key_set=? WHERE id=?`, s.seal("providers.api_key", key), now(), id)
 	if err != nil {
 		return err
@@ -705,6 +788,7 @@ func (s *Store) updateProvider(q string, args ...any) error {
 func (s *Store) DeleteProvider(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	if _, err := s.db.Exec(`DELETE FROM models WHERE provider_id=?`, id); err != nil {
 		return err
 	}
@@ -807,6 +891,24 @@ func (s *Store) SetModelNote(id, note string) error {
 	return err
 }
 
+// SetModelLabel records the user's display name for a model ("" goes back to the vendor's).
+func (s *Store) SetModelLabel(id, label string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	q, args := `UPDATE models SET caps=json_set(caps, '$.label_user', ?) WHERE id=?`, []any{label, id}
+	if label == "" {
+		q, args = `UPDATE models SET caps=json_remove(caps, '$.label_user') WHERE id=?`, []any{id}
+	}
+	res, err := s.db.Exec(q, args...)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
 // SetModelContext records the user's context size for a model (0: what the endpoint says).
 func (s *Store) SetModelContext(id string, tokens int) error {
 	s.mu.Lock()
@@ -849,7 +951,7 @@ func (s *Store) Models() ([]Model, error) {
 		if err := rows.Scan(&m.ID, &m.ProviderID, &m.Name, &caps, &m.Tested, &m.Untested); err != nil {
 			return nil, err
 		}
-		_ = json.Unmarshal([]byte(caps), &m.Caps)
+		m.Caps = readCaps(caps)
 		out = append(out, m)
 	}
 	return out, rows.Err()
@@ -862,8 +964,19 @@ func (s *Store) Model(id string) (*Model, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
-	_ = json.Unmarshal([]byte(caps), &m.Caps)
+	m.Caps = readCaps(caps)
 	return &m, err
+}
+
+// readCaps reads a model's stored caps as they're shown: its label the user's, when they gave
+// one. (What changes caps reads them as stored, so the vendor's label stays there.)
+func readCaps(raw string) Caps {
+	var c Caps
+	_ = json.Unmarshal([]byte(raw), &c)
+	if c.LabelUser != "" {
+		c.Label = c.LabelUser
+	}
+	return c
 }
 
 // ---------- projects & secrets ----------
@@ -906,14 +1019,24 @@ type Project struct {
 	Docker string `json:"docker"`
 	// Android: "on" when its agents may start an Android device ("": off; internal/chatdev),
 	// AndroidAPI and AndroidProfile the device they get (0, "": the defaults)
-	Android        string   `json:"android"`
-	AndroidAPI     int      `json:"android_api"`
-	AndroidProfile string   `json:"android_profile"`
-	Allow          []string `json:"allow"` // restricted: domains, *.wildcards, or @presets
-	Image          string   `json:"image"`
-	ImageHash      string   `json:"image_hash"`
-	BuildStatus    string   `json:"build_status"`
-	BuildLog       string   `json:"build_log,omitempty"`
+	Android        string `json:"android"`
+	AndroidAPI     int    `json:"android_api"`
+	AndroidProfile string `json:"android_profile"`
+	// Browser: "on" or "off" when the project set its agents' browser, "" when it follows the
+	// server's default (BrowserDefaultKey: on unless turned off). In JSON: "on" or "off", with
+	// browser_default (MarshalJSON). BrowserShape its browsers' shape ("": desktop);
+	// BrowserWebGL software WebGL in them (internal/chatweb).
+	Browser      string `json:"browser"`
+	BrowserShape string `json:"browser_shape"`
+	BrowserWebGL bool   `json:"browser_webgl"`
+	// browserDefaultOff: the server's default was off when the store read the project (what
+	// browser reads as while it's "")
+	browserDefaultOff bool
+	Allow             []string `json:"allow"` // restricted: domains, *.wildcards, or @presets
+	Image             string   `json:"image"`
+	ImageHash         string   `json:"image_hash"`
+	BuildStatus       string   `json:"build_status"`
+	BuildLog          string   `json:"build_log,omitempty"`
 	// BuildMachine (its id) and BuildMachineName: the machine that built the image last; with
 	// BuildSeconds, how long that took (0: not known, or it was there already)
 	BuildMachine     string `json:"build_machine,omitempty"`
@@ -925,20 +1048,45 @@ type Project struct {
 	Created     int64  `json:"created"`
 }
 
-const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason,docker,android,android_api,android_profile`
+const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,advisor,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason,docker,android,android_api,android_profile,browser,browser_shape,browser_webgl`
 
-// MarshalJSON writes the project with its effective Docker setting: "on" or "off", and
-// docker_default when it's the default (the apps show it without guessing).
+// BrowserDefaultKey is the server's default for its projects' browser ("0": off; anything
+// else, or none: on).
+const BrowserDefaultKey = "resources_browser_on"
+
+// BrowserOn: the project's agents get a browser (its own switch, else the server's default as
+// the store read it).
+func (p *Project) BrowserOn() bool {
+	if p.Browser == "" {
+		return !p.browserDefaultOff
+	}
+	return p.Browser == "on"
+}
+
+// SetBrowserDefault records the server's default for a project read elsewhere (on: true).
+func (p *Project) SetBrowserDefault(on bool) { p.browserDefaultOff = !on }
+
+// MarshalJSON writes the project with its effective Docker and browser settings: "on" or
+// "off", and docker_default and browser_default when it's the default (the apps show it
+// without guessing); browser_shape "" as desktop.
 func (p Project) MarshalJSON() ([]byte, error) {
 	type plain Project
 	def := p.Docker == ""
 	if def {
 		p.Docker = "on"
 	}
+	bdef := p.Browser == ""
+	if bdef {
+		p.Browser = map[bool]string{true: "on", false: "off"}[!p.browserDefaultOff]
+	}
+	if p.BrowserShape == "" {
+		p.BrowserShape = "desktop"
+	}
 	return json.Marshal(struct {
 		plain
-		DockerDefault bool `json:"docker_default"`
-	}{plain(p), def})
+		DockerDefault  bool `json:"docker_default"`
+		BrowserDefault bool `json:"browser_default"`
+	}{plain(p), def, bdef})
 }
 
 // UnmarshalJSON reads what MarshalJSON writes: "on" with docker_default is the default's
@@ -947,13 +1095,18 @@ func (p *Project) UnmarshalJSON(b []byte) error {
 	type plain Project
 	var x struct {
 		plain
-		DockerDefault bool `json:"docker_default"`
+		DockerDefault  bool `json:"docker_default"`
+		BrowserDefault bool `json:"browser_default"`
 	}
 	if err := json.Unmarshal(b, &x); err != nil {
 		return err
 	}
 	if x.Docker == "on" && x.DockerDefault {
 		x.Docker = ""
+	}
+	if x.BrowserDefault {
+		x.browserDefaultOff = x.Browser == "off"
+		x.Browser = ""
 	}
 	*p = Project(x.plain)
 	return nil
@@ -963,7 +1116,8 @@ func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var p Project
 	var env, repos, allow, labels string
 	if err := sc.Scan(&p.ID, &p.Name, &repos, &p.Bootstrap, &p.StartHook, &env, &p.DefaultModel, &p.Network, &allow, &p.Image, &p.ImageHash, &p.BuildStatus, &p.BuildLog, &p.Created, &p.Permission, &labels, &p.FallbackModel, &p.Advisor, &p.DefaultEffort, &p.DefaultAgentModel,
-		&p.BuildMachine, &p.BuildMachineName, &p.BuildSeconds, &p.BuildReason, &p.Docker, &p.Android, &p.AndroidAPI, &p.AndroidProfile); err != nil {
+		&p.BuildMachine, &p.BuildMachineName, &p.BuildSeconds, &p.BuildReason, &p.Docker, &p.Android, &p.AndroidAPI, &p.AndroidProfile,
+		&p.Browser, &p.BrowserShape, &p.BrowserWebGL); err != nil {
 		return nil, err
 	}
 	_ = json.Unmarshal([]byte(labels), &p.MachineLabels)
@@ -1004,9 +1158,10 @@ func (s *Store) CreateProject(p *Project) error {
 	repos, _ := json.Marshal(nonNilRepos(p.Repos))
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
-	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		p.ID, p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Created, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel,
-		p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile)
+		p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile, p.Browser, p.BrowserShape, p.BrowserWebGL)
+	p.browserDefaultOff = s.browserDefaultOffLocked()
 	return err
 }
 
@@ -1017,8 +1172,9 @@ func (s *Store) UpdateProject(p *Project) error {
 	repos, _ := json.Marshal(nonNilRepos(p.Repos))
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
-	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,advisor=?,default_effort=?,default_agent_model=?,docker=?,android=?,android_api=?,android_profile=? WHERE id=?`,
-		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile, p.ID)
+	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,advisor=?,default_effort=?,default_agent_model=?,docker=?,android=?,android_api=?,android_profile=?,browser=?,browser_shape=?,browser_webgl=? WHERE id=?`,
+		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, p.Advisor, p.DefaultEffort, p.DefaultAgentModel, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile,
+		p.Browser, p.BrowserShape, p.BrowserWebGL, p.ID)
 	return err
 }
 
@@ -1097,7 +1253,17 @@ func (s *Store) Project(id string) (*Project, error) {
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
+	if p != nil {
+		p.browserDefaultOff = s.Setting(BrowserDefaultKey) == "0"
+	}
 	return p, err
+}
+
+// browserDefaultOffLocked is the server's browser default (s.mu held: read without it).
+func (s *Store) browserDefaultOffLocked() bool {
+	var v string
+	_ = s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, BrowserDefaultKey).Scan(&v)
+	return v == "0"
 }
 
 func (s *Store) Projects() ([]Project, error) {
@@ -1106,13 +1272,14 @@ func (s *Store) Projects() ([]Project, error) {
 		return nil, err
 	}
 	defer rows.Close()
+	off := s.Setting(BrowserDefaultKey) == "0"
 	var out []Project
 	for rows.Next() {
 		p, err := scanProject(rows)
 		if err != nil {
 			return nil, err
 		}
-		p.BuildLog = ""
+		p.BuildLog, p.browserDefaultOff = "", off
 		out = append(out, *p)
 	}
 	return out, rows.Err()
@@ -1127,6 +1294,7 @@ type Secret struct {
 func (s *Store) PutSecret(projectID, name, value, scope string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	_, err := s.db.Exec(`INSERT INTO secrets(project_id,name,value,scope) VALUES(?,?,?,?)
 	  ON CONFLICT(project_id,name) DO UPDATE SET value=excluded.value, scope=excluded.scope`, projectID, name, s.seal("secrets.value", value), scope)
 	return err
@@ -1135,6 +1303,7 @@ func (s *Store) PutSecret(projectID, name, value, scope string) error {
 func (s *Store) DeleteSecret(projectID, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	_, err := s.db.Exec(`DELETE FROM secrets WHERE project_id=? AND name=?`, projectID, name)
 	return err
 }
@@ -1158,7 +1327,17 @@ func (s *Store) SecretNames(projectID, scope string) ([]string, error) {
 }
 
 func (s *Store) Secrets(projectID string) ([]Secret, error) {
-	rows, err := s.db.Query(`SELECT name,value,scope FROM secrets WHERE project_id=? ORDER BY name`, projectID)
+	return s.secrets(`SELECT name,value,scope FROM secrets WHERE project_id=? ORDER BY name`, projectID)
+}
+
+// AllSecrets lists every project's secrets, registry logins too (what the server's own log is
+// masked with).
+func (s *Store) AllSecrets() ([]Secret, error) {
+	return s.secrets(`SELECT name,value,scope FROM secrets ORDER BY project_id, name`)
+}
+
+func (s *Store) secrets(q string, args ...any) ([]Secret, error) {
+	rows, err := s.db.Query(q, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1399,6 +1578,9 @@ type Usage struct {
 	CacheWrite int64   `json:"cache_write"`
 	Cost       float64 `json:"cost"`
 	Requests   int64   `json:"requests"`
+	// Operator: these are Operator's own requests (thread op_…, no project): the usage report's
+	// "Operator" row
+	Operator bool `json:"operator,omitempty"`
 }
 
 func (s *Store) AddUsage(u Usage) error {
@@ -1442,8 +1624,9 @@ func (s *Store) ThreadUsage(threadID string, limit int) ([]RequestUsage, error) 
 
 // UsageSince sums usage per project and model since a time (unix ms).
 func (s *Store) UsageSince(since int64) ([]Usage, error) {
-	rows, err := s.db.Query(`SELECT project_id, model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), COUNT(*)
-		FROM usage WHERE ts >= ? GROUP BY project_id, model_id ORDER BY SUM(input)+SUM(output)+SUM(cached) DESC`, since)
+	rows, err := s.db.Query(`SELECT project_id, model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), COUNT(*),
+		project_id='' AND thread_id LIKE 'op\_%' ESCAPE '\' AS operator
+		FROM usage WHERE ts >= ? GROUP BY project_id, model_id, operator ORDER BY SUM(input)+SUM(output)+SUM(cached) DESC`, since)
 	if err != nil {
 		return nil, err
 	}
@@ -1451,7 +1634,7 @@ func (s *Store) UsageSince(since int64) ([]Usage, error) {
 	var out []Usage
 	for rows.Next() {
 		var u Usage
-		if err := rows.Scan(&u.ProjectID, &u.ModelID, &u.Input, &u.Output, &u.Cached, &u.CacheWrite, &u.Cost, &u.Requests); err != nil {
+		if err := rows.Scan(&u.ProjectID, &u.ModelID, &u.Input, &u.Output, &u.Cached, &u.CacheWrite, &u.Cost, &u.Requests, &u.Operator); err != nil {
 			return nil, err
 		}
 		out = append(out, u)
@@ -1772,6 +1955,9 @@ type Mail struct {
 	// EventID: the user_message event the user's message made (0: none), so the apps can tell
 	// which bubble the agent took (QueuedEvents, and the interjected event)
 	EventID int64 `json:"-"`
+	// Mentions: the models the user @mentioned in a message to the coordinator (their ids; the
+	// user's own mail only). Taken, they are the chat's open mentions (mentions.go).
+	Mentions []string `json:"-"`
 }
 
 // Attachment is a file the user sent with a message: a blob, under the name they gave it.
@@ -1827,6 +2013,7 @@ func (s *Store) PutMail(m *Mail) error {
 	// and never to what a coordinator passes on (it is one agent's question, answered).
 	if !fromUser(m.FromThread, m.Kind) || m.PassedOn {
 		m.Grant.Ask = nil
+		m.Mentions = nil // (the user's @ names a model in their own words only)
 	}
 	atts := attachmentsJSON(m.Attachments)
 	tokens := blobTokens(m.Body, atts)
@@ -1839,8 +2026,8 @@ func (s *Store) PutMail(m *Mail) error {
 		defer t.Rollback()
 		tx = t
 	}
-	res, err := tx.Exec(`INSERT INTO mailbox(thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
-		m.ThreadID, m.FromThread, m.Kind, m.Body, m.Created, b2i(m.Grant.Push), b2i(m.Grant.PR), atts, askJSON(m.Grant.Ask), m.RunLine, m.EventID)
+	res, err := tx.Exec(`INSERT INTO mailbox(thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id,mentions) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+		m.ThreadID, m.FromThread, m.Kind, m.Body, m.Created, b2i(m.Grant.Push), b2i(m.Grant.PR), atts, askJSON(m.Grant.Ask), m.RunLine, m.EventID, mentionsJSON(m.Mentions))
 	if err != nil {
 		return err
 	}
@@ -1945,13 +2132,15 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 	var g Grant
 	err := s.inTx(func(tx *sql.Tx) error {
 		g = Grant{}
+		var mentioned []string // (the user's own messages only: PutMail)
+		userWrote := false
 		level := 0 // userTurnOf, the largest
 		asked := 0 // answers about a request among these messages: two different ones cancel out
 		for _, id := range ids {
 			var p, r int
 			var created int64
-			var from, kind, ask string
-			err := tx.QueryRow(`SELECT grant_push, grant_pr, from_thread, kind, created, grant_ask FROM mailbox WHERE id=? AND thread_id=? AND delivered=?`, id, threadID, mailInFlight).Scan(&p, &r, &from, &kind, &created, &ask)
+			var from, kind, ask, ms string
+			err := tx.QueryRow(`SELECT grant_push, grant_pr, from_thread, kind, created, grant_ask, mentions FROM mailbox WHERE id=? AND thread_id=? AND delivered=?`, id, threadID, mailInFlight).Scan(&p, &r, &from, &kind, &created, &ask, &ms)
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			} else if err != nil {
@@ -1968,6 +2157,8 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 				}
 			}
 			g.Push, g.PR = g.Push || p == 1, g.PR || r == 1
+			mentioned = addMentions(mentioned, parseMentions(ms)) // (not a permission: an old message's still names its model)
+			userWrote = userWrote || kind == "user"
 			level = max(level, userTurnOf(from, kind))
 			if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, now(), id); err != nil {
 				return err
@@ -1981,6 +2172,9 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 			if _, err := tx.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)`, threadID, b2i(g.Push), b2i(g.PR), level, now(), askJSON(g.Ask)); err != nil {
 				return err
 			}
+		}
+		if userWrote { // (a new message from the user: its mentions, or none, replace those left open)
+			return putMentions(tx, threadID, mentioned, true)
 		}
 		return nil
 	})
@@ -2010,11 +2204,12 @@ func (s *Store) UndeliverMail(threadID string, ids []int64) error {
 func (s *Store) InterjectMail(threadID string, n int) ([]Mail, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id FROM mailbox WHERE thread_id=? AND delivered=0`+takeOrder, threadID, n)
+	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,body,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id,mentions FROM mailbox WHERE thread_id=? AND delivered=0`+takeOrder, threadID, n)
 	if err != nil {
 		return nil, err
 	}
 	var out []Mail
+	var mentioned []string
 	var push, pr bool
 	user := 0 // userTurnOf, the largest
 	var asked *AskedPR
@@ -2022,8 +2217,8 @@ func (s *Store) InterjectMail(threadID string, n int) ([]Mail, error) {
 	for rows.Next() {
 		var m Mail
 		var p, r int
-		var atts, ask string
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &p, &r, &atts, &ask, &m.RunLine, &m.EventID); err != nil {
+		var atts, ask, ms string
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &p, &r, &atts, &ask, &m.RunLine, &m.EventID, &ms); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -2037,6 +2232,8 @@ func (s *Store) InterjectMail(threadID string, n int) ([]Mail, error) {
 			asked = a
 		}
 		m.Attachments = parseAttachments(atts)
+		m.Mentions = parseMentions(ms)
+		mentioned = addMentions(mentioned, m.Mentions)
 		push, pr, user = push || p == 1, pr || r == 1, max(user, userTurnOf(m.FromThread, m.Kind))
 		out = append(out, m)
 	}
@@ -2057,8 +2254,13 @@ func (s *Store) InterjectMail(threadID string, n int) ([]Mail, error) {
 		}
 	}
 	// The permission a message gives joins the turn's, if that's still in force: an expired
-	// one stays expired.
+	// one stays expired. The models it mentions join those open (mentions.go).
 	newAsk := askJSON(asked)
+	if len(mentioned) > 0 {
+		if err := putMentions(tx, threadID, mentioned, false); err != nil {
+			return nil, err
+		}
+	}
 	if push || pr || user > 0 || newAsk != "" {
 		if _, err := tx.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)
 			ON CONFLICT(thread_id) DO UPDATE SET
@@ -2678,6 +2880,7 @@ type Connection struct {
 func (s *Store) PutConnection(c *Connection) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	if c.ID == "" {
 		c.ID = NewID("cn_")
 		c.Created = now()
@@ -2693,6 +2896,7 @@ func (s *Store) PutConnection(c *Connection) error {
 func (s *Store) UpdateConnection(c *Connection) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	res, err := s.db.Exec(`UPDATE connections SET name=?, account=?, secret=? WHERE id=?`,
 		c.Name, c.Account, s.seal("connections.secret", string(c.Secret)), c.ID)
 	if err != nil {
@@ -2744,6 +2948,7 @@ func (s *Store) Connections() ([]Connection, error) {
 func (s *Store) DeleteConnection(id string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.credentialsChanged()
 	_, err := s.db.Exec(`DELETE FROM connections WHERE id=?`, id)
 	return err
 }
@@ -2761,11 +2966,21 @@ type InboxItem struct {
 	Answer   string          `json:"answer"`
 	Created  int64           `json:"created"`
 	Answered int64           `json:"answered"`
+	// Outcome: how an approval's answer ended (an approval's server-side record of its
+	// resolution, so a restart can tell the answers never carried out:
+	// BootstrapApprovalsUnsettled). Not sent to clients: they follow the approval_resolved
+	// events.
+	Outcome string `json:"-"`
 }
 
 func (s *Store) PutInbox(it *InboxItem) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.putInbox(it)
+}
+
+// putInbox is PutInbox's core, for callers already holding the lock (PutNetworkQuestion).
+func (s *Store) putInbox(it *InboxItem) error {
 	it.ID = NewID("ib_")
 	it.Created = now()
 	tokens := blobTokens(it.Body)
@@ -2845,6 +3060,69 @@ func (s *Store) CloseQuestion(id string) (*InboxItem, error) {
 	return it, nil
 }
 
+// SetInboxOutcome records how an approval's answer ended (bootstrap_save: saved, build_failed,
+// …): an approval whose answer is recorded but whose outcome never is was cut short by the
+// server stopping (a build under way when it did), and is settled at the next start
+// (BootstrapApprovalsUnsettled).
+func (s *Store) SetInboxOutcome(id, outcome string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`UPDATE inbox SET outcome=? WHERE id=?`, outcome, id)
+	return err
+}
+
+// BootstrapApprovalsUnsettled are the bootstrap proposals the user answered that were never
+// carried out (no outcome recorded): the server stopped between the answer and its end.
+func (s *Store) BootstrapApprovalsUnsettled() ([]InboxItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox
+		WHERE kind='approval' AND answered!=0 AND outcome='' AND json_valid(body) AND json_extract(body,'$.action')='bootstrap_save' ORDER BY created`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InboxItem
+	for rows.Next() {
+		var it InboxItem
+		var ask string
+		if err := rows.Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask); err != nil {
+			return nil, err
+		}
+		if ask != "" {
+			it.Ask = json.RawMessage(ask)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
+// PendingBootstrapProposals are the project's bootstrap proposals still waiting for the
+// user's answer (an agent's or Operator's), oldest first.
+func (s *Store) PendingBootstrapProposals(projectID string) ([]InboxItem, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox
+		WHERE project_id=? AND kind='approval' AND answered=0 AND json_valid(body) AND json_extract(body,'$.action')='bootstrap_save' ORDER BY created`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []InboxItem
+	for rows.Next() {
+		var it InboxItem
+		var ask string
+		if err := rows.Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask); err != nil {
+			return nil, err
+		}
+		if ask != "" {
+			it.Ask = json.RawMessage(ask)
+		}
+		out = append(out, it)
+	}
+	return out, rows.Err()
+}
+
 // WaitingForUser: the chat has a question or an approval the user hasn't answered yet.
 func (s *Store) WaitingForUser(threadID string) (bool, error) {
 	var n int
@@ -2887,8 +3165,8 @@ func (s *Store) OpenQuestions(threadIDs ...string) ([]InboxItem, error) {
 func (s *Store) InboxItem(id string) (*InboxItem, error) {
 	var it InboxItem
 	var ask string
-	err := s.db.QueryRow(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox WHERE id=?`, id).
-		Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask)
+	err := s.db.QueryRow(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask,outcome FROM inbox WHERE id=?`, id).
+		Scan(&it.ID, &it.ProjectID, &it.ThreadID, &it.Kind, &it.Body, &it.Answer, &it.Created, &it.Answered, &ask, &it.Outcome)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	} else if err != nil {

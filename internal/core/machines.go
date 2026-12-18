@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -8,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -30,10 +33,22 @@ import (
 // after it (machinesync.go).
 
 const (
-	machineOffline = 45 * time.Second // no poll for this long: offline
 	pollWait       = 20 * time.Second // a held poll or call returns by then; the machine asks again
 	tailscaleFresh = 5 * time.Minute  // this computer's Tailscale version is read at most this often
 )
+
+// machineOffline: no poll for this long, the machine is offline (the apps show it so, and
+// placement skips it). Tunable: tests shorten it.
+var machineOffline = newTunable(45 * time.Second)
+
+// machineGrace: how long a machine that has stopped polling keeps its chats' runtimes,
+// statuses and mail untouched. The apps see the machine offline after machineOffline either
+// way; this only delays taking its chats' containers as gone, because a machine on a flaky
+// link (a saturated download, a Wi-Fi drop-out) keeps its containers running throughout —
+// minutes of failed polls happen, and a chat declared dead then wakes its coordinator with
+// a notice that isn't true. Five minutes: comfortably past the drop-outs seen in the field,
+// short enough that a start waiting for the machine is tolerable. Tunable: tests shorten it.
+var machineGrace = newTunable(5 * time.Minute)
 
 // The version read's bounds, as variables so a test can shorten them: the bound test must
 // not add seconds to the suite, or leave long-lived stub children behind.
@@ -122,9 +137,10 @@ type machineConn struct {
 	waiters  map[string]chan commandResult
 	running  map[string]bool // chat containers it reported running
 	lastPoll time.Time
-	boot     string // the agent process (a new one has lost what the old one was doing)
-	leaving  bool   // that process said it's stopping (POST /machine/v1/bye): offline until a hello
-	shown    bool   // online as the apps last heard
+	born     time.Time // when this control plane first knew of it (grace reads from there if it hasn't polled since: a restart)
+	boot     string    // the agent process (a new one has lost what the old one was doing)
+	leaving  bool      // that process said it's stopping (POST /machine/v1/bye): offline until a hello
+	shown    bool      // online as the apps last heard
 	outdated *MachineOutdated
 	refused  time.Time // its last refused hello (outdated expires outdatedFor after it)
 }
@@ -198,7 +214,7 @@ func (c *machineConn) outdatedState() *MachineOutdated {
 
 func (e *Engine) conn(machineID string) *machineConn {
 	v, _ := e.machineConns.LoadOrStore(machineID, &machineConn{notify: make(chan struct{}, 1), inflight: map[string]MachineCommand{},
-		waiters: map[string]chan commandResult{}, running: map[string]bool{}})
+		waiters: map[string]chan commandResult{}, running: map[string]bool{}, born: time.Now()})
 	return v.(*machineConn)
 }
 
@@ -248,7 +264,7 @@ func (c *machineConn) bye(boot string) bool {
 	}
 	// (shown too: a machine gone quiet whose apps haven't heard yet, Reconcile, would never be
 	// said otherwise)
-	was := c.shown || time.Since(c.lastPoll) < machineOffline
+	was := c.shown || time.Since(c.lastPoll) < machineOffline.get()
 	c.leaving, c.shown = true, false
 	return was
 }
@@ -274,7 +290,7 @@ func (c *machineConn) polledBy(boot string) bool {
 func (c *machineConn) restarting() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.leaving && time.Since(c.lastPoll) < machineOffline
+	return c.leaving && time.Since(c.lastPoll) < machineOffline.get()
 }
 
 // polledSince: the machine has reported in after t (so its running list includes a
@@ -291,21 +307,63 @@ func (c *machineConn) polledSince(t time.Time) bool {
 func (c *machineConn) online() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Since(c.lastPoll) < machineOffline
+	return time.Since(c.lastPoll) < machineOffline.get()
 }
 
 // available: online, and its agent hasn't said it's stopping.
 func (c *machineConn) available() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Since(c.lastPoll) < machineOffline && !c.leaving
+	return time.Since(c.lastPoll) < machineOffline.get() && !c.leaving
 }
 
 // isRunning: the machine is online and reported the chat's container running.
 func (c *machineConn) isRunning(threadID string) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return time.Since(c.lastPoll) < machineOffline && c.running[threadID]
+	return time.Since(c.lastPoll) < machineOffline.get() && c.running[threadID]
+}
+
+// inGrace: the machine hasn't polled within machineOffline but is within machineGrace of
+// its last poll: its chats' containers are taken as still running there (Reconcile leaves
+// them alone, placement and commands wait for it). Measured from its last poll, or from
+// when this control plane first knew of it if it hasn't polled since (a restart).
+func (c *machineConn) inGrace() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.inGraceLocked()
+}
+
+func (c *machineConn) inGraceLocked() bool {
+	if time.Since(c.lastPoll) < machineOffline.get() {
+		return false // online: nothing is being waited for
+	}
+	from := c.born
+	if c.lastPoll.After(from) {
+		from = c.lastPoll
+	}
+	return time.Since(from) < machineGrace.get()
+}
+
+// graceLeft: how much longer the machine stays in grace (0: it isn't in one).
+func (c *machineConn) graceLeft() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if time.Since(c.lastPoll) < machineOffline.get() {
+		return 0
+	}
+	from := c.born
+	if c.lastPoll.After(from) {
+		from = c.lastPoll
+	}
+	return max(0, machineGrace.get()-time.Since(from))
+}
+
+// currentBoot: the agent process this control plane last heard from ("" before a hello).
+func (c *machineConn) currentBoot() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.boot
 }
 
 // ack drops the commands the machine confirms it received.
@@ -344,8 +402,9 @@ func (c *machineConn) take() []MachineCommand {
 
 // command sends work to a machine and, unless ctx is nil, waits for its result. A command
 // not picked up in time (by ctx's end, or two minutes without one) is withdrawn, and a
-// machine that goes offline fails its waiters. A command lost on the way heals with the
-// machine's next poll (reconcileMachine).
+// machine that goes offline fails its waiters — one within its grace (machineGrace) is
+// waited for, as its chats are. A command lost on the way heals with the machine's next
+// poll (reconcileMachine).
 func (e *Engine) command(ctx context.Context, machineID, typ string, payload any) error {
 	_, err := e.commandData(ctx, machineID, typ, payload)
 	return err
@@ -397,7 +456,15 @@ func (e *Engine) commandData(ctx context.Context, machineID, typ string, payload
 			}
 			return r.Data, nil
 		case <-tick.C:
-			if !c.online() {
+			c.mu.Lock()
+			online := time.Since(c.lastPoll) < machineOffline.get()
+			expired := time.Now().After(cmd.expires)
+			grace := c.inGraceLocked()
+			c.mu.Unlock()
+			if expired { // withdrawn: the machine never took it while it could have
+				return nil, errors.New("the machine didn't answer in time")
+			}
+			if !online && !grace { // (within its grace the command waits, as the chat does)
 				return nil, fmt.Errorf("the machine went offline")
 			}
 		case <-ctx.Done():
@@ -408,8 +475,10 @@ func (e *Engine) commandData(ctx context.Context, machineID, typ string, payload
 
 // reconcileMachine squares what a machine says it runs with what this control plane knows:
 // a chat placed there that has no runtime here (either side restarted) is taken back, and
-// anything else is stopped (a late start, a chat that moved on).
-func (e *Engine) reconcileMachine(m *store.Machine, running []string) {
+// anything else is stopped (a late start, a chat that moved on). busy (nil: the machine
+// doesn't report its turns' state) and boot say which chats of its are mid-turn and whether
+// the same agent process saw the drop; they set a taken-back chat's status (takeBackStatus).
+func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]string, boot string) {
 	for _, id := range running {
 		if rt := e.liveRuntime(id); rt != nil {
 			if rt.machine != m.ID {
@@ -428,31 +497,72 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string) {
 		if err != nil {
 			continue
 		}
+		status := ""
+		if t.Status == "stopped" {
+			status = e.takeBackStatus(id, busy, boot)
+		}
 		rt.mu.Lock()
 		rt.started = time.Now()
+		if status == "running" {
+			rt.busy, rt.lastWork = true, time.Now() // (the machine vouches the turn is on: the server's view matches the status, until the runner's next word)
+		}
 		rt.mu.Unlock()
-		if t.Status == "stopped" {
-			e.setStatus(t, "idle")
+		if status != "" {
+			e.setStatus(t, status)
 		}
 		_ = e.st.SetSetting("fresh:"+id, "")                 // it started there, even if the answer got lost
 		if p, err := e.st.Project(t.ProjectID); err == nil { // its policy may have changed meanwhile
-			_ = e.command(nil, m.ID, "policy", policyPayload(p))
+			// per-chat: with its network grants too, so a grant made while it was away arrives (netask.go)
+			_ = e.command(nil, m.ID, "policy", map[string]any{"project_id": p.ID, "thread_id": t.ID, "policy": e.policyFor(t, p)})
 		}
 		e.dockerStillOff(m.ID, id)
 		log.Printf("machine %s: chat %s carries on", m.Name, id)
 	}
 }
 
+// takeBackStatus: the status a chat taken back from its machine's report gets when it was
+// taken as stopped. "running" when its turn was on when the machine took it as gone and
+// still is: the machine vouches for it (it reports which of its chats are mid-turn, and
+// the same agent process saw the drop), or it can't say (an older machine reports no turn
+// state, or its agent restarted and lost its own — the drop is remembered). "idle" when
+// the turn ended meanwhile (the machine says so) or was never on (nothing says it was).
+func (e *Engine) takeBackStatus(chatID string, busy *[]string, boot string) string {
+	dropped, was := e.midTurnDropped.LoadAndDelete(chatID)
+	listed := busy != nil && slices.Contains(*busy, chatID)
+	if !was {
+		if listed { // (the machine says a turn is on)
+			return "running"
+		}
+		return "idle"
+	}
+	if busy == nil || dropped.(string) != boot {
+		return "running" // (the machine can't vouch for its turns' state: the drop stands)
+	}
+	if listed {
+		return "running"
+	}
+	return "idle" // (the same agent process says the turn ended)
+}
+
 // dockerStillOff: a chat of a project whose Docker was turned off while its machine was away
-// loses its Docker now (the machine's answer to the switch got lost).
+// loses its Docker now (the machine's answer to the switch got lost); likewise its browser
+// (a running one is told of by browserStillOff, from the machine's report).
 func (e *Engine) dockerStillOff(machineID, threadID string) {
 	t, err := e.st.Thread(threadID)
 	if err != nil {
 		return
 	}
-	if p, err := e.st.Project(t.ProjectID); err == nil && !dockerOn(p) {
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil {
+		return
+	}
+	if !dockerOn(p) {
 		e.dockerChats.Store(threadID, false)
 		_ = e.command(nil, machineID, "resource", map[string]string{"thread_id": threadID, "kind": KindDocker, "action": "detach", "why": chatvm.WhySwitchedOff})
+	}
+	if !browserOn(p) {
+		e.browserChats.Store(threadID, false)
+		_ = e.command(nil, machineID, "resource", map[string]string{"thread_id": threadID, "kind": KindBrowser, "action": "detach", "why": chatweb.WhySwitchedOff})
 	}
 }
 
@@ -509,6 +619,150 @@ func (e *Engine) Machines() ([]MachineView, error) {
 			Capability: e.capabilityOf(m.ID), Resources: Totals(rs, e.sharedOf(m.ID)), Docker: e.machineDocker(&m)})
 	}
 	return out, nil
+}
+
+// MachineTokenLife is how long a machine token lasts before it must rotate, and the
+// rotate-only grace after that: an expired token serves hello, the rotation and the binary
+// download alone (the machine rotates at its next hello; an outdated one updates first), and
+// after the grace only the Owner's rotate or re-enrol works.
+const (
+	MachineTokenLife  = 90 * 24 * time.Hour
+	MachineTokenGrace = 30 * 24 * time.Hour
+	// machineRotateHeadsUp: hello says rotate_required this long before expiry, so a machine
+	// rotates on its own before its token dies rather than after.
+	machineRotateHeadsUp = 7 * 24 * time.Hour
+)
+
+// RotateMachineToken is an Owner's rotation: the machine gets a new token, shown once. The
+// old token ends at once — and the requests already open on it end with it (and any that
+// passed the token check and hadn't registered yet are checked again: MachineTokenGate) —
+// so the machine has to pick the new one up. A notice that someone else may hold the token
+// (machineRotationRefused) is settled by it. (A machine's own rotation is its route's:
+// store.RotateOwnMachineToken.)
+func (e *Engine) RotateMachineToken(id string) (string, error) {
+	tok, err := e.st.IssueMachineToken(id)
+	if err != nil {
+		return "", err
+	}
+	e.cancelMachineReqs(id) // the old token ends at once: what's open on it ends too
+	e.clearResourceNotices(id, machineNoticeKind, machineNoticeCause)
+	e.mreqMu.Lock()
+	delete(e.mrefused, id) // (a refusal after this is a new one: told at once)
+	e.mreqMu.Unlock()
+	// the audit row is the caller's (it knows the actor)
+	e.machinesChanged()
+	return tok, nil
+}
+
+// The inbox notice a refused rotation raises (resourceNotice: kind "resource", one per
+// machine while it lasts; both apps show its title and text, and open Machines from it).
+const (
+	machineNoticeKind  = "machine"
+	machineNoticeCause = "token"
+)
+
+// machineRotationRefused records a machine's own rotation the control plane refused — another
+// rotation in flight, a token already replaced, a token that isn't due: the machine's agent
+// does none of these by itself, so someone besides the machine may hold its token. It is
+// audited, and the Owner is told with an inbox notice (Settings → Machines' rotate settles
+// it): a thief who rotated first is otherwise the machine from then on, unseen. Each reason
+// is recorded at most once a minute per machine (until the Owner rotates): whoever holds the
+// token can ask as often as it likes, and a refusal per request would push every other event
+// out of the audit's bounded view and raise the notice again each time the Owner closes it.
+func (e *Engine) machineRotationRefused(m *store.Machine, detail, ip, why string) {
+	now := time.Now()
+	e.mreqMu.Lock()
+	last, seen := e.mrefused[m.ID][why]
+	due := !seen || now.Sub(last) >= machineRefusalEvery
+	if due {
+		if e.mrefused == nil {
+			e.mrefused = map[string]map[string]time.Time{}
+		}
+		if e.mrefused[m.ID] == nil {
+			e.mrefused[m.ID] = map[string]time.Time{}
+		}
+		e.mrefused[m.ID][why] = now
+	}
+	e.mreqMu.Unlock()
+	if !due {
+		return
+	}
+	e.st.LogAuthAudit(m.ID, "machine", detail+" refused ("+why+")", "refused", ip)
+	log.Printf("machine %s (%s): a rotation of its token was refused from %s: %s", m.ID, m.Name, ip, why)
+	e.resourceNotice(m.ID, machineNoticeKind, machineNoticeCause, "Someone else may hold "+cmp.Or(m.Name, m.ID)+"'s token",
+		"A rotation of this machine's token was refused from "+ip+": "+why+". The machine itself never asks that way, so its token may have been copied. Rotate its token in Settings → Machines and put the new one on the machine.")
+}
+
+// machineRefusalEvery: how often one reason for refusing a machine's rotation is recorded.
+const machineRefusalEvery = time.Minute
+
+// machineTokenAgeOf is how old a machine's token is, from its loaded row (0 before token
+// rotation began: its 90 days start at its first use under the scheme).
+func machineTokenAgeOf(m *store.Machine) time.Duration {
+	if m.TokenIssued == 0 {
+		return 0
+	}
+	return time.Since(time.UnixMilli(m.TokenIssued))
+}
+
+// machineReqGuard registers a machine request in flight and returns its context (the
+// request's, cancellable) and the function to run when the request ends. An Owner's rotation
+// — which ends the token at once — cancels them all, the way revoking a device closes its
+// streams: a stolen token keeps nothing that was already open on it. gen is the rotations'
+// generation read before the request's token lookup (machineReqGen): stale says a rotation ran
+// since, so its cancel may have missed this request, and the caller checks the token again
+// (registered by then, so a later rotation cancels it).
+func (e *Engine) machineReqGuard(r *http.Request, machineID string, gen uint64) (ctx context.Context, done func(), stale bool) {
+	ctx, cancel := context.WithCancel(r.Context())
+	e.mreqMu.Lock()
+	if e.mreqs == nil {
+		e.mreqs = map[string]map[uint64]context.CancelFunc{}
+	}
+	e.mreqSeq++
+	id := e.mreqSeq
+	set := e.mreqs[machineID]
+	if set == nil {
+		set = map[uint64]context.CancelFunc{}
+		e.mreqs[machineID] = set
+	}
+	set[id] = cancel
+	stale = e.mreqGen != gen
+	e.mreqMu.Unlock()
+	var once sync.Once
+	return ctx, func() {
+		once.Do(func() {
+			e.mreqMu.Lock()
+			delete(e.mreqs[machineID], id)
+			if len(e.mreqs[machineID]) == 0 {
+				delete(e.mreqs, machineID)
+			}
+			e.mreqMu.Unlock()
+			cancel()
+		})
+	}, stale
+}
+
+// machineReqGen is the Owner rotations' generation (cancelMachineReqs bumps it): read before a
+// request's token lookup, it tells the request's registration whether a rotation ran between.
+func (e *Engine) machineReqGen() uint64 {
+	e.mreqMu.Lock()
+	defer e.mreqMu.Unlock()
+	return e.mreqGen
+}
+
+// cancelMachineReqs cancels the requests in flight on a machine (an Owner's rotation ends the
+// token they carry; it runs after the new token is stored), and bumps the generation in the
+// same step, so a request that looked its token up before the rotation and registers after
+// this checks it again.
+func (e *Engine) cancelMachineReqs(machineID string) {
+	e.mreqMu.Lock()
+	e.mreqGen++
+	set := e.mreqs[machineID]
+	delete(e.mreqs, machineID)
+	e.mreqMu.Unlock()
+	for _, cancel := range set {
+		cancel()
+	}
 }
 
 // machineOnline: the machine can take work (placement, consults, usage, storage, its tidying):
@@ -598,7 +852,7 @@ func (e *Engine) pickMachine(ctx context.Context, t *store.Thread, p *store.Proj
 			if !e.machineOnline(m.ID) {
 				ReportPhase(ctx, PhaseMachine, nil)
 			}
-			if !e.machineOnline(m.ID) && !e.awaitMachine(ctx, m.ID, time.Minute) {
+			if !e.machineOnline(m.ID) && !e.awaitMachine(ctx, m.ID, e.machineWait(m.ID)) {
 				return "", false, fmt.Errorf("its machine (%s) is offline: the chat continues when it's back, or drain that machine in Settings → Machines to move the chat (its uncommitted work stays behind)", m.Name)
 			}
 			return m.ID, false, nil
@@ -616,6 +870,17 @@ func (e *Engine) pickMachine(ctx context.Context, t *store.Thread, p *store.Proj
 		return "", offline, fmt.Errorf("no machine is available to run this chat")
 	}
 	return e.placeNew(t, p, candidates), false, nil
+}
+
+// machineWait: how long placement waits for an offline home machine: the rest of its grace
+// for one within it (its containers are taken as still running there: a start or a message
+// waits for it rather than fail), the minute for one outside it (a restart is back within
+// seconds).
+func (e *Engine) machineWait(id string) time.Duration {
+	if left := e.conn(id).graceLeft(); left > 0 {
+		return left
+	}
+	return time.Minute
 }
 
 // awaitMachine waits a while for a machine to come online (it reconnects within seconds
@@ -671,8 +936,37 @@ func CleanLabels(labels []string) []string {
 	return out
 }
 
-// UpdateMachine changes a machine's name, labels, capacity, price or state (active | draining).
+// UpdateMachine changes a machine's name, labels, capacity, price or state (active | draining),
+// and tells every app.
 func (e *Engine) UpdateMachine(m *store.Machine) error {
+	if err := CheckMachine(m); err != nil {
+		return err
+	}
+	prev, err := e.st.Machine(m.ID)
+	if err != nil {
+		return err
+	}
+	if err := e.st.UpdateMachine(m); err != nil {
+		return err
+	}
+	defer e.machinesChanged()
+	if prev.DockerNoVM != m.DockerNoVM {
+		id, on := m.ID, m.DockerNoVM
+		e.goBG(func() { e.applyNoVM(id, on) })
+	}
+	if prev.DockerCacheMax != m.DockerCacheMax {
+		id, n := m.ID, m.DockerCacheMax
+		e.goBG(func() { e.applyCacheMax(id, n) })
+	}
+	if m.State == "active" { // taking it back cancels a removal
+		return e.st.SetSetting("remove_machine:"+m.ID, "")
+	}
+	return nil
+}
+
+// CheckMachine checks a machine's settings as UpdateMachine takes them (its labels cleaned),
+// saving nothing.
+func CheckMachine(m *store.Machine) error {
 	if m.State != "active" && m.State != "draining" {
 		return fmt.Errorf("state is active or draining")
 	}
@@ -682,21 +976,10 @@ func (e *Engine) UpdateMachine(m *store.Machine) error {
 	if !(m.Price >= 0 && m.Price <= maxPrice) { // (NaN fails both)
 		return fmt.Errorf("the price per hour is 0 to %d", maxPrice)
 	}
+	if m.DockerCacheMax != 0 && (m.DockerCacheMax < minCacheMax || m.DockerCacheMax > maxCacheMax) {
+		return fmt.Errorf("the image cache keeps 1 GiB to 64 TiB (0: the default, 20 GiB)")
+	}
 	m.Labels = CleanLabels(m.Labels)
-	prev, err := e.st.Machine(m.ID)
-	if err != nil {
-		return err
-	}
-	if err := e.st.UpdateMachine(m); err != nil {
-		return err
-	}
-	if prev.DockerNoVM != m.DockerNoVM {
-		id, on := m.ID, m.DockerNoVM
-		e.goBG(func() { e.applyNoVM(id, on) })
-	}
-	if m.State == "active" { // taking it back cancels a removal
-		return e.st.SetSetting("remove_machine:"+m.ID, "")
-	}
 	return nil
 }
 
@@ -722,6 +1005,32 @@ func (e *Engine) applyNoVM(machineID string, on bool) {
 
 func noVMPayload(on bool) map[string]any {
 	return map[string]any{"kind": KindDocker, "action": "novm", "on": on}
+}
+
+// The registry cache's size a machine's owner may set (docker_cache_max; 0: the default).
+const (
+	minCacheMax = 1 << 30
+	maxCacheMax = 64 << 40
+)
+
+// applyCacheMax gives a machine its registry cache's size (docker_cache_max): this server's
+// own VMs' manager, or the machine's agent (told again at each of its connections:
+// machineapi.go; an older one, which doesn't know it, keeps 20 GiB).
+func (e *Engine) applyCacheMax(machineID string, n int64) {
+	if machineID == store.LocalMachine {
+		if e.vms == nil {
+			return
+		}
+		if err := e.vms.SetCacheMax(n); err != nil {
+			log.Printf("docker for agents: image cache size: %v", err)
+		}
+		return
+	}
+	_ = e.command(nil, machineID, "resource", cacheMaxPayload(n))
+}
+
+func cacheMaxPayload(n int64) map[string]any {
+	return map[string]any{"kind": KindDocker, "action": "cachemax", "max": n}
 }
 
 // RemoveMachine drains a machine: it takes no new chats, its running turns finish (its idle
@@ -785,6 +1094,7 @@ func (e *Engine) reapMachines() {
 			e.machineConns.Delete(m.ID)
 			e.forgetMachine(m.ID)
 			e.machineGoneResources(m.ID) // (its uninstall stops its VMs and removes their disks)
+			e.registryForget(m.ID)
 			log.Printf("machine %s (%s) removed from the pool", m.ID, m.Name)
 			e.machinesChanged()
 		}
@@ -816,6 +1126,7 @@ func (e *Engine) startRemote(ctx context.Context, t *store.Thread, p *store.Proj
 	// (the machine reports its own steps from here: the base image's download, the image's
 	// build, then the workspace; machineapi.go)
 	_ = e.st.RequeueMail(t.ID)
+	e.syncRegistryLogins(t.MachineID) // (its project's registry logins for the machine's image cache, ahead of its pulls)
 	data, err := e.commandData(ctx, t.MachineID, "start", spec)
 	if err != nil {
 		e.dropRuntime(t.ID)

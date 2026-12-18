@@ -209,7 +209,7 @@ func (e *Engine) autoTitle(t *store.Thread, task string) {
 			return
 		}
 		// the chat's to pay, like its own requests
-		e.recordUsage(t, m, used.normalise(kindOf(pv)))
+		e.recordUsage(t, m, used.Normalise(pv.Kind))
 		title := titleReply(ans)
 		if title == "" {
 			log.Printf("title for %s: not a title, keeping the fallback: %q", t.ID, clip(ans, 120))
@@ -247,6 +247,10 @@ func (e *Engine) SetArchived(threadID string, archived bool) error {
 	}
 	if err := e.st.SetArchived(t.ID, archived); err != nil {
 		return err
+	}
+	if archived {
+		_ = e.st.DeleteNetGrants(t.ID) // the chat's network leave ends with it (netask.go)
+		e.pushChatPolicy(t)            // a machine's proxy reads its saved policy at every dial: the grants go there too
 	}
 	t.Archived, t.Disk, t.DoneBy = archived, "", ""
 	e.Emit(t.ProjectID, t.ID, "thread", t, false)

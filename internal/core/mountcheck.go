@@ -46,6 +46,11 @@ func ChatMountWants(spec *ChatSpec, paths ChatPaths) ([]MountWant, error) {
 			return nil, fmt.Errorf("the chat's ~/%s: %v", d, err)
 		}
 	}
+	if paths.Browser != "" { // (the browser's downloads and uploads: its manager's folder, written by the agent and the browser)
+		if err := add(paths.Browser, "/sb/browser"); err != nil {
+			return nil, fmt.Errorf("the browser's files: %v", err)
+		}
+	}
 	if !spec.Lean && paths.Cache != "" { // (the project's package caches: caches.go)
 		if err := add(paths.Cache, cacheMount); err != nil {
 			return nil, fmt.Errorf("the project's cache: %v", err)

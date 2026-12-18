@@ -701,7 +701,6 @@ func TestReportLeftUncommitted(t *testing.T) {
 	if err := e.st.PutSecret(lead.ProjectID, "API_KEY", "sk-live-0123456789abcdef", "chat"); err != nil {
 		t.Fatal(err)
 	}
-	e.InvalidateSecrets(lead.ProjectID) // (as the API does when a secret is set)
 	if _, err := call(t, e, h, "report", `{"result":"Found the cause; patch below","uncommitted":"The task says do NOT commit",`+
 		`"workspace_changes":"### app\n\n$ git diff HEAD\n-a\n+b\n+.env: API_KEY=sk-live-0123456789abcdef"}`); err != nil {
 		t.Fatal(err)
@@ -896,6 +895,7 @@ func TestReportReviewGate(t *testing.T) {
 // shown only in stills is asked once for a video; a video, or a second report, goes.
 func TestReportProofFreshAndVideo(t *testing.T) {
 	e := newTestEngine(t)
+	fakeWebs(t, e, false) // (web pages are asked for only where the chat's browser runs: here, whatever this machine is)
 	p := &store.Project{Name: "demo"}
 	_ = e.st.CreateProject(p)
 	lead := &store.Thread{ProjectID: p.ID, Kind: "orchestrator"}

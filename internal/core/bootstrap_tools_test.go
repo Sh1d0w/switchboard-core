@@ -139,7 +139,6 @@ func TestBootstrapToolsProposeApproveAndBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = e.st.PutSecret(p.ID, "PIP_TOKEN", "another-secret-value", "build")
-	e.InvalidateSecrets(p.ID)
 	items = bootstrapInbox(t, e)
 	_ = e.AnswerInbox(items[0].ID, "approve")
 	waitMail(t, e, th.ID, "changed after you proposed")
@@ -309,5 +308,162 @@ func TestBootstrapOutcomeStartsTheAgentsTurn(t *testing.T) {
 	}
 	if len(lm) != 1 || lm[0].Kind != "system" || !strings.Contains(lm[0].Body, "didn't build") {
 		t.Errorf("coordinator after a failed build: %q", kinds(lm))
+	}
+}
+
+// Every terminal outcome of a bootstrap approval is recorded on the item (inbox.outcome), so a
+// restart can tell an answer the server stopped before carrying out.
+func TestBootstrapApprovalOutcomeRecorded(t *testing.T) {
+	e := newTestEngine(t)
+	drainLocal(t, e)
+	p := &store.Project{Name: "bs", Bootstrap: "true\n"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	m, _, _ := e.st.CreateMachine("box", nil, 4) // offline
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", MachineID: m.ID}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := tool(t, e, th, "project_bootstrap_save", map[string]any{"script": "apt-get install -y jq\n", "reason": "jq"}); err != nil {
+		t.Fatal(err)
+	}
+	it := bootstrapInbox(t, e)[0]
+	if err := e.AnswerInbox(it.ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	waitMail(t, e, th.ID, "no machine is online")
+	if got, _ := e.st.InboxItem(it.ID); got.Outcome != "saved_unbuilt" {
+		t.Errorf("outcome after a saved-unbuilt approval: %q", got.Outcome)
+	}
+
+	if _, err := tool(t, e, th, "project_bootstrap_save", map[string]any{"script": "echo b\n", "reason": "r"}); err != nil {
+		t.Fatal(err)
+	}
+	it = bootstrapInbox(t, e)[0]
+	if err := e.AnswerInbox(it.ID, "deny"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.st.InboxItem(it.ID); got.Outcome != "declined" {
+		t.Errorf("outcome after a decline: %q", got.Outcome)
+	}
+}
+
+// A bootstrap approval the user answered but the server stopped before carrying out (no outcome
+// recorded) is settled at the next start: approved-but-not-built as interrupted, declined as
+// declined, and one whose save did land as saved — the agent hears the outcome, the card doesn't
+// hang on "Approved · building". A save that landed but whose image is not built (its newest
+// build failed) is not told the image is ready.
+func TestReconcileBootstrapApprovals(t *testing.T) {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "bs", Bootstrap: "true\n"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	p.BuildStatus = "ready" // what a landed save leaves the project as
+	if err := e.st.SetProjectBuild(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat"}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	seed := func(answer, script string) string {
+		body, _ := json.Marshal(map[string]string{"action": "bootstrap_save", "script": script, "base": "true\n", "reason": "r"})
+		it := &store.InboxItem{ProjectID: p.ID, ThreadID: th.ID, Kind: "approval", Body: string(body)}
+		if err := e.st.PutInbox(it); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.st.AnswerInbox(it.ID, answer); err != nil { // answered, no outcome: the stop came between
+			t.Fatal(err)
+		}
+		return it.ID
+	}
+	interruptedID := seed("approve", "echo interrupted\n") // the project doesn't have it: the build never finished
+	declinedID := seed("deny", "echo declined\n")
+	savedID := seed("approve", "true\n") // the project already has it: the save landed before the stop
+
+	// a second project: the proposed script is saved, but the project's newest build of it
+	// failed — the chat must not be told the image is ready
+	p2 := &store.Project{Name: "bs2", Bootstrap: "echo b\n"}
+	if err := e.st.CreateProject(p2); err != nil {
+		t.Fatal(err)
+	}
+	p2.BuildStatus = "failed"
+	if err := e.st.SetProjectBuild(p2); err != nil {
+		t.Fatal(err)
+	}
+	th2 := &store.Thread{ProjectID: p2.ID, Kind: "chat"}
+	if err := e.st.CreateThread(th2); err != nil {
+		t.Fatal(err)
+	}
+	body, _ := json.Marshal(map[string]string{"action": "bootstrap_save", "script": "echo b\n", "base": "true\n", "reason": "r"})
+	it2 := &store.InboxItem{ProjectID: p2.ID, ThreadID: th2.ID, Kind: "approval", Body: string(body)}
+	if err := e.st.PutInbox(it2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.st.AnswerInbox(it2.ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+
+	e.reconcileBootstrapApprovals()
+
+	if got, _ := e.st.InboxItem(interruptedID); got.Outcome != "interrupted" {
+		t.Errorf("approved, not built: %q", got.Outcome)
+	}
+	if got, _ := e.st.InboxItem(declinedID); got.Outcome != "declined" {
+		t.Errorf("declined: %q", got.Outcome)
+	}
+	if got, _ := e.st.InboxItem(savedID); got.Outcome != "saved" {
+		t.Errorf("save landed: %q", got.Outcome)
+	}
+	if got, _ := e.st.InboxItem(it2.ID); got.Outcome != "saved_unbuilt" {
+		t.Errorf("saved, image not built: %q", got.Outcome)
+	}
+	// reconcile is synchronous: it told the chats all of it at once
+	ms, _ := e.st.TakeMail(th.ID, 20, false)
+	var bodies []string
+	for _, m := range ms {
+		bodies = append(bodies, m.Body)
+	}
+	joined := strings.Join(bodies, "\n")
+	for _, want := range []string{"server stopped before the image was built", "declined", "Saved the bootstrap script"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("the agent was not told %q; got %q", want, bodies)
+		}
+	}
+	ms2, _ := e.st.TakeMail(th2.ID, 20, false)
+	joined2 := ""
+	for _, m := range ms2 {
+		joined2 += m.Body
+	}
+	if strings.Contains(joined2, "the image is ready") {
+		t.Errorf("a failed build was told the image is ready: %q", joined2)
+	}
+	if !strings.Contains(joined2, "not built") {
+		t.Errorf("the agent was not told the image is not built: %q", joined2)
+	}
+}
+
+// An approval whose chat is gone (a delete racing the answer) is recorded, not silently dropped:
+// the answer is committed even though there is no chat to run it for. (The dedicated resolvers
+// never needed the chat's record; only the generic git actions do.)
+func TestAnswerApprovalGoneThread(t *testing.T) {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "bs"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	it := &store.InboxItem{ProjectID: p.ID, ThreadID: "t_gone", Kind: "approval",
+		Body: `{"action":"push","repo":"origin","key":"k"}`}
+	if err := e.st.PutInbox(it); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.AnswerInbox(it.ID, "deny"); err != nil {
+		t.Errorf("answering a gone chat's approval was dropped: %v", err)
+	}
+	if got, _ := e.st.InboxItem(it.ID); got.Answer != "deny" {
+		t.Errorf("the answer was not recorded: %q", got.Answer)
 	}
 }

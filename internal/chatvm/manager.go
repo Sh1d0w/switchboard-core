@@ -122,8 +122,6 @@ type Config struct {
 	// Hide are folders the compose tier's engines don't see (the data folder of the server or
 	// machine agent: other chats' workspaces, which are the same user's); Dir is always hidden.
 	Hide []string
-	// CacheMax is how much the registry cache keeps (0: 20 GiB)
-	CacheMax int64
 	// Dial reaches a guest's agent (nil: over vsock; tests give their fake guests')
 	Dial func(ctx context.Context, cid, port uint32) (net.Conn, error)
 }
@@ -272,9 +270,11 @@ func (m *Manager) Run(ctx context.Context) {
 	if err := m.listenEgress(); err != nil {
 		log.Printf("docker for agents: egress: %v", err)
 	}
+	m.mirror.start() // (before it serves: a part a fetch writes isn't an earlier run's)
 	if err := m.listenMirror(); err != nil {
 		log.Printf("docker for agents: registry cache: %v", err)
 	}
+	go m.mirror.loop(ctx)
 	m.adoptOnce.Do(func() { m.adopt(ctx) })
 	t := time.NewTicker(statsEvery)
 	defer t.Stop()
@@ -466,6 +466,14 @@ func (m *Manager) Release(thread string) {
 		v.ln = nil
 		v.used = time.Now() // (its time without a chat from here: tickOne)
 	}
+}
+
+// Serves says whether the chat's docker.sock is served (Attach, until a Release or Detach).
+func (m *Manager) Serves(thread string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := m.vms[thread]
+	return v != nil && v.ln != nil
 }
 
 // Detach stops serving a chat's socket and stops its VM (the chat stopped; its disk is
@@ -661,6 +669,9 @@ func (m *Manager) servePort(v *vm, c net.Conn, br *bufio.Reader, head *headLimit
 	m.mu.Lock()
 	ok := err == nil && v.state == Running && slices.Contains(v.stats.Ports, uint16(n))
 	m.mu.Unlock()
+	if !ok && err == nil { // (a VM adopted after a restart has no stats yet, an old list lacks a new port: asked again)
+		ok = slices.Contains(m.livePorts(v), uint16(n))
+	}
 	if !ok {
 		fmt.Fprintf(c, "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
 		return

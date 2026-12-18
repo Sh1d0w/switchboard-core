@@ -122,7 +122,10 @@ type inspectView struct {
 }
 
 func render(format string, v any) string {
-	tm, err := template.New("f").Parse(format)
+	tm, err := template.New("f").Funcs(template.FuncMap{"json": func(v any) (string, error) {
+		b, err := json.Marshal(v)
+		return string(b), err
+	}}).Parse(format)
 	if err != nil {
 		return "bad format: " + err.Error()
 	}
@@ -146,6 +149,12 @@ func fakeDocker(args []string) int {
 	}
 	// FAKE_DOCKER_BUILD_FAIL: a build prints it (as build output) and fails
 	if out := os.Getenv("FAKE_DOCKER_BUILD_FAIL"); out != "" && (args[0] == "build" || (args[0] == "buildx" && len(args) > 1 && args[1] == "build")) {
+		fmt.Fprintln(os.Stderr, out)
+		return 1
+	}
+	// FAKE_DOCKER_PS_FAIL: `ps` prints it and fails (the removed-repos sweep's "Docker
+	// couldn't be asked" path: no mirror is moved while it's set)
+	if out := os.Getenv("FAKE_DOCKER_PS_FAIL"); out != "" && args[0] == "ps" {
 		fmt.Fprintln(os.Stderr, out)
 		return 1
 	}

@@ -17,8 +17,27 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
+// resetPublicTries empties claim and pair's rate limiter: it is the process's, and every
+// httptest request comes from one address, so the package's tests together would spend its
+// per-IP budget and see 429s that have nothing to do with the test at hand.
+func resetPublicTries() {
+	publicTries.mu.Lock()
+	publicTries.hits = map[string][]time.Time{}
+	publicTries.mu.Unlock()
+}
+
 func newTestAPI(t *testing.T) http.Handler {
 	t.Helper()
+	e, h := newTestAPIEngine(t)
+	_ = e
+	return h
+}
+
+// newTestAPIEngine is newTestAPI with the engine, for the tests that need to reach the
+// server's own objects (auth, the hub).
+func newTestAPIEngine(t *testing.T) (*core.Engine, http.Handler) {
+	t.Helper()
+	resetPublicTries()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "db"))
 	if err != nil {
@@ -30,7 +49,7 @@ func newTestAPI(t *testing.T) http.Handler {
 		t.Fatal(err)
 	}
 	t.Cleanup(e.Close) // (before the store closes and the directory goes)
-	return New(e, "https://box.example.ts.net", nil)
+	return e, New(e, "https://box.example.ts.net", nil)
 }
 
 func do(t *testing.T, h http.Handler, method, path, token, body string) (int, map[string]any) {

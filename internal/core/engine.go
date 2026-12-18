@@ -6,6 +6,7 @@ package core
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/base64"
@@ -14,6 +15,7 @@ import (
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
 	"log"
 	"net/url"
@@ -27,6 +29,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/Sh1d0w/switchboard-core/internal/logring"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -38,6 +41,9 @@ type Config struct {
 	UID, GID  int    // who chats run as (ChatUser; their git and clean-up containers too)
 	MaxDepth  int
 	MaxActive int // per project
+	// Log: the server's own log, as `swbctl serve` tees it (GET /api/v1/log); the engine sets
+	// how its lines are cleaned (cleanLog). nil: a ring of the engine's own.
+	Log *logring.Ring
 }
 
 type Engine struct {
@@ -60,9 +66,22 @@ type Engine struct {
 	androidSwitching, androidOffDone sync.Map
 	screenViewers                    sync.Map
 	screens                          screenWaits
-	res                              resBook
-	prepFails                        sync.Map
-	reconcileMu                      sync.Mutex // one reconcileRuns pass at a time (automations.go)
+	// webs: this server's own chats' browsers (browser.go; nil when it couldn't start);
+	// browserChats whether each chat's container started with one; browserSwitching and
+	// browserOffDone as androidSwitching and androidOffDone; webReminded the browser start each
+	// chat was last reminded of at a turn's end
+	webs                                           *chatweb.Manager
+	browserChats, browserSwitching, browserOffDone sync.Map
+	// browserDownloadTold: the chats told they have a browser of their own, when they asked
+	// for a browser's download (browserDownloadNote)
+	browserDownloadTold sync.Map
+	// bctl: take control of the chats' browsers, and who watches each (browsercontrol.go)
+	bctl        browserCtls
+	webReminded sync.Map
+	res         resBook
+	regLogins   registryBook // what the machines hold of the projects' registry logins (registrylogins.go)
+	prepFails   sync.Map
+	reconcileMu sync.Mutex // one reconcileRuns pass at a time (automations.go)
 	// repoFlagged: repositories a chat's start refused for what their host resolved to
 	// (project id + "\x00" + repo name → message), shown in project settings (repopolicy.go)
 	repoFlagged sync.Map
@@ -74,6 +93,9 @@ type Engine struct {
 	uploadRefused sync.Map
 	// planRefused: chat id -> time.Time its plan was last sent back for the format (planpage.go)
 	planRefused sync.Map
+	// netBlocks: each chat's recent record of its proxy refusing a host it could ask about
+	// (thread id + "\x00" + host → time.Time; netask.go)
+	netBlocks sync.Map
 	// todoEndAsked: chats asked to update their list at a turn's end, with the user's latest
 	// message then (thread id → its event id; todoend.go)
 	todoEndAsked sync.Map
@@ -109,6 +131,7 @@ type Engine struct {
 	mwait            modelWaits      // chats waiting for a model that couldn't be reached (modelwait.go)
 	starts           workspaceChecks // starts under way, given up by a delete, Stop or Done (startChat)
 	phases           startPhases     // where each start under way is, for the apps (startphase.go)
+	startAttempts    sync.Map        // chat id → the build attempt its start's build on a machine is (buildattempts.go)
 	proofAsks        sync.Map        // chat id → times proofGate refused its report (helperwork.go)
 	videoAsked       sync.Map        // chat id → the task (its arrival) proofGate asked for a video in
 	reviewAsks       sync.Map        // chat id → verifyAsk: times reviewGate refused its report in a task
@@ -117,24 +140,32 @@ type Engine struct {
 	cfg              Config
 	st               *store.Store
 	hub              *Hub
+	op               opState // Operator: its own stream, turns and proposals (operator.go)
 	mu               sync.Mutex
-	rts              map[string]*threadRT // live thread runtimes, by thread id
-	guests           map[string]*threadRT // live consult agents' runtimes, by thread id (no container of their own: consult.go; under mu)
-	consultEnds      sync.Map             // consult id -> chan int: its host's runner confirmed it ended it (consult.go)
-	consultOpenEnds  sync.Map             // consult id -> host chat id: an end not confirmed yet, tried again (retryEnds)
-	consultWatch     sync.Map             // "await:<id>" / "start:<id>": a goroutine on it already (a second restore starts none)
-	consultRetrying  atomic.Bool          // retryEnds under way
-	consultSeams     *consultSeams        // tests: Docker and the config write stood in for (nil: the real ones)
-	queued           map[string][]Command // control for a chat whose runtime is being made (contextactions.go; under mu)
-	emitMu           sync.Mutex           // keeps event ids and publish order identical
-	secMu            sync.Mutex
-	secrets          map[string][]string // project -> secret values to mask (cache)
-	noteSecret       string              // what chats' note keys come from (notekey.go; under noteKeyMu)
-	locks            sync.Map            // "build:<project>" / "memory:<project>" -> *sync.Mutex
-	reg              *Registry           // the images machines pull (registry.go, imageshare.go)
-	push             pusher              // the registry's loopback listener for this process's pushes
-	imageIDs         sync.Map            // image tag -> cachedID (imageshare.go)
-	baseJobs         sync.Map            // machine id -> *baseJob under way (imageshare.go)
+	rts              map[string]*threadRT                     // live thread runtimes, by thread id
+	guests           map[string]*threadRT                     // live consult agents' runtimes, by thread id (no container of their own: consult.go; under mu)
+	consultEnds      sync.Map                                 // consult id -> chan int: its host's runner confirmed it ended it (consult.go)
+	consultOpenEnds  sync.Map                                 // consult id -> host chat id: an end not confirmed yet, tried again (retryEnds)
+	consultWatch     sync.Map                                 // "await:<id>" / "start:<id>": a goroutine on it already (a second restore starts none)
+	consultRetrying  atomic.Bool                              // retryEnds under way
+	consultSeams     *consultSeams                            // tests: Docker and the config write stood in for (nil: the real ones)
+	queued           map[string][]Command                     // control for a chat whose runtime is being made (contextactions.go; under mu)
+	emitMu           sync.Mutex                               // keeps event ids and publish order identical
+	masks            maskCache                                // what the masks mask (servermask.go)
+	log              *logring.Ring                            // the server's own log (Config.Log)
+	ownLog           bool                                     // the engine made log (Close stops it)
+	auth             *AuthManager                             // device auth (auth.go; nil when the server didn't InitAuth)
+	noteSecret       string                                   // what chats' note keys come from (notekey.go; under noteKeyMu)
+	locks            sync.Map                                 // "build:<project>" / "memory:<project>" -> *sync.Mutex
+	reg              *Registry                                // the images machines pull (registry.go, imageshare.go)
+	push             pusher                                   // the registry's loopback listener for this process's pushes
+	imageIDs         sync.Map                                 // image tag -> cachedID (imageshare.go)
+	baseJobs         sync.Map                                 // machine id -> *baseJob under way (imageshare.go)
+	mreqMu           sync.Mutex                               // guards mreqs, mreqSeq and mreqGen
+	mreqSeq          uint64                                   // in-flight machine requests' ids
+	mreqGen          uint64                                   // Owner rotations so far (machines.go machineReqGuard: a request that looked its token up before one checks it again)
+	mrefused         map[string]map[string]time.Time          // machine id -> refusal reason -> when it was last recorded (machines.go machineRotationRefused: guarded by mreqMu)
+	mreqs            map[string]map[uint64]context.CancelFunc // machine id -> its requests in flight (machines.go: an Owner's rotation ends them)
 
 	// project images built on the machines that run them (workerbuilds.go)
 	markMu        sync.Mutex
@@ -151,18 +182,32 @@ type Engine struct {
 	memIndexed sync.Map      // project id -> true once its memory index was built in this process
 	recall     recallState   // memory recalled with messages (memrecall.go)
 	embedKick  chan struct{} // wakes the memory embedding worker (memsearch.go)
-	images     *ImageBuilder
-	instance   string // this control plane (labels its containers; DataDir/instance)
+	// memWriteProbe corrupts a memory file just after it's written (tests only: the write
+	// didn't take), proving the readback check rolls it back instead of committing it
+	memWriteProbe func(path string)
+	// memPreWriteProbe runs before the write itself (tests only: a failed os.WriteFile, which
+	// can leave the file truncated); a non-nil error fails the write
+	memPreWriteProbe func(path string) error
+	// memRestoreProbe corrupts a memory file just after a rollback (tests only: a restore that
+	// didn't take), proving the verified rollback reports the failure
+	memRestoreProbe func(path string)
+	images          *ImageBuilder
+	instance        string // this control plane (labels its containers; DataDir/instance)
 
 	machineConns sync.Map // machine id -> *machineConn
-	usageReads   sync.Map // machine id -> *usageRead (hostusage.go)
-	storageReads sync.Map // machine id -> *storageRead (storagereport.go)
-	lowDiskAt    sync.Map // machine id -> when it was last tidied for being low on disk (storagereport.go)
-	diskSeen     sync.Map // machine id -> diskSeen: its disk at the last reading (the machines list shows it)
-	dockerSeen   sync.Map // machine id -> *DockerHost: its Docker at the last reading (the machines list shows it)
-	place        placer   // where new chats start (placement.go)
-	calls        sync.Map // machine call id -> *pendingCall (machineapi.go)
-	embedOnce    sync.Once
+	// midTurnDropped: chats a machine's death path took from mid-turn while its machine was
+	// away (machines.go): the agent process that said hello then, until the machine reports
+	// the chat running again — a machine that doesn't report its turns' state, or whose agent
+	// restarted and lost its own, is judged by this.
+	midTurnDropped sync.Map // thread id -> machineConn.boot at the drop
+	usageReads     sync.Map // machine id -> *usageRead (hostusage.go)
+	storageReads   sync.Map // machine id -> *storageRead (storagereport.go)
+	lowDiskAt      sync.Map // machine id -> when it was last tidied for being low on disk (storagereport.go)
+	diskSeen       sync.Map // machine id -> diskSeen: its disk at the last reading (the machines list shows it)
+	dockerSeen     sync.Map // machine id -> *DockerHost: its Docker at the last reading (the machines list shows it)
+	place          placer   // where new chats start (placement.go)
+	calls          sync.Map // machine call id -> *pendingCall (machineapi.go)
+	embedOnce      sync.Once
 
 	tsMu      sync.Mutex // this computer's Tailscale version, read at most every few minutes (machines.go)
 	tsVersion string
@@ -175,7 +220,10 @@ type Engine struct {
 	runChats    sync.Map             // chat id -> the automation run it is (automations.go)
 
 	tidyRetry sync.Map // project id -> no automatic memory tidy before (memtidy.go)
-	clock     func() time.Time
+	// removalTold: project id + "\x00" + repo name -> the coordinator was told that repository
+	// left the project, so the notice is said once per removal, not on every sweep (repocleanup.go)
+	removalTold sync.Map
+	clock       func() time.Time
 
 	checkWorkspace workspaceCheck // tests: instead of workspaceStatus (done.go)
 	sweeping       atomic.Bool    // a sweep of finished chats is under way (cleanup.go)
@@ -229,8 +277,14 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 		cfg.MaxActive = 4
 	}
 	images := &ImageBuilder{ImagesDir: cfg.ImagesDir, WorkDir: filepath.Join(cfg.DataDir, "build"), SecretDir: filepath.Join(cfg.RunDir, "b")}
-	e := &Engine{cfg: cfg, st: st, hub: NewHub(), rts: map[string]*threadRT{}, secrets: map[string][]string{}, images: images, stats: map[string]ChatStats{}}
+	e := &Engine{cfg: cfg, st: st, hub: NewHub(), op: opState{hub: NewHub()}, rts: map[string]*threadRT{}, images: images, stats: map[string]ChatStats{}}
 	images.Owner = e.hostLabel // (the instance is read below)
+	// The log is cleaned from here on: what the engine logs as it starts (migrations, sweeps)
+	// can hold a project's text too.
+	if e.log = cfg.Log; e.log == nil {
+		e.log, e.ownLog = logring.New(logring.DefaultBytes), true
+	}
+	e.log.SetClean(e.cleanLog)
 	e.reg = NewRegistry(filepath.Join(cfg.DataDir, "registry"))
 	e.claude = claudecode.New(cfg.DataDir)
 	e.bgCtx, e.bgStop = context.WithCancel(context.Background())
@@ -238,8 +292,9 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	if err := e.ensureLocalMachine(); err != nil {
 		return nil, err
 	}
-	e.startVMs()     // (Docker for agents: resources.go; RunResources runs it)
-	e.startDevices() // (Android devices: devices.go; RunDevices runs it)
+	e.startVMs()      // (Docker for agents: resources.go; RunResources runs it)
+	e.startDevices()  // (Android devices: devices.go; RunDevices runs it)
+	e.startBrowsers() // (agents' browser: browser.go; RunBrowsers runs it)
 	var err error
 	if e.instance, err = instanceID(cfg.DataDir); err != nil {
 		return nil, err
@@ -248,18 +303,32 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	if err := e.NumberDuplicateConnNames(); err != nil {
 		log.Printf("connections: numbering duplicate names: %v", err)
 	}
-	// (a build the last stop cut isn't left "building": workerbuilds.go)
+	// (a build the last stop cut isn't left "building": workerbuilds.go; nor its attempt
+	// "running": buildattempts.go; nor an answered bootstrap approval without its end:
+	// bootstrap_tools.go)
 	e.settleInterruptedBuilds()
+	e.settleBuildAttempts()
+	e.reconcileBootstrapApprovals()
 	e.migrateWorkerBuilds()            // (once: this computer keeps only the images its own chats run: workerbuilds.go)
 	e.migrateMemoryLayouts()           // (rules out of MEMORY.md, into RULES.md: memlayout.go)
 	e.recheckCanvases()                // (once: canvases taken by their marks, checked as a save is now)
 	e.sweepParts(true)                 // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
+	e.opBoot()                         // (Operator's turns a stop cut, its proposals settled: operator.go)
 	if on, _ := e.claudeWanted(); on { // (a pin moved by an update, or a restored server: downloaded before chats need it)
 		e.WarmClaude()
 		e.syncClaudeModels() // (and its models, which move with it)
 	}
 	return e, nil
 }
+
+// Log is the server's own recent log, its lines masked and scrubbed (GET /api/v1/log).
+func (e *Engine) Log() *logring.Ring { return e.log }
+
+// cleanLog is what a message of the server's own log goes through before it's kept: the log
+// records text agents wrote (container output, chat titles), from any project, so every
+// project's secrets and the server's credentials are masked, and what looks like a secret
+// nobody registered is scrubbed.
+func (e *Engine) cleanLog(s string) string { return ScrubSecrets(e.ServerMask(AllProjects)(s)) }
 
 // goBG runs f in the background, tracked so Close can wait for it. After Close it doesn't run
 // (and goBG reports false): the engine is shutting down.
@@ -299,6 +368,9 @@ func (e *Engine) Close() {
 	}
 	e.mu.Unlock()
 	e.srvWG.Wait()
+	if e.ownLog {
+		e.log.Close()
+	}
 }
 
 // SecureDir makes sure a directory holding sockets, secrets or data is this user's alone:
@@ -331,6 +403,9 @@ func instanceID(dataDir string) (string, error) {
 }
 
 func (e *Engine) Store() *store.Store { return e.st }
+
+// Instance is this control plane's id (DataDir/instance; labels its containers).
+func (e *Engine) Instance() string { return e.instance }
 
 func (e *Engine) DataDir() string { return e.cfg.DataDir }
 func (e *Engine) Hub() *Hub       { return e.hub }
@@ -419,29 +494,43 @@ func (e *Engine) flushEmits(b *emitBatch) {
 	}
 }
 
-// InvalidateSecrets drops the masking cache after a secret changes.
-func (e *Engine) InvalidateSecrets(projectID string) {
-	e.secMu.Lock()
-	delete(e.secrets, projectID)
-	e.secMu.Unlock()
+// secretValues: the forms of a project's secrets to mask, longest first (cached until a
+// credential changes: Store.CredentialsVersion).
+func (e *Engine) secretValues(projectID string) []string {
+	vals, _ := e.masks.get(e, maskKey{false, projectID}, func() ([]string, error) {
+		secs, err := e.st.Secrets(projectID)
+		if err != nil { // (not kept: read again on the next call; until then, the forms made last)
+			return nil, err
+		}
+		return sortForms(secretsForms(secs)), nil
+	})
+	return vals
 }
 
-func (e *Engine) secretValues(projectID string) []string {
-	e.secMu.Lock()
-	defer e.secMu.Unlock()
-	if v, ok := e.secrets[projectID]; ok {
-		return v
-	}
-	secs, _ := e.st.Secrets(projectID)
+// secretsForms: the forms of secrets' values to mask.
+func secretsForms(secs []store.Secret) []string {
 	var vals []string
 	for _, x := range secs {
+		if x.Scope == store.ScopeRegistry { // (a registry login: its password, not the envelope it's kept in)
+			for _, v := range store.RegistrySecretValues(x.Value) {
+				vals = append(vals, secretForms(v)...)
+			}
+			continue
+		}
 		vals = append(vals, secretForms(x.Value)...)
 	}
-	// longest first: a value that contains another is masked whole
-	slices.SortFunc(vals, func(a, b string) int { return len(b) - len(a) })
-	e.secrets[projectID] = slices.Compact(vals)
-	return e.secrets[projectID]
+	return vals
 }
+
+// sortForms puts forms longest first, so a value that contains another is masked whole, and
+// drops repeats.
+func sortForms(vals []string) []string {
+	slices.SortFunc(vals, compareForms)
+	return slices.Compact(vals)
+}
+
+// compareForms is sortForms' order.
+func compareForms(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }
 
 // secretForms: what to mask for a secret value. The value itself, the lines of a multi-line
 // one (a key file: logs print it a line at a time, behind prefixes), and its base64 and URL
@@ -477,7 +566,11 @@ func (e *Engine) mask(projectID string, raw json.RawMessage) json.RawMessage {
 	if projectID == "" {
 		return raw
 	}
-	vals := e.secretValues(projectID)
+	return maskPayload(raw, e.secretValues(projectID))
+}
+
+// maskPayload masks the values in a JSON payload, decoding it only when one may be there.
+func maskPayload(raw json.RawMessage, vals []string) json.RawMessage {
 	if len(vals) == 0 || (!maskMayMatch(raw, vals) && !bytes.Contains(raw, []byte(" more chars)"))) {
 		return raw
 	}
@@ -502,13 +595,13 @@ func maskAtCuts(s string, vals []string) string {
 		for _, v := range vals {
 			for k := len(v) - 1; k >= minCutPart; k-- {
 				if strings.HasSuffix(before, v[:k]) {
-					before = before[:len(before)-k] + "•••"
+					before = before[:len(before)-k] + secretMark
 					break
 				}
 			}
 			for k := len(v) - 1; k >= minCutPart && after != ""; k-- {
 				if strings.HasPrefix(after, v[len(v)-k:]) {
-					after = "•••" + after[k:]
+					after = secretMark + after[k:]
 					break
 				}
 			}
@@ -548,6 +641,25 @@ func plainInJSON(v string) bool {
 
 // maskJSON replaces the values inside the JSON's string values (decoding it).
 func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
+	return MapJSONStrings(raw, func(s string) string { return maskString(s, vals) })
+}
+
+// maskString replaces the values in s, and their parts at a cut mark.
+func maskString(s string, vals []string) string {
+	for _, v := range vals {
+		if strings.Contains(s, v) {
+			s = strings.ReplaceAll(s, v, secretMark)
+		}
+	}
+	if strings.Contains(s, " more chars)") {
+		s = maskAtCuts(s, vals)
+	}
+	return s
+}
+
+// MapJSONStrings applies f to every string value in a JSON document (never to keys). The
+// document comes back as it was when f changed none of them, or when it isn't JSON.
+func MapJSONStrings(raw json.RawMessage, f func(string) string) json.RawMessage {
 	var v any
 	if json.Unmarshal(raw, &v) != nil {
 		return raw
@@ -557,14 +669,9 @@ func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
 	walk = func(x any) any {
 		switch t := x.(type) {
 		case string:
-			for _, s := range vals {
-				if strings.Contains(t, s) {
-					t = strings.ReplaceAll(t, s, "•••")
-					changed = true
-				}
-			}
-			if m := maskAtCuts(t, vals); m != t {
-				t, changed = m, true
+			if m := f(t); m != t {
+				changed = true
+				return m
 			}
 			return t
 		case map[string]any:
@@ -591,10 +698,7 @@ func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
 
 // maskText masks secret values in plain text (build logs).
 func (e *Engine) maskText(projectID, s string) string {
-	for _, v := range e.secretValues(projectID) {
-		s = strings.ReplaceAll(s, v, "•••")
-	}
-	return s
+	return maskString(s, e.secretValues(projectID))
 }
 
 func (e *Engine) projectDir(id string) string { return filepath.Join(e.cfg.DataDir, "projects", id) }
@@ -614,6 +718,7 @@ func (e *Engine) BlobPath(sha string) string { return filepath.Join(e.cfg.DataDi
 type Sub struct {
 	C       chan *store.Event
 	project string
+	device  string // the device whose connection this is ("" : the machine's, or none); revoked with it
 	lagged  atomic.Bool
 	wire    bool // (SubscribeWire: it sends the events' JSON on)
 }
@@ -647,6 +752,47 @@ func (h *Hub) Unsubscribe(s *Sub) {
 	h.mu.Lock()
 	delete(h.subs, s)
 	h.mu.Unlock()
+}
+
+// SubscribeWireDevice is SubscribeWire for a connection that belongs to a device (so revoking
+// the device closes it): a device whose token is revoked — or demoted out of the scope the
+// stream serves — must not keep reading events or Operator's stream.
+func (h *Hub) SubscribeWireDevice(device, projectID string) *Sub {
+	s := h.Subscribe(projectID)
+	s.device = device
+	s.wire = true
+	return s
+}
+
+// CloseDevice closes the connections of one device (revoking it) and tells each of them its
+// token is gone, so a client sees the stream end and re-pairs rather than hang.
+func (h *Hub) CloseDevice(device string) {
+	h.closeDevice(device, "auth.revoked")
+}
+
+// CloseDeviceDemoted closes a device's streams the way CloseDevice does, telling each why
+// (its Owner access changed; its device-scope use goes on: the client reconnects what it may).
+func (h *Hub) CloseDeviceDemoted(device string) {
+	h.closeDevice(device, "auth.demoted")
+}
+
+func (h *Hub) closeDevice(device, event string) {
+	if device == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for s := range h.subs {
+		if s.device != device {
+			continue
+		}
+		delete(h.subs, s)
+		select {
+		case s.C <- &store.Event{Type: event}:
+		default:
+		}
+		close(s.C)
+	}
 }
 
 func (h *Hub) Publish(ev *store.Event) {

@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -31,12 +32,25 @@ func TestGitWrapper(t *testing.T) {
 	_ = os.WriteFile(system, nil, 0o644)
 	// (and the host's system file: an empty one; a consult's git sets its own, the guard)
 	gitEnv := []string{"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t", "GIT_CONFIG_GLOBAL=" + global, "GIT_CONFIG_SYSTEM=" + system}
+	// (hermetic: the shell running the test has a git and Switchboard environment of its own — a
+	//  commit trailer's core.hooksPath (GIT_CONFIG_COUNT), a GIT_DIR, an SB_GUEST — and it would
+	//  change what the wrapper judges; the test sets every setting it means, and a later one wins)
+	cleanEnv := []string{}
+	for _, kv := range os.Environ() {
+		k := kv
+		if i := strings.IndexByte(kv, '='); i >= 0 {
+			k = kv[:i]
+		}
+		if !strings.HasPrefix(k, "GIT_") && !strings.HasPrefix(k, "SB_") {
+			cleanEnv = append(cleanEnv, kv)
+		}
+	}
 	runIn := func(at string, env []string, args ...string) (string, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute) // (a wrapper that let a server through: not a hung test)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, wrapper, args...)
 		cmd.Dir = at
-		cmd.Env = append(append(os.Environ(), gitEnv...), env...)
+		cmd.Env = slices.Concat(cleanEnv, gitEnv, env) // (a fresh slice: two writers run at once, and appending to cleanEnv shared its spare room)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}
@@ -89,7 +103,7 @@ func TestGitWrapper(t *testing.T) {
 		// the review's bypasses: a command's other name, a -c alias, nested aliases (with options of their own), an alias named as a command,
 		// checkout-index, changing settings (a hooks path the chat's own commits would run)
 		"stage f", "-c alias.z=add z f", "deep -m x", "loop1", "checkout-index -a -f", "config core.hooksPath /tmp/h",
-		"config --unset core.bare", "config --add x.y 1", "config set x.y 1", "-c core.x=1 update-index --refresh", "update-ref refs/heads/x HEAD", "fetch",
+		"config --unset core.bare", "config --add x.y 1", "config set x.y 1", "-c core.x=1 update-index --refresh", "update-ref refs/heads/x HEAD",
 		"symbolic-ref HEAD refs/heads/x", "reflog expire --all", "worktree add ../w", "remote add o /tmp", "notes add -m x", "gc", "branch --set-upstream-to origin/main"} {
 		out, err := run(guest, strings.Fields(c)...)
 		if err == nil || !refused(out) {
@@ -97,7 +111,7 @@ func TestGitWrapper(t *testing.T) {
 		}
 	}
 	// a read-ish command's writing form says the workspace's git is read-only (not "uncommitted")
-	for _, c := range []string{"fetch", "branch newb", "submodule update", "fsck --lost-found", "config x.y 1"} {
+	for _, c := range []string{"fetch --no-such-option", "branch newb", "submodule update", "fsck --lost-found", "config x.y 1"} {
 		if out, _ := run(guest, strings.Fields(c)...); !strings.Contains(out, "read-only in the workspace") {
 			t.Errorf("a consult's %q: %s", c, out)
 		}
@@ -302,7 +316,7 @@ func TestGitWrapper(t *testing.T) {
 		{"M4 init -qb", tmp, nil, []string{"init", "-qb", "main", dir + "/i4"}},
 		{"M4 clone's work tree", tmp, nil, []string{"clone", "-q", "-c", "core.worktree=" + dir, copyDir, "wt"}},
 		// L1: the read commands' writing forms (abbreviations, bundles, negations)
-		{"L1 fetch --no-dry-run", dir, nil, []string{"fetch", "--dry-run", "--no-dry-run", copyDir}},
+		// (fetch --dry-run --no-dry-run is a real fetch now: it passes, checked below)
 		{"L1 fetch --no-dry", dir, nil, []string{"fetch", "--dry-run", "--no-dry", copyDir}},
 		{"L1 fetch --set-upstream", dir, nil, []string{"fetch", "--dry-run", "--set-upstream", copyDir, "main"}},
 		{"L1 branch -dq", dir, nil, []string{"branch", "-r", "-dq", "origin/x"}},
@@ -492,7 +506,7 @@ func TestGitWrapper(t *testing.T) {
 		_ = os.Symlink(filepath.Join(dir, ".git", "config"), link)
 		cmd := exec.Command(wrapper, "config", "--global", "x.y", "1")
 		cmd.Dir = own
-		for _, e := range append(append(os.Environ(), gitEnv...), guest...) {
+		for _, e := range append(append(cleanEnv, gitEnv...), guest...) {
 			if !strings.HasPrefix(e, "GIT_CONFIG_GLOBAL=") && !strings.HasPrefix(e, "HOME=") && !strings.HasPrefix(e, "XDG_CONFIG_HOME=") {
 				cmd.Env = append(cmd.Env, e)
 			}
@@ -543,7 +557,7 @@ func TestGitWrapper(t *testing.T) {
 	realGit := func(at string, args ...string) (string, error) {
 		cmd := exec.Command("/usr/bin/git", args...)
 		cmd.Dir = at
-		cmd.Env = append(os.Environ(), gitEnv[:5]...) // (the guard's system file, not the empty one)
+		cmd.Env = append(cleanEnv, gitEnv[:5]...) // (the guard's system file, not the empty one)
 		cmd.Env = append(cmd.Env, "GIT_CONFIG_SYSTEM="+sys, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=includeIf.gitdir:"+realDir+"/.path",
 			"GIT_CONFIG_VALUE_0="+filepath.Join(guard, "work.gitconfig"))
 		cmd.Env = append(cmd.Env, extra...)
@@ -598,6 +612,68 @@ func TestGitWrapper(t *testing.T) {
 		t.Errorf("staged from outside: %s", out)
 	}
 
+	// a consult's fetch, to review a branch that isn't checked out: it updates remote-tracking
+	// refs (refs/remotes/*) and FETCH_HEAD only — the work tree, a branch, a tag and a setting
+	// stay untouched (the guard's hook refuses any other ref update), and it goes through the
+	// repository's lock like every writing command
+	src := filepath.Join(tmp, "review-src") // (a repository with a branch to review: a pull request's head, say)
+	for _, c := range [][]string{{"init", "-q", "-b", "main", src}, {"-C", src, "commit", "-q", "--allow-empty", "-m", "base"},
+		{"-C", src, "switch", "-q", "-c", "pr-head"}, {"-C", src, "commit", "-q", "--allow-empty", "-m", "head"}, {"-C", src, "tag", "v1"},
+		{"-C", src, "update-ref", "refs/notes/textconv/x", "HEAD"}} {
+		if out, err := runIn(tmp, nil, c...); err != nil {
+			t.Fatal(c, err, out)
+		}
+	}
+	if out, err := run(guest, "fetch", "-q", src, "pr-head:refs/remotes/o/pr-head"); err != nil || refused(out) {
+		t.Errorf("a consult's fetch of a branch to review: %v %s", err, out)
+	}
+	if out, err := run(guest, "rev-parse", "-q", "--verify", "refs/remotes/o/pr-head"); err != nil {
+		t.Errorf("the fetched branch is not there: %s", out)
+	}
+	if out, _ := run(guest, "diff", "--stat", "HEAD", "refs/remotes/o/pr-head"); strings.TrimSpace(out) == "" {
+		t.Errorf("the fetched branch can't be diffed against the checkout: %s", out)
+	}
+	if out, err := run(guest, "fetch", "-q", src); err != nil || refused(out) { // (no refspec: FETCH_HEAD only, as git does it)
+		t.Errorf("a consult's fetch of a URL: %v %s", err, out)
+	}
+	if out, err := run(guest, "fetch", "-q", src, "pr-head:refs/heads/hijack"); err == nil || !refused(out) {
+		t.Errorf("a consult's fetch into a branch: %v %s", err, out)
+	}
+	if out, err := run(guest, "rev-parse", "-q", "--verify", "refs/heads/hijack"); err == nil {
+		t.Errorf("a fetch put a branch in the workspace: %s", out)
+	}
+	if out, err := run(guest, "fetch", "-q", "--tags", src); err == nil || !refused(out) { // (a tag is a ref: the hook refuses it)
+		t.Errorf("a consult's fetch --tags: %v %s", err, out)
+	}
+	if out, _ := run(guest, "for-each-ref", "--format=%(refname)", "refs/tags/"); strings.TrimSpace(out) != "" {
+		t.Errorf("a fetch put tags in the workspace: %s", out)
+	}
+	if out, err := run(guest, "fetch", "-q", src, "refs/notes/textconv/x:refs/notes/textconv/new"); err == nil || !refused(out) { // (a fetch writes no notes ref: SB_GIT_FETCH tells the hook)
+		t.Errorf("a consult's fetch into a notes ref: %v %s", err, out)
+	}
+	if out, _ := run(guest, "for-each-ref", "--format=%(refname)", "refs/notes/"); strings.TrimSpace(out) != "" {
+		t.Errorf("a fetch put a notes ref in the workspace: %s", out)
+	}
+	if out, err := run(guest, "fetch", "-q", "--dry-run", "--no-dry-run", src); err != nil || refused(out) { // (net a real fetch)
+		t.Errorf("a consult's fetch --dry-run --no-dry-run: %v %s", err, out)
+	}
+	// the review's flow: the chat adds the remote, the consult fetches it
+	if out, err := run(nil, "remote", "add", "o", src); err != nil {
+		t.Fatal(err, out)
+	}
+	if out, err := run(guest, "fetch", "-q", "o"); err != nil || refused(out) {
+		t.Errorf("a consult's fetch of the chat's remote: %v %s", err, out)
+	}
+	if out, err := run(guest, "rev-parse", "-q", "--verify", "refs/remotes/o/main"); err != nil {
+		t.Errorf("the remote's branches: %s", out)
+	}
+	if out, _ := run(nil, "rev-list", "--count", "HEAD"); strings.TrimSpace(out) != "1" { // (a fetch made no commit of the workspace's own)
+		t.Errorf("the fetch changed the checkout's history: %s", out)
+	}
+	if out, _ := run(nil, "diff", "--stat"); !strings.Contains(out, " f |") || !strings.Contains(out, "1 file changed, 1 insertion(+)") {
+		t.Errorf("the fetch touched the work tree: %q", out)
+	}
+
 	// the workspace repositories' mirrors (their origin, where the chat publishes its branch)
 	// are the workspace's too: read, cloned and fetched from, never pushed to or changed
 	mirror := filepath.Join(mirrors, "r.git")
@@ -621,6 +697,17 @@ func TestGitWrapper(t *testing.T) {
 		if out, err := runIn(c.at, guest, c.args...); err == nil || !refused(out) {
 			t.Errorf("a consult's %v into the mirrors: %v %s", c.args, err, out)
 		}
+	}
+	// the mirrors' guard is only a system config, which a core.hooksPath of the consult's own
+	// (its global config) outranks: a fetch into a mirror is refused by the wrapper itself,
+	// whatever the consult's config says (the review's blocker: it injected a branch there)
+	hooksover := filepath.Join(t.TempDir(), "hooks-global")
+	_ = os.WriteFile(hooksover, []byte("[core]\n\thooksPath = /dev/null\n"), 0o644)
+	if out, err := runIn(tmp, append(guest, "GIT_CONFIG_GLOBAL="+hooksover), "-C", mirror, "fetch", "-q", copyDir, "main:refs/heads/injected"); err == nil || !refused(out) {
+		t.Errorf("a consult's fetch into a mirror with a global hooks path: %v %s", err, out)
+	}
+	if out := mirrorRefs(); strings.Contains(out, "refs/heads/injected") {
+		t.Errorf("a fetch put a branch in the mirror: %s", out)
 	}
 	for _, c := range []struct {
 		at   string
@@ -700,7 +787,7 @@ func TestGitWrapper(t *testing.T) {
 	}
 	cmd0 := exec.Command("/usr/bin/git", "update-ref", "--stdin")
 	cmd0.Dir = dir
-	cmd0.Env = append(append(os.Environ(), gitEnv[:5]...), "GIT_CONFIG_SYSTEM="+sys)
+	cmd0.Env = append(append(cleanEnv, gitEnv[:5]...), "GIT_CONFIG_SYSTEM="+sys)
 	cmd0.Stdin = strings.NewReader("create refs/notes/textconv/y HEAD\ncreate refs/heads/g7 HEAD\n")
 	if out, err := cmd0.CombinedOutput(); err == nil {
 		t.Errorf("L1 the guard let a branch through with a textconv cache: %s", out)
@@ -718,15 +805,32 @@ func TestGitWrapper(t *testing.T) {
 		t.Fatal(err)
 	}
 	quick := filepath.Join(t.TempDir(), "git")
-	_ = os.WriteFile(quick, []byte(strings.Replace(mustRead(t, wrapper), "-w 300", "-w 1", 1)), 0o755)
+	_ = os.WriteFile(quick, []byte(strings.ReplaceAll(mustRead(t, wrapper), "-w 300", "-w 1")), 0o755)
 	cmd := exec.Command(quick, "commit", "-qm", "x", "--allow-empty")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), gitEnv...)
+	cmd.Env = append(cleanEnv, gitEnv...)
 	out, err := cmd.CombinedOutput()
 	_ = hold.Process.Kill()
 	_ = hold.Wait()
 	if err == nil || !strings.Contains(string(out), "has held this repository") {
 		t.Errorf("a writer kept waiting for the lock: %v %s", err, out)
+	}
+
+	// a consult's fetch goes through the repository's lock too: a writer holds it, the fetch
+	// waits, then is refused saying why (not a silent exit 1)
+	hold2 := exec.Command("flock", "-o", filepath.Join(dir, ".git", "sb-git.lock"), "sleep", "30") // (-o: flock alone holds it, so killing it frees it)
+	if err := hold2.Start(); err != nil {
+		t.Fatal(err)
+	}
+	cmd2 := exec.Command(quick, "fetch", "-q", src)
+	cmd2.Dir = dir
+	cmd2.Env = append(cleanEnv, gitEnv...)
+	cmd2.Env = append(cmd2.Env, guest...)
+	out2, err2 := cmd2.CombinedOutput()
+	_ = hold2.Process.Kill()
+	_ = hold2.Wait()
+	if err2 == nil || !strings.Contains(string(out2), "has held this repository") {
+		t.Errorf("a consult's fetch kept waiting for the lock: %v %s", err2, out2)
 	}
 
 	// the lock is flock's alone (-o): a hook's background job doesn't keep holding it
@@ -737,7 +841,7 @@ func TestGitWrapper(t *testing.T) {
 	quickRun := func(args ...string) (string, error) {
 		cmd := exec.Command(quick, args...)
 		cmd.Dir = dir
-		cmd.Env = append(os.Environ(), gitEnv...)
+		cmd.Env = append(cleanEnv, gitEnv...)
 		out, err := cmd.CombinedOutput()
 		return string(out), err
 	}

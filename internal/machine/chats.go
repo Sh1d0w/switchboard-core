@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"io"
 	"log"
 	"net"
@@ -28,7 +29,7 @@ import (
 // chat is a chat running here: its sockets and what's needed to serve them again.
 type chat struct {
 	saved    savedChat
-	mu       sync.Mutex // guards saved.Policy
+	mu       sync.Mutex // guards saved.Policy and saved.Browser
 	servers  []*http.Server
 	starting bool         // its container is being started (guarded by Agent.mu)
 	egress   http.Handler // its egress proxy (its Docker's VM goes out through it too: resources.go)
@@ -44,6 +45,8 @@ type savedChat struct {
 	Policy    core.NetPolicy `json:"policy"`
 	Docker    bool           `json:"docker,omitempty"`  // Docker for agents (resources.go)
 	Android   bool           `json:"android,omitempty"` // Android devices (devices.go)
+	// Browser: its browser's options (browser.go; nil: none). Guarded by chatRT.mu once served.
+	Browser *core.BrowserOpts `json:"browser,omitempty"`
 }
 
 // skillsDir is this machine's copy of a project's skills, mounted at /sb/skills in its chats.
@@ -115,7 +118,7 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 	if a.mustPull(ctx, spec) { // its first step here, as the control plane shows it (a build reports itself: chatImage)
 		prog.report(core.PhasePulling, 0, 0)
 	}
-	img, err := a.chatImage(withProgress(ctx, prog), spec, a.buildLog(spec.ProjectID))
+	img, err := a.chatImage(withProgress(ctx, prog), spec, a.buildLog(spec.ProjectID, spec.ThreadID))
 	if err != nil {
 		return nil, err
 	}
@@ -152,6 +155,17 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 	if spec.Android && a.devs != nil {
 		paths.Android = a.devs.PubDir()
 	}
+	var browser *core.BrowserOpts
+	if spec.Browser != nil && a.webs != nil && spec.Browser.Check() == nil {
+		if dir, err := a.webs.ShareDir(spec.ThreadID, chatweb.Owner(owner)); err != nil {
+			log.Printf("chat %s: the browser's files: %v", spec.ThreadID, err) // (the browser runs; its downloads stay in it)
+		} else {
+			paths.Browser = dir
+		}
+		o := *spec.Browser
+		browser = &o
+		a.heardBrowserLimit(o.Limit)
+	}
 	if err := core.MountClaude(ctx, a.claude, spec, &paths); err != nil { // (downloaded at this machine's first such chat)
 		return nil, err
 	}
@@ -159,7 +173,7 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 		return nil, err
 	}
 	defer os.Remove(paths.EnvFile)
-	saved := savedChat{ThreadID: spec.ThreadID, ProjectID: spec.ProjectID, Branch: spec.Branch, Repos: spec.Repos, Policy: spec.Policy, Docker: docker, Android: spec.Android && a.devs != nil}
+	saved := savedChat{ThreadID: spec.ThreadID, ProjectID: spec.ProjectID, Branch: spec.Branch, Repos: spec.Repos, Policy: spec.Policy, Docker: docker, Android: spec.Android && a.devs != nil, Browser: browser}
 	if err := a.serve(saved, true); err != nil {
 		return nil, err
 	}
@@ -204,6 +218,7 @@ func (a *Agent) stopChat(threadID string, restart bool) {
 	a.mu.Lock() // let go first: from now on it isn't reported running
 	ch := a.chats[threadID]
 	delete(a.chats, threadID)
+	delete(a.busy, threadID) // (its turn state goes with it: a new container starts at /hello)
 	a.mu.Unlock()
 	// this machine's container only: a control plane (or another machine) on the same Docker
 	// keeps its own container of the chat
@@ -230,6 +245,13 @@ func (a *Agent) stopChat(threadID string, restart bool) {
 		a.devs.Detach(ctx, threadID, chatdev.ByChat)
 		cancel()
 	}
+	if a.webs != nil && restart {
+		a.webs.Release(threadID)
+	} else if a.webs != nil { // and its browser
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		a.webs.Detach(ctx, threadID, chatweb.ByChat)
+		cancel()
+	}
 	_ = os.RemoveAll(p.Sock)
 	_ = os.RemoveAll(p.Secrets)
 	_ = os.Remove(a.specPath(threadID))
@@ -244,6 +266,8 @@ func (a *Agent) save(s savedChat) error {
 }
 
 // setPolicy applies a project's network policy to its running chats, now and after a restart.
+// Each chat keeps its own network grants (core/netask.go): the project's push changes the
+// allowlist, not what the user let individual chats through.
 func (a *Agent) setPolicy(projectID string, policy core.NetPolicy) {
 	a.mu.Lock()
 	var chats []*chat
@@ -255,12 +279,32 @@ func (a *Agent) setPolicy(projectID string, policy core.NetPolicy) {
 	a.mu.Unlock()
 	for _, ch := range chats {
 		ch.mu.Lock()
+		policy.Grants = ch.saved.Policy.Grants
 		ch.saved.Policy = policy
 		s := ch.saved
 		ch.mu.Unlock()
 		if err := a.save(s); err != nil {
 			log.Printf("policy for %s: %v", s.ThreadID, err)
 		}
+	}
+}
+
+// setChatPolicy applies one chat's policy (its project's with its own network grants) to
+// that chat alone, now and after a restart. A chat not running here picks it up at its next
+// start (its ChatSpec carries it).
+func (a *Agent) setChatPolicy(threadID string, policy core.NetPolicy) {
+	a.mu.Lock()
+	ch := a.chats[threadID]
+	a.mu.Unlock()
+	if ch == nil {
+		return
+	}
+	ch.mu.Lock()
+	ch.saved.Policy = policy
+	s := ch.saved
+	ch.mu.Unlock()
+	if err := a.save(s); err != nil {
+		log.Printf("policy for %s: %v", s.ThreadID, err)
 	}
 }
 
@@ -319,7 +363,7 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 			pr.Out.URL.Path = target.Path + pr.In.URL.Path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = target.Host
-			pr.Out.Header.Set("Authorization", "Bearer "+a.Token)
+			pr.Out.Header.Set("Authorization", "Bearer "+a.token())
 		},
 		Transport:     a.client.Transport,
 		FlushInterval: -1,
@@ -332,6 +376,11 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		_, _, _ = a.post(ctx, "/machine/v1/t/"+s.ThreadID+"/egress", map[string]string{"host": host, "reason": reason}, nil)
+	})
+	core.NoteBrowserDownloads(egress, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		_, _, _ = a.post(ctx, "/machine/v1/t/"+s.ThreadID+"/egress", map[string]string{"via": "download"}, nil)
 	})
 	ch.egress = egress
 	for name, h := range map[string]http.Handler{"gw.sock": gw, "ctl.sock": a.ctl(s), "egress.sock": egress} {
@@ -367,6 +416,11 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 	if s.Android && a.devs != nil { // its Android device's adb socket (devices.go)
 		if err := a.devs.Attach(s.ThreadID, s.ProjectID, dir, chatdev.Owner(owner)); err != nil {
 			log.Printf("chat %s: adb.sock: %v", s.ThreadID, err)
+		}
+	}
+	if s.Browser != nil && a.webs != nil { // its browser's debugging socket (browser.go)
+		if err := a.webs.Attach(s.ThreadID, s.ProjectID, dir, chatweb.Owner(owner)); err != nil {
+			log.Printf("chat %s: cdp.sock: %v", s.ThreadID, err)
 		}
 	}
 	return nil
@@ -412,6 +466,7 @@ func (a *Agent) ctl(s savedChat) http.Handler {
 				log.Printf("chat %s: sending its branch: %v", s.ThreadID, err)
 			}
 		}
+		a.observeCtl(s.ThreadID, r, body) // (its turn state, for the control plane's poll: before the relay, so the state is the runner's even if the control plane hears later)
 		res, status := a.call(r.Context(), s.ThreadID, r, body)
 		if status != http.StatusOK {
 			if r.Context().Err() == nil {
@@ -431,6 +486,43 @@ func (a *Agent) ctl(s savedChat) http.Handler {
 		w.WriteHeader(res.Status)
 		_, _ = w.Write(res.Body)
 	})
+}
+
+// observeCtl records a chat's turn state from the control calls its runner makes (setBusy):
+// the state is the runner's, so it's recorded whether the call's relay succeeds now or the
+// outbox retries it later. A consult agent's calls come under /consult/<id> and are that
+// agent's own chat's turn state, not this container's chat's.
+func (a *Agent) observeCtl(threadID string, r *http.Request, body []byte) {
+	path, query := r.URL.Path, r.URL.Query()
+	if strings.HasPrefix(path, "/consult/") {
+		return
+	}
+	switch {
+	case r.Method == http.MethodGet && path == "/hello": // a fresh runner: no turn yet
+		a.setBusy(threadID, false)
+	case r.Method == http.MethodGet && path == "/next":
+		a.setBusy(threadID, query.Get("idle") != "1") // (idle=1: between turns, waiting for work; idle=0: a turn runs)
+	case r.Method == http.MethodPost && path == "/interject": // its coordinator's message is being handed over mid-turn
+		a.setBusy(threadID, true)
+	case r.Method == http.MethodPost && path == "/events":
+		if !bytes.Contains(body, []byte(`"run_started"`)) && !bytes.Contains(body, []byte(`"run_finished"`)) {
+			return
+		}
+		var evs []struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(body, &evs) != nil {
+			return
+		}
+		for _, ev := range evs { // the batch in order: the last word on the turn wins
+			switch ev.Type {
+			case "run_started":
+				a.setBusy(threadID, true)
+			case "run_finished":
+				a.setBusy(threadID, false)
+			}
+		}
+	}
 }
 
 type callResult struct {
@@ -475,14 +567,17 @@ func (a *Agent) call(ctx context.Context, threadID string, r *http.Request, body
 
 // buildLog batches image build output to the control plane (the project's build log).
 type buildLog struct {
-	a     *Agent
-	pid   string
-	build string // the build command's id ("": a chat's start's build)
-	lines []string
-	last  time.Time
+	a      *Agent
+	pid    string
+	build  string // the build command's id ("": a chat's start's build)
+	thread string // the chat whose start is building ("" otherwise): the control plane keeps the start's build log (core buildattempts)
+	lines  []string
+	last   time.Time
 }
 
-func (a *Agent) buildLog(pid string) *buildLog { return &buildLog{a: a, pid: pid} }
+func (a *Agent) buildLog(pid, thread string) *buildLog {
+	return &buildLog{a: a, pid: pid, thread: thread}
+}
 
 func (l *buildLog) add(line string) {
 	l.lines = append(l.lines, line)
@@ -500,6 +595,9 @@ func (l *buildLog) flush() {
 	body := map[string]any{"lines": l.lines}
 	if l.build != "" {
 		body["build_id"] = l.build
+	}
+	if l.thread != "" {
+		body["thread_id"] = l.thread
 	}
 	_, _, _ = l.a.post(ctx, "/machine/v1/p/"+l.pid+"/log", body, nil)
 	l.lines, l.last = nil, time.Now()

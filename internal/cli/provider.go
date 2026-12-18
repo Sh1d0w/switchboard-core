@@ -202,14 +202,16 @@ func uploadsCmd(args []string) error {
 	return nil
 }
 
-// parseByteSize reads a size: bytes, or a number with MB or GB (binary: 1 GB = 1024 MB).
+// parseByteSize reads a size: bytes, or a number with MB, GB or TB (binary: 1 GB = 1024 MB),
+// also written MiB, GiB and TiB (what the docs and the API's limits say: "1 GiB to 64 TiB").
 func parseByteSize(s string) (int64, error) {
 	t := strings.ToUpper(strings.TrimSpace(s))
 	mul := int64(1)
 	for _, u := range []struct {
 		suffix string
 		mul    int64
-	}{{"GB", 1 << 30}, {"G", 1 << 30}, {"MB", 1 << 20}, {"M", 1 << 20}, {"B", 1}} {
+	}{{"TIB", 1 << 40}, {"GIB", 1 << 30}, {"MIB", 1 << 20}, {"TB", 1 << 40}, {"GB", 1 << 30}, {"MB", 1 << 20},
+		{"T", 1 << 40}, {"G", 1 << 30}, {"M", 1 << 20}, {"B", 1}} {
 		if v, ok := strings.CutSuffix(t, u.suffix); ok {
 			t, mul = strings.TrimSpace(v), u.mul
 			break
@@ -217,7 +219,7 @@ func parseByteSize(s string) (int64, error) {
 	}
 	f, err := strconv.ParseFloat(t, 64)
 	if err != nil || f <= 0 || f*float64(mul) > 1<<50 {
-		return 0, fmt.Errorf("%q is no size (bytes, or 500MB, 4GB)", s)
+		return 0, fmt.Errorf("%q is no size (bytes, or 500MB, 4GB, 1GiB)", s)
 	}
 	return int64(f * float64(mul)), nil
 }

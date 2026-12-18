@@ -20,10 +20,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	logo "github.com/Sh1d0w/switchboard-core/docs/images"
-	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -34,6 +34,15 @@ type API struct {
 	base string // e.g. http://127.0.0.1:7777, for browser redirects
 	up   *updater
 	net  *Network // how it's reached (network.go)
+	mux  *http.ServeMux
+	// pending are the scopes a.scoped set in this build, before the h closure registers the
+	// route (the global map outlives a build, so it can't tell the two apart)
+	pending map[string]routeScope
+	// unpaired warns about unpaired activity during optional/grace at most hourly
+	unpaired struct {
+		mu sync.Mutex
+		at time.Time
+	}
 	once sentOnce // messages sent with a client_id (sentonce.go)
 }
 
@@ -46,31 +55,56 @@ func New(e *core.Engine, base string, restart func()) http.Handler {
 // NewWithNetwork serves the API, reached as n says, taking updates as up says.
 func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a := &API{e: e, st: e.Store(), base: n.Primary(), net: n, up: newUpdater(filepath.Join(e.DataDir(), "update"), up)}
+	e.SetOperatorNetwork(n.Summary) // (Operator's network_mode tool reads what whoami shows)
 	mux := http.NewServeMux()
+	a.mux = mux
+	a.pending = map[string]routeScope{}
 	h := func(pattern string, fn func(w http.ResponseWriter, r *http.Request) error) {
-		mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
-			if err := fn(w, r); err != nil {
-				code := http.StatusBadRequest
-				switch {
-				case errors.Is(err, store.ErrNotFound):
-					code = http.StatusNotFound
-				case errors.Is(err, store.ErrConflict):
-					code = http.StatusConflict
+		recordRegistered(pattern)
+		reg := func(fn func(w http.ResponseWriter, r *http.Request) error) {
+			mux.HandleFunc(pattern, func(w http.ResponseWriter, r *http.Request) {
+				if err := fn(w, r); err != nil {
+					writeJSON(w, errorStatus(err), map[string]string{"error": err.Error()})
 				}
-				writeJSON(w, code, map[string]string{"error": err.Error()})
-			}
-		})
+			})
+		}
+		if sc, ok := a.pending[pattern]; ok {
+			// a.scoped set this route's scope in this build (its handler is already wrapped)
+			setScope(pattern, sc)
+			reg(fn)
+			return
+		}
+		sc := classifyRoute(pattern)
+		switch sc {
+		case "public":
+			reg(fn) // (already in the scope map: publicRoutes)
+		case "owner+confirm":
+			setScope(pattern, routeScope{scope: "owner", confirm: true})
+			reg(a.confirmGuard(true, pattern, fn))
+		default:
+			setScope(pattern, routeScope{scope: sc})
+			reg(fn)
+		}
 	}
 	h("GET /api/v1/whoami", func(w http.ResponseWriter, r *http.Request) error {
 		out := a.up.info() // the server's version, and whether it can update itself
 		out["url"] = a.base
-		out["network"] = a.net.Summary() // read-only: it changes only from the server's shell
+		if deviceFrom(r) != nil {
+			// the network summary is for a paired device: an unpaired caller doesn't get the
+			// server's addresses (the appendix: /whoami trims network for unpaired callers)
+			out["network"] = a.net.Summary() // read-only: it changes only from the server's shell
+		}
+		out["operator"] = true // Operator's routes and stream are served (operator.go)
+		out["security"] = a.securityInfo(r)
 		writeJSON(w, 200, out)
 		return nil
 	})
 	a.updateRoutes(h)
 	a.webSearchRoutes(h)
 	a.backupRoutes(h)
+	a.feedRoutes(h)
+	a.logRoutes(h)
+	a.operatorRoutes(h)
 	h("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, 200, map[string]any{"ok": true, "mode": "local", "version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "time": time.Now().UTC()})
 		return nil
@@ -90,72 +124,15 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		return nil
 	})
 	// A provider's new name, service tier (OpenRouter) or key (a pasted replacement): any of
-	// them, all checked before any is applied.
+	// them, all checked before any is applied (core.PatchProvider).
 	h("PATCH /api/v1/providers/{id}", func(w http.ResponseWriter, r *http.Request) error {
-		var req struct {
-			APIKey      *string `json:"api_key"`
-			Name        *string `json:"name"`
-			ServiceTier *string `json:"service_tier"`
-		}
+		var req core.ProviderPatch
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		if req.APIKey == nil && req.Name == nil && req.ServiceTier == nil {
-			return fmt.Errorf("nothing to change: send name, service_tier or api_key")
-		}
-		p, err := a.st.Provider(r.PathValue("id"))
+		p, models, err := a.e.PatchProvider(r.Context(), r.PathValue("id"), req)
 		if err != nil {
 			return err
-		}
-		key := ""
-		if req.APIKey != nil {
-			if key = strings.TrimSpace(*req.APIKey); key == "" {
-				return fmt.Errorf("an API key is required")
-			}
-		}
-		var name string
-		if req.Name != nil {
-			if name, err = core.ProviderName(*req.Name); err != nil {
-				return err
-			}
-		}
-		if req.ServiceTier != nil {
-			if err := core.CheckServiceTier(p, *req.ServiceTier); err != nil {
-				return err
-			}
-		}
-		if key != "" {
-			if err := core.CheckProviderKey(r.Context(), p, key); err != nil {
-				return err
-			}
-		}
-		if req.Name != nil && name != p.Name {
-			if err := a.st.RenameProvider(p.ID, name); err != nil {
-				return err
-			}
-		}
-		if req.ServiceTier != nil {
-			if err := a.st.SetProviderTier(p.ID, *req.ServiceTier); err != nil {
-				return err
-			}
-		}
-		if key != "" {
-			if err := a.st.SetProviderKey(p.ID, key); err != nil {
-				return err
-			}
-			if p.Kind == core.KindClaudeSub { // (a new token: Claude Code tried again now, if it failed before)
-				a.e.WarmClaude()
-			}
-		}
-		if p, err = a.st.Provider(p.ID); err != nil {
-			return err
-		}
-		a.e.Emit("", "", "provider", p, true) // (every app's model lists and mentions show the name)
-		var models []store.Model
-		if key != "" {
-			models, _ = a.e.RefreshModels(r.Context(), p.ID)
-		} else {
-			models = a.e.ProviderModels(p.ID)
 		}
 		writeJSON(w, 200, map[string]any{"provider": p, "models": nonNil(models)})
 		return nil
@@ -251,54 +228,15 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		writeJSON(w, 200, nonNil(ms))
 		return nil
 	})
-	// The user's prices for a model (USD per million tokens), for the usage report.
+	// The user's prices for a model (USD per million tokens, for the usage report), its context
+	// size and its display name, whichever are sent (core.PatchModel).
 	h("PATCH /api/v1/models/{id...}", func(w http.ResponseWriter, r *http.Request) error {
-		// Prices (USD per million tokens) and/or the context size, whichever are sent.
-		var req struct {
-			PriceIn     *float64 `json:"price_in"`
-			PriceOut    *float64 `json:"price_out"`
-			PriceCached *float64 `json:"price_cached"`
-			Context     *int     `json:"context"`
-		}
+		var req core.ModelPatch
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		m, err := a.st.Model(r.PathValue("id"))
-		if err != nil {
-			return err
-		}
-		// everything is checked before anything is saved
-		price := func(v *float64, cur float64) (float64, error) {
-			if v == nil {
-				return cur, nil
-			}
-			if *v < 0 || *v > 10000 {
-				return 0, fmt.Errorf("prices are USD per million tokens, from 0 to 10000")
-			}
-			return *v, nil
-		}
-		in, err1 := price(req.PriceIn, m.Caps.PriceIn)
-		out, err2 := price(req.PriceOut, m.Caps.PriceOut)
-		cached, err3 := price(req.PriceCached, m.Caps.PriceCached)
-		if err := errors.Join(err1, err2, err3); err != nil {
-			return err
-		}
-		if req.Context != nil && *req.Context != 0 && (*req.Context < 4096 || *req.Context > 10_000_000) {
-			return fmt.Errorf("a context size is between 4096 and 10,000,000 tokens (0 uses what the endpoint reports)")
-		}
-		if req.PriceIn != nil || req.PriceOut != nil || req.PriceCached != nil {
-			if err := a.st.SetModelPrices(m.ID, in, out, cached); err != nil {
-				return err
-			}
-		}
-		if req.Context != nil && *req.Context != m.Caps.ContextUser {
-			if err := a.st.SetModelContext(m.ID, *req.Context); err != nil {
-				return err
-			}
-			// running chats on this provider get the new size (their config lists all its models)
-			a.e.ReloadAgents(func(t *store.Thread) bool { return strings.HasPrefix(t.ModelID, m.ProviderID+"/") })
-		}
-		return ok(w, nil)
+		_, err := a.e.PatchModel(r.PathValue("id"), req)
+		return ok(w, err)
 	})
 	h("POST /api/v1/models/test", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
@@ -412,8 +350,37 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	h("DELETE /api/v1/projects/{id}/cache", func(w http.ResponseWriter, r *http.Request) error {
 		return ok(w, a.e.ClearProjectCache(r.PathValue("id")))
 	})
+	// the project's registry logins (the image cache's, core/registrylogins.go): host and
+	// username, never the password
+	h("GET /api/v1/projects/{id}/registry-logins", func(w http.ResponseWriter, r *http.Request) error {
+		if _, err := a.st.Project(r.PathValue("id")); err != nil {
+			return err
+		}
+		writeJSON(w, 200, a.e.RegistryLogins(r.PathValue("id")))
+		return nil
+	})
+	h("PUT /api/v1/projects/{id}/registry-logins/{host}", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			Username string `json:"username"`
+			Password string `json:"password"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		host, err := a.e.SetRegistryLogin(r.PathValue("id"), r.PathValue("host"), req.Username, req.Password)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, store.RegistryLogin{Host: host, Username: strings.TrimSpace(req.Username)}) // (as kept)
+		return nil
+	})
+	h("DELETE /api/v1/projects/{id}/registry-logins/{host}", func(w http.ResponseWriter, r *http.Request) error {
+		return ok(w, a.e.RemoveRegistryLogin(r.PathValue("id"), r.PathValue("host")))
+	})
 	h("DELETE /api/v1/projects/{id}/secrets/{name}", func(w http.ResponseWriter, r *http.Request) error {
-		defer a.e.InvalidateSecrets(r.PathValue("id"))
+		if strings.HasPrefix(r.PathValue("name"), store.RegistryLoginPrefix) {
+			return fmt.Errorf("that's a registry login: remove it with DELETE /api/v1/projects/{id}/registry-logins/{host}")
+		}
 		before := a.e.ImageKey(r.PathValue("id"))
 		if err := a.st.DeleteSecret(r.PathValue("id"), r.PathValue("name")); err != nil {
 			return err
@@ -726,6 +693,11 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
+		// a message's grant (push, a pull request) hands the agent access to the repository:
+		// only an Owner device may send one (the appendix: device+owner; grant needs owner)
+		if !a.grantAllowed(w, r, req.Grant) {
+			return nil
+		}
 		if len(req.ClientID) > clientIDMax {
 			writeJSON(w, 400, map[string]string{"error": fmt.Sprintf("client_id is over %d characters", clientIDMax)})
 			return nil
@@ -888,18 +860,11 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		before := a.e.AdvisorModel()
-		if err := a.e.SetAdvisorModel(strings.TrimSpace(req.Model)); err != nil {
+		model, err := a.e.ChangeAdvisorModel(req.Model)
+		if err != nil {
 			return err
 		}
-		if a.e.AdvisorModel() != before { // chats of projects on the server's default learn of it
-			a.e.ReloadAgents(func(t *store.Thread) bool {
-				p, err := a.st.Project(t.ProjectID)
-				return err == nil && p.Advisor == ""
-			})
-		}
-		a.e.Emit("", "", "advisor", map[string]string{"model": a.e.AdvisorModel()}, true) // (every app's settings follow)
-		writeJSON(w, 200, map[string]string{"model": a.e.AdvisorModel()})
+		writeJSON(w, 200, map[string]string{"model": model})
 		return nil
 	})
 	h("GET /api/v1/settings/retention", func(w http.ResponseWriter, r *http.Request) error {
@@ -1027,6 +992,25 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
+		// answering an approval hands out access: an Owner device, or one paired with the
+		// approve capability (the appendix: device/owner by item kind). A question that
+		// carries a grant hands it out the same way: a Yes to a PR question permits that
+		// one request's action (askgrant.go), a Yes to a network question opens that host
+		// (netask.go) — neither without the authority. A request with no device (an upgraded
+		// server before its claim) keeps working as it did.
+		if d := deviceFrom(r); d != nil && !d.IsOwner() && !d.CanApprove() {
+			if it, err := a.st.InboxItem(r.PathValue("id")); err == nil {
+				if it.Kind == "approval" {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "answering an approval needs an Owner device, or one paired with the approve capability"})
+					return nil
+				}
+				var ask core.Ask
+				if it.Kind == "question" && len(it.Ask) > 0 && json.Unmarshal(it.Ask, &ask) == nil && (ask.PR != nil || ask.Network != nil) {
+					writeJSON(w, http.StatusForbidden, map[string]string{"error": "answering a question that grants access needs an Owner device, or one paired with the approve capability"})
+					return nil
+				}
+			}
+		}
 		return ok(w, a.e.AnswerInboxAlways(r.PathValue("id"), req.Text, req.Always))
 	})
 	// blobs
@@ -1043,7 +1027,9 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		w.Header().Set("Content-Type", b.Mime)
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; sandbox")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
+		// a blob can be a private attachment: never cached by a shared cache (the appendix:
+		// blob GET cache becomes private, no-store)
+		w.Header().Set("Cache-Control", "private, no-store")
 		http.ServeContent(w, r, b.Name, time.Time{}, f) // supports Range for video seeking
 		return nil
 	})
@@ -1158,7 +1144,14 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a.resourceRoutes(h)
 	a.skillRoutes(h)
 	a.mcpRoutes(h) // connected tools (mcp.go)
-	root.Handle("/", a.guard(gzipJSON(mux)))
+	a.authRoutes(h)
+	a.deviceAdminRoutes(h)
+	a.confirmRoutes(h)
+	a.vaultRoutes(h)
+	// the chain every /api/v1 request goes through: the Host guard and the client's API
+	// level stay outside, then the device auth pairs the request with its device before the
+	// mux. The connect and machine protocol routes sit on root and keep their own auth.
+	root.Handle("/", a.guard(gzipJSON(a.deviceAuth(mux))))
 	return apiLevels(root) // (compat.go: the Switchboard-Api header, and 426 for a too-old client)
 }
 
@@ -1172,6 +1165,7 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; form-action https://github.com; script-src 'unsafe-inline'")
 		fmt.Fprintf(w, `<!doctype html><meta charset="utf-8"><title>%s</title><body style="font:16px system-ui;background:#1a1b26;color:#c0caf5;display:grid;place-items:center;min-height:90vh"><div style="max-width:520px;text-align:center"><h2>%s</h2>%s</div>`, html.EscapeString(title), html.EscapeString(title), body)
 	}
+	recordRegistered("GET /connect/github/start")
 	mux.HandleFunc("GET /connect/github/start", func(w http.ResponseWriter, r *http.Request) {
 		name, valid := a.e.TakeGitHubState(r.URL.Query().Get("state"))
 		if !valid {
@@ -1184,6 +1178,7 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 <form id="f" method="post" action="https://github.com/settings/apps/new?state=%s"><input type="hidden" name="manifest" value="%s"><button>Continue to GitHub</button></form>
 <script>document.getElementById("f").submit()</script>`, url.QueryEscape(next), html.EscapeString(string(manifest))))
 	})
+	recordRegistered("GET /connect/github/callback")
 	mux.HandleFunc("GET /connect/github/callback", func(w http.ResponseWriter, r *http.Request) {
 		name, valid := a.e.TakeGitHubState(r.URL.Query().Get("state"))
 		if !valid {
@@ -1198,6 +1193,7 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 		a.e.Emit("", "", "connection", map[string]string{"id": c.ID, "kind": "github"}, true)
 		http.Redirect(w, r, "https://github.com/apps/"+url.PathEscape(slug)+"/installations/new", http.StatusFound)
 	})
+	recordRegistered("GET /connect/github/installed")
 	mux.HandleFunc("GET /connect/github/installed", func(w http.ResponseWriter, r *http.Request) {
 		// Installing (or changing repositories) on github.com lands here. Nothing is recorded:
 		// installations are read live from GitHub with the app's key, so this only refreshes.
@@ -1208,9 +1204,11 @@ func (a *API) connectRoutes(mux *http.ServeMux) {
 			a.iconStep("")+"</section>")
 	})
 	// The same step for an app connected before (Settings → Git hosts); connection keeps it to one.
+	recordRegistered("GET /connect/github/icon")
 	mux.HandleFunc("GET /connect/github/icon", func(w http.ResponseWriter, r *http.Request) {
 		page(w, "Give the app Switchboard's icon", `<div style="text-align:left">`+a.iconStep(r.URL.Query().Get("connection"))+"</div>")
 	})
+	recordRegistered("GET /connect/github/logo.png")
 	mux.HandleFunc("GET /connect/github/logo.png", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -1315,206 +1313,14 @@ func (a *API) createProvider(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-type projectReq struct {
-	Name         *string            `json:"name"`
-	Repos        *[]store.Repo      `json:"repos"`
-	Bootstrap    *string            `json:"bootstrap"`
-	StartHook    *string            `json:"start_hook"`
-	Env          *map[string]string `json:"env"`
-	DefaultModel *string            `json:"default_model"`
-	Network      *string            `json:"network"`
-	Allow        *[]string          `json:"allow"`
-	Permission   *string            `json:"permission"`
-	// chats run only on machines with all of these labels
-	MachineLabels *[]string `json:"machine_labels"`
-	FallbackModel *string   `json:"fallback_model"`
-	// the advisor its chats consult: "" the server's default, "off" none, or a model id
-	Advisor *string `json:"advisor"`
-	// its chats' reasoning effort when they set none (for models that take it); "" the model's
-	DefaultEffort *string `json:"default_effort"`
-	// the model agents start on when none is named; "" the model of the chat that starts them
-	DefaultAgentModel *string `json:"default_agent_model"`
-	// Docker for agents: "on" or "off" (set explicitly), "" (back to the default, on)
-	Docker *string `json:"docker"`
-	// Android devices for agents: "on" or "off" (the default); the API level (0: the
-	// default) and the shape ("": the default)
-	Android        *string `json:"android"`
-	AndroidAPI     *int    `json:"android_api"`
-	AndroidProfile *string `json:"android_profile"`
-}
-
-func (req projectReq) apply(p *store.Project, st *store.Store) error {
-	if req.Name != nil {
-		p.Name = strings.TrimSpace(*req.Name)
-	}
-	if req.Repos != nil {
-		core.CleanRepos(*req.Repos)
-		if err := core.ValidateRepos(*req.Repos); err != nil {
-			return err
-		}
-		p.Repos = *req.Repos
-	}
-	if req.Bootstrap != nil {
-		p.Bootstrap = *req.Bootstrap
-	}
-	if req.StartHook != nil {
-		p.StartHook = *req.StartHook
-	}
-	if req.Env != nil {
-		for k := range *req.Env {
-			if !envNameOK(k) {
-				return fmt.Errorf("invalid variable name %q", k)
-			}
-		}
-		p.Env = *req.Env
-	}
-	if req.DefaultModel != nil {
-		if *req.DefaultModel != "" {
-			if _, err := st.Model(*req.DefaultModel); err != nil {
-				return fmt.Errorf("unknown model %q", *req.DefaultModel)
-			}
-		}
-		p.DefaultModel = *req.DefaultModel
-	}
-	if req.Network != nil {
-		switch *req.Network {
-		case "open", "restricted", "none":
-			p.Network = *req.Network
-		default:
-			return fmt.Errorf("network must be open, restricted or none")
-		}
-	}
-	if req.Permission != nil {
-		if *req.Permission != "auto" && *req.Permission != "ask" {
-			return fmt.Errorf("permission must be auto or ask")
-		}
-		p.Permission = *req.Permission
-	}
-	if req.Allow != nil {
-		p.Allow = *req.Allow
-	}
-	if req.MachineLabels != nil {
-		p.MachineLabels = core.CleanLabels(*req.MachineLabels)
-	}
-	if req.FallbackModel != nil {
-		if *req.FallbackModel != "" {
-			if _, err := st.Model(*req.FallbackModel); err != nil {
-				return fmt.Errorf("unknown fallback model %q", *req.FallbackModel)
-			}
-		}
-		p.FallbackModel = *req.FallbackModel
-	}
-	if req.Android != nil {
-		switch v := strings.TrimSpace(*req.Android); v {
-		case "on":
-			p.Android = "on"
-		case "off", "":
-			p.Android = ""
-		default:
-			return fmt.Errorf("android: on or off, not %q", v)
-		}
-	}
-	if req.AndroidAPI != nil {
-		if _, ok := chatdev.Pins().Image(*req.AndroidAPI); !ok && *req.AndroidAPI != 0 {
-			return fmt.Errorf("android_api: %d isn't offered (offered: %v)", *req.AndroidAPI, chatdev.Pins().APIs())
-		}
-		p.AndroidAPI = *req.AndroidAPI
-	}
-	if req.AndroidProfile != nil {
-		if _, ok := chatdev.ProfileByID(*req.AndroidProfile); !ok && *req.AndroidProfile != "" {
-			return fmt.Errorf("android_profile: phone, phone_hd or tablet, not %q", *req.AndroidProfile)
-		}
-		p.AndroidProfile = *req.AndroidProfile
-	}
-	if req.Docker != nil {
-		switch v := strings.TrimSpace(*req.Docker); v {
-		case "": // (back to the default)
-			p.Docker = ""
-		case "on", "off": // (set: it reads back with docker_default false)
-			p.Docker = v
-		default:
-			return fmt.Errorf("docker: on or off, not %q", v)
-		}
-	}
-	if req.DefaultAgentModel != nil {
-		v := strings.TrimSpace(*req.DefaultAgentModel)
-		if v != "" {
-			m, err := st.Model(v)
-			if err != nil {
-				return fmt.Errorf("unknown agent model %q", v)
-			}
-			if !core.CanRunAgents(*m) {
-				return fmt.Errorf("%s can't run agents (it doesn't use tools, or is an embedding model)", m.Name)
-			}
-		}
-		p.DefaultAgentModel = v
-	}
-	if req.Advisor != nil {
-		v := strings.TrimSpace(*req.Advisor)
-		if v != "" && v != "off" {
-			if _, err := st.Model(v); err != nil {
-				return fmt.Errorf("unknown advisor model %q (use a model id, \"off\", or empty for the server's default)", v)
-			}
-			if err := core.CheckAdvisor(st, v); err != nil {
-				return err
-			}
-		}
-		p.Advisor = v
-	}
-	if req.DefaultEffort != nil {
-		if err := core.ValidEffortLevel(*req.DefaultEffort); err != nil {
-			return err
-		}
-		p.DefaultEffort = *req.DefaultEffort
-	}
-	if p.Name == "" {
-		return fmt.Errorf("name is required")
-	}
-	return nil
-}
-
-func envNameOK(k string) bool {
-	if k == "" {
-		return false
-	}
-	for i, c := range k {
-		if !(c == '_' || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (i > 0 && c >= '0' && c <= '9')) {
-			return false
-		}
-	}
-	return true
-}
-
 func (a *API) createProject(w http.ResponseWriter, r *http.Request) error {
-	var req projectReq
+	var req core.ProjectPatch
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	p := &store.Project{Network: "open"}
-	if err := req.apply(p, a.st); err != nil {
+	p, err := a.e.CreateProject(r.Context(), req)
+	if err != nil {
 		return err
-	}
-	if err := a.e.ValidateRepoConns(p.Repos); err != nil {
-		return err
-	}
-	if err := a.e.CheckNewRepos(r.Context(), p.Repos, nil); err != nil {
-		return err
-	}
-	if p.DefaultModel == "" { // pick the first tool-capable model
-		ms, _ := a.st.Models()
-		for _, m := range ms {
-			if m.Caps.Tools == nil || *m.Caps.Tools {
-				p.DefaultModel = m.ID
-				break
-			}
-		}
-	}
-	if err := a.st.CreateProject(p); err != nil {
-		return err
-	}
-	a.e.Emit(p.ID, "", "project", p, false)
-	if p.DefaultModel != "" {
-		_, _ = a.e.MainThread(p.ID) // every project has one main chat
 	}
 	writeJSON(w, 201, p)
 	return nil
@@ -1525,7 +1331,14 @@ func (a *API) getProject(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	secs, _ := a.st.Secrets(p.ID)
+	all, _ := a.st.Secrets(p.ID)
+	secs := []store.Secret{}
+	for _, x := range all { // (registry logins have their own list: registry_logins)
+		if x.Scope != store.ScopeRegistry {
+			secs = append(secs, x)
+		}
+	}
+	// registry_logins: its registry logins for the image cache (host and username)
 	// repo_problems: the repositories the repository policy doesn't allow (name → message);
 	// the project's chats won't start until they're allowed or changed
 	// mcp_hosts / mcp_reach: what its chats reach through Switchboard's connected tools (the
@@ -1535,58 +1348,19 @@ func (a *API) getProject(w http.ResponseWriter, r *http.Request) error {
 	for _, x := range reach {
 		hosts = append(hosts, x.Host)
 	}
-	writeJSON(w, 200, map[string]any{"project": p, "secrets": nonNil(secs), "repo_problems": a.e.RepoProblems(r.Context(), p),
-		"mcp_hosts": hosts, "mcp_reach": reach})
+	writeJSON(w, 200, map[string]any{"project": p, "secrets": secs, "registry_logins": a.e.RegistryLogins(p.ID),
+		"repo_problems": a.e.RepoProblems(r.Context(), p), "mcp_hosts": hosts, "mcp_reach": reach})
 	return nil
 }
 
 func (a *API) patchProject(w http.ResponseWriter, r *http.Request) error {
-	var req projectReq
+	var req core.ProjectPatch
 	if err := decode(r, &req); err != nil {
 		return err
 	}
-	p, err := a.st.Project(r.PathValue("id"))
+	p, err := a.e.PatchProject(r.Context(), r.PathValue("id"), req)
 	if err != nil {
 		return err
-	}
-	permission, advisor, agentModel, docker, android := p.Permission, p.Advisor, p.DefaultAgentModel, p.Docker, p.Android
-	before := p.Repos
-	if err := req.apply(p, a.st); err != nil {
-		return err
-	}
-	if err := a.e.ValidateRepoConns(p.Repos); err != nil {
-		return err
-	}
-	if err := a.e.CheckNewRepos(r.Context(), p.Repos, before); err != nil {
-		return err
-	}
-	if err := a.e.CheckRepoBranches(r.Context(), p, before); err != nil {
-		return err
-	}
-	if err := a.st.UpdateProject(p); err != nil {
-		return err
-	}
-	a.e.RepoBranchesChanged(p, before) // (sb/main follows a repository's new branch while it holds no accepted work)
-	a.e.Emit(p.ID, "", "project", p, false)
-	a.e.ProjectUpdated(p)
-	if p.Docker != docker {
-		a.e.DockerSwitched(p)
-	}
-	if p.Android != android {
-		a.e.AndroidSwitched(p)
-	}
-	// running chats switch modes, or learn of their advisor (its tool and instructions), after
-	// their current turn
-	if p.Permission != permission || p.Advisor != advisor {
-		a.e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID })
-	} else if p.DefaultAgentModel != agentModel { // (those that start agents: their models list names it)
-		a.e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID && a.e.CanSpawn(t) })
-	}
-	if req.Bootstrap != nil && !a.e.ImageUpToDate(p.ID) {
-		// built on a machine in the background (no script: the base image, recorded here;
-		// core/workerbuilds.go); running chats keep their container until they're next given
-		// work while idle
-		a.e.BuildProjectImage(p.ID, "")
 	}
 	writeJSON(w, 200, p)
 	return nil
@@ -1601,7 +1375,7 @@ func (a *API) putSecret(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	name := r.PathValue("name")
-	if !envNameOK(name) {
+	if !core.EnvNameOK(name) {
 		return fmt.Errorf("invalid secret name %q", name)
 	}
 	switch req.Scope {
@@ -1614,7 +1388,6 @@ func (a *API) putSecret(w http.ResponseWriter, r *http.Request) error {
 	if _, err := a.st.Project(r.PathValue("id")); err != nil {
 		return err
 	}
-	defer a.e.InvalidateSecrets(r.PathValue("id"))
 	before := a.e.ImageKey(r.PathValue("id"))
 	if err := a.st.PutSecret(r.PathValue("id"), name, req.Value, req.Scope); err != nil {
 		return err
@@ -1634,6 +1407,10 @@ func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err := decode(r, &req); err != nil {
 		return err
+	}
+	// the first message's grant is a message's grant (see grantAllowed)
+	if !a.grantAllowed(w, r, req.Grant) {
+		return nil
 	}
 	p, err := a.st.Project(r.PathValue("id"))
 	if err != nil {
@@ -1678,17 +1455,37 @@ func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {
 }
 
 // stream is the SSE event feed: replay stored events after ?since=, then live events
-// (including ephemeral text deltas). Filter with ?project=. Every write has a deadline
-// (streamWriteWait): a client that stops reading ends its stream instead of holding it.
+// (including ephemeral text deltas). Filter with ?project=.
 func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
-	rc := http.NewResponseController(w)
+	// the stream ends when its caller loses access (revoked, demoted, enforced): guardStream
+	r, stop := a.guardStream(r)
+	defer stop()
 	project := r.URL.Query().Get("project")
+	return serveStream(w, r, a.e.Hub(), project, func(since int64, limit int) ([]store.Event, error) {
+		return a.st.StreamEvents(project, since, limit)
+	})
+}
+
+// serveStream serves an SSE stream of a hub (/stream's, Operator's): the stored events after
+// ?since= (or Last-Event-ID), read a page at a time with read, then "ready", then live events
+// of the project ("" all) and a ping every 20 s. Every write has a deadline (streamWriteWait):
+// a client that stops reading ends its stream instead of holding it.
+func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project string, read func(since int64, limit int) ([]store.Event, error)) error {
+	rc := http.NewResponseController(w)
 	since, _ := strconv.ParseInt(r.URL.Query().Get("since"), 10, 64)
 	if v := r.Header.Get("Last-Event-ID"); v != "" {
 		since, _ = strconv.ParseInt(v, 10, 64)
 	}
-	sub := a.e.Hub().SubscribeWire(project)
-	defer a.e.Hub().Unsubscribe(sub)
+	// a device's stream belongs to its device: revoking (or demoting) it closes the stream,
+	// the way a stolen phone's open feed stops the moment the Owner revokes it (the callers'
+	// guardStream also ends it for changes made elsewhere — the server's shell, enforce)
+	var sub *core.Sub
+	if d := deviceFrom(r); d != nil {
+		sub = hub.SubscribeWireDevice(d.ID, project)
+	} else {
+		sub = hub.SubscribeWire(project)
+	}
+	defer hub.Unsubscribe(sub)
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Accel-Buffering", "no")
@@ -1717,7 +1514,7 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
 	last := since
 	replay := func() bool { // stored events after `last`, in pages
 		for {
-			evs, err := a.st.StreamEvents(project, last, 1000)
+			evs, err := read(last, 1000)
 			if err != nil {
 				return false
 			}
@@ -1751,8 +1548,17 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
 			if !flush() {
 				return nil
 			}
-		case ev := <-sub.C:
+		case ev, ok := <-sub.C:
+			if !ok {
+				// the device this stream belonged to was revoked (or demoted) and the hub
+				// closed it: end the stream — its token is gone, the client re-pairs
+				if buf.Len() > 0 {
+					flush()
+				}
+				return nil
+			}
 			// this event and those already waiting (up to 256 KB) go with one flush
+			closed := false
 			for {
 				if sub.TakeLagged() && !replay() {
 					return nil
@@ -1766,25 +1572,37 @@ func (a *API) stream(w http.ResponseWriter, r *http.Request) error {
 				if buf.Len() >= 256<<10 {
 					break
 				}
-				next, ok := tryRecv(sub.C)
-				if !ok {
+				next, has, chClosed := tryRecv(sub.C)
+				if chClosed {
+					closed = true // the channel closed: end after this flush
 					break
+				}
+				if !has {
+					break // (nothing else waiting right now)
 				}
 				ev = next
 			}
 			if buf.Len() > 0 && !flush() {
 				return nil
 			}
+			if closed {
+				return nil
+			}
 		}
 	}
 }
 
-func tryRecv(c chan *store.Event) (*store.Event, bool) {
+// tryRecv takes an event without waiting: has says it got one, closed says the channel is
+// closed (the stream's device was revoked or demoted).
+func tryRecv(c chan *store.Event) (ev *store.Event, has, closed bool) {
 	select {
-	case ev := <-c:
-		return ev, true
+	case e, ok := <-c:
+		if !ok {
+			return nil, false, true
+		}
+		return e, true, false
 	default:
-		return nil, false
+		return nil, false, false
 	}
 }
 

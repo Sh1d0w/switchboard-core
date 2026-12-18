@@ -21,9 +21,13 @@ import (
 // ProtocolVersion changes when the control plane and machines stop understanding each other.
 // 2: images come from the control plane's registry; 3: consult agents (consult_config);
 // 4: machines build their projects' images (the "build" command, a start's image mark and
-// answer; only the base image comes from the registry); 5: Claude Code for a Claude
-// subscription (a start's claude and claude_model, its answer's image_id)
-const ProtocolVersion = 5
+// answer; only the base image comes from the registry); 5: agents' browser (the "browser"
+// command, the browser kind of "resource" and "screen", a start's browser options, the
+// browser's capability, resources and refusals in reports); 6: machine token rotation (a
+// token's 90 days, then a 30-day rotate-only grace; hello says rotate_required, and
+// POST /machine/v1/token/rotate gives the machine its new token); 7: Claude Code for a
+// Claude subscription (a start's claude and claude_model, its answer's image_id)
+const ProtocolVersion = 7
 
 // Version identifies this build's runner, base image and protocol: a machine and its control
 // plane must match. RunnerVersion identifies this build's runner alone. Chat containers are

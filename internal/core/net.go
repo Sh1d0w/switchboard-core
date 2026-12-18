@@ -17,6 +17,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
 )
 
 // Containers run with --network none. Their only ways out are two unix sockets the
@@ -138,6 +140,30 @@ func denied(format string, a ...any) error { return policyError{fmt.Sprintf(form
 type NetPolicy struct {
 	Network string   `json:"network"` // open | restricted | none
 	Allow   []string `json:"allow"`
+	// Grants: the hosts the user let this one chat through (a card's "Allow for this
+	// chat"; core/netask.go). They're this chat's alone, checked at every dial like the
+	// allowlist is, and expire on their own — so they're kept apart from Allow, which the
+	// project's policy pushes replace whole.
+	Grants []NetGrantEntry `json:"grants,omitempty"`
+}
+
+// NetGrantEntry is one chat's leave to reach one host, until Expires (unix ms).
+type NetGrantEntry struct {
+	Host    string `json:"host"`
+	Expires int64  `json:"expires"`
+}
+
+// granted tells whether the policy lets this chat reach host by its chat grant (exact host,
+// not yet expired).
+func (p NetPolicy) granted(host string) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	now := time.Now().UnixMilli()
+	for _, g := range p.Grants {
+		if g.Expires > now && strings.EqualFold(g.Host, host) {
+			return true
+		}
+	}
+	return false
 }
 
 // policyDial resolves host, refuses non-public addresses, and dials the checked IP
@@ -149,7 +175,7 @@ func (p NetPolicy) allows(host string) error {
 	case "none":
 		return denied("network access is disabled for this project")
 	case "restricted":
-		if !hostAllowed(host, p.Allow) {
+		if !hostAllowed(host, p.Allow) && !p.granted(host) {
 			return denied("%s is not in this project's allowlist", host)
 		}
 	}
@@ -212,6 +238,44 @@ type egressProxy struct {
 	idle     time.Duration             // halfCloseIdle (tests shorten it)
 	mu       sync.Mutex
 	reported map[string]time.Time // host -> last report (rate limit)
+	// download: told once, the first time the chat asks for a browser download
+	// (NoteBrowserDownloads)
+	download func()
+	noted    atomic.Bool
+}
+
+// browserHosts serve only browsers' downloads (Playwright's builds, Chrome for Testing's
+// list of versions). storage.googleapis.com, where Puppeteer and Chrome for Testing download
+// from, is Go's and Dart's too: it counts only where the path shows (plain HTTP); an HTTPS
+// request is a host and nothing else to the proxy.
+var browserHosts = map[string]bool{
+	"cdn.playwright.dev": true, "playwright.download.prss.microsoft.com": true, "playwright.azureedge.net": true,
+	"playwright-akamai.azureedge.net": true, "playwright-verizon.azureedge.net": true, "googlechromelabs.github.io": true,
+}
+
+// BrowserDownload: a request to host (and path, "" when it doesn't show) is a browser's
+// download.
+func BrowserDownload(host, path string) bool {
+	host = strings.TrimSuffix(strings.ToLower(host), ".")
+	if browserHosts[host] {
+		return true
+	}
+	return host == "storage.googleapis.com" && (strings.HasPrefix(path, "/chrome-for-testing-public/") || strings.HasPrefix(path, "/chromium-browser-snapshots/"))
+}
+
+// NoteBrowserDownloads has a chat's egress proxy (NewEgressProxy) call note once, the first
+// time the chat asks for a browser's download (allowed or not; the request goes on as the
+// policy says: it is a note, not a block).
+func NoteBrowserDownloads(h http.Handler, note func()) {
+	if x, ok := h.(*egressProxy); ok {
+		x.download = note
+	}
+}
+
+func (x *egressProxy) sawHost(host, path string) {
+	if x.download != nil && BrowserDownload(host, path) && x.noted.CompareAndSwap(false, true) {
+		go x.download()
+	}
 }
 
 // NewEgressProxy makes a chat's egress proxy.
@@ -234,6 +298,12 @@ func NewEgressProxy(policy func() (NetPolicy, error), report func(host, reason s
 
 // egressFor is the egress proxy of a chat running on this machine.
 func (e *Engine) egressFor(threadID string) http.Handler {
+	h := e.chatEgress(threadID)
+	NoteBrowserDownloads(h, func() { e.browserDownloadNote(threadID) })
+	return h
+}
+
+func (e *Engine) chatEgress(threadID string) http.Handler {
 	return NewEgressProxy(func() (NetPolicy, error) {
 		t, err := e.st.Thread(threadID)
 		if err != nil {
@@ -243,12 +313,17 @@ func (e *Engine) egressFor(threadID string) http.Handler {
 		if err != nil {
 			return NetPolicy{}, err
 		}
-		return NetPolicy{Network: p.Network, Allow: p.Allow}, nil
+		return e.policyFor(t, p), nil // the project's policy with this chat's grants (netask.go)
 	}, func(host, reason string) { e.egressBlocked(threadID, host, reason) })
 }
 
-// egressBlocked tells a chat its network policy refused a host.
+// egressBlocked tells a chat its network policy refused a host. An allowlist refusal is
+// kept as a record the chat can ask the user about (netask.go); the others (a private
+// address, the network off) aren't askable.
 func (e *Engine) egressBlocked(threadID, host, reason string) {
+	if strings.Contains(reason, netAllowlistWord) {
+		e.recordNetBlock(threadID, host)
+	}
 	if t, err := e.st.Thread(threadID); err == nil {
 		e.Emit(t.ProjectID, t.ID, "egress_blocked", map[string]string{"host": host, "reason": reason}, false)
 	}
@@ -297,6 +372,7 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := r.URL.Hostname()
+	x.sawHost(host, r.URL.Path)
 	// A client that ends its sending side once its request is out (busybox wget does, for
 	// an https URL through a proxy) still waits for the answer: the server's reading that
 	// end mustn't cancel the request. (A context of its own that can end: without one, the
@@ -424,6 +500,7 @@ func (x *egressProxy) connect(w http.ResponseWriter, r *http.Request, p NetPolic
 		http.Error(w, "bad CONNECT target", http.StatusBadRequest)
 		return
 	}
+	x.sawHost(host, "")
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	up, err := policyDial(ctx, p, r.Host)
 	cancel()
@@ -636,7 +713,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			tier = pv.ServiceTier
 		}
 		step := len(req.Tools) > 0 && !isCompaction
-		if body, err = shapeBody(wire, suffix, body, step, effortFor(t, m, p), tier); err != nil {
+		if body, err = llm.Shape(wire, suffix, body, step, effortFor(t, m, p), tier); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -694,11 +771,11 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// no Accept-Encoding: the transport asks for gzip itself and hands back plain
 			// bytes, which the usage meter reads
 			pr.Out.Header = forwardableHeaders(r.Header, openNetwork, k.forward...)
-			if k.headers != nil { // Switchboard's own (generic) attribution, never the chat's
-				k.headers(pr.Out.Header)
-			}
-			if pv.APIKey != "" {
+			// Switchboard's own (generic) attribution, never the chat's, and the key
+			if k.auth != nil {
 				k.auth(pr.Out.Header, pv.APIKey)
+			} else {
+				llm.SetHeaders(pr.Out.Header, pv.Kind, pv.APIKey)
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
@@ -742,7 +819,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					case http.StatusPaymentRequired:
 						outOfCredits()
 					}
-					u = u.normalise(k)
+					u = u.Normalise(wire) // (the subscription's usage reads as Anthropic's)
 					g.e.recordUsage(t, m, u)
 					if compaction {
 						g.e.compacted(t, mt.text.String())

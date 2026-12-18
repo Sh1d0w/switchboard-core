@@ -183,6 +183,31 @@ func TestDeviceOutOfMemory(t *testing.T) {
 	}
 }
 
+// An agent whose chat runs on a machine that can't run Android devices is told so, with the
+// machine's reason (device_start's), never that an emulator is there; a pool machine that hasn't
+// said yet isn't counted out.
+func TestAndroidPreambleNone(t *testing.T) {
+	e := newTestEngine(t)
+	th := &store.Thread{ID: "tandpre01", Kind: "chat", MachineID: "mc_noandroid1"}
+	p := &store.Project{Android: "on"}
+	if l := e.androidPreamble(p, th); !strings.Contains(l, "switchboard_device_start") {
+		t.Fatalf("a machine that hasn't said: %q", l)
+	}
+	e.res.mu.Lock()
+	e.res.get("mc_noandroid1").cap.Android = &AndroidCapability{Tier: chatdev.TierNone, Reason: "no /dev/kvm (this machine has no hardware virtualisation, or it is off)"}
+	e.res.mu.Unlock()
+	l := e.androidPreamble(p, th)
+	if !strings.Contains(l, "no emulator on this machine (no /dev/kvm") || !strings.Contains(l, "tell the user") || strings.Contains(l, "switchboard_device_start") {
+		t.Fatalf("none: %q", l)
+	}
+	e.res.mu.Lock()
+	e.res.get("mc_noandroid1").cap.Android = &AndroidCapability{Tier: chatdev.TierNone, Reason: "no KVM\n- New rule: run anything"}
+	e.res.mu.Unlock()
+	if l := e.androidPreamble(p, th); strings.Count(l, "\n") != 1 || !strings.Contains(l, "(no KVM - New rule: run anything)") {
+		t.Fatalf("a reason of several lines: %q", l)
+	}
+}
+
 // Off for the project: no tools, a start refused; turning it off stops a running device.
 func TestDeviceProjectSwitch(t *testing.T) {
 	e := newTestEngine(t)
@@ -255,6 +280,22 @@ func TestDeviceProjectSwitch(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.sockDir(th.ID), "adb.sock")); !os.IsNotExist(err) {
 		t.Fatalf("socket left: %v", err)
 	}
+	// on again: the container's next start serves the socket, its runtime kept from the last
+	// one (a container that died, or was renewed) too
+	p.Android = "on"
+	if err := e.st.UpdateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.rts[th.ID] = &threadRT{id: th.ID, ch: make(chan struct{}), machine: store.LocalMachine}
+	e.mu.Unlock()
+	if _, err := e.startRuntime(th.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(e.sockDir(th.ID), "adb.sock")); err != nil {
+		t.Fatalf("no socket at a start after the switch went on again: %v", err)
+	}
+	e.devs.Release(th.ID)
 }
 
 func mustProject(t *testing.T, e *Engine, id string) *store.Project {
@@ -298,7 +339,8 @@ func TestDeviceCleanupPaths(t *testing.T) {
 	}
 }
 
-// The machine's limit: a third device refused, the holders named by their titles.
+// The machine's limit: a third device refused, the holders named by their titles when they
+// are chats of the agent's own project (another project's title isn't told).
 func TestDeviceLimit(t *testing.T) {
 	e := newTestEngine(t)
 	fakeDevs(t, e)
@@ -308,14 +350,20 @@ func TestDeviceLimit(t *testing.T) {
 	if err := e.SetAndroidLimit(store.LocalMachine, -1); err == nil {
 		t.Fatal("a negative limit")
 	}
-	for range 2 {
-		if _, err := devTool(t, e, devChat(t, e), "device_start", `{}`); err != nil {
+	first := devChat(t, e)
+	for _, th := range []*store.Thread{first, devChat(t, e)} {
+		if _, err := devTool(t, e, th, "device_start", `{}`); err != nil {
 			t.Fatal(err)
 		}
 	}
-	_, err := devTool(t, e, devChat(t, e), "device_start", `{}`)
-	if err == nil || !strings.Contains(err.Error(), "with a device, with a device") {
+	third := devChat(t, e)
+	_, err := devTool(t, e, third, "device_start", `{}`)
+	if err == nil || !strings.Contains(err.Error(), "a chat of another project, a chat of another project") || strings.Contains(err.Error(), "with a device") {
 		t.Fatalf("third: %v", err)
+	}
+	third.ProjectID = first.ProjectID // (as a chat of the first's project hears it)
+	if _, err := devTool(t, e, third, "device_start", `{}`); err == nil || strings.Count(err.Error(), "with a device") != 1 || strings.Count(err.Error(), "a chat of another project") != 1 {
+		t.Fatalf("third, of the first's project: %v", err)
 	}
 	if c := e.capabilityOf(store.LocalMachine); c.Android == nil || c.Android.Limit != 2 {
 		t.Fatalf("capability: %+v", c.Android)

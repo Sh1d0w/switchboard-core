@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -165,6 +167,30 @@ func (e *Engine) toolBootstrapSave(t *store.Thread, a map[string]any) (string, e
 	if reason == "" {
 		return "", fmt.Errorf("reason is required: what the user asked for")
 	}
+	script, err := e.bootstrapProposal(t.ProjectID, script, clear)
+	if err != nil {
+		return "", err
+	}
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimRight(strings.ReplaceAll(p.Bootstrap, "\r\n", "\n"), "\n") == strings.TrimRight(script, "\n") {
+		return "The project's bootstrap script already is exactly that; nothing to change.", nil
+	}
+	it, err := e.putBootstrapProposal(t, p, script, reason, notes)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Asked the user to approve this bootstrap script (%s). Once they do, the image is built from it and, if that works, it's saved; the result comes as a message that starts your next turn. Carry on with other work meanwhile, or end your turn if nothing else is left: don't wait or check for it.", it.ID), nil
+}
+
+// bootstrapProposal normalizes and checks a proposed script — the whole text the user will
+// approve — for whoever proposes it (an agent's project_bootstrap_save, Operator's
+// project_bootstrap_save): the same rules, so what a proposal can hold never depends on who
+// proposed it. It returns the script normalized (no trailing newline games, the "\n" ending),
+// or an error saying why nothing was proposed.
+func (e *Engine) bootstrapProposal(projectID, script string, clear bool) (string, error) {
 	script = strings.ReplaceAll(script, "\r\n", "\n")
 	if strings.TrimSpace(script) == "" {
 		if !clear {
@@ -184,17 +210,17 @@ func (e *Engine) toolBootstrapSave(t *store.Thread, a map[string]any) (string, e
 	if h := hiddenIn(script); h != "" {
 		return "", fmt.Errorf("the script contains a control or invisible character (%s); remove it (nothing was proposed)", h)
 	}
-	if e.maskText(t.ProjectID, script) != script { // the card would show it masked: never what's saved
+	if e.maskText(projectID, script) != script { // the card would show it masked: never what's saved
 		return "", fmt.Errorf("the script contains the value of one of the project's secrets; read build secrets from /run/secrets/<NAME> instead (nothing was proposed)")
 	}
-	p, err := e.st.Project(t.ProjectID)
-	if err != nil {
-		return "", err
-	}
-	if strings.TrimRight(strings.ReplaceAll(p.Bootstrap, "\r\n", "\n"), "\n") == strings.TrimRight(script, "\n") {
-		return "The project's bootstrap script already is exactly that; nothing to change.", nil
-	}
-	secrets := e.buildSecretNames(p.ID)
+	return script, nil
+}
+
+// putBootstrapProposal asks the user to approve a script for a project, as a proposal of the
+// chat t (the card shows in that chat, and the build's outcome is told to it): the inbox item,
+// the superseding of t's earlier waiting proposals and the approval event — the one path from
+// a proposal to the user's answer, whoever proposed it (an agent's tool, Operator's).
+func (e *Engine) putBootstrapProposal(t *store.Thread, p *store.Project, script, reason, notes string) (*store.InboxItem, error) {
 	op := "edit"
 	switch {
 	case script == "":
@@ -202,16 +228,148 @@ func (e *Engine) toolBootstrapSave(t *store.Thread, a map[string]any) (string, e
 	case strings.TrimSpace(p.Bootstrap) == "":
 		op = "create"
 	}
+	secrets := e.buildSecretNames(p.ID)
 	body, _ := json.Marshal(map[string]string{"action": "bootstrap_save", "op": op, "project": p.Name, "project_id": p.ID,
 		"script": script, "base": bootstrapBase(p.Bootstrap, secrets), "reason": reason, "notes": notes})
 	it := &store.InboxItem{ProjectID: p.ID, ThreadID: t.ID, Kind: "approval", Body: string(body)}
 	if err := e.st.PutInbox(it); err != nil {
-		return "", err
+		return nil, err
 	}
 	e.supersedeBootstrapProposals(t, it.ID) // a newer proposal from this chat replaces its earlier one
 	e.Emit(p.ID, t.ID, "approval", map[string]any{"id": it.ID, "action": "bootstrap_save", "op": op, "project_id": p.ID, "project_name": p.Name,
 		"script": script, "diff": lineDiff(strings.ReplaceAll(p.Bootstrap, "\r\n", "\n"), script, 3), "reason": reason, "notes": notes, "build_secrets": secrets}, false)
-	return fmt.Sprintf("Asked the user to approve this bootstrap script (%s). Once they do, the image is built from it and, if that works, it's saved; the result comes as a message that starts your next turn. Carry on with other work meanwhile, or end your turn if nothing else is left: don't wait or check for it.", it.ID), nil
+	return it, nil
+}
+
+// ---------- Operator's bootstrap tools ----------
+
+// opProjectBootstrap is project_bootstrap for Operator: the project's script (a page at a
+// time), the image's build state, the secrets' and variables' names, and the end of its last
+// build's log — the newest build attempt's when the project has one (a chat's start's, or a
+// proposal's, which the project's own log doesn't keep), else the project's build log.
+func opProjectBootstrap(c *opCallCtx, a opArgs) opResult {
+	p, err := c.project(a)
+	if err != nil {
+		return opResult{err: err}
+	}
+	e := c.e
+	var b strings.Builder
+	state := p.BuildStatus
+	switch {
+	case p.BuildReason == "no_machine":
+		state = "not built yet: no machine was online to build it (it's built when one comes online, or at a chat's start)"
+	case state == "" || state == "none":
+		state = "not built yet"
+	case p.BuildMachineName != "":
+		state += " (on " + p.BuildMachineName + ")"
+	}
+	script := strings.TrimRight(strings.ReplaceAll(p.Bootstrap, "\r\n", "\n"), "\n")
+	if script == "" {
+		b.WriteString("The project has no bootstrap script: chats use Switchboard's base image as it is.\n")
+	} else {
+		fmt.Fprintf(&b, "Bootstrap script of %s (%d lines; last image build: %s). It runs as root at image build time, below `#!/usr/bin/env bash` and `set -euo pipefail`:\n```bash\n",
+			e.projectLabel(p.ID), strings.Count(script, "\n")+1, state)
+		b.WriteString(opPageOf(script, a.num("part", 1, 1, 1000)))
+		b.WriteString("\n```\n")
+	}
+	if names := e.buildSecretNames(p.ID); len(names) > 0 {
+		fmt.Fprintf(&b, "Build secrets (read them at /run/secrets/<NAME>, only during the build): %s\n", strings.Join(names, ", "))
+	} else {
+		b.WriteString("Build secrets: none\n")
+	}
+	if len(p.Env) > 0 {
+		keys := make([]string, 0, len(p.Env))
+		for k := range p.Env {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		fmt.Fprintf(&b, "Environment variables for chats: %s\n", strings.Join(keys, ", "))
+	}
+	logText, logState := "", ""
+	if at, err := e.st.LastProjectBuildAttempt(p.ID); err == nil && at.Output != "" {
+		logText, logState = at.Output, state
+	} else if strings.TrimSpace(p.BuildLog) != "" {
+		logText, logState = p.BuildLog, state
+	}
+	if logText != "" { // (short: chat_build_log pages a chat's whole build log)
+		lines := strings.Split(strings.TrimRight(e.maskText(p.ID, tailLines(logText, 40, 3000)), "\n"), "\n")
+		for i, l := range lines {
+			lines[i] = "  │ " + l
+		}
+		fmt.Fprintf(&b, "End of the last build log (%s):\n%s\n", logState, strings.Join(lines, "\n"))
+	}
+	if ids, err := e.st.PendingBootstrapProposals(p.ID); err == nil && len(ids) > 0 {
+		b.WriteString("Waiting for the user: ")
+		for i, it := range ids {
+			name := it.ThreadID
+			if t, terr := e.st.Thread(it.ThreadID); terr == nil {
+				name = opChatName(t) + " (" + t.ID + ")"
+			}
+			if i > 0 {
+				b.WriteString("; ")
+			}
+			fmt.Fprintf(&b, "proposal %s in chat %s", it.ID, name)
+		}
+		b.WriteString(".\n")
+	}
+	return opResult{view: b.String(), title: "Bootstrap · " + e.projectLabel(p.ID), refs: opProjectRef(p.ID)}
+}
+
+// opProjectBootstrapSave proposes a bootstrap script for the user to approve, through the
+// agent's project_bootstrap_save's own path (putBootstrapProposal): the same card, the same
+// build-then-save on approval, the outcome told to the chat it's proposed in.
+func opProjectBootstrapSave(c *opCallCtx, a opArgs) opResult {
+	p, err := c.project(a)
+	if err != nil {
+		return opResult{err: err}
+	}
+	e := c.e
+	reason := clip(strings.TrimSpace(a.str("reason")), 200)
+	if reason == "" {
+		return opFail("reason is required: what the user asked for")
+	}
+	notes := clip(strings.TrimSpace(a.str("notes")), 2000)
+	script, err := e.bootstrapProposal(p.ID, a.str("script"), a.flag("clear"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	if strings.TrimRight(strings.ReplaceAll(p.Bootstrap, "\r\n", "\n"), "\n") == strings.TrimRight(script, "\n") {
+		return opResult{view: "The project's bootstrap script already is exactly that; nothing was proposed.",
+			title: "Propose bootstrap script · " + e.projectLabel(p.ID), refs: opProjectRef(p.ID)}
+	}
+	// the chat the card shows in and hears the build's outcome from: named, else the
+	// project's most recently used one
+	var t *store.Thread
+	if id := a.str("chat"); id != "" {
+		if t, err = c.chat(id); err != nil {
+			return opResult{err: err}
+		}
+		if t.ProjectID != p.ID { // (a server conversation may name any chat: the proposal is for this project's)
+			return opFail("that chat is not in this project: name one of its chats (chat, from list_chats)")
+		}
+	} else if ts, terr := e.st.Threads(p.ID); terr == nil {
+		sort.SliceStable(ts, func(i, j int) bool { return ts[i].Updated > ts[j].Updated })
+		for i := range ts {
+			if ts[i].ParentID == "" && ts[i].Automation == "" && ts[i].Consult == "" && !ts[i].Archived {
+				t = &ts[i]
+				break
+			}
+		}
+		if t == nil {
+			return opFail("the project has no chat to show the approval in: name one (chat, from list_chats)")
+		}
+	}
+	if t == nil {
+		return opFail("the project has no chat to show the approval in: name one (chat, from list_chats)")
+	}
+	it, err := e.putBootstrapProposal(t, p, script, reason, notes)
+	if err != nil {
+		return opResult{err: err}
+	}
+	return opResult{
+		view: fmt.Sprintf("Asked the user to approve this bootstrap script (%s). The card shows in chat %s (%s), and their \"Needs you\" sheet links to it; nothing changes until they approve it: then the image is built from it and, if that build succeeds, the script is saved. The build's outcome is told to that chat. Carry on with other work meanwhile; don't wait or check for it.",
+			it.ID, opChatName(t), t.ID),
+		title: "Propose bootstrap script · " + e.projectLabel(p.ID), refs: opChatRef(t)}
 }
 
 // supersedeBootstrapProposals answers the chat's other waiting bootstrap proposals as
@@ -226,6 +384,7 @@ func (e *Engine) supersedeBootstrapProposals(t *store.Thread, keep string) {
 		if err != nil { // (answered meanwhile)
 			continue
 		}
+		_ = e.st.SetInboxOutcome(it.ID, "replaced") // (settled: the reconcile of answered proposals leaves it alone)
 		e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": false, "action": "bootstrap_save",
 			"outcome": "replaced", "message": "Replaced by a newer proposal"}, false)
 	}
@@ -237,6 +396,9 @@ func (e *Engine) supersedeBootstrapProposals(t *store.Thread, keep string) {
 // whatever it is, as a message that starts its next turn (tellOutcome).
 func (e *Engine) resolveBootstrapApproval(it *store.InboxItem, approved bool, a map[string]string) {
 	resolved := func(outcome, msg string) {
+		if outcome != "building" { // (an end: recorded, so a restart can tell an answer the server stopped before carrying out — reconcileBootstrapApprovals)
+			_ = e.st.SetInboxOutcome(it.ID, outcome)
+		}
 		e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": approved, "action": "bootstrap_save",
 			"outcome": outcome, "message": msg}, false)
 	}
@@ -301,8 +463,8 @@ func (e *Engine) resolveBootstrapApproval(it *store.InboxItem, approved bool, a 
 		if machine == "" { // (no script: the base image, which needs no machine)
 			machine = store.LocalMachine
 		}
-		b, err := e.buildImage(ctx, machine, p, script, false)
-		if e.bgCtx.Err() != nil { // the server is stopping: not the script's fault
+		b, err := e.buildImage(ctx, machine, p, script, false, it.ThreadID) // (the proposing chat's: its attempt keeps the log of a failed build, which the project doesn't)
+		if e.bgCtx.Err() != nil {                                           // the server is stopping: not the script's fault
 			resolved("interrupted", "The server stopped before the image was built; nothing was saved.")
 			e.tellOutcome(it.ThreadID, interrupted, "", true)
 			return
@@ -368,6 +530,65 @@ func (e *Engine) resolveBootstrapApproval(it *store.InboxItem, approved bool, a 
 		resolved("interrupted", "The server stopped before the image was built; nothing was saved.")
 		e.tellOutcome(it.ThreadID, interrupted, "", true)
 	}
+}
+
+// reconcileBootstrapApprovals, at start: bootstrap proposals the user answered that the server
+// stopped before carrying to an end (no outcome recorded — SetInboxOutcome): approved ones were
+// building when the stop came (settled interrupted, or saved if the save did land), declined
+// ones are settled declined, so the agent hears the outcome and the card doesn't hang on
+// "Approved · building" forever.
+func (e *Engine) reconcileBootstrapApprovals() {
+	items, err := e.st.BootstrapApprovalsUnsettled()
+	if err != nil || len(items) == 0 {
+		return
+	}
+	const interrupted = "[Approved by the user, but not saved] The server stopped before the image was built. Propose the script again if it's still needed."
+	for _, it := range items {
+		var a map[string]string
+		if json.Unmarshal([]byte(it.Body), &a) != nil {
+			continue
+		}
+		if it.Answer != "approve" {
+			_ = e.st.SetInboxOutcome(it.ID, "declined")
+			e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": false, "action": "bootstrap_save",
+				"outcome": "declined", "message": ""}, false)
+			e.tellOutcome(it.ThreadID, "[The user declined your bootstrap script]", "the user declined its bootstrap script", true)
+			continue
+		}
+		// (the stop may have come between the save and its outcome: the project keeps the
+		// proposed script, and the save only lands after a build that worked)
+		if p, err := e.st.Project(it.ProjectID); err == nil &&
+			strings.TrimRight(strings.ReplaceAll(p.Bootstrap, "\r\n", "\n"), "\n") == strings.TrimRight(a["script"], "\n") {
+			switch {
+			case p.BuildStatus == "none" && p.BuildReason == "no_machine":
+				_ = e.st.SetInboxOutcome(it.ID, "saved_unbuilt")
+				e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": true, "action": "bootstrap_save",
+					"outcome": "saved_unbuilt", "message": "Saved. No machine is online to build it: it's built when one comes online, or when a chat next starts."}, false)
+				e.tellOutcome(it.ThreadID, "[Approved by the user] Saved the bootstrap script, but no machine is online to build its image yet: it's built when one comes online, or when a chat of the project next starts. If it doesn't build, the project's build status says why (project_bootstrap shows it).",
+					"its bootstrap script was approved and saved (not built yet: no machine online)", false)
+			case p.BuildStatus == "failed" || p.BuildStatus == "none":
+				// (the script is the project's, but its image is not built — a build of it
+				// failed or never ran: the chat hears what is known, not that the image is ready)
+				_ = e.st.SetInboxOutcome(it.ID, "saved_unbuilt")
+				e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": true, "action": "bootstrap_save",
+					"outcome": "saved_unbuilt", "message": "Saved. The image is not built: the project's build status says where it is (project_bootstrap shows it)."}, false)
+				e.tellOutcome(it.ThreadID, "[Approved by the user] Saved the bootstrap script. Its image is not built: the project's build status says where it is (project_bootstrap shows it); it's built when a machine comes online, or when a chat of the project next starts.",
+					"its bootstrap script was approved and saved (its image is not built)", true)
+			default:
+				_ = e.st.SetInboxOutcome(it.ID, "saved")
+				e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": true, "action": "bootstrap_save",
+					"outcome": "saved", "message": ""}, false)
+				e.tellOutcome(it.ThreadID, "[Approved by the user] Saved the bootstrap script; the image is ready. New chats start from it; running chats keep their container until they restart.",
+					"its bootstrap script was approved and the image built", false)
+			}
+			continue
+		}
+		_ = e.st.SetInboxOutcome(it.ID, "interrupted")
+		e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": true, "action": "bootstrap_save",
+			"outcome": "interrupted", "message": "The server stopped before the image was built; nothing was saved."}, false)
+		e.tellOutcome(it.ThreadID, interrupted, "", true)
+	}
+	log.Printf("settled %d bootstrap approvals the server's stop cut", len(items))
 }
 
 // lineDiff is a unified diff of two texts by line (@@ hunks with ctx lines of context). Very

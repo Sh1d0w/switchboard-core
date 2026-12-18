@@ -17,7 +17,7 @@ rules are protected by the server, not only by the agent's instructions.
 
 ## A near-duplicate check on every write
 
-<!-- source: internal/core/memdedup.go:23-36, internal/core/memdedup.go:131-186, internal/core/memdedup.go:247-289, internal/core/memdedup.go:309-330, internal/core/memdedup.go:356-385, internal/core/env.go:547-576 -->
+<!-- source: internal/core/memdedup.go:23-27, internal/core/memdedup.go:148-200, internal/core/memdedup.go:218-338, internal/core/memdedup.go:357-384, internal/core/memdedup.go:409-495 -->
 
 When an agent adds a line to `RULES.md` or `MEMORY.md` (with `memory_edit` or
 `memory_write`), Switchboard compares it with the entries already there, and a fact also
@@ -43,6 +43,10 @@ of adding a second one.
 
 No model is asked: the check is plain word comparison and takes no time.
 
+A line over 240 characters that the call writes to `MEMORY.md` or `RULES.md` is saved with a
+note pointing at `notes/` — never refused: memory is one bullet per row, and long lines are
+moved out of the index, not blocked.
+
 ## The tidy agent
 
 <!-- source: internal/core/memtidy.go:38-70, internal/core/memtidy.go:353-415, internal/core/memtidy.go:145-171, internal/core/prompts/memory-tidy.md, internal/core/env.go:447-459, internal/core/agentcfg.go:223-226 -->
@@ -51,8 +55,12 @@ Now and then a **memory tidy** goes through the project's memory. It's an agent 
 project's chat (role `memory`), on its own branch from the project's base (`sb/main`). It:
 
 - merges duplicate **facts**, keeping the newest information and date;
-- checks facts against the repositories (build and test commands against the Makefile and
-  CI files, paths, pinned versions), corrects the wrong ones in place and cites the evidence;
+- gives every `MEMORY.md` entry a **verdict** — keep, update or archive — citing the evidence:
+  facts checked against the repositories (build and test commands against the Makefile and CI
+  files, paths, pinned versions), and facts about a pull request or a release checked with `gh`
+  before they're kept or retired (a deploy or server-state fact is checked where the
+  repositories show it — `gh` can't see it); wrong ones corrected in place, anything nothing
+  could check marked unverified rather than guessed, and its report lists the verdicts;
 - moves long facts into `notes/<topic>.md` with a pointer line, and deletes notes nothing
   points to;
 - moves facts that are only history (a finished investigation, a fixed bug, a status that's
@@ -74,10 +82,12 @@ Like the rules, the facts are guarded by the server: whatever the tidy asks, eve
   said the same thing; or
 - it moved in full to a note the tidy wrote in this run, and `MEMORY.md` now points to that
   note; or
-- it moved in full to `archive/`, in a file the tidy wrote in this run.
+- its line stands word for word in an `archive/` file — whoever archived it, and whenever:
+  the fact is kept there, searchable, so retiring it from `MEMORY.md` loses nothing.
 
 Anything else is refused with "Facts can only be updated, not dropped: this edit removes
-'…'. Leave it, or replace it with a corrected version of the same fact". A tidy can turn
+'…'. Leave it, or replace it with a corrected version of the same fact, or retire it: add
+its line word for word to archive/<year>.md, then remove it here". A tidy can turn
 `make build` into `make app`, but it can't delete the two "make test" lines or fold two
 different facts into one. A wrong fact with nothing to correct it to goes to the archive, and
 the tidy says why in its report.

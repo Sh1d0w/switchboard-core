@@ -356,3 +356,31 @@ func TestCanvasCommentToAnotherChat(t *testing.T) {
 		t.Errorf("after the other agent's revision: v%d canvas %d by %s of %s", ar.Version, ar.Canvas, ar.Author, ar.ThreadID)
 	}
 }
+
+// A model the user named themselves is mentioned by that name whole, as the apps write the
+// token (the user's display name, a ": " in it kept: not a vendor's prefix to cut), and the
+// server writes the same token when it writes one.
+func TestMentionOfAUserNamedModel(t *testing.T) {
+	e, work, _, p := mentionSetup(t)
+	sonnet := work.ID + "/claude-sonnet-5-5"
+	if err := e.st.SetModelLabel(sonnet, "Team: Sonnet"); err != nil {
+		t.Fatal(err)
+	}
+	orch := &store.Thread{ProjectID: p.ID, Kind: "orchestrator", ModelID: p.DefaultModel}
+	_ = e.st.CreateThread(orch)
+	plan, err := e.planMentions(orch, "ask @Team: Sonnet: is it fast?", []Mention{{ModelID: sonnet, Text: "@Team: Sonnet"}})
+	if err != nil || len(plan.snaps) != 1 || plan.snaps[0].ModelID != sonnet || plan.snaps[0].Text != "@Team: Sonnet" || plan.snaps[0].Label != "Team: Sonnet" {
+		t.Fatalf("the apps' token: %v %+v", err, plan)
+	}
+	if got := rewriteMentions(plan.text, plan.snaps, mentionCoordinator); !strings.HasPrefix(got, `ask [model "Team: Sonnet" on account "Work", id "`+sonnet+`"]: is it fast?`) {
+		t.Errorf("as the agent reads it: %q", got)
+	}
+	// the half the old rule left ("@Sonnet") is no token of this message
+	if plan, err := e.planMentions(orch, "ask @Team: Sonnet", []Mention{{ModelID: sonnet, Text: "@Sonnet"}}); err != nil || len(plan.snaps) != 0 {
+		t.Errorf("a cut token: %v %+v", err, plan)
+	}
+	plan, err = e.planMentions(orch, "ask it", []Mention{{ModelID: sonnet}})
+	if err != nil || len(plan.snaps) != 1 || plan.snaps[0].Text != "@Team: Sonnet" || plan.text != "ask it @Team: Sonnet" {
+		t.Errorf("the server's own token: %v %+v", err, plan)
+	}
+}

@@ -240,7 +240,7 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
   can spawn see a short "Models you can give agents" list in their instructions.
   `swbctl models --resolve` and `GET /models/resolve` resolve a name the same way; switching
   a chat's model (`PATCH /threads/{id}`) takes exact ids.
-- A Claude subscription (`claude-subscription`, MODEL-010) runs agents through the pinned
+- A Claude subscription (`claude-subscription`, MODEL-011) runs agents through the pinned
   Claude Code (`internal/claudecode`, mounted at `/sb/claude`) as OpenCode's Claude Agent
   provider; the token stays on the server (the gateway swaps Claude Code's placeholder).
   Checked against a mock of Anthropic's API only. ChatGPT sign-in is not built.
@@ -556,7 +556,7 @@ Worth knowing:
   check passes with all chats placed there), not yet across two real hosts on a tailnet.
 - Android.
 - Not planned: running chats on a ChatGPT subscription (Codex sign-in). A Claude subscription
-  is supported since 2026-12-13 (MODEL-010), with its token kept out of agents' containers.
+  is supported since 2026-12-13 (MODEL-011), with its token kept out of agents' containers.
 - Old project and base images are removed after a newer build; chat history (events) is kept.
 - Provider keys, project secrets and Git connection secrets are encrypted in SQLite with a
   key in `vault.key` beside it (a copy of the database alone reveals none of them). Backups

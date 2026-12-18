@@ -158,13 +158,15 @@ const buildCacheAge = 24 * time.Hour
 
 // switchboardBuildSteps matches the build cache records of Switchboard's own build steps (Docker
 // describes each by its command): a project's bootstrap script, the base image's steps,
-// this Dockerfile's and earlier ones', and the Docker for agents VM image's (images/vm: its
-// RUN steps under `env SBVM_IMAGE=1`, its stages named sbvm-…). Docker's build cache has no owner label: this is how a
+// this Dockerfile's and earlier ones' (its first layer with Debian's chromium and without; its
+// renderer's stage and copy), the Docker for agents VM image's (images/vm: its
+// RUN steps under `env SBVM_IMAGE=1`, its stages named sbvm-…) and the agents' browser's root
+// (images/browser: SBWEB_IMAGE=1, sbweb-…). Docker's build cache has no owner label: this is how a
 // prune leaves other work's cache on a shared Docker alone. (No spaces: newer Dockerd's filter
 // parser refuses them, so "." stands for each; no braces or commas either, which it splits on.)
 // A step's number is padded to its stage's count ("[sbvm-rootfs  6/10]": up to two spaces of
 // padding before a stage reaches 1000 steps), hence "..?.?" before it.
-const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|chromium.ffmpeg.imagemagick|mkdir.-p./home/sb./sb|/out/opencode|/out/gh|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out|engine-pack|engine)..?.?[0-9]+/[0-9])`
+const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|ffmpeg.imagemagick.scrot.xvfb|RENDER_SHA256_AMD64|/usr/lib/switchboard/render|mkdir.-p./home/sb./sb|/out/opencode|/out/gh|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out|engine-pack|engine)..?.?[0-9]+/[0-9]|SBWEB_IMAGE=1|sbweb-(root|out)..?.?[0-9]+/[0-9])`
 
 var pruneFailed atomic.Bool
 
@@ -334,13 +336,14 @@ func (e *Engine) ImageUpToDate(projectID string) bool {
 
 // EnsureProjectImage returns the image for a project on this computer (a chat starting here),
 // building it if the bootstrap text (or base image, build secrets, Rebuild count) changed, and
-// records it on the project.
-func (e *Engine) EnsureProjectImage(ctx context.Context, projectID string, force bool) (string, error) {
+// records it on the project. threadID ("": no chat) is the chat's start's: the build is
+// recorded as an attempt of it (buildattempts.go), so its log stays readable after the fact.
+func (e *Engine) EnsureProjectImage(ctx context.Context, projectID string, force bool, threadID string) (string, error) {
 	p, err := e.st.Project(projectID)
 	if err != nil {
 		return "", err
 	}
-	b, err := e.buildImage(ctx, store.LocalMachine, p, p.Bootstrap, force)
+	b, err := e.buildImage(ctx, store.LocalMachine, p, p.Bootstrap, force, threadID)
 	if err != nil {
 		return "", err
 	}
@@ -378,7 +381,49 @@ const maxBuildLog = 1 << 20
 // script's, which the project then doesn't get; a start that was stopped) puts the state back
 // (settleBuild) rather than failing it, and one the server's stop cut is left for the next
 // start (settleInterruptedBuilds).
-func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Project, script string, force bool) (imageBuild, error) {
+//
+// threadID ("": no chat) is the chat this build belongs to — a start's build, or a bootstrap
+// proposal it made: the build is then recorded as an attempt of that chat (buildattempts.go),
+// so its log — a failed one's, which the project doesn't keep — stays readable after the fact.
+func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Project, script string, force bool, threadID string) (imageBuild, error) {
+	if threadID == "" {
+		return e.buildForImage(ctx, machine, p, script, force, nil)
+	}
+	// (an attempt still running from an earlier start or proposal of this chat is cut: this
+	// build's log begins now)
+	_, _ = e.st.SettleThreadBuildAttempts(threadID, "a newer build of this chat's project began")
+	a := &store.BuildAttempt{ProjectID: p.ID, ThreadID: threadID, Machine: machine,
+		MachineName: e.machineName(machine), Status: "running", Started: time.Now().UnixMilli()}
+	if err := e.st.PutBuildAttempt(a); err != nil {
+		log.Printf("recording the image build of %s: %v", threadID, err)
+		return e.buildForImage(ctx, machine, p, script, force, nil)
+	}
+	al := &attemptLog{e: e, id: a.ID, who: threadID}
+	b, err := e.buildForImage(ctx, machine, p, script, force, al)
+	al.flush() // (the attempt's log is whole before it is settled)
+	e.settleBuildAttempt(a, err)
+	return b, err
+}
+
+// settleBuildAttempt ends a chat's build attempt: built when the image came out (even when it
+// was reused — the attempt then holds no log, and reads as "no build ran"), failed with its
+// masked error when it didn't, interrupted when the server stopped under it. The log the build
+// appended is kept (SettleBuildAttempt settles the row, it doesn't rewrite the log).
+func (e *Engine) settleBuildAttempt(a *store.BuildAttempt, err error) {
+	status, msg := "built", ""
+	switch {
+	case e.bgCtx.Err() != nil:
+		status, msg = "interrupted", "the server stopped while the build was running"
+	case err != nil:
+		// (masked before clipped: a secret straddling the cut must not persist as its prefix)
+		status, msg = "failed", clip(e.maskText(a.ProjectID, err.Error()), maxAttemptErr)
+	}
+	if serr := e.st.SettleBuildAttempt(a.ID, status, msg); serr != nil {
+		log.Printf("ending the build attempt of %s: %v", a.ThreadID, serr)
+	}
+}
+
+func (e *Engine) buildForImage(ctx context.Context, machine string, p *store.Project, script string, force bool, al *attemptLog) (imageBuild, error) {
 	req := e.imageRequest(p, script)
 	req.Force = force
 	var logBuf bytes.Buffer
@@ -405,6 +450,9 @@ func (e *Engine) buildImage(ctx context.Context, machine string, p *store.Projec
 		}
 		logBuf.WriteString(line + "\n")
 		e.Emit(p.ID, "", "build_log", map[string]string{"text": line}, true)
+		if al != nil { // (the chat's own build: its attempt keeps the log, batched)
+			al.add(line)
+		}
 	}
 	var res ImageResult
 	var err error
@@ -627,6 +675,9 @@ func (e *Engine) ensureMirrors(p *store.Project) error {
 }
 
 func (e *Engine) buildMirror(p *store.Project, r store.Repo, m string) error {
+	if !e.repoSavedNow(p.ID, r.Name) {
+		return nil // (the repository left the project while the caller held its snapshot: the sweep is moving its data aside)
+	}
 	stage, err := os.MkdirTemp(e.spoolDir(), "mirror-")
 	if err != nil {
 		return err
@@ -708,8 +759,40 @@ func (e *Engine) ensureMemory(projectID string) error {
 	if err := mkdirChatReads(filepath.Join(d, "notes")); err != nil { // (chats read it: chatuser.go)
 		return err
 	}
-	_ = os.WriteFile(filepath.Join(d, rulesFile), []byte(rulesTemplate), 0o644)
-	_ = os.WriteFile(filepath.Join(d, indexFile), []byte(memoryTemplate), 0o644)
+	// (a pre-git folder from the old layout: MEMORY.md may still hold the rules section.
+	// migrateMemoryLayout skips folders without .git, and seeding a blank RULES.md first would
+	// make it skip this one for good — so the split happens here, before anything is committed)
+	if mem, err := os.ReadFile(filepath.Join(d, indexFile)); err == nil {
+		if _, err := os.Stat(filepath.Join(d, rulesFile)); err != nil {
+			rules, facts := splitRulesSection(string(mem))
+			if err := os.WriteFile(filepath.Join(d, rulesFile), []byte(rules), 0o644); err != nil {
+				return err
+			}
+			if facts != string(mem) {
+				if err := os.WriteFile(filepath.Join(d, indexFile), []byte(facts), 0o644); err != nil {
+					return err
+				}
+			}
+			e.memIndexed.Delete(projectID) // (indexed again as it's first searched)
+		}
+	}
+	// (a folder that existed before git: its files are kept as they are and go into the
+	// initial commit, so there's something to roll back to)
+	seed := func(name, tpl string) error {
+		p := filepath.Join(d, name)
+		if _, err := os.Stat(p); err == nil {
+			return nil
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return os.WriteFile(p, []byte(tpl), 0o644)
+	}
+	if err := seed(rulesFile, rulesTemplate); err != nil {
+		return err
+	}
+	if err := seed(indexFile, memoryTemplate); err != nil {
+		return err
+	}
 	if _, err := git(d, "init", "-q", "-b", "main"); err != nil {
 		return err
 	}
@@ -769,18 +852,75 @@ func (e *Engine) MemoryEdit(projectID, threadID, rel, old, new, reason string) e
 // AgentMemoryWrite is an agent's memory_write: unless force, it's refused when it adds a
 // near-duplicate of an entry (memdedup.go).
 func (e *Engine) AgentMemoryWrite(projectID, threadID, rel, content, reason string, force bool) error {
-	return e.agentMemoryChange(projectID, threadID, rel, reason, force, func(string) (string, error) { return content, nil })
+	_, err := e.AgentMemoryWriteSummary(projectID, threadID, rel, content, reason, force)
+	return err
+}
+
+// AgentMemoryWriteSummary is an agent's memory_write, reporting what changed (memDiffSummary)
+// and warning about over-long lines (memLineWarning). The whole file is replaced in one
+// validated call, up to maxMemoryContent: a tidy's rework of a file goes in one call, not in
+// many one-line edits.
+func (e *Engine) AgentMemoryWriteSummary(projectID, threadID, rel, content, reason string, force bool) (string, error) {
+	for _, s := range []string{content, rel} { // (scanned apart: a join could match across the boundary)
+		if f := toolCallFragment.FindString(s); f != "" {
+			return "", memFragmentError(f)
+		}
+	}
+	if len(content) > maxMemoryContent {
+		return "", fmt.Errorf("Not saved: the file would be %d bytes, over the %d-byte limit for a whole-file write "+
+			"(memory is small and line-based). Keep the file under the limit, or move detail into notes/", len(content), maxMemoryContent)
+	}
+	summary, err := e.agentMemoryChange(projectID, threadID, rel, reason, force, nil, func(string) (string, error) { return content, nil })
+	if err != nil {
+		return "", err
+	}
+	if w := memLineWarning(rel, content); w != "" {
+		summary += "\n\n" + w
+	}
+	return summary, nil
 }
 
 // AgentMemoryEdit is an agent's memory_edit (see MemoryEdit), checked for duplicates
 // unless force.
 func (e *Engine) AgentMemoryEdit(projectID, threadID, rel, old, new, reason string, force bool) error {
-	return e.agentMemoryChange(projectID, threadID, rel, reason, force, func(cur string) (string, error) {
-		return applyMemoryEdit(rel, cur, old, new)
-	})
+	_, err := e.AgentMemoryEditSummary(projectID, threadID, rel, old, new, reason, force)
+	return err
 }
 
-func (e *Engine) agentMemoryChange(projectID, threadID, rel, reason string, force bool, change func(cur string) (string, error)) error {
+// AgentMemoryEditSummary is an agent's memory_edit, reporting what changed
+// (memDiffSummary) and warning about the over-long lines it results in (memLineWarningEdit).
+func (e *Engine) AgentMemoryEditSummary(projectID, threadID, rel, old, new, reason string, force bool) (string, error) {
+	for _, s := range []string{new, rel} { // (scanned apart: a join could match across the boundary)
+		if f := toolCallFragment.FindString(s); f != "" {
+			return "", memFragmentError(f)
+		}
+	}
+	// the warning is about the lines the edit results in, not just its new text: replacing part
+	// of a line keeps the rest of it, so only cur and next together show those — check is the
+	// one place both are in hand.
+	var warn string
+	summary, err := e.agentMemoryChange(projectID, threadID, rel, reason, force, func(cur, next string) error {
+		if err := verifyMemoryEdit(rel, cur, old, new, next); err != nil {
+			return err
+		}
+		warn = memLineWarningEdit(rel, cur, next)
+		return nil
+	}, func(cur string) (string, error) {
+		return applyMemoryEdit(rel, cur, old, new)
+	})
+	if err != nil {
+		return "", err
+	}
+	if warn != "" {
+		summary += "\n\n" + warn
+	}
+	return summary, nil
+}
+
+// agentMemoryChange applies an agent's change to a memory file under the memory lock and
+// returns a summary of what changed. check (when set) verifies the change took before
+// anything is written; the write itself is verified in commitMemory before it's committed.
+func (e *Engine) agentMemoryChange(projectID, threadID, rel, reason string, force bool, check func(cur, next string) error, change func(cur string) (string, error)) (string, error) {
 	read := func() (string, bool, error) {
 		cur, err := e.MemoryRead(projectID, rel)
 		if errors.Is(err, store.ErrNotFound) {
@@ -797,18 +937,26 @@ func (e *Engine) agentMemoryChange(projectID, threadID, rel, reason string, forc
 	defer l.Unlock()
 	cur, existed, err := read()
 	if err != nil {
-		return err
+		return "", err
 	}
 	next, err := change(cur)
 	if err != nil {
-		return err
+		return "", err
+	}
+	if check != nil {
+		if err := check(cur, next); err != nil {
+			return "", err
+		}
 	}
 	if threadID != "" {
 		if err := e.checkMemoryWrite(tidy, projectID, threadID, rel, cur, next, existed, force); err != nil {
-			return err
+			return "", err
 		}
 	}
-	return e.memoryWriteLocked(projectID, threadID, rel, next, reason)
+	if err := e.memoryWriteLocked(projectID, threadID, rel, next, reason); err != nil {
+		return "", err
+	}
+	return memDiffSummary(rel, cur, next, existed), nil
 }
 
 // applyMemoryEdit is MemoryEdit's change to a file's text: old (exactly once) becomes new,
@@ -860,8 +1008,34 @@ func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author,
 	if err := mkdirChatReads(filepath.Dir(p)); err != nil {
 		return err
 	}
-	if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-		return err
+	// (a write that didn't take must never become a commit: the previous state is kept so a
+	// mismatch can be rolled back to, raw — a rollback goes no guard's way)
+	prev, prevErr := os.ReadFile(p)
+	if prevErr != nil && !errors.Is(prevErr, os.ErrNotExist) {
+		return prevErr
+	}
+	hadPrev := prevErr == nil
+	if err := e.writeMemoryFile(p, content); err != nil {
+		// (a failed write can leave the file truncated or half-written: the old state goes back)
+		if rerr := e.restoreMemoryFile(p, prev, hadPrev); rerr != nil {
+			return fmt.Errorf("Not saved: %s could not be written (%v), and restoring its previous state failed too (%v): the file may hold partial content. Nothing was committed; the memory git history is unchanged", rel, err, rerr)
+		}
+		return fmt.Errorf("Not saved: %s could not be written (%v). Nothing was committed; the file is as it was before", rel, err)
+	}
+	if e.memWriteProbe != nil {
+		e.memWriteProbe(p)
+	}
+	if got, err := os.ReadFile(p); err != nil || string(got) != content {
+		var why string
+		if err != nil {
+			why = fmt.Sprintf("could not be read back after it was written (%v)", err)
+		} else {
+			why = fmt.Sprintf("holds different content after it was written (%d of %d bytes)", len(got), len(content))
+		}
+		if rerr := e.restoreMemoryFile(p, prev, hadPrev); rerr != nil {
+			return fmt.Errorf("Not saved: %s %s, and rolling it back failed too (%v): the file may hold the bad content. Nothing was committed; the memory git history is unchanged", rel, why, rerr)
+		}
+		return fmt.Errorf("Not saved: %s %s. Rolled back to its previous state; nothing was committed. Read the file, then try again", rel, why)
 	}
 	e.indexMemoryFile(projectID, memRel(rel)) // searchable even if the git commit below fails
 	e.memoryChanged(projectID)
@@ -876,6 +1050,49 @@ func (e *Engine) commitMemory(projectID, threadID, rel, content, reason, author,
 		return err
 	}
 	e.Emit(projectID, threadID, "memory_write", map[string]string{"path": rel, "reason": reason, "by": by}, false)
+	return nil
+}
+
+// writeMemoryFile writes a memory file (the pre-write probe is tests': a failed os.WriteFile
+// can leave the file truncated or half-written).
+func (e *Engine) writeMemoryFile(p, content string) error {
+	if e.memPreWriteProbe != nil {
+		if err := e.memPreWriteProbe(p); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(p, []byte(content), 0o644)
+}
+
+// restoreMemoryFile puts a memory file back to its pre-write state after a write that didn't
+// take: raw, past every guard — a rollback must not be refused by what it's repairing — and
+// verified like any write: a restore that didn't take is an error, never a "Rolled back".
+func (e *Engine) restoreMemoryFile(p string, prev []byte, hadPrev bool) error {
+	if hadPrev {
+		if err := os.WriteFile(p, prev, 0o644); err != nil {
+			return err
+		}
+	} else if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if e.memRestoreProbe != nil {
+		e.memRestoreProbe(p)
+	}
+	if hadPrev {
+		got, err := os.ReadFile(p)
+		if err != nil {
+			return fmt.Errorf("the restored file could not be read back (%v)", err)
+		}
+		if !bytes.Equal(got, prev) {
+			return errors.New("the file still doesn't hold its previous content after the restore")
+		}
+		return nil
+	}
+	if _, err := os.Stat(p); err == nil {
+		return errors.New("the file is still there after the remove")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	return nil
 }
 

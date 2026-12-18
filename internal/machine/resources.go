@@ -28,6 +28,8 @@ type resReports struct {
 	failed []string
 	// failedAndroid: the Android preparations that failed
 	failedAndroid []string
+	// failedBrowser: the browser root's preparations that failed
+	failedBrowser []string
 	kick          chan struct{}
 }
 
@@ -81,8 +83,8 @@ func (a *Agent) startVMs(ctx context.Context) {
 // startReports starts the resource reports, once both managers are set: a report's first act
 // probes them (recheck), and that mustn't read a.devs before startDevices publishes it.
 func (a *Agent) startReports(ctx context.Context) {
-	if a.vms == nil && a.devs == nil {
-		return // (nothing to report: no Docker and no devices; sendResources says the same)
+	if a.vms == nil && a.devs == nil && a.webs == nil {
+		return // (nothing to report: no Docker, no devices, no browsers; sendResources says the same)
 	}
 	go a.reportResources(ctx)
 }
@@ -133,6 +135,7 @@ func (a *Agent) resourceReport() core.MachineResourceReport {
 		rep.Capability = core.ToCapability(a.vms.Capability())
 	}
 	a.deviceReport(&rep)
+	a.browserReport(&rep)
 	if rep.Resources == nil {
 		rep.Resources = []core.Resource{}
 	}
@@ -140,13 +143,13 @@ func (a *Agent) resourceReport() core.MachineResourceReport {
 }
 
 func (a *Agent) sendResources(ctx context.Context) error {
-	if a.vms == nil && a.devs == nil {
+	if a.vms == nil && a.devs == nil && a.webs == nil {
 		return nil
 	}
 	rep := a.resourceReport()
 	a.rep.mu.Lock()
-	rep.Gone, rep.Notes, rep.Failed, rep.FailedAndroid = a.rep.gone, a.rep.notes, a.rep.failed, a.rep.failedAndroid
-	a.rep.gone, a.rep.notes, a.rep.failed, a.rep.failedAndroid = nil, nil, nil, nil
+	rep.Gone, rep.Notes, rep.Failed, rep.FailedAndroid, rep.FailedBrowser = a.rep.gone, a.rep.notes, a.rep.failed, a.rep.failedAndroid, a.rep.failedBrowser
+	a.rep.gone, a.rep.notes, a.rep.failed, a.rep.failedAndroid, a.rep.failedBrowser = nil, nil, nil, nil, nil
 	a.rep.mu.Unlock()
 	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -163,6 +166,7 @@ func (a *Agent) sendResources(ctx context.Context) error {
 		a.rep.notes = lastN(append(rep.Notes, a.rep.notes...), maxRepNotes)
 		a.rep.failed = lastN(append(rep.Failed, a.rep.failed...), maxRepFailed)
 		a.rep.failedAndroid = lastN(append(rep.FailedAndroid, a.rep.failedAndroid...), maxRepFailed)
+		a.rep.failedBrowser = lastN(append(rep.FailedBrowser, a.rep.failedBrowser...), maxRepFailed)
 		a.rep.mu.Unlock()
 	}
 	return err
@@ -193,7 +197,8 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 		Kind     string `json:"kind"`
 		Action   string `json:"action"`
 		By       string `json:"by"`
-		On       bool   `json:"on"` // novm: Docker without a VM
+		On       bool   `json:"on"`  // novm: Docker without a VM
+		Max      int64  `json:"max"` // cachemax: the registry cache's size (0: the default)
 		// Why names a stop's own reason (chatvm.WhySwitchedOff: the project's switch was turned
 		// off; an unknown name is none: the reason by gives)
 		Why string `json:"why"`
@@ -203,6 +208,9 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 	}
 	if p.Kind == core.KindAndroid {
 		return a.androidResource(ctx, payload)
+	}
+	if p.Kind == core.KindBrowser {
+		return a.browserResource(ctx, payload)
 	}
 	if p.Kind != core.KindDocker {
 		return fmt.Errorf("unknown kind %q", p.Kind)
@@ -234,6 +242,8 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 		err = a.vms.Free(p.ThreadID)
 	case "novm": // the owner's Docker without a VM (the compose tier where there's no KVM)
 		_, err = a.vms.SetNoVM(ctx, p.On)
+	case "cachemax": // the owner's size of the registry cache (0: the default)
+		err = a.vms.SetCacheMax(p.Max)
 	case "forget":
 		err = a.vms.Forget(ctx, p.ThreadID)
 	case "prepare", "setup":
@@ -283,5 +293,8 @@ func (a *Agent) recheck() {
 	}
 	if a.devs != nil {
 		a.devs.Recheck()
+	}
+	if a.webs != nil {
+		a.webs.Recheck()
 	}
 }

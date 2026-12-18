@@ -22,8 +22,10 @@ agent for the graphics and tell it to load this skill; it takes the screens and 
    `square`. A slide or a wide infographic: `wide` (1920×1080). Portrait post: `portrait`. Or
    `WxH`.
 2. **Pictures of the real thing.** A store screenshot shows the real app: take its screens first
-   (the `record-flows` skill: a `screenshot` at the device's size, scale 2) and put them under
-   `/work`. Never mock a screen up in HTML.
+   (the `record-flows` skill: a `screenshot` at the device's size, scale 2, in the chat's
+   browser) and put them under `/work`. Never mock a screen up in HTML. Graphics are drawn
+   offline by Switchboard's renderer (the tool's own, not yours to run: your browser is the
+   chat's): pictures come from `/work`, never from a URL.
 3. **Write the source** and render: `switchboard_graphic` with `name` and `content`. It saves
    the source as `/work/.scratch/graphics/<name>/graphic.txt`; to change it, edit that file and
    call again with `file`.

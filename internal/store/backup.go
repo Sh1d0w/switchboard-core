@@ -56,6 +56,7 @@ func (s *Store) BackupConfig() (*BackupConfig, error) {
 
 // PutBackupConfig saves the backup settings (nil turns backups off).
 func (s *Store) PutBackupConfig(c *BackupConfig) error {
+	defer s.credentialsChanged() // (its access keys and recovery key)
 	if c == nil {
 		s.mu.Lock()
 		defer s.mu.Unlock()
@@ -66,10 +67,14 @@ func (s *Store) PutBackupConfig(c *BackupConfig) error {
 	if err != nil {
 		return err
 	}
+	// the seal happens under the store's lock, in the same hold as the write: a rotation
+	// in between would leave the settings sealed under the retired key, which nothing
+	// reads again. (SetSetting takes the lock itself, so the write is inlined here.)
 	s.mu.Lock()
-	sealed := s.seal("settings."+backupKey, string(b))
-	s.mu.Unlock()
-	return s.SetSetting(backupKey, sealed)
+	defer s.mu.Unlock()
+	_, err = s.db.Exec(`INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value`,
+		backupKey, s.seal("settings."+backupKey, string(b)))
+	return err
 }
 
 // SnapshotTo writes a consistent copy of the database to path (which must not exist),
@@ -112,6 +117,15 @@ func (s *Store) PrepareRestored() error {
 	if err := s.stopRestored(); err != nil {
 		return fmt.Errorf("preparing the restored database: %w", err)
 	}
+	// the restored server's devices pair again (revoked ones can't resurrect) and its
+	// bootstrap secret is minted anew at the next start; a rotation marker from before the
+	// backup is stale (the half-finished key file isn't in a backup)
+	if err := s.ResetAuthState(); err != nil {
+		return fmt.Errorf("preparing the restored database: %w", err)
+	}
+	if _, err := s.db.Exec(`DELETE FROM settings WHERE key=?`, VaultRotatingKey); err != nil {
+		return err
+	}
 	c, err := s.BackupConfig()
 	if err != nil || c == nil {
 		return err
@@ -140,7 +154,9 @@ func (s *Store) stopRestored() error {
 		{`DELETE FROM grants`, nil},
 		// a restored copy wakes no chat by itself (the server it came from may still run them)
 		{`DELETE FROM timers`, nil},
-		{`UPDATE inbox SET answer='deny', answered=? WHERE answered=0 AND kind='approval'`, []any{now()}},
+		// (the outcome: settled, so a start's reconcile of answered proposals —
+		// reconcileBootstrapApprovals — leaves these alone: the restore declined them)
+		{`UPDATE inbox SET answer='deny', answered=?, outcome='declined' WHERE answered=0 AND kind='approval'`, []any{now()}},
 		// automations wait until the user switches them back on (the server the backup came
 		// from may still run them), and the user is told; runs that were going are over (the
 		// note's body is Switchboard's own words: no blob ids to record, uploads.go)
@@ -150,6 +166,8 @@ func (s *Store) stopRestored() error {
 			FROM schedules WHERE enabled=1 GROUP BY project_id`, []any{now()}},
 		{`UPDATE schedules SET enabled=0 WHERE enabled=1`, nil},
 		{`UPDATE automation_runs SET status='stopped', ended=?, error='the server was restored from a backup' WHERE status IN ('starting','running','needs_you')`, []any{now()}},
+		// a restore's builds aren't the ones that ran (buildattempts.go)
+		{`UPDATE build_attempts SET status='interrupted', ended=?, error='the server was restored from a backup' WHERE status='running'`, []any{now()}},
 		// a backup holds refresh tokens that may have been rotated since: sign in again
 		{`UPDATE mcp_servers SET status='needs_auth', status_detail='Restored from a backup: sign in again' WHERE auth='oauth' AND status!='new'`, nil},
 	} {

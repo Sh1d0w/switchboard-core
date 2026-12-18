@@ -26,7 +26,7 @@ module is added only with the user's approval, recorded here with what it costs.
 
 | Module | Version | Why | In the binary |
 |---|---|---|---|
-| `github.com/anthropics/anthropic-sdk-go/v2` | v2.15.0 | Anthropic's API (providers of kind `anthropic`) | yes |
+| `github.com/anthropics/anthropic-sdk-go/v2` | v2.15.0 | Anthropic's API (providers of kind `anthropic`): `internal/core` and its model client `internal/core/llm` | yes |
 | `modernc.org/sqlite` | v1.62.0 | the server's database, without cgo | yes |
 | `golang.org/x/sys` | v0.49.0 (unchanged by the setup engine) | tests read terminal modes with it (the pty end-to-end runs); already required indirectly, by sqlite (Charm needs it too) | yes (through sqlite and Charm) |
 | `charm.land/bubbletea/v2` | v2.2.0 | the terminal UI of `swbctl setup` and of `swbctl` alone: the event loop, keys, resize | yes |
@@ -79,7 +79,8 @@ exception, below: python-pptx.
 
 | Layer | Packages | Why | Size |
 |---|---|---|---|
-| browser, media, X | `chromium`, `ffmpeg`, `imagemagick`, `scrot`, `xvfb`… | screenshots, recordings, motion videos, pages | the larger part of the image |
+| media, X, the renderer's libraries | `ffmpeg`, `imagemagick`, `scrot`, `xvfb`, `fonts-urw-base35`, `libnss3`, `libgbm1`, `libgtk-3-0t64`… | screenshots, recordings, motion videos; what Switchboard's renderer and apps with windows load (no browser: web pages use the chat's browser) | 580 MB unpacked (measured 2026-12-15) |
+| renderer | Chrome for Testing's `chrome-headless-shell`, the chat's browser's version (`internal/chatweb/browser.lock`), by URL and SHA-256, in `/usr/lib/switchboard/render`, off `PATH` | graphics, motion videos, HTML to PDF, offline (`runner/render.ts`) | 294 MB unpacked (measured) |
 | everyday tools | `git`, `curl`, `ripgrep`, `jq`, `python3`, `make`, `g++`, `xdotool`… | an agent's shell | |
 | fonts | Inter, Montserrat, Lato, Open Sans, Manrope, Sora, Bebas Neue, League Spartan, Comfortaa, JetBrains Mono, Courier Prime, Noto Color Emoji | what agents design and render | about 85 MB |
 | documents | `libreoffice-writer-nogui`, `libreoffice-impress-nogui`, `poppler-utils`, `qpdf`, `python3-docx`, `python3-pypdf`, `python3-lxml`, `python3-pil`, `python3-xlsxwriter`, `python3-typing-extensions`, `fonts-crosextra-carlito`, `fonts-crosextra-caladea` | PDF, Word and PowerPoint files ([HELP-029](../reference/features.md#help-029--pdf-word-and-powerpoint-files)): LibreOffice lays out and converts Office files, poppler reads and draws PDFs, qpdf merges and splits them, python-docx and pypdf script edits, Pillow, XlsxWriter and typing_extensions are what python-pptx imports, Carlito and Caladea have Calibri's and Cambria's metrics | 396 MB unpacked (measured) |

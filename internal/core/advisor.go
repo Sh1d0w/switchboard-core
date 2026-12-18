@@ -54,6 +54,25 @@ func CheckAdvisor(st *store.Store, id string) error {
 	return nil
 }
 
+// ChangeAdvisorModel sets the server's default advisor ("" for none) as Settings and Operator
+// do, and puts it into effect: running chats of the projects on the server's default learn of
+// it (after their current turn), and every app's settings follow. It returns the advisor now.
+func (e *Engine) ChangeAdvisorModel(id string) (string, error) {
+	before := e.AdvisorModel()
+	if err := e.SetAdvisorModel(strings.TrimSpace(id)); err != nil {
+		return "", err
+	}
+	now := e.AdvisorModel()
+	if now != before {
+		e.ReloadAgents(func(t *store.Thread) bool {
+			p, err := e.st.Project(t.ProjectID)
+			return err == nil && p.Advisor == ""
+		})
+	}
+	e.Emit("", "", "advisor", map[string]string{"model": now}, true)
+	return now, nil
+}
+
 // advisorFor is the advisor a chat may consult: its project's, or the server's; none for the
 // coordinator (it only delegates), a memory tidy, a project that turned it off, or a model
 // that was removed.
@@ -132,6 +151,7 @@ func (e *Engine) advisorWatch(rt *threadRT, t *store.Thread, typ string, payload
 	switch typ {
 	case "run_started":
 		rt.advisorTurnStarted()
+		rt.consultTurnStarted() // (request_consult's per-turn cap: consult.go)
 		return
 	case "tool_call", "todo_update":
 	default:
@@ -263,7 +283,7 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 	if err != nil {
 		return "", "", fmt.Errorf("the advisor (%s) didn't answer: %v", e.modelName(m.ID), err)
 	}
-	e.recordUsage(t, m, used.normalise(kindOf(pv))) // the chat's to pay, like its own requests
+	e.recordUsage(t, m, used.Normalise(pv.Kind)) // the chat's to pay, like its own requests
 	ans = strings.TrimSpace(stripThinking(ans))
 	if ans == "" {
 		return "", "", fmt.Errorf("the advisor (%s) gave an empty answer; carry on with your own judgement", e.modelName(m.ID))
@@ -775,17 +795,48 @@ func (e *Engine) agentKit(t *store.Thread, max int) string {
 	return out
 }
 
-// advisorSection tells a chat that can consult the advisor when to (agentcfg.go).
+// advisorSection tells a chat that can consult the advisor when to, and what the advisor model
+// must review before the chat hands code it changed over (agentcfg.go).
 func (e *Engine) advisorSection(t *store.Thread) string {
 	m, _, ok := e.advisorFor(t)
 	if !ok {
 		return ""
 	}
-	return "\n\n## The advisor\n\nYou can consult an advisor, " + e.modelName(m.ID) + ", for a second opinion with `switchboard_advise`. " +
+	// A consult never commits: the chat that asked it reviews its changes and carries the gate.
+	// An advisor that can't run agents can't host a reviewer either (the consult's model chain
+	// falls through such models), so the gate only renders when a reviewer can actually be started.
+	gate := ""
+	// (what is true of each asker: an agent's report is refused while the reviewer works; a plain
+	// chat has no report tool, so it is told to act on the report before it finishes)
+	hold := "Until the reviewer reports, hold further edits to what it changes and don't finish without acting on its report: wait for it with switchboard_wait_for_messages, or end your turn — it wakes you."
+	if t.Kind == "sub" {
+		hold = "Until the reviewer reports, hold further edits to what it changes: your own report is refused while it works (wait for its report with switchboard_wait_for_messages, or end your turn — it wakes you)."
+	}
+	switch {
+	case isConsult(t):
+	case e.level(t)+1 > maxLevels: // (the last level: toolsFor leaves request_consult out, so no reviewer can run from here)
+		gate = "\n\n**Review of finished work.** This chat sits at the last level, where consult agents can't be asked, so no reviewer can run from here: " +
+			"the `code-review` skill self-review is what counts — say in your report that the advisor review wasn't possible from this chat."
+	case CanRunAgents(*m):
+		gate = "\n\n**Review of finished work.** Before you hand over code you changed — before you consider the task done and report it (your parent, or the user) — " +
+			"the advisor model must have code-reviewed it: start a reviewer yourself with `switchboard_request_consult`, on the advisor named above " +
+			"(model id `" + m.ID + "`, or no model: the chain picks it), giving it the code-review skill's task over the full codebase, " +
+			"not just your diff (bugs, tech debt, security, performance, affected consumers, other repositories). `switchboard_advise` can't run it " +
+			"(the advisor can't read files); a consult reviewer can: it works in your container and workspace in place, reading your working tree " +
+			"as it stands — uncommitted changes included — and reports back to you. Act on its report: fix everything the review finds " +
+			"(a finding you don't fix gets its reason in the report), re-run your checks, and report with what it found and what you fixed — " +
+			"one review pass: the fixes go in that report, not through a second review, unless they substantially changed the work. " +
+			hold
+	default:
+		gate = "\n\n**Review of finished work.** The advisor model above can't run agents (it doesn't call tools), so no reviewer can run on it: " +
+			"this review isn't available. The `code-review` skill self-review is what counts — say in your report that the advisor review wasn't possible."
+	}
+	return "\n\n## The advisor\n\nYou can consult an advisor, " + e.modelName(m.ID) + " (model id `" + m.ID + "`), for a second opinion with `switchboard_advise`. " +
 		"Do it, on your own initiative, at these moments and only these:\n" +
 		"- **Plan**: right after you write your plan (your todo list) for a task, before you carry it out (situation `plan`, with the plan).\n" +
 		"- **Stuck**: the same error or a failed approach twice, or you don't know how to go on (situation `stuck`). Consult before trying a third time.\n" +
 		"- **Asked**: whenever the user (or your parent, passing the user on) asks you to consult or ask the advisor (situation `asked`).\n" +
 		"It sees your task, the user's messages, your todos, your recent steps and your uncommitted changes, but not your files: quote " +
-		"the code or output it needs in `context`. Weigh its advice; you decide, and say briefly what you take from it.\n"
+		"the code or output it needs in `context`. Weigh its advice; you decide, and say briefly what you take from it.\n" +
+		gate
 }

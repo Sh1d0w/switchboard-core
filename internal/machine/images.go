@@ -89,7 +89,7 @@ func (a *Agent) startRegistryProxy(ctx context.Context) error {
 			pr.Out.URL.Path = strings.TrimRight(target.Path, "/") + "/machine/v1/registry" + pr.In.URL.Path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = target.Host
-			pr.Out.Header.Set("Authorization", "Bearer "+a.Token)
+			pr.Out.Header.Set("Authorization", "Bearer "+a.token())
 		},
 		Transport: a.client.Transport,
 	}
@@ -311,7 +311,7 @@ func (a *Agent) build(ctx context.Context, req *core.BuildRequest) (core.BuildRe
 	}()
 	ctx, cancel := context.WithTimeout(ctx, time.Hour) // (as long as the control plane waits for it)
 	defer cancel()
-	logs := a.buildLog(req.ProjectID)
+	logs := a.buildLog(req.ProjectID, "") // (a build command's build: no chat's start)
 	logs.build = req.BuildID
 	res, err := a.projectImage(ctx, req.Base, req.Image, logs.add)
 	logs.flush()

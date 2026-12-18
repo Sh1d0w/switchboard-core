@@ -43,7 +43,7 @@ The flag package accepts both `-flag` and `--flag`. `swbctl serve` takes flags o
 
 <!-- source: internal/core/openrouter.go:42-75; internal/core/mcpclient.go (mcpLoopback, mcpAddrOK); internal/core/mcpoauth.go (mcpClientMetadataURL) -->
 
-The server answers only requests addressed to it by name or address. With today's flags only (`-addr` and at most one `-public-url`): a loopback name, any IP address, the host of `-public-url`, or a `*.ts.net` name, as before. With any of the newer flags (`-listen-iface`, `-allow-cidr`, `-network`, a second `-public-url`) the list is strict: `localhost`, loopback addresses, the public URLs' hosts and the mesh listeners' current addresses, and nothing else (no `*.ts.net`, no other IP). Any other `Host` gets `421 unknown host`, which blocks DNS-rebinding pages. `X-Forwarded-*` headers are never used. Changes (anything but GET/HEAD) whose `Origin` isn't one of the public URLs (or, with the newer flags, a mesh listener's `http://` address) get `403`.
+The server answers only requests addressed to it by name or address. With today's flags only (`-addr` and at most one `-public-url`): a loopback name, any IP address, the host of `-public-url`, or a `*.ts.net` name, as before. With any of the newer flags (`-listen-iface`, `-allow-cidr`, `-network`, a second `-public-url`) the list is strict: `localhost`, loopback addresses, the public URLs' hosts and the mesh listeners' current addresses, and nothing else (no `*.ts.net`, no other IP). Any other `Host` gets `421 unknown host`, which blocks DNS-rebinding pages. `X-Forwarded-Host` and the like are never used for it (`X-Forwarded-For` only names the client in the audit, from a loopback proxy: its last entry). Changes (anything but GET/HEAD) whose `Origin` isn't one of the public URLs (or, with the newer flags, a mesh listener's `http://` address) get `403`.
 
 <!-- source: internal/daemon/network.go (netFlags), internal/api/network.go (Network.HostGuard, hostAllowed, ownOrigin), internal/api/api.go (API.guard), internal/core/runtime.go:852-857 -->
 
@@ -129,9 +129,12 @@ Every chat container gets, in this order:
 | `SB_REPOS` | A JSON array with one object per repository: `name`, `base` (the branch an agent starts from) and `upstream` (`true` when a read-only upstream copy is mounted). Empty for a lean coordinator. |
 | `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy` | `http://127.0.0.1:3128`, the egress proxy. Not set when the project's network is `none`. |
 | `NO_PROXY`, `no_proxy` | `127.0.0.1,localhost`. Not set when the network is `none`. |
+| `PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD`, `PUPPETEER_SKIP_DOWNLOAD` | `1`, in every chat (set before the project's variables, which may override them): Playwright and Puppeteer don't download a browser. Agents use [their browser](../how-to/browser-for-agents.md) at `127.0.0.1:9222`. |
+| `SB_BROWSER_NONE` | In a chat without a browser (its project's is off, or a chat without a shell): why, in words. The runner's web tools (`/sb/runner/browser.ts`, `switchboard_record`'s web flows) say it, and the proof gates don't ask such a chat for web screenshots or recordings. |
 | `OPENCODE_DISABLE_CLAUDE_CODE_SKILLS`, `OPENCODE_DISABLE_EXTERNAL_SKILLS` | `1`. Passed with `-e` on `docker run`: OpenCode doesn't load skills from places the agent can write. The project's skills come from Switchboard's skill tool instead. |
+| `TMPDIR` | A writable scratch the chat: the image's `$TMPDIR`, or `/tmp`, when writable — and OpenCode's `<tmp>/opencode` folder with it — else `/work/.scratch/tmp`. The runner guarantees this before anything else runs: it creates `/work/.scratch`, checks the tmp (including that folder, which a base image can ship unwritable), and points `TMPDIR` at the fallback when the image's doesn't work. |
 
-The base image adds `OPENCODE_DISABLE_AUTOUPDATE=1` and `NPM_CONFIG_UPDATE_NOTIFIER=false`. Switchboard doesn't set `PATH`: it comes from the image.
+The base image adds `NODE_USE_ENV_PROXY=1` (Node's fetch honours `HTTP_PROXY`/`HTTPS_PROXY` with it; without it, a download behind the egress proxy fails `EAI_AGAIN`), `OPENCODE_DISABLE_AUTOUPDATE=1`, `OPENCODE_DISABLE_MODELS_FETCH=1` (the daemon doesn't fetch the models.dev catalog at session start) and `NPM_CONFIG_UPDATE_NOTIFIER=false`. Switchboard doesn't set `PATH`: it comes from the image.
 
 No value may contain a line break: a chat with such a variable or secret doesn't start. Provider API keys are never in a container. The agent's model calls go to `127.0.0.1:4000`, which the runner forwards to the gateway socket, and the gateway adds the key on the host.
 
@@ -141,7 +144,7 @@ docker exec sb-t0123456789 printenv SB_BRANCH SB_KIND
 
 (The container is `sb-<chat id>`, or `sb-<chat id>-<8 hex>` when another server on the same Docker has that name: `docker ps --filter label=switchboard.thread=<chat id>` finds it.)
 
-<!-- source: internal/core/runtime.go:383-405, internal/core/shadow.go:50-59, images/base/Dockerfile:18-19, runner/main.ts:15-28, internal/core/agentcfg.go:115-122, internal/core/runtime.go:121 -->
+<!-- source: internal/core/runtime.go:383-405, internal/core/shadow.go:50-59, images/base/Dockerfile:18-19, runner/main.ts:1-27, runner/scratch.ts, internal/core/agentcfg.go:115-122, internal/core/runtime.go:121 -->
 
 ### In the start hook
 
@@ -151,11 +154,11 @@ The start hook runs with the container's environment, changed like this:
 |---|---|
 | each `start`-scope secret | its value, under the secret's name |
 | `SB_HOME` | the chat's home (`/home/sb`): put files for the agent here |
-| `HOME` | a fresh, empty folder under `/tmp`, so programs don't read settings the agent left in its home |
+| `HOME` | a fresh, empty folder under `TMPDIR`, so programs don't read settings the agent left in its home |
 | `PATH` | the container's `PATH` without relative entries and without anything under `/home`, `/work`, `/tmp` or `/sb` |
 | `BASH_ENV`, `ENV` | removed |
 
-<!-- source: runner/main.ts:231-264 -->
+<!-- source: runner/main.ts:300-346 -->
 
 ## Desktop app
 

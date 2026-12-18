@@ -16,13 +16,15 @@ what leaves it is guarded.
 - **The base image** `switchboard/base:<hash>` is built from `images/base/Dockerfile`:
   `node:24.22.3-trixie-slim` (Debian 13, Node 24.22.3), pinned by digest, with git,
   ca-certificates, curl, ripgrep, procps, less, jq, unzip, xz-utils, Python 3, make and g++,
-  a browser, media and X tools for screenshots, fonts, the document tools (LibreOffice without
+  Switchboard's renderer (Chrome for Testing's `chrome-headless-shell`, off `PATH`, for graphics,
+  motion videos and HTML to PDF, offline; web pages open in the chat's browser, beside the
+  container), media and X tools for screenshots, fonts, the document tools (LibreOffice without
   its UI, poppler, qpdf, python-docx, python-pptx, pypdf), plus a pinned OpenCode (2.4.3, from its GitHub release, checked against
   its SHA256SUMS; only its binary: the x64 "baseline" build on x86-64, which runs on every x86-64 CPU, and arm64 on
   arm64) and a pinned GitHub CLI (gh 2.107.0, from its GitHub release, checked against the release's checksums file;
-  only its binary). The apt packages are in four layers: the browser, media and X first, the everyday
+  only its binary). The apt packages are in four layers: media, X and the renderer's libraries first, the everyday
   tools second, the fonts third, the document tools last (396 MB of the size below, and python-pptx's 3 MB in a layer after them). It's
-  about 2.5 GB unpacked and about 950 MB compressed. Its tag is a hash of the Dockerfile, so
+  about 3.1 GB unpacked and about 1.6 GB compressed (measured 2026-12-15). Its tag is a hash of the Dockerfile, so
   changing it makes a new base. The server builds it in the background when it starts.
 - **A project image** `switchboard/p-<project>:<hash>` is the base plus the project's
   bootstrap script, run once as root. Its tag is a hash of the base image, the script, the
@@ -111,7 +113,7 @@ the server's kind of CPU) is restarted once the same way, on an image its machin
 | `/sb/runner` | The runner | read-only |
 | `/sb/memory` | The project's memory files | read-only |
 | `/sb/repos/<repo>.git` | Each of the chat's repositories' mirror (`origin`), mounted one by one | read-write |
-| `/sb/upstream` | The upstream copies (`upstream`) | read-only |
+| `/sb/upstream/<repo>.git` | Each of the chat's repositories' upstream copy (`upstream`), mounted one by one — never the directory: a repository that left the project has its copy deleted with the removal, and a whole-directory mount would keep showing it. A chat started after the removal has no mount for it; one that was already running loses the files under its mount | read-only |
 | `/sb/secrets` | Start-only secrets, removed by the host once the start hook has read them, before the agent runs | read-only |
 | `/etc/machine-id` | One id per machine, shared by its chats (so per-machine licences such as Unity's see one machine) | read-only |
 | `/work/opencode.json(c)`, `/work/.opencode`, `/work/AGENTS.md`, `/work/CLAUDE.md`, `/work/CONTEXT.md`, `~/.opencode`, `~/.claude/skills`, `~/.claude/CLAUDE.md`, `~/.agents/skills` | Empty read-only **stand-ins** over every place OpenCode would read config, commands, skills or instructions from | read-only |
@@ -138,7 +140,7 @@ mirror for the next chat to mount). Right after the start, the host checks that 
 sees those very folders there (device and inode); if not, the container is removed and the
 chat shows why.
 
-<!-- source: internal/core/runtime.go:444-470 (containerArgs); internal/core/shadow.go (shadowMounts, homeParents, shadowArgs, configMounts); runner/mounts.ts (checkConfigMounts); internal/core/runtime.go:408-438 (HostIdentity) -->
+<!-- source: internal/core/runtime.go:892-907 (containerArgs: the per-repository mirror and upstream mounts); internal/core/shadow.go (shadowMounts, homeParents, shadowArgs, configMounts); runner/mounts.ts (checkConfigMounts); internal/core/runtime.go:408-438 (HostIdentity) -->
 
 The container runs with:
 
