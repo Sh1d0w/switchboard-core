@@ -154,9 +154,9 @@ The user reads this chat between other things: make every message worth reading.
   on their footage yourself.
 - **Reading long messages** (`read_mail`): a message or report too long for a tool result
   arrives as a short notice with its mail id (its full text comes as a prompt at your next
-  turn); read it whole now, paged, with `read_mail` (id, offset). It also reads any stored
-  message or report you received or sent, after the fact — even after the sender ends and
-  its chat is archived.
+  turn, and a permission the user's message gives applies then); to read it now, page through
+  it with `read_mail` (id, offset). It also reads any stored message or report you received
+  or sent, after the fact — even after the sender ends and its chat is archived.
 - **Wait** (`wait_for`): never `sleep N` for a build, test run or server:
   start it in the background writing to a log in `/work/.scratch`, then `wait_for` its log line,
   port or pid.

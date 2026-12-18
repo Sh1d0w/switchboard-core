@@ -368,8 +368,8 @@ curl -s -X PUT $SB/api/v1/projects/<project id>/registry-logins/ghcr.io \
 | `POST` | `/api/v1/threads/{id}/compact` | Compact the agent's context now (the composer's `/compact`) |
 | `POST` | `/api/v1/threads/{id}/clear` | Clear the agent's context: its next turn starts afresh (the composer's `/clear`) |
 | `GET` | `/api/v1/threads/{id}/changes` | What the chat committed on its branch (review comments: see [Code review](#code-review)) |
-| `GET` | `/api/v1/threads/{id}/mail` | The chat's stored messages and reports, received and sent, newest first, bodies left out (`?limit=` default 50 max 200, `?offset=`): `[{id, thread_id, from_thread, kind, created, bytes, delivered, attachments?}]` (`delivered`: 0 waiting, -2 in flight, -1 dropped, >0 delivered at ms) |
-| `GET` | `/api/v1/threads/{id}/mail/{mail_id}` | One stored message in full: `{id, thread_id, from_thread, kind, created, bytes, lines, body, run_line?, attachments?}`; `?offset=&limit=` pages it like `switchboard_read_mail` (`offset`, `end`, `next_offset`). Works for either side of the exchange and after the sender ended, was archived or its disk was freed |
+| `GET` | `/api/v1/threads/{id}/mail` | The chat's stored messages and reports, received and sent, newest first, bodies left out (`?limit=` default 50 max 200, `?offset=` at most 100000): `[{id, thread_id, from_thread, kind, created, bytes, delivered, attachments?}]` (`bytes`: the stored body's size; `delivered`: 0 waiting, -2 in flight, -1 dropped, >0 delivered at ms) |
+| `GET` | `/api/v1/threads/{id}/mail/{mail_id}` | One stored message in full: `{id, thread_id, from_thread, kind, created, bytes, lines, body, run_line?, attachments?}`, secret values masked (as in events); `?offset=&limit=` pages it like `switchboard_read_mail` (`offset`, `end`, `next_offset`; at most 32000 bytes and 1,500 lines a page). `bytes`, `lines` and the offsets refer to the masked text. Works for either side of the exchange and after the sender ended, was archived or its disk was freed |
 
 A **thread** (chat) object:
 
