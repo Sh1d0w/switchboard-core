@@ -467,6 +467,17 @@ func TestPlanJSLead(t *testing.T) {
 	if strings.Index(page, "callout lead") > strings.Index(page, `<section class="card`) {
 		t.Error("the decision isn't before the sections")
 	}
+	if !strings.Contains(page, `<div class="stot"><span>Total</span><span>3–4 days</span></div>`) {
+		t.Error("the step view lost the effort total")
+	}
+	// a decision paragraph ends where a list starts; an Evidence section starts open
+	dec := renderPlanJS(t, "# P\n\n## Summary\n\n**Decision:** Ship B\n- option one\n\n## Evidence\n\nLogs.\n")
+	if strings.Contains(dec[strings.Index(dec, `class="opener"`):strings.Index(dec, `<section`)], "option one") || !strings.Contains(dec, `<li>option one</li>`) {
+		t.Errorf("the list after a decision moved into the lead: %s", dec)
+	}
+	if !strings.Contains(dec, `<section class="card" id="evidence">`) {
+		t.Errorf("an Evidence section starts shut: %s", dec)
+	}
 	// an older plan without fields, decision or flow: no lead, its sections as they were
 	old := renderPlanJS(t, "# Old plan\n\nSome text.\n\n## Summary\n\n- one\n")
 	if strings.Contains(old, `class="opener"`) || strings.Contains(old, `class="ver"`) || !strings.Contains(old, `<section class="card summary" id="summary">`) {

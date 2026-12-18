@@ -66,7 +66,8 @@ current step, and "Step 3 of 4 · 1 dropped" under it. Click (or tap) it to open
   folded") that shows them on a click.
 - The desktop opens the stepper as a popover over the transcript; the Android app as a bottom
   sheet. Both show the same words.
-- Steps animate in, out and into place as the agent edits its list.
+- New steps slide in and a step's change of state animates in place as the agent edits its list
+  (the desktop also animates steps leaving and moving).
 
 <!-- source: Sh1d0w/switchboard:src/TodoPanel.qml; switchboard-android app/src/main/java/app/switchboard/chat/PlanRibbon.kt -->
 
@@ -83,7 +84,7 @@ coordinator) still has a plan: its **agents** stand in for it, under the heading
 | Idle (waiting, not reported back) | pending |
 | Anything else (working, starting…) | in progress |
 
-<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml:11-13,182; Sh1d0w/switchboard:src/backend.cpp:105-122 (teamPlan) -->
+<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml:11-13; Sh1d0w/switchboard:src/backend.cpp:105-122 (teamPlan) -->
 
 ## Agents' progress
 

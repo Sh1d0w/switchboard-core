@@ -204,10 +204,12 @@ its status and version ("v2 · edited by you" once you've edited it), the plan's
 the decision it needs from you, and its main flow. Then:
 
 - each section is a numbered card you can fold, listed in a contents column that follows your
-  scroll, with a filter box and **Collapse**/**Expand** (on a phone, a bar of section chips);
+  scroll, with a filter box and **Collapse**/**Expand** (on a phone, a sticky bar of section
+  chips, without the filter);
 - tables get pills for status, size and risk, effort totals, sorting and a card view; a short
-  table with sizes shows as numbered steps, and long reference tables and a Reference or
-  Appendix section start folded;
+  table with sizes shows as numbered steps, a table of more than 8 rows without sizes or states
+  starts folded, and so does a section named Reference, Appendix, Glossary, Fields, Schema or
+  Raw data;
 - fenced blocks become visuals with icons and colours: `stats` (headline numbers with a change),
   `flow` (steps with arrows, before and after lanes, steps side by side), `steps` (numbered),
   `timeline` (milestones), `compare` (before and after), `bars`, `layers` (a stack), `cards`,

@@ -54,7 +54,8 @@ body { container: page / inline-size; }
 @container page (max-width: 640px) { .facts { grid-template-columns: 1fr 1fr; } .facts > :last-child:nth-child(odd), .opener > .stats > :last-child:nth-child(odd) { grid-column: 1 / -1; }
   .opener > .stats { grid-template-columns: 1fr 1fr; } }
 .callout.lead { margin: 0; max-width: none; border-width: 0 0 0 3px; border-radius: 0 9px 9px 0; padding: 12px 16px;
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface)); --c: var(--accent); font-size: 14.5px; color: var(--strong); }
+  background: color-mix(in srgb, var(--accent) 8%, var(--surface)); font-size: 14.5px; color: var(--strong); }
+.opener .callout.lead { --c: var(--accent); } /* (over the kind's colour, which comes later) */
 .callout.lead .ic { background: var(--accent); color: var(--on-accent); }
 .callout.lead .t { font: 700 15px var(--font); letter-spacing: 0; text-transform: none; color: var(--strong); margin-bottom: 3px; }
 .callout.lead .k { display: block; font: 700 11px var(--font); letter-spacing: .06em; text-transform: uppercase; color: var(--accent); margin-bottom: 3px; }
@@ -99,7 +100,7 @@ section.card.shut > header .chev { transform: rotate(-90deg); }
 section.card > .body { padding: 0 20px 20px 60px; }
 section.card.shut > .body { display: none; }
 section.card.summary { border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
-section.card.hide { display: none; }
+section.card.hide, .opener.hide { display: none; }
 @container page (max-width: 640px) { section.card > .body { padding: 0 16px 16px; } }
 .body > :first-child { margin-top: 0; }
 h3 { margin: 22px 0 8px; font-size: 14.5px; color: var(--strong); }
@@ -155,8 +156,10 @@ td.num { text-align: right; font-variant-numeric: tabular-nums; white-space: now
 /* a short table with sizes, as steps */
 .steprows { display: none; }
 .tbl.as-steps .steprows { display: block; } .tbl.as-steps .scroll { display: none; }
+.stot { display: flex; gap: 14px; justify-content: flex-end; padding: 9px 14px; font-weight: 600; color: var(--strong); background: var(--surface2); border-top: 1px solid var(--line); }
+.stot span:first-child { margin-right: auto; color: var(--muted); }
 .srow { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
-.srow:last-child { border-bottom: 0; }
+.srow:last-child, .srow:has(+ .stot) { border-bottom: 0; }
 .srow .sn { flex: none; min-width: 24px; height: 24px; padding: 0 6px; display: grid; place-items: center; border-radius: 7px;
   font: 700 12px var(--font); color: var(--accent); background: var(--accent-soft); }
 .srow .stx { flex: 1; min-width: 0; }
@@ -186,8 +189,10 @@ ul.tasks li.done > span { color: var(--muted); text-decoration: line-through; }
 .empty { display: none; padding: 30px; text-align: center; color: var(--muted); }
 /* narrow (a phone), after the rules it overrides: the contents become a sticky bar of section chips */
 @container page (max-width: 860px) {
-  .sbp { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px 16px 60px; }
-  .toc { top: 0; z-index: 2; min-width: 0; max-height: none; overflow: visible; margin: 0 -16px; padding: 8px 16px; background: var(--bg); }
+  /* (a block, not a grid: a grid item sticks only within its own row) */
+  .sbp { display: block; padding: 16px 16px 60px; }
+  .sbp > .top { margin-bottom: 8px; }
+  .toc { position: sticky; top: 0; z-index: 2; min-width: 0; max-height: none; overflow: visible; margin: 0 -16px 16px; padding: 8px 16px; background: var(--bg); }
   .toc .tools, .toc li.sub, .toc .progress, .toc li a .n { display: none !important; }
   .toc ol { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
   .toc li a { white-space: nowrap; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--line); background: var(--surface); font-size: 13px; }

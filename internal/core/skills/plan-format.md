@@ -92,11 +92,13 @@ prose. A long plan without any is sent back.
 - Task lists `- [ ]` become checkboxes with a progress bar.
 
 The page opens on its lead: the title with its Status as a chip, the other `Key: value` lines
-as up to 4 fact tiles (or the summary's `stats`), then the first `[!DECISION]` callout ("Decision
-for you") and the first `flow`, both moved up out of their sections. Put the one decision you
-need from the reader in that callout. A short table (up to 15 rows) with a Size column reads as
-numbered step rows; a long table without sizes or states, and a section named Reference or
-Appendix, start folded.
+as up to 4 fact tiles (or the summary's `stats`; tiles need 2 or more values of 22 characters or
+fewer), then the first `[!DECISION]` callout ("Decision for you") and the first `flow`, both moved
+up out of their sections. Put the one decision you need from the reader in that callout. A table
+of up to 15 rows and 6 columns, with a Size column after the first and no cell over 140
+characters, reads as numbered step rows; a table of more than 8 rows without sizes or states
+starts folded, and so does a section named Reference, Appendix, Glossary, Fields, Schema or Raw
+data.
 
 Tables: a column named Size, Effort or Estimate shows `S`/`M`/`L`/`XL` as badges and totals
 the days ("M · 3–5 d"); Status, Risk, Priority or Confidence columns show `done`,

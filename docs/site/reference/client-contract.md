@@ -993,9 +993,9 @@ Ribbon and stepper rules (both clients, the same words):
 
 - Hidden (fades out) when there are no items.
 - **Steps** are the items not `cancelled` (dropped); M is their number, K the `completed` ones. Current = the first `in_progress`, else the first step not completed.
-- **The ribbon**, full width above the composer: a progress ring (K / M, green when all done; desktop 22 px, Android 28 dp), the current step's text (14 px bold, one line, elided; "All done" when every step is done) and under it the status line (12 px, muted): "Step N of M" (N the current step's place among the steps), then " · D dropped" when D items are dropped, else " · K done" when K > 0. The team plan says "K of M agents done"; all done, "All M done" (with " · D dropped"). A chevron at the end; the whole ribbon is one button. It starts closed and its state isn't remembered.
+- **The ribbon**, full width above the composer: a progress ring (K / M, green when all done; desktop 22 px, Android 28 dp), the current step's text (14 px bold, one line, elided; "All done" when every step is done; "Every step dropped" when every item is dropped) and under it the status line (12 px, muted): "Step N of M" (N the current step's place among the steps), then " · D dropped" when D items are dropped, else " · K done" when K > 0. The team plan says "K of M agents done" (all done too, then with "All done" above it); a todo list all done, "All M done"; either with " · D dropped". With every item dropped there are no steps: the status is "D dropped" alone and the ring empty. A chevron at the end; the whole ribbon is one button. It starts closed and its state isn't remembered.
 - **The stepper** (desktop: a popover rising from the ribbon, closed by a click elsewhere or Esc; Android: a bottom sheet). Header "Plan" (or "Agents") with "K of M done" at the right, and a segmented bar under it: one segment a step, green done, accent current, the line colour pending.
-  - Done steps: a green check, muted text. The current step: bold, its row tinted (desktop) and "now" under it in the accent (desktop: yellow), with a sweep under it on Android. Pending: a hollow circle. Android joins the circles with a line (green between two done steps).
+  - Done steps: a green check, muted text. The current step: bold, its row tinted (desktop) and "now" in the accent (desktop: yellow, at the row's right; Android: under the text), with a sweep under it on Android. Pending: a hollow circle. Android joins the circles with a line (green between two done steps).
   - Dropped steps are folded behind one line, "1 dropped step folded" / "D dropped steps folded"; a click shows them in place (a struck-through crossed circle) and the line becomes "Fold the dropped step(s)". There is no "Hide done".
   - Todos carry no times, so the stepper shows no durations.
 - Text wraps to 3 lines in the stepper. A chat named by its id in a step shows by its title, as a link to that chat (the ribbon shows the title as text).
@@ -2201,7 +2201,7 @@ Other answers: `409` "you're not in control" (the token isn't in control: it lap
 
 Kept in memory only (lost on restart): unread marks, ask-card drafts, open archives and their searches, each chat's waiting files and the composer's grants. Everything else (projects, chats, memory, settings) lives on the server, so every device shows the same.
 
-<!-- source: Sh1d0w/switchboard:src/backend.cpp:49-51, 63, 97-103, 140-154, 269-290, 807, 1069-1072, 1228-1235; Sh1d0w/switchboard:src/TodoPanel.qml:23-28; Sh1d0w/switchboard:src/backend.h:268, 284-288 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:49-51, 63, 97-103, 140-154, 269-290, 807, 1069-1072, 1228-1235; Sh1d0w/switchboard:src/TodoPanel.qml:11-34; Sh1d0w/switchboard:src/backend.h:268, 284-288 -->
 
 ### Desktop-only parts
 

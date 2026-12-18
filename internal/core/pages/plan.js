@@ -131,7 +131,7 @@
       (stepish || asCards ? 'Table view' : 'Card view') + '</button></div>' +
       '<div class="scroll"><table><thead><tr>' + head.map(function (h, i) { return '<th data-col="' + i + '">' + inline(h) + '<span class="s">↕</span></th>'; }).join('') +
       '</tr></thead><tbody>' + body + '</tbody>' + foot + '</table></div><div class="rows">' + cards + '</div>' +
-      (stepish ? '<div class="steprows">' + steps + '</div>' : '') + '</div>';
+      (stepish ? '<div class="steprows">' + steps + (foot ? '<div class="stot">' + foot.replace(/<\/?(tfoot|tr)>/g, '').replace(/<td>(.*?)<\/td>/g, function (m, x) { return x ? '<span>' + x + '</span>' : ''; }) + '</div>' : '') + '</div>' : '') + '</div>';
     // a long reference table (no sizes, no states) starts folded
     if (!stepish && rows.length > 8 && !kinds.some(function (k) { return k; }))
       t = '<details class="fold"><summary>' + sbIcon('chevron-down', 'chev') + '<span>' + inline(lastHeading || curSection || 'Reference') + ' (' + rows.length + ' rows)</span><span class="f">folded</span></summary>' + t + '</details>';
@@ -263,7 +263,7 @@
     var L = s.lines, j = at + 1, f = L[at].match(/^\s*(```+|~~~+)/);
     if (f) { while (j < L.length && L[j].trim().indexOf(f[1]) !== 0) j++; j++; }
     else if (/^\s*>/.test(L[at])) while (j < L.length && /^\s*>/.test(L[j])) j++;
-    else while (j < L.length && L[j].trim()) j++;
+    else while (j < L.length && L[j].trim() && !/^\s*(#{1,6}\s|```|~~~|>|\|.*\|\s*$|(?:[-*+]|\d+[.)])\s+)/.test(L[j])) j++;
     return L.splice(at, Math.min(j, L.length) - at);
   }
   // find(test): the first section and line where test(line) holds, outside code
@@ -329,7 +329,7 @@
   sections.forEach(function (s, n) {
     var num = s.title.match(/^\s*((?:\d+|[A-Z])(?:\.\d+)*)[.):]?\s+(.*)$/), label = num ? num[2] : s.title, mark = num ? num[1] : String(n + 1);
     var id = slug(label, used), summary = /^(summary|tl;?dr|overview|at a glance|executive summary)\b/i.test(plain(label));
-    var ref = /^(reference|appendix|glossary|fields?|schema|field reference|raw data|evidence|sources)\b/i.test(plain(label));
+    var ref = /^(reference|appendix|glossary|fields?|schema|field reference|raw data)\b/i.test(plain(label));
     curSection = plain(label); lastHeading = '';
     var subs = '';
     s.lines.forEach(function (l, k) {
@@ -411,7 +411,9 @@
   recount();
   // tables: sort by a header click, switch table/cards
   root.querySelectorAll('.tbl').forEach(function (tb) {
-    var dir = {};
+    var dir = {}, tbody = tb.querySelector('tbody');
+    var alts = [tb.querySelector('.rows'), tb.querySelector('.steprows')].filter(Boolean).map(function (box) { return [box, [].slice.call(box.querySelectorAll('.rowcard, .srow'))]; });
+    [].slice.call(tbody.rows).forEach(function (r, k) { r.setAttribute('data-i', k); });
     tb.querySelectorAll('th').forEach(function (th) {
       th.addEventListener('click', function () {
         var col = +th.getAttribute('data-col'), body = tb.querySelector('tbody'), rows = [].slice.call(body.rows);
@@ -419,6 +421,10 @@
         var key = function (r) { var t = r.cells[col] ? r.cells[col].textContent.trim() : ''; var n = parseFloat(t.replace(/[^\d.-]/g, '')); return isNaN(n) ? t.toLowerCase() : n; };
         rows.sort(function (a, b) { var x = key(a), y = key(b); return (x > y ? 1 : x < y ? -1 : 0) * dir[col]; });
         rows.forEach(function (r) { body.appendChild(r); });
+        alts.forEach(function (a) {
+          var tot = a[0].querySelector('.stot');
+          rows.forEach(function (r) { var el = a[1][+r.getAttribute('data-i')]; if (el) a[0].insertBefore(el, tot); });
+        });
       });
     });
     var b = tb.querySelector('[data-view]');
@@ -428,12 +434,13 @@
   // filter: sections, then table rows and cards, by text
   var q = document.getElementById('q');
   q.addEventListener('input', function () {
-    var v = q.value.trim().toLowerCase(), any = false;
+    var v = q.value.trim().toLowerCase(), any = false, opener = root.querySelector('.opener');
+    if (opener) { var lit = !v || opener.textContent.toLowerCase().indexOf(v) >= 0; opener.classList.toggle('hide', !lit); any = any || lit; }
     cards.forEach(function (c) {
       var hit = !v || c.textContent.toLowerCase().indexOf(v) >= 0;
       c.classList.toggle('hide', !hit);
       if (hit) { any = true; if (v) { c.classList.remove('shut'); c.querySelectorAll('details.fold').forEach(function (d) { d.open = true; }); } }
-      c.querySelectorAll('tbody tr, .rowcard').forEach(function (r) { r.style.display = !v || r.textContent.toLowerCase().indexOf(v) >= 0 ? '' : 'none'; });
+      c.querySelectorAll('tbody tr, .rowcard, .srow').forEach(function (r) { r.style.display = !v || r.textContent.toLowerCase().indexOf(v) >= 0 ? '' : 'none'; });
     });
     document.getElementById('empty').style.display = any ? 'none' : 'block';
     spy();
