@@ -71,7 +71,7 @@ The coordinator follows a strict role:
    writes a plan artifact (kind `plan`) with parallel parts. If you asked to review the
    plan, the coordinator waits for your go.
 4. **Track with todos** (recommended, not enforced): one item per agent, plus integrate and
-   report. Without a list, the plan panel shows its agents.
+   report. Without a list, the plan ribbon shows its agents.
 5. **Wait properly** with `switchboard_wait_for_messages`, never `sleep`.
 6. **Stay your single point of contact**: answer "how's it going?" from
    `switchboard_team_status`, forward your changes to the right agent, keep the team in step.
@@ -400,4 +400,4 @@ check right after each, don't count.
 - [Consult agents](consult-agents.md)
 - [Branches and the project base](branches-and-base.md)
 - [Containers and the lean coordinator](containers.md)
-- [The plan panel and todos](todos-and-plan.md)
+- [The plan and todos](todos-and-plan.md)

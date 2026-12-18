@@ -132,7 +132,7 @@ tags: [reference, glossary]
 - **Tidy transcript**: The default chat view, folding the agent's steps into one line; the opposite of the
   **debug view**.
 
-- **Todo list / plan**: The agent's live checklist, shown in the plan panel.
+- **Todo list / plan**: The agent's live checklist, shown in the plan ribbon above the composer.
 
 - **Upstream**: The read-only host copy of a repository's real remote (GitHub/GitLab), the `upstream`
   remote in chats.

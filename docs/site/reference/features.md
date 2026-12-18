@@ -40,7 +40,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 | `CHAT` | Chats and the sidebar | | `PROJ` | Projects and project settings |
 | `TRANS` | Transcript | | `MODEL` | Providers and models |
 | `HELP` | Coordinator and agents | | `GIT` | Git hosts, pushes and PRs |
-| `PLAN` | Todos and the plan panel | | `MACH` | Machines |
+| `PLAN` | Todos and the plan | | `MACH` | Machines |
 | `COMP` | Composer and attachments | | `NOTIF` | Needs you: approvals, questions and notifications |
 | `SKILL` | Skills | | `LIFE` | Done, archive, retention, deletion |
 | `ART` | Artifacts | | `SET` | App settings and usage |
@@ -753,7 +753,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 ---
 
-## PLAN: todos and the plan panel
+## PLAN: todos and the plan
 
 
 ### HELP-017 · A change to the user interface is shown before it's reported
@@ -790,19 +790,19 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Desktop:** a step label for `drop_pending`; the sidebar's pending rows (`Sidebar.qml` `pendingRow`, `Backend::loadPendingSpawns`, `dropPendingSpawn`).
 - **Parity:** Desktop ✅ · Android ◐ (built, Robolectric-tested against a fake server; not yet exercised on the emulator) · swbctl ✅ (`chats` lists them; `log`/`watch` print the events)
 
-### PLAN-001 · Live plan panel
+### PLAN-001 · Live plan ribbon and stepper
 
-- **Behaviour:** The open chat's todo list floats beside the transcript: "N of M done", a bar, items with states, the current one highlighted; collapses to a pill; open/collapsed state kept locally.
-- **Acceptance:** edits animate in place, and a narrow screen shows the pill first; on the desktop the pill never lies on a message: with no room beside the text it sits at the end of the dock's row (test `planPillNeverLiesOnAMessage`).
+- **Behaviour:** The open chat's todo list is a one-line ribbon above the composer: progress ring, current step, "Step N of M" plus " · D dropped" or " · K done" (dropped items aren't steps). It opens a stepper (desktop popover, Android bottom sheet): "K of M done", a segmented bar, done steps checked, the current one marked "now", pending ones as circles, dropped ones folded behind "D dropped step(s) folded". No open/closed state is kept.
+- **Acceptance:** edits animate in place; the ribbon sits directly above the composer and never covers a message; both clients show the same labels (tests `planRibbonSitsAboveTheComposer`, `todoPanelStepper`; Android `PlanRibbonTest`).
 - **API / events / tools:** API: `GET /threads/{id}` (`todos`); events: `todo_update`.
 - **Desktop:** floating card at the top right of the transcript; the pill beside the text or, without room there, at the end of the dock's row.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (`watch` prints todo changes)
 
 ### PLAN-002 · Team plan fallback
 
-- **Behaviour:** A chat with no todo list of its own but with agents shows **Agents** as its plan: one item per agent; reported/done → completed, error/stopped → cancelled, idle → pending, else in progress. See [Todos and the plan panel](../concepts/todos-and-plan.md).
+- **Behaviour:** A chat with no todo list of its own but with agents shows **Agents** as its plan: one item per agent; reported/done → completed, error/stopped → cancelled, idle → pending, else in progress. See [Todos and the plan](../concepts/todos-and-plan.md).
 - **Acceptance:** a chat without todos but with agents shows an Agents list whose states follow the mapping.
-- **Desktop:** plan panel.
+- **Desktop:** plan ribbon.
 - **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
 
 
@@ -907,8 +907,8 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### COMP-009 · Clear the context: /clear
 
-- **Behaviour:** `/clear` (under **Actions** in the `/` list) frees the open chat's context: the agent's next turn starts a fresh session with only its system prompt (its role, the project's memory and skills index). The chat shown starts afresh with it: the earlier conversation goes from the view (live and when the chat is opened again) and the chat shows from a line "Context cleared: the agent starts afresh from here" on; scrolling up loads nothing before it. The server keeps the transcript as the record (`GET /threads/{id}/events` has it all). The chat's todo list is emptied with the context (a `todo_update` with no items, so every app's plan panel and the coordinator's state note agree, and the agent's instructions stop listing them); the branch, workspace, artifacts and memory don't change, and a later model switch's handoff brief starts at that line. It asks first, without a dialog: the first Enter (or click) arms it (the row, or the pill above the composer when the list is closed, says "Press Enter again to clear the agent's context", Esc or any edit takes it back), the second clears. The line appears when the agent's session was actually started afresh: a chat at work clears when its turn ends (a toast says so), and a chat on a machine that's offline when its runner is back. Until then nothing hands the old conversation on (a model switch meanwhile starts without it), `/compact` is refused, and a restart of the server keeps the clear. A clear drops a `/compact` that hasn't run yet; asked twice, one line.
-- **Acceptance:** a single Enter on `/clear` sends nothing; the second Enter sends `POST /threads/{id}/clear` once and empties the composer; Esc or an edit disarms it; the line renders from `context_cleared` (live and in history) with the eraser icon, and every row before it goes from the view (rows before the newest clear are never shown, and older history isn't loaded past it); the plan panel empties with the `todo_update` that comes just before the line; the context gauge drops to 0 when `chat_stats` follows; the agent's next turn doesn't see the earlier conversation or its todo list.
+- **Behaviour:** `/clear` (under **Actions** in the `/` list) frees the open chat's context: the agent's next turn starts a fresh session with only its system prompt (its role, the project's memory and skills index). The chat shown starts afresh with it: the earlier conversation goes from the view (live and when the chat is opened again) and the chat shows from a line "Context cleared: the agent starts afresh from here" on; scrolling up loads nothing before it. The server keeps the transcript as the record (`GET /threads/{id}/events` has it all). The chat's todo list is emptied with the context (a `todo_update` with no items, so every app's plan ribbon and the coordinator's state note agree, and the agent's instructions stop listing them); the branch, workspace, artifacts and memory don't change, and a later model switch's handoff brief starts at that line. It asks first, without a dialog: the first Enter (or click) arms it (the row, or the pill above the composer when the list is closed, says "Press Enter again to clear the agent's context", Esc or any edit takes it back), the second clears. The line appears when the agent's session was actually started afresh: a chat at work clears when its turn ends (a toast says so), and a chat on a machine that's offline when its runner is back. Until then nothing hands the old conversation on (a model switch meanwhile starts without it), `/compact` is refused, and a restart of the server keeps the clear. A clear drops a `/compact` that hasn't run yet; asked twice, one line.
+- **Acceptance:** a single Enter on `/clear` sends nothing; the second Enter sends `POST /threads/{id}/clear` once and empties the composer; Esc or an edit disarms it; the line renders from `context_cleared` (live and in history) with the eraser icon, and every row before it goes from the view (rows before the newest clear are never shown, and older history isn't loaded past it); the plan ribbon empties with the `todo_update` that comes just before the line; the context gauge drops to 0 when `chat_stats` follows; the agent's next turn doesn't see the earlier conversation or its todo list.
 - **API / events / tools:** API: `POST /threads/{id}/clear` (`202 {after_turn}`); events: `todo_update` (`items: []`, when the chat had a list), `context_cleared`, `chat_stats` (`context: 0`).
 - **Desktop:** type `/clear` in the composer, or pick it under Actions; the chat then shows from the clear on.
 - **Parity:** Desktop ✅ · Android ✅ (the first tap or send arms it: "Tap again…", Back cancels; the chat shows from the clear on) · swbctl ✅ (`clear <chat>`)
@@ -1909,7 +1909,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 
 ### SET-002 · Local preferences
 
-- **Behaviour:** Kept on the device, not the server: server address, debug view, plan panel open/collapsed, notifications (NOTIF-005), and other UI state listed in the [client contract](client-contract.md). The desktop app keeps them in `~/.config/switchboard/switchboard.conf`, beside its server choice files (see [data directory](data-directory.md#desktop-app-files)).
+- **Behaviour:** Kept on the device, not the server: server address, debug view, notifications (NOTIF-005), and other UI state listed in the [client contract](client-contract.md). The desktop app keeps them in `~/.config/switchboard/switchboard.conf`, beside its server choice files (see [data directory](data-directory.md#desktop-app-files)).
 - **Acceptance:** these preferences survive an app restart and never reach the server; a client that moves where it stores them carries every existing preference over once, on the first start with an empty store, and never overwrites a value changed since (desktop: from `~/.config/Unknown Organization/switchboard.conf`, which is kept for now).
 - **Desktop:** various (see the client contract).
 - **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
