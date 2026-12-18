@@ -152,6 +152,8 @@ func (s *Store) stopRestored() error {
 		{`UPDATE threads SET disk='freed' WHERE disk='kept' AND machine_id IN ('', ?)`, []any{LocalMachine}},
 		{`UPDATE mailbox SET delivered=0 WHERE delivered=?`, []any{mailInFlight}},
 		{`DELETE FROM grants`, nil},
+		{`DELETE FROM grant_mail`, nil},
+		{`DELETE FROM grant_base`, nil},
 		// a restored copy wakes no chat by itself (the server it came from may still run them)
 		{`DELETE FROM timers`, nil},
 		// (the outcome: settled, so a start's reconcile of answered proposals —

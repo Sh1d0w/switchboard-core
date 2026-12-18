@@ -177,7 +177,7 @@ func TestTidySpawnAndReport(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := call(t, e, child, "report", `{"result":"Removed the stale port; moved build details; deleted an orphan note."}`)
-	if err != nil || !strings.HasPrefix(out, "Report delivered") {
+	if err != nil || !strings.HasPrefix(out, "Report stored") {
 		t.Fatalf("report: %q %v", out, err)
 	}
 	res := x.lastTidied(t, main.ID)

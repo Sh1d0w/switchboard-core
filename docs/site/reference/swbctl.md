@@ -160,6 +160,11 @@ Chats and agents
                                                      asks it as a consult agent; the server adds the @token
   swbctl chats <project-id>                           tree of chats and agents
   swbctl log <chat-id>                                transcript
+  swbctl mail <chat-id> [<mail-id>] [--limit N] [--offset N]
+                                                     stored messages and reports of a chat (ids, kinds,
+                                                     sizes; default 50 newest, at most 200); with
+                                                     <mail-id>: print one whole — a long message stays
+                                                     stored after its sender ends or is archived
   swbctl watch <project-id>                           live activity of the whole project
   swbctl stop <chat-id> [--tree]
   swbctl end-consult <chat-id>                        end a consult agent: everything of it freed, its
@@ -813,6 +818,29 @@ It returns up to 5000 events.
 
 ```sh
 swbctl log "$CHAT" | sed 's/\x1b\[[0-9;]*m//g' | less
+```
+
+### swbctl mail
+
+<!-- source: internal/cli/mail.go, internal/api/mail.go -->
+
+```text
+swbctl mail <chat-id> [<mail-id>] [--limit N] [--offset N]
+```
+
+Without a mail id, lists the chat's stored messages and reports, received and sent, newest
+first, from `GET /api/v1/threads/{id}/mail` (`#id`, kind, sender, stored size in bytes, time). `--limit`
+(default 50, at most 200) and `--offset` page through older mail; a full page prints the next
+`--offset` to use. With a mail id, prints that message whole from
+`GET /api/v1/threads/{id}/mail/{mail_id}`, run line included, secret values masked (as in events):
+the recovery path for a report too
+long for a tool result, or one whose sender has ended and been archived (its disk freed; the
+stored mail stays). `--limit`/`--offset` are for listing; the single-message form refuses them.
+
+```sh
+swbctl mail "$CHAT"
+swbctl mail "$CHAT" --limit 50 --offset 50
+swbctl mail "$CHAT" 42
 ```
 
 ### swbctl watch

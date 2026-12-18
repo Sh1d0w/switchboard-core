@@ -131,13 +131,52 @@ func (rt *threadRT) advisorTurnStarted() {
 }
 
 // takeNudge is the reminder (and the loop guard's warning, loopguard.go) to hand over with a
-// tool's result, once.
+// tool's result, once. (/interject measures it first and takes it with takeNudgeIf.)
 func (rt *threadRT) takeNudge() string {
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	n := strings.TrimSpace(rt.advisor.nudge + "\n\n" + rt.loop.nudge) // (and the loop guard's warning)
-	rt.advisor.nudge, rt.loop.nudge = "", ""
+	rt.advisor.nudge, rt.loop.nudge, rt.loop.withheld, rt.loop.withheldN, rt.loop.warnPending = "", "", false, 0, false
 	return n
+}
+
+// nudgeSize is the pending nudge's bytes and lines, without taking it.
+func (rt *threadRT) nudgeSize() (bytes, lines int) {
+	n := rt.peekNudge()
+	if n == "" {
+		return 0, 0
+	}
+	return len(n), strings.Count(n, "\n") + 1
+}
+
+// peekNudge is what takeNudge would hand over, left where it is.
+func (rt *threadRT) peekNudge() string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return strings.TrimSpace(rt.advisor.nudge + "\n\n" + rt.loop.nudge)
+}
+
+// takeNudgeIf takes the nudge if it is still n (what an answer measured and carries): one
+// that grew meanwhile stays for the next answer whole.
+func (rt *threadRT) takeNudgeIf(n string) bool {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if strings.TrimSpace(rt.advisor.nudge+"\n\n"+rt.loop.nudge) != n {
+		return false
+	}
+	rt.advisor.nudge, rt.loop.nudge, rt.loop.withheld, rt.loop.withheldN, rt.loop.warnPending = "", "", false, 0, false
+	return true
+}
+
+// nudgeWithheld records an /interject answer that left the nudge for lack of room (the loop
+// guard doesn't count a warning in it as ignored until it goes: loopguard.go).
+func (rt *threadRT) nudgeWithheld() {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.loop.warnPending && strings.TrimSpace(rt.advisor.nudge+"\n\n"+rt.loop.nudge) != "" {
+		rt.loop.withheld = true
+		rt.loop.withheldN++
+	}
 }
 
 // advisorWatch follows a chat's steps for the two moments it should consult on its own: a
