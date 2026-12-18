@@ -215,7 +215,8 @@ func TestOpenQuestionReminder(t *testing.T) {
 	if got := e.formatMail([]store.Mail{{ThreadID: d.grand.ID, Kind: "report", Body: "done"}}, nil); strings.Contains(got, id) {
 		t.Errorf("reminded without a user message: %q", got)
 	}
-	if got := e.interjection([]store.Mail{{ThreadID: d.grand.ID, Kind: "user", Body: "Use Postgres"}}); !strings.Contains(got, id) {
+	marked := interjectMarked([]store.Mail{{ThreadID: d.grand.ID, Kind: "user", Body: "Use Postgres"}})
+	if got := e.interjectionWith(marked, e.recallNoteFor(marked)+e.questionNoteFor(marked)); !strings.Contains(got, id) {
 		t.Errorf("mid-turn: %q", got)
 	}
 

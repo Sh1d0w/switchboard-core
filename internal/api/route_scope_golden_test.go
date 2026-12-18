@@ -165,6 +165,8 @@ var goldenRouteScopes = map[string]string{
 	"GET /api/v1/threads/{id}":                                      "device",
 	"GET /api/v1/threads/{id}/changes":                              "device",
 	"GET /api/v1/threads/{id}/events":                               "device",
+	"GET /api/v1/threads/{id}/mail":                                 "device",
+	"GET /api/v1/threads/{id}/mail/{mail_id}":                       "device",
 	"GET /api/v1/threads/{id}/resources":                            "device",
 	"GET /api/v1/threads/{id}/resources/android/screen":             "device",
 	"GET /api/v1/threads/{id}/resources/browser/screen":             "device",

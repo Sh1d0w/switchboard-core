@@ -368,6 +368,8 @@ curl -s -X PUT $SB/api/v1/projects/<project id>/registry-logins/ghcr.io \
 | `POST` | `/api/v1/threads/{id}/compact` | Compact the agent's context now (the composer's `/compact`) |
 | `POST` | `/api/v1/threads/{id}/clear` | Clear the agent's context: its next turn starts afresh (the composer's `/clear`) |
 | `GET` | `/api/v1/threads/{id}/changes` | What the chat committed on its branch (review comments: see [Code review](#code-review)) |
+| `GET` | `/api/v1/threads/{id}/mail` | The chat's stored messages and reports, received and sent, newest first, bodies left out (`?limit=` default 50 max 200, `?offset=` at most 100000): `[{id, thread_id, from_thread, kind, created, bytes, delivered, attachments?}]` (`bytes`: the stored body's size; `delivered`: 0 waiting, -2 in flight, -1 dropped, >0 delivered at ms) |
+| `GET` | `/api/v1/threads/{id}/mail/{mail_id}` | One stored message in full: `{id, thread_id, from_thread, kind, created, bytes, lines, body, run_line?, attachments?}`, secret values masked (as in events); `?offset=&limit=` pages it like `switchboard_read_mail` (`offset`, `end`, `next_offset`; at most 32000 bytes and 1,500 lines a page). `bytes`, `lines` and the offsets refer to the masked text. Works for either side of the exchange and after the sender ended, was archived or its disk was freed |
 
 A **thread** (chat) object:
 
@@ -388,6 +390,8 @@ A **thread** (chat) object:
 | `effort` | The chat's reasoning effort, `""` when none is set (the project's `default_effort` then applies to models that take it, else the model's own default) |
 
 `POST /api/v1/projects/{id}/threads` takes `{"title", "model_id", "kind", "text", "grant", "mentions"}`. `kind` is `chat` (the default) or `orchestrator`; agents (`sub`) are started by other chats, not through this route. `model_id` defaults to the project's default model. With `text`, the first message is sent at once, with `grant` and `mentions` (as for a message, below; checked before the chat is made, so a refused mention makes no chat; a plain chat whose first message mentions a model starts on it). It answers `201` with the thread.
+
+`GET /api/v1/threads/{id}/mail` and `GET /api/v1/threads/{id}/mail/{mail_id}` are the user's recovery of stored mail (additive; no API level change): every agent message and report is kept whole in the mailbox. The agent's own recovery is `switchboard_read_mail`. See [Long messages and reports](agent-tools.md#switchboard_read_mail).
 
 `GET /api/v1/threads/{id}` answers `{"thread": {...}, "todos": [...], "stats": {...}}`. `stats` is there only while the server has live numbers for the chat: `{model, context, limit, known, output, tps, ttft_ms, compactions, breakdown, compact_at, compact_kind}`. `breakdown` (omitted when the vendor reported no input) is where the context went, `{system, instructions, agent_tools, mcp_tools, conversation, tool_results, cached, new}`: the six categories are estimates scaled to add up to the step's input exactly (`context - output`), `cached` and `new` the vendor's exact cache split of that input. `compact_at` is the context at which the conversation restarts, and `compact_kind` how: `summary` (the agent summarises it) or `refresh` (the project's coordinator starts a fresh session, at `min(150,000, 60% of limit)`); both omitted when unknown. See the [client contract](client-contract.md#context-gauge).
 

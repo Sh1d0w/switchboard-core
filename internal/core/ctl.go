@@ -130,14 +130,19 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 						return
 					}
 				}
-				var mails []store.Mail
+				var mails, left []store.Mail
 				if n, _ := e.st.StartingMail(rt.id); n > 0 { // (notes alone wait for a turn something else starts)
 					if cur, err := thread(); err == nil && (e.maybeRefresh(rt, cur) || !e.refreshRestarted(rt, cur)) {
 						continue // (the restart goes first; the mail waits for the fresh session)
 					}
-					if mails, err = e.st.TakeMail(rt.id, 20, true); err != nil {
+					// as much as one prompt should carry (the compaction reserve counts on a step
+					// growing the conversation by about one tool result): the rest waits, listed
+					if mails, left, err = e.st.TakeMailBudget(rt.id, promptMailCount, promptMailMax, true); err != nil {
 						http.Error(w, err.Error(), 500)
 						return
+					}
+					for i := range mails {
+						mails[i] = promptTrimMail(mails[i])
 					}
 				}
 				if len(mails) > 0 {
@@ -150,7 +155,16 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					rt.mu.Lock()
 					rt.handed = true // (a message sent before its turn starts waits for it: putUserMail)
 					rt.mu.Unlock()
-					writeJSON(w, 200, Command{Type: "prompt", Text: e.turnPrompt(t0, mails, e.formatMail(markOwnWords(mails), shown)), MailIDs: ids, Files: files})
+					text := e.formatMail(markOwnWords(mails), shown)
+					if note := rt.readWholeNote(mails); note != "" {
+						text = note + "\n\n" + text
+					}
+					notice, listed := e.newMailNotice(t0, left, noticeLeftOver).text(noticeMaxEntries)
+					rt.setPromptNoticed(listed)
+					if notice != "" {
+						text += "\n\n" + notice
+					}
+					writeJSON(w, 200, Command{Type: "prompt", Text: e.turnPrompt(t0, mails, text), MailIDs: ids, Files: files})
 					return
 				}
 			}
@@ -295,6 +309,8 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				rt.busy, rt.lastWork, rt.afterTurn = true, time.Now(), ""
 				rt.interrupting, rt.handed = false, false // (a Send now is over once a turn starts)
 				rt.turn++
+				// (a new turn: what its prompt listed is pointed at; other mail left waiting is again)
+				rt.longNotified, rt.promptNoticed = rt.promptNoticed, nil
 				rt.reportRefused = "" // (a refusal from an earlier turn isn't this one's)
 				rt.noteTurn = e.questionNoteMail(t.ID, p.MailIDs)
 				rt.mu.Unlock()
@@ -544,21 +560,68 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			writeJSON(w, 200, map[string]string{"text": ""})
 			return
 		}
-		mails, err := e.handOver(rt, t.ID) // (none after a Send now: interrupt.go)
-		if err != nil {
-			http.Error(w, err.Error(), 500)
+		// room (bytes/lines) the tool result leaves for what is appended (the plugin measures it:
+		// runner/opencode-plugin/index.ts); the whole cap for an older runner. What's handed over
+		// is budgeted inside it, then the answer is measured against it: OpenCode cuts a result
+		// over its cap after the plugin, and mail marked delivered must never be what's cut.
+		room, roomLines := toolOutputMaxBytes, toolOutputMaxLines
+		q := r.URL.Query()
+		if v := q.Get("room"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				http.Error(w, "room must be a non-negative number", http.StatusBadRequest)
+				return
+			}
+			room = n
+		}
+		if v := q.Get("lines"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				http.Error(w, "lines must be a non-negative number", http.StatusBadRequest)
+				return
+			}
+			roomLines = n
+		}
+		nudgeBytes, nudgeLines := rt.nudgeSize()
+		mailBytes := min(inlineMailTotal, room-(interjectReserve+nudgeBytes+noticeMaxBytes))
+		mailLines := min(inlineMailLines, roomLines-(interjectReserveLines+nudgeLines))
+		var mails, deferred []store.Mail
+		if mailBytes >= interjectMinMail && mailLines >= interjectMinLines { // (else mail waits for a result with room, or the next turn)
+			mails, deferred, err = e.handOverBudget(rt, t.ID, mailBytes, mailLines) // (none after a Send now: interrupt.go)
+			if err != nil {
+				http.Error(w, err.Error(), 500)
+				return
+			}
+		}
+		ij := e.interjectAnswer(rt, t, mails, rt.unnotifiedLong(noticeWorthy(deferred)), room, roomLines, true)
+		if r.Context().Err() != nil { // the plugin gave up waiting (its timeout): nothing is handed over, nothing pointed at
+			if len(ij.mails) > 0 {
+				ids := make([]int64, len(ij.mails))
+				for i, m := range ij.mails {
+					ids[i] = m.ID
+				}
+				_ = e.st.UndeliverMail(t.ID, ids)
+			}
 			return
+		}
+		warnPending := rt.hasWarnPending()
+		if ij.nudge != "" && !rt.takeNudgeIf(ij.nudge) { // (it grew since it was measured: it goes whole with a later answer)
+			ij = e.interjectAnswer(rt, t, ij.mails, ij.long, room, roomLines, false)
+			warnPending = rt.hasWarnPending()
+		}
+		if ij.nudge == "" {
+			rt.nudgeWithheld() // (one pending had no room in this answer)
+		}
+		mails = ij.mails
+		readState := rt.readStateOf(mails)
+		if len(mails) > 0 {
+			rt.forgetRead(mails)
 		}
 		ids := make([]int64, len(mails))
 		for i, m := range mails {
 			ids[i] = m.ID
 		}
-		if r.Context().Err() != nil { // the plugin gave up waiting: nothing is handed over
-			if len(ids) > 0 {
-				_ = e.st.UndeliverMail(t.ID, ids)
-			}
-			return
-		}
+		rt.markLongNotified(ij.listed)
 		if len(mails) > 0 {
 			kinds := make([]string, len(mails))
 			for i, m := range mails {
@@ -570,19 +633,26 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			rt.moreWorkMidTurn(t, mails)
 		}
 		files, _ := e.mailFiles(t, mails, false) // a tool's result carries text only
-		text := e.interjection(mails)
-		if text != "" {
-			text += e.followUpTodoNote(t, mails)
-		}
-		if nudge := rt.takeNudge(); nudge != "" { // a reminder to consult the advisor (advisor.go)
-			text = strings.TrimLeft(text+"\n\n"+nudge, "\n")
-		}
-		if text != "" { // (in a frame a tool's output can't imitate: notekey.go)
-			text = e.noteFrame(t.ID, text)
-		}
 		// "workspace": the advisor waits for the workspace's uncommitted changes (loopguard.go);
 		// mail_ids: what this answer hands over (a machine's withdrawn call gives them back: undeliveredCall)
-		writeJSON(w, 200, map[string]any{"text": text, "files": files, "workspace": rt.takeWorkRequest(), "mail_ids": ids})
+		resp := map[string]any{"text": ij.text, "files": files, "workspace": rt.takeWorkRequest(), "mail_ids": nonNilEvents(ids)}
+		if len(ij.listed) > 0 { // (a withdrawn machine call resumes them)
+			listed := make([]int64, len(ij.listed))
+			for i, m := range ij.listed {
+				listed[i] = m.ID
+			}
+			resp["listed_ids"] = listed
+		}
+		if len(readState) > 0 {
+			resp["read_state"] = readState
+		}
+		if ij.nudge != "" {
+			resp["nudge"] = ij.nudge
+			if warnPending {
+				resp["warn_pending"] = true
+			}
+		}
+		writeJSON(w, 200, resp)
 	})
 
 	// The workspace's uncommitted changes, which the runner sends when /interject asked for them.
@@ -703,27 +773,133 @@ var runnerEventTypes = map[string]bool{
 	"todo_update": true, "session": true, "start_hook": true, "error": true, "runner": true,
 }
 
-// interjection: what a chat's messages look like when they arrive in the middle of its turn
-// (appended to a tool's result by the agent's plugin, runner/opencode-plugin/index.ts)
+// The room an /interject answer leaves for mail: interjectReserve (and lines) for what isn't
+// mail (its frames, the reply instructions; the recall, question and todo notes are measured
+// with the rest and shed when they don't fit), and the least mail budget worth a handover.
+// interjectSlack stays free for the plugin's own line when it can't save a file.
+const (
+	interjectReserve      = 1024
+	interjectReserveLines = 160
+	interjectMinMail      = 512
+	interjectMinLines     = 20
+	interjectSlack        = 128
+)
+
+// interjected is an /interject answer: its text, the mail it hands over, the mail its
+// notice points at, and the nudge it carries (taken only once the answer goes: takeNudgeIf).
+type interjected struct {
+	text   string
+	mails  []store.Mail
+	long   []store.Mail // (the notice's candidates)
+	listed []store.Mail
+	nudge  string
+}
+
+// interjectAnswer builds what /interject appends to a tool's result and fits it to the room
+// the plugin measured (bytes, lines): when it doesn't fit, the notice lists fewer messages
+// (those unlisted are pointed at by a later one), then the notes go (the reminders come
+// again), then the nudge waits for a later answer, and as a last resort (budgeted mail
+// always fits) the last messages handed over go back to waiting.
+func (e *Engine) interjectAnswer(rt *threadRT, t *store.Thread, mails, long []store.Mail, room, roomLines int, withNudge bool) interjected {
+	notice := e.newMailNotice(t, long, noticeNextTurn)
+	nudge := ""
+	if withNudge {
+		nudge = rt.peekNudge()
+	}
+	fits := func(s string) bool {
+		return len(s)+interjectSlack <= room && store.MailLines(s) <= roomLines
+	}
+	for {
+		marked := interjectMarked(mails)
+		notes := ""
+		readNote := ""
+		if len(mails) > 0 { // (once per set of mail: recall remembers what it gave)
+			notes = e.recallNoteFor(marked) + e.questionNoteFor(marked)
+			readNote = rt.readNoteFor(mails)
+		}
+		build := func(entries int, withNotes bool, nudge string) (string, []store.Mail) {
+			text := ""
+			if len(mails) > 0 {
+				n := ""
+				if withNotes {
+					n = notes
+				}
+				text = e.interjectionWith(marked, n)
+			}
+			if readNote != "" {
+				if text != "" {
+					text = readNote + "\n\n" + text
+				} else {
+					text = readNote
+				}
+			}
+			nt, listed := notice.text(entries)
+			if nt != "" {
+				text = strings.TrimLeft(text+"\n\n"+nt, "\n")
+			}
+			if text != "" && withNotes {
+				text += e.followUpTodoNote(t, mails)
+			}
+			if nudge != "" { // a reminder to consult the advisor, the loop guard's warning (advisor.go)
+				text = strings.TrimLeft(text+"\n\n"+nudge, "\n")
+			}
+			if text != "" { // (in a frame a tool's output can't imitate: notekey.go)
+				text = e.noteFrame(t.ID, text)
+			}
+			return text, listed
+		}
+		nudges := []string{nudge}
+		if nudge != "" {
+			nudges = append(nudges, "")
+		}
+		for _, n := range nudges {
+			for _, withNotes := range []bool{true, false} {
+				for entries := noticeMaxEntries; ; entries /= 2 {
+					if text, listed := build(entries, withNotes, n); fits(text) {
+						return interjected{text: text, mails: mails, long: long, listed: listed, nudge: n}
+					}
+					if entries == 0 || notice == nil {
+						break
+					}
+				}
+			}
+		}
+		if len(mails) == 0 { // (nothing fits a room this small: nothing goes)
+			return interjected{long: long}
+		}
+		last := mails[len(mails)-1]
+		_ = e.st.UndeliverMail(t.ID, []int64{last.ID})
+		mails = mails[:len(mails)-1]
+	}
+}
+
+// interjectMarked: the user's own words marked as theirs (interjectionWith's).
+func interjectMarked(mails []store.Mail) []store.Mail {
+	marked := make([]store.Mail, len(mails))
+	for i, m := range mails {
+		marked[i] = m
+		if m.Kind == "user" {
+			marked[i].Body = "[The user wrote this to you in this chat, just now]\n" + m.Body
+		}
+	}
+	return marked
+}
+
+// interjectionWith: what a chat's messages look like when they arrive in the middle of its
+// turn (appended to a tool's result by the agent's plugin, runner/opencode-plugin/index.ts),
+// for mail already marked (interjectMarked), with the notes that go with it (recall, open
+// questions: formatMail's, which interjectAnswer reads once).
 //
 // The user's own words are marked as theirs: in a tool's result, among Switchboard's notes,
 // unmarked they read as one more note. A small model 360 calls into a turn took "maybe consult
 // advisor?" that way, answered nothing and never consulted (it had let seven todo reminders
 // pass the same way). Each gets a line back before the agent's next call: the user sees it
 // read their message.
-func (e *Engine) interjection(mails []store.Mail) string {
-	if len(mails) == 0 {
-		return ""
-	}
-	marked := make([]store.Mail, len(mails))
+func (e *Engine) interjectionWith(marked []store.Mail, notes string) string {
 	user, relayed := false, false
-	for i, m := range mails {
-		marked[i] = m
+	for _, m := range marked {
 		relayed = relayed || m.Kind == store.RelayMail
-		if m.Kind == "user" {
-			marked[i].Body = "[The user wrote this to you in this chat, just now]\n" + m.Body
-			user = true
-		}
+		user = user || m.Kind == "user"
 	}
 	reply := "if one asks you something, answer it before carrying on: the user in your reply (they read this chat), an agent with switchboard_send_message."
 	if user {
@@ -734,7 +910,7 @@ func (e *Engine) interjection(mails []store.Mail) string {
 	if relayed {
 		reply += " Words relayed from an agent's chat need no answer: that agent has them."
 	}
-	return "\n\n<messages-while-you-work>\n" + e.formatMail(marked, nil) + "\n</messages-while-you-work>\n" +
+	return "\n\n<messages-while-you-work>\n" + e.formatMailOnly(marked, nil) + notes + "\n</messages-while-you-work>\n" +
 		"These arrived while you were working. Take them into account from now on; " + reply
 }
 

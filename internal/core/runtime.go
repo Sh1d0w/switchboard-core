@@ -97,6 +97,15 @@ type threadRT struct {
 	cmds      map[string]*RunningCommand
 	turnError string
 	heldError json.RawMessage
+	// longNotified: long mail already pointed at in this turn (it stays pending for the next
+	// turn's prompt, so the notice isn't repeated after every tool call); reset at run_started
+	longNotified map[int64]bool
+	// promptNoticed: the mail a turn's prompt listed as waiting (TakeMailBudget's left over):
+	// pointed at already when its turn starts (run_started makes it longNotified)
+	promptNoticed map[int64]bool
+	// readOf: how far read_mail has read a message waiting for this chat, from its start
+	// (bytes; -1: whole), so the prompt that delivers it says it was read (readWholeNote)
+	readOf map[int64]int
 	// handMu: handing the user's mail over mid-turn (/interject, wait_for_messages) and Send
 	// now's check that some waits, one at a time: a message taken meanwhile isn't left behind
 	// by a turn cancelled for it
@@ -149,6 +158,185 @@ func (rt *threadRT) moreWorkMidTurn(t *store.Thread, mails []store.Mail) {
 			rt.mu.Unlock()
 			return
 		}
+	}
+}
+
+// unnotifiedLong returns the deferred mail not yet pointed at in this turn; nil rt (a test
+// without a running chat) sees every one. markLongNotified records only what a notice listed.
+func (rt *threadRT) unnotifiedLong(mails []store.Mail) []store.Mail {
+	if len(mails) == 0 {
+		return nil
+	}
+	if rt == nil {
+		return mails
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var out []store.Mail
+	for _, m := range mails {
+		if !rt.longNotified[m.ID] {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// mailRead records a read_mail page [start, end) of a message of total bytes waiting for this
+// chat: read from its start up to its end, it was read whole.
+func (rt *threadRT) mailRead(id int64, start, end, total int) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.readOf == nil || len(rt.readOf) > 500 { // (mail delivered otherwise is never taken out)
+		rt.readOf = map[int64]int{}
+	}
+	upTo, ok := rt.readOf[id]
+	if upTo < 0 || start > upTo || (!ok && start > 0) {
+		return // (whole already, or a page past what was read in order)
+	}
+	if end >= total {
+		rt.readOf[id] = -1
+	} else if end > upTo {
+		rt.readOf[id] = end
+	}
+}
+
+// readNoteFor says which of mails read_mail read whole before they are delivered, without
+// clearing the record (for an answer that may yet be discarded).
+func (rt *threadRT) readNoteFor(mails []store.Mail) string {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var ids []string
+	for _, m := range mails {
+		if rt.readOf[m.ID] < 0 {
+			ids = append(ids, fmt.Sprintf("#%d", m.ID))
+		}
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	return "[Switchboard] You already read mail " + strings.Join(ids, ", ") + " in full with switchboard_read_mail before it was delivered, " +
+		"and may have acted on it. It is below because it is delivered only now: don't do again what you already did about it."
+}
+
+// forgetRead drops the read record of mails that are now delivered.
+func (rt *threadRT) forgetRead(mails []store.Mail) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for _, m := range mails {
+		delete(rt.readOf, m.ID)
+	}
+}
+
+// readWholeNote takes the messages of mails that read_mail read whole before they were
+// delivered, and says so: the prompt carries them anyway (the session may not hold the read
+// any more), but they aren't news to act on a second time.
+func (rt *threadRT) readWholeNote(mails []store.Mail) string {
+	note := rt.readNoteFor(mails)
+	rt.forgetRead(mails)
+	return note
+}
+
+// readStateOf is the read_mail progress of mails, for an answer that may be lost on its way
+// (a machine relay: undeliveredCall puts it back).
+func (rt *threadRT) readStateOf(mails []store.Mail) map[int64]int {
+	if rt == nil || len(mails) == 0 {
+		return nil
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var out map[int64]int
+	for _, m := range mails {
+		if v, ok := rt.readOf[m.ID]; ok {
+			if out == nil {
+				out = map[int64]int{}
+			}
+			out[m.ID] = v
+		}
+	}
+	return out
+}
+
+func (rt *threadRT) restoreReadState(state map[int64]int) {
+	if rt == nil || len(state) == 0 {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.readOf == nil {
+		rt.readOf = map[int64]int{}
+	}
+	for id, v := range state {
+		if cur, ok := rt.readOf[id]; !ok || v < 0 || (cur >= 0 && v > cur) {
+			rt.readOf[id] = v
+		}
+	}
+}
+
+func (rt *threadRT) unmarkLongNotified(ids []int64) {
+	if rt == nil || len(ids) == 0 {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for _, id := range ids {
+		delete(rt.longNotified, id)
+	}
+}
+
+func (rt *threadRT) hasWarnPending() bool {
+	if rt == nil {
+		return false
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.loop.warnPending
+}
+
+// restoreNudge puts a nudge back when the answer that took it never reached the runner (a
+// machine relay's undelivered call); a loop/progress warning in it waits again (and counts as
+// withheld for the bounded wait).
+func (rt *threadRT) restoreNudge(n string, warn bool) {
+	if rt == nil || n == "" {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.advisor.nudge == "" && rt.loop.nudge == "" {
+		rt.advisor.nudge = n
+	} else {
+		rt.advisor.nudge = joinNotes(rt.advisor.nudge, n)
+	}
+	if warn {
+		rt.loop.warnPending = true
+		rt.loop.withheld = true
+		rt.loop.withheldN++
+	}
+}
+
+// setPromptNoticed records the mail a prompt's notice listed (promptNoticed).
+func (rt *threadRT) setPromptNoticed(mails []store.Mail) {
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.promptNoticed = nil
+	for _, m := range mails {
+		if rt.promptNoticed == nil {
+			rt.promptNoticed = map[int64]bool{}
+		}
+		rt.promptNoticed[m.ID] = true
+	}
+}
+
+func (rt *threadRT) markLongNotified(mails []store.Mail) {
+	if rt == nil || len(mails) == 0 {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.longNotified == nil {
+		rt.longNotified = map[int64]bool{}
+	}
+	for _, m := range mails {
+		rt.longNotified[m.ID] = true
 	}
 }
 
@@ -1543,7 +1731,7 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 			e.sweepFinished()
 			e.sweepUploads()
 			e.goBG(e.sweepBases) // (up to minutes a project: not in the way of noticing dead chats)
-			e.goBG(func() {       // (removed repos' mirrors a running chat held: repocleanup.go)
+			e.goBG(func() {      // (removed repos' mirrors a running chat held: repocleanup.go)
 				sweepCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 				defer cancel()
 				e.SweepRemovedRepos(sweepCtx)
