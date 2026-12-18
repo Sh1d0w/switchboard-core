@@ -1658,7 +1658,7 @@ func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
 		}
 	}
 	return "- Docker: `docker`, `docker compose` and `docker buildx` work, in a small VM of your own (started by your first " +
-		"docker command: seconds, or a few minutes the first time on a machine; stopped after 10 minutes unused, its images and volumes kept). " +
+		"docker command: seconds, or a few minutes the first time on a machine; stopped 10 minutes after your turn ends with no docker command, running containers included: start them again when you need them; its images and volumes kept, and freed after a day stopped). " +
 		"`/work` is shared with it at the same path, so `-v /work/...` binds work. Its containers reach the network only as you do " +
 		"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run. " +
 		cachePreamble + "\n"
@@ -1725,7 +1725,7 @@ const cachePreamble = "Pulls go through this machine's image cache; k3d, kind or
 // tier (no KVM; its owner turned on Docker without a VM), with that tier's limits.
 const composePreamble = "- Docker: `docker`, `docker compose` and `docker buildx` work, in a Docker engine of your own on this machine " +
 	"without a VM (it has no KVM; its owner turned on Docker without a VM: weaker isolation than a VM). It starts with your first " +
-	"docker command (seconds, or a minute or two the first time on a machine) and stops after 10 minutes unused, its images and volumes kept. " +
+	"docker command (seconds, or a minute or two the first time on a machine) and stops 10 minutes after your turn ends with no docker command, running containers included (start them again when you need them); its images and volumes are kept, and freed after a day stopped. " +
 	"`/work` is shared with it at the same path, so `-v /work/...` binds work. Its containers reach the network only as you do " +
 	"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run. " +
 	"Its limits: a container's own memory limit (`-m`, `mem_limit`) isn't applied (the engine's memory as a whole is limited); " +

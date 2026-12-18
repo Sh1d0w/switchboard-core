@@ -43,7 +43,7 @@ import (
 // is pending for 90 s, and for as long as its chat is still starting (an image build can
 // take minutes), until its runtime is live (then it counts as running) or it fails.
 //
-// Then, in order: machines with room and above the floors (5 GiB disk, 1 GiB memory), then
+// Then, in order: machines with room and above the floors (15% of the disk free, at least 5 GiB and at most 100 GiB; 1 GiB memory), then
 // full ones (capacity is a preference, not a limit), then ones low on memory, then ones low
 // on disk; the best score within the first group that has any (below a floor: the one with
 // the most of what's short). Falling back to a machine below a floor emits a warning on
@@ -54,9 +54,11 @@ const (
 	sampleStale  = 2 * time.Minute  // an older sample isn't used
 	reserveFor   = 90 * time.Second // a placement counts as pending at least this long,
 	reserveMax   = 15 * time.Minute // and while its chat is starting (an image build), at most this
-	diskFloor    = 5 << 30          // bytes free on Docker's data root
-	memFloor     = 1 << 30          // bytes available
-	pendingCores = 1.0              // what a just-placed chat is taken to use until sampled
+	diskFloor    = 5 << 30          // bytes free on Docker's data root, at least (lowDisk)
+	diskFloorPct = 15               // and this share of the disk, up to diskFloorMax
+	diskFloorMax = 100 << 30
+	memFloor     = 1 << 30 // bytes available
+	pendingCores = 1.0     // what a just-placed chat is taken to use until sampled
 	pendingMem   = 1 << 30
 	maxPrice     = 100000 // per hour, for validation
 
@@ -66,6 +68,12 @@ const (
 	// browser on prefers such machines, about as much as a warm image and a little more
 	wBrowser = 0.15
 )
+
+// lowDisk: free is below the disk's floor, diskFloorPct of total within [diskFloor,
+// diskFloorMax] (a fixed 5 GB was 1% of a 500 GB disk: too late to tidy).
+func lowDisk(free, total uint64) bool {
+	return free < min(max(total/100*diskFloorPct, diskFloor), diskFloorMax)
+}
 
 // usageSample is what placement keeps of a machine's usage.
 type usageSample struct {
@@ -138,7 +146,7 @@ func scoreCandidates(cs []placeCandidate) []placeScore {
 				s.Mem, s.memFree, s.lowMem = avail/float64(u.memTotal), float64(u.memAvail)/1e9, u.memAvail < memFloor
 			}
 			if u.hasDisk && u.diskTotal > 0 {
-				s.Disk, s.free, s.lowDisk = float64(u.diskFree)/float64(u.diskTotal), float64(u.diskFree)/1e9, u.diskFree < diskFloor
+				s.Disk, s.free, s.lowDisk = float64(u.diskFree)/float64(u.diskTotal), float64(u.diskFree)/1e9, lowDisk(u.diskFree, u.diskTotal)
 			}
 		}
 		load := c.Running + c.Pending

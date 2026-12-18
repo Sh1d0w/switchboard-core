@@ -163,6 +163,8 @@ type vm struct {
 	token                 string
 	started, used, ended  time.Time
 	conns                 int
+	called                time.Time // its last Docker call (used also counts its containers running)
+	turnEnd               time.Time // when its chat's turn ended (zero: mid-turn, or not told: SetTurn)
 	stats                 GuestStats
 	statsAt               time.Time
 	cgroup                string
@@ -796,8 +798,24 @@ func (m *Manager) stepLine(v *vm) string {
 func (m *Manager) use(v *vm, d int) {
 	m.mu.Lock()
 	v.conns += d
-	v.used = time.Now()
+	v.used, v.called = time.Now(), time.Now()
 	m.mu.Unlock()
+}
+
+// SetTurn tells whether the chat is mid-turn (its runner's calls say): a VM whose chat's
+// turn ended IdleAfter ago, with no Docker call since, stops though containers run in it (a
+// stack left up between turns holds the machine's memory for nothing).
+func (m *Manager) SetTurn(thread string, busy bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := m.vms[thread]
+	switch {
+	case v == nil:
+	case busy:
+		v.turnEnd = time.Time{}
+	case v.turnEnd.IsZero(): // (between turns the runner asks again every 25 s: the first says when)
+		v.turnEnd = time.Now()
+	}
 }
 
 // ---------- start and stop ----------
@@ -1544,8 +1562,8 @@ func (m *Manager) tickOne(ctx context.Context, v *vm) {
 }
 
 // idleLocked: the idle rule stops v now, and as whom (m.mu held): no call and no container
-// for the rule's time, or containers but no chat serving it for UnservedAfter (by its chat,
-// then).
+// for the rule's time; or containers, but its chat's turn ended and no call came for the
+// rule's time; or containers but no chat serving it for UnservedAfter (by its chat, then).
 func (m *Manager) idleLocked(v *vm) (bool, string) {
 	if v.conns != 0 {
 		return false, ""
@@ -1553,7 +1571,14 @@ func (m *Manager) idleLocked(v *vm) (bool, string) {
 	if v.stats.Containers == 0 {
 		return time.Since(v.used) >= m.cfg.IdleAfter, ByIdle
 	}
-	return v.ln == nil && time.Since(v.used) >= m.cfg.UnservedAfter, ByChat
+	if v.ln != nil {
+		return m.turnIdleLocked(v), ByIdle
+	}
+	return time.Since(v.used) >= m.cfg.UnservedAfter, ByChat
+}
+
+func (m *Manager) turnIdleLocked(v *vm) bool {
+	return !v.turnEnd.IsZero() && time.Since(v.turnEnd) >= m.cfg.IdleAfter && time.Since(v.called) >= m.cfg.IdleAfter
 }
 
 // ---------- lists ----------
@@ -1576,6 +1601,8 @@ func (m *Manager) statusOf(v *vm) Status {
 			s.IdleAt = v.used.Add(m.cfg.IdleAfter)
 		case v.ln == nil:
 			s.IdleAt = v.used.Add(m.cfg.UnservedAfter)
+		case !v.turnEnd.IsZero():
+			s.IdleAt = latest(v.turnEnd, v.called).Add(m.cfg.IdleAfter)
 		}
 	} else {
 		s.StartedAt = time.Time{}
@@ -1868,3 +1895,10 @@ func (l *connLimiter) give(cid uint32) {
 }
 func (l egressListener) Close() error   { return l.ln.Close() }
 func (l egressListener) Addr() net.Addr { return l.ln.Addr() }
+
+func latest(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}

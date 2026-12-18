@@ -203,10 +203,28 @@ so one that was offline removes copies of deleted or finished chats when it's ba
 project's copy and image stay on a machine while one of its chats there runs, keeps its
 workspace or is on its way there, and for 3 days after the last of them was active; then the
 machine removes them too (a later chat of it there fetches them again). A machine low on disk
-is told at once. Containers of deleted chats found when the server starts are removed, and a
+is told at once, and the stopped Docker, browser and device disks of its done and archived
+chats are freed. Containers of deleted chats found when the server starts are removed, and a
 chat's container on the server that stopped by itself is removed when Switchboard notices.
 
-<!-- source: internal/core/cleanup.go:438-485 (machineGC); internal/core/storagereport.go (gcKeep, noteDisk); internal/core/runtime.go:791-803, reconcileOne -->
+## Stopped chat disks
+
+A chat's Docker, browser and Android device each keep a disk while stopped, so the next start
+is quick. Switchboard frees them (the workspace always stays):
+
+- a done or archived chat's, once it is finished (10 minutes after archiving, its workspace
+  checked), at the next sweep;
+- an idle chat's, once stopped for a day; its agent is told with its next tool result;
+- any of these at once with **Tidy now** in the machine's Storage tab, or when the machine is
+  low on disk (an archived chat's too, unfinished or not).
+
+Never a running one, a chat mid-turn or starting, nor what chats start from: base and project
+images, the shared registry and layer cache (private images included), package caches, the
+machines' VM, browser and Android images. A chat folder whose chat is gone (a delete cut
+short) is removed at the next sweep once it is an hour old; the Storage tab shows it as
+**deleted** until then.
+
+<!-- source: internal/core/cleanup.go:438-485 (machineGC); internal/core/storagereport.go (gcKeep, noteDisk); internal/core/runtime.go:791-803, reconcileOne; internal/core/diskfree.go -->
 
 ## Not removed
 

@@ -177,7 +177,9 @@ func (e *Engine) sweep() {
 			e.reclaimIfFinished(threads[i].ID)
 		}
 	}
-	e.applyRetention() // archived chats past the retention setting
+	e.applyRetention()           // archived chats past the retention setting
+	e.freeStoppedDisks("", true) // (diskfree.go: idle chats' disks stopped a day)
+	e.removeOrphanChatDirs()
 }
 
 // reclaimIfFinished frees a finished chat's disk if, under its start lock, it's still

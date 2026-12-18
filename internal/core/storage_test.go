@@ -579,11 +579,17 @@ func TestStorageReportGuards(t *testing.T) {
 	if c := chats[tHeld.ID]; c.State != "idle" || !c.CleanCache.OK || c.Title != "chat of Held" {
 		t.Errorf("idle chat: %+v", c)
 	}
-	if chats["t_orphan"].State != "unknown" {
-		t.Error("a chat the control plane doesn't know is unknown")
+	if chats["t_orphan"].State != "deleted" {
+		t.Error("a chat the control plane doesn't know is deleted")
 	}
-	if want := int64(6<<30) + 15<<30 + 1<<20 + 5<<20; r.Totals.Reclaimable != want {
+	// current images and package caches aren't counted (chats start from them); the freed
+	// project's copy, the idle chat's scratch cache and the deleted chat's copy are
+	if want := int64(13<<30) + 5<<20 + 1<<20; r.Totals.Reclaimable != want {
 		t.Errorf("reclaimable %d, want %d", r.Totals.Reclaimable, want)
+	}
+	// Tidy keeps the project its chat used within keepGrace, and the chats that keep a copy
+	if want := int64(1 << 20); r.Totals.Tidy != want {
+		t.Errorf("tidy %d, want %d", r.Totals.Tidy, want)
 	}
 
 	// the control plane's own copy is never offered

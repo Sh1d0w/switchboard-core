@@ -212,6 +212,33 @@ func TestIdleStop(t *testing.T) {
 	}
 }
 
+// A served VM with containers stops by the idle rule once its chat's turn ended the rule's
+// time ago with no Docker call since; mid-turn, or never told, it runs on.
+func TestIdleAfterTurnEnded(t *testing.T) {
+	r := newRig(t, 50*time.Millisecond)
+	for _, th := range []string{"t1", "t2", "t3"} {
+		ping(t, r.attach(t, th), "/_ping")
+		r.f.Containers[r.m.UnitName(th)] = 1
+	}
+	r.m.SetTurn("t1", false)
+	r.m.SetTurn("t2", true)
+	chatvm.TickForTests(r.m, r.ctx)
+	if s := r.state(t, "t1"); s.State != chatvm.Running || s.IdleAt.IsZero() {
+		t.Fatalf("stopped before the rule's time, or no time given: %+v", s)
+	}
+	time.Sleep(100 * time.Millisecond)
+	r.m.SetTurn("t1", false) // (the runner asking again between turns doesn't restart the clock)
+	chatvm.TickForTests(r.m, r.ctx)
+	if s := r.state(t, "t1"); s.State != chatvm.Stopped || s.By != chatvm.ByIdle || !r.disk("t1") {
+		t.Fatalf("turn ended, containers left running: %+v", s)
+	}
+	for _, th := range []string{"t2", "t3"} {
+		if s := r.state(t, th); s.State != chatvm.Running {
+			t.Fatalf("%s (mid-turn or not told): %+v", th, s)
+		}
+	}
+}
+
 // §3.8: the chat stops: its VM stops, its disk is kept.
 func TestChatStopKeepsDisk(t *testing.T) {
 	r := newRig(t, time.Hour)

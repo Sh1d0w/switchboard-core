@@ -40,12 +40,15 @@ type StorageReport struct {
 }
 
 type StorageTotals struct {
-	Images      int64 `json:"images"`
-	BuildCache  int64 `json:"build_cache"`
-	Projects    int64 `json:"projects"`
-	Chats       int64 `json:"chats"`
-	Other       int64 `json:"other"`
+	Images     int64 `json:"images"`
+	BuildCache int64 `json:"build_cache"`
+	Projects   int64 `json:"projects"`
+	Chats      int64 `json:"chats"`
+	Other      int64 `json:"other"`
+	// Reclaimable: what the offered clean-ups free together, but for what chats start from
+	// (current images, package caches); Tidy (additive): what Tidy now frees, about
 	Reclaimable int64 `json:"reclaimable"`
+	Tidy        int64 `json:"tidy"`
 	Resources   int64 `json:"resources"` // (additive: also in none of the others)
 }
 
@@ -102,7 +105,7 @@ type StorageChat struct {
 	ID         string      `json:"id"`
 	Title      string      `json:"title"`
 	Project    string      `json:"project"`
-	State      string      `json:"state"` // running | idle | done | archived | unknown (the control plane doesn't know it)
+	State      string      `json:"state"` // running | idle | done | archived | deleted (additive: the chat is gone) | unknown
 	Size       int64       `json:"size"`
 	Parts      ChatParts   `json:"parts"`
 	CleanCache CleanOption `json:"clean_cache"`
@@ -153,6 +156,13 @@ func (e *Engine) MachineStorage(ctx context.Context, id string, refresh bool) (*
 	rep.Resources = e.storageResources(id)
 	for _, r := range rep.Resources {
 		rep.Totals.Resources += r.Size
+	}
+	now := time.Now()
+	for _, r := range e.resourcesOf(func(r Resource) bool { return r.MachineID == id }) {
+		if ok, _ := e.diskTidyable(r, now, false); ok {
+			rep.Totals.Reclaimable += r.Disk.Own
+			rep.Totals.Tidy += r.Disk.Own
+		}
 	}
 	return rep, nil
 }
@@ -334,6 +344,11 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 		return false
 	}
 	pending := e.pendingOn(mid)
+	keepThreads, keepProjects := gcKeep(mid, threads, e.machineKeeps, pending, time.Now()) // (what a remote Tidy keeps)
+	gcKept := map[string]bool{}
+	for _, id := range keepThreads {
+		gcKept[id] = true
+	}
 	stats := map[string]*ChatsHere{}
 	last := map[string]int64{}
 	starting := map[string]bool{} // projects with a chat on its way here
@@ -404,8 +419,9 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 		r.Images = append(r.Images, out)
 		r.Totals.Images += im.Unique
 		shared = max(shared, im.Size-im.Unique)
-		if out.Clean.OK {
+		if out.Clean.OK && !im.Current { // (not what chats start from: built or fetched again)
 			r.Totals.Reclaimable += im.Unique
+			r.Totals.Tidy += im.Unique
 		}
 	}
 	r.Totals.Images += shared // (the layers they share, once: near enough)
@@ -415,6 +431,7 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 	case s.BuildCache.Reclaimable > 0:
 		bc = cleanOK("Switchboard's build steps only: images stay")
 		r.Totals.Reclaimable += s.BuildCache.Reclaimable
+		r.Totals.Tidy += s.BuildCache.Reclaimable
 	case s.BuildCache.Size > 0:
 		bc = cleanNo("a build under way uses it")
 	}
@@ -450,11 +467,11 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 		} else {
 			out.CleanCache = cleanNo("the cache is empty")
 		}
-		switch {
-		case out.Clean.OK:
-			r.Totals.Reclaimable += out.Size
-		case out.CleanCache.OK:
-			r.Totals.Reclaimable += p.Parts.Cache
+		if out.Clean.OK { // (its package cache isn't counted: its chats start from it)
+			r.Totals.Reclaimable += out.Size - p.Parts.Cache
+			if !keepProjects[p.ID] {
+				r.Totals.Tidy += out.Size
+			}
 		}
 		r.Totals.Projects += out.Size
 		r.Projects = append(r.Projects, out)
@@ -471,6 +488,7 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 		case running[c.ID]:
 			out.State = "running" // (a container the control plane doesn't know of)
 		case t == nil:
+			out.State = "deleted"
 		case t.DoneBy != "" || t.Status == "done":
 			out.State = "done"
 		case t.Archived:
@@ -488,6 +506,12 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 		default:
 			out.CleanCache = cleanOK("motion and recording caches and stills: made again when needed; videos and recordings stay")
 			r.Totals.Reclaimable += c.Parts.ScratchCache
+		}
+		if out.State == "deleted" || !local && out.State != "running" && !gcKept[c.ID] && !busy[c.ID] && !pending[c.ID] {
+			r.Totals.Tidy += out.Size // (a copy no chat needs: Tidy removes it; diskfree.go, the machine's gc)
+			if out.State == "deleted" {
+				r.Totals.Reclaimable += out.Size - min(out.Size, c.Parts.ScratchCache)
+			}
 		}
 		r.Totals.Chats += out.Size
 		r.Chats = append(r.Chats, out)
@@ -640,6 +664,13 @@ func (e *Engine) cleanRemote(ctx context.Context, mid, kind, id string) (*CleanR
 		return nil, fmt.Errorf("the machine sent an unreadable answer")
 	}
 	res.Freed, res.Done = max(0, res.Freed), clip(res.Done, 500)
+	if kind == "tidy" { // (the machine's resource lists are the control plane's to act on: diskfree.go)
+		disks := e.freeStoppedDisks(mid, false)
+		res.Freed += ownOf(disks)
+		if len(disks) > 0 {
+			res.Done += "; " + disksDone(disks)
+		}
+	}
 	return &res, nil
 }
 
@@ -715,12 +746,19 @@ func (e *Engine) cleanLocal(ctx context.Context, kind, id string) (*CleanResult,
 		e.sweepImagesNow(ctx) // older images, the registry, the build cache, untagged leftovers
 		e.sweepCaches()
 		e.removeStrayContainers()
+		disks := e.freeStoppedDisks(store.LocalMachine, false) // (diskfree.go)
+		e.removeOrphanChatDirs()
 		after := FreeBytes(e.cfg.DataDir, root)
 		freed := int64(0)
 		if after > before {
 			freed = int64(after - before)
 		}
-		return &CleanResult{Freed: freed, Done: "tidied: earlier images, the build cache, oversized package caches"}, nil
+		freed = max(freed, ownOf(disks)) // (a VM's disk may be on another filesystem)
+		done := "tidied: earlier images, the build cache, oversized package caches"
+		if len(disks) > 0 {
+			done += "; " + disksDone(disks)
+		}
+		return &CleanResult{Freed: freed, Done: done}, nil
 	}
 	return nil, fmt.Errorf("unknown clean-up %q", kind)
 }
@@ -799,7 +837,7 @@ func (e *Engine) machineDisk(mid string) *MachineDisk {
 	if time.Since(d.at) > 30*time.Minute {
 		return nil
 	}
-	return &MachineDisk{Free: d.free, Total: d.total, Low: d.free < diskFloor}
+	return &MachineDisk{Free: d.free, Total: d.total, Low: lowDisk(d.free, d.total)}
 }
 
 // noteDisk: a machine low on disk (below placement's floor) is tidied at once, not only
@@ -811,7 +849,7 @@ func (e *Engine) noteDisk(mid string, free, total uint64) {
 	}
 	now := time.Now()
 	e.diskSeen.Store(mid, diskSeen{free: free, total: total, at: now})
-	if free >= diskFloor {
+	if !lowDisk(free, total) {
 		return
 	}
 	if v, ok := e.lowDiskAt.Load(mid); ok && now.Sub(v.(time.Time)) < 10*time.Minute {
@@ -822,6 +860,7 @@ func (e *Engine) noteDisk(mid string, free, total uint64) {
 	e.goBG(func() { // (devices.go: done or archived chats' stopped devices, then versions not kept and unused for 14 days)
 		e.freeDoneDevicesLowDisk(mid)
 		e.freeDoneBrowsersLowDisk(mid) // (browser.go)
+		e.freeStoppedDisks(mid, false) // (Docker's too, and idle chats' stopped a day: diskfree.go)
 		e.tidyAndroidVersions(mid)
 	})
 	if mid == store.LocalMachine {

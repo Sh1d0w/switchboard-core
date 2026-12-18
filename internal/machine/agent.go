@@ -473,6 +473,9 @@ func (a *Agent) setBusy(threadID string, busy bool) {
 	a.mu.Lock()
 	a.busy[threadID] = busy
 	a.mu.Unlock()
+	if a.vms != nil { // (its Docker's idle rule: chatvm SetTurn)
+		a.vms.SetTurn(threadID, busy)
+	}
 }
 
 // report is what runs here as far as the control plane is concerned: the chats being
