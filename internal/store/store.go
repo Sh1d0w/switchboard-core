@@ -85,7 +85,12 @@ CREATE TABLE IF NOT EXISTS grants(
   thread_id TEXT PRIMARY KEY, push INTEGER NOT NULL, pr INTEGER NOT NULL,
   active INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS grant_mail(
-  thread_id TEXT NOT NULL, mail_id INTEGER NOT NULL, PRIMARY KEY(thread_id, mail_id));
+  thread_id TEXT NOT NULL, mail_id INTEGER NOT NULL,
+  push INTEGER NOT NULL DEFAULT 0, pr INTEGER NOT NULL DEFAULT 0,
+  ask TEXT NOT NULL DEFAULT '', mentions TEXT NOT NULL DEFAULT '', user_turn INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY(thread_id, mail_id));
+CREATE TABLE IF NOT EXISTS grant_base(
+  thread_id TEXT PRIMARY KEY, mentions TEXT NOT NULL DEFAULT '', used TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS connections(
   id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, base_url TEXT NOT NULL,
   account TEXT NOT NULL DEFAULT '', secret TEXT NOT NULL, created INTEGER NOT NULL);
@@ -290,12 +295,22 @@ ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""
 	// after (Provider.Expires); providers from before count from when they were made
 	{`ALTER TABLE providers ADD COLUMN key_set INTEGER NOT NULL DEFAULT 0`, `UPDATE providers SET key_set=created`},
 	// the body's line count, kept at write time (mail notice budgets and handovers read it
-	// without the body); rows from before are counted once here
+	// without the body); rows from before are counted once here (a trailing newline ends a
+	// line without starting another, as MailLines counts)
 	{`ALTER TABLE mailbox ADD COLUMN lines INTEGER NOT NULL DEFAULT 0`,
-		`UPDATE mailbox SET lines = CASE WHEN length(body)=0 THEN 0 ELSE length(body)-length(replace(body,char(10),''))+1 END`},
+		`UPDATE mailbox SET lines = CASE
+			WHEN length(body)=0 THEN 0
+			WHEN substr(body,-1,1)=char(10) THEN length(body)-length(replace(body,char(10),''))
+			ELSE length(body)-length(replace(body,char(10),''))+1 END`},
 	// which mail in the current turn's grant gave its permission/mentions: UndeliverMail
-	// recomputes the turn's grant when a handed-over message is put back to waiting
-	{`CREATE TABLE IF NOT EXISTS grant_mail(thread_id TEXT NOT NULL, mail_id INTEGER NOT NULL, PRIMARY KEY(thread_id, mail_id))`, ""},
+	// lowers the turn's grant when a handed-over message is put back to waiting
+	{`CREATE TABLE IF NOT EXISTS grant_mail(thread_id TEXT NOT NULL, mail_id INTEGER NOT NULL,
+		push INTEGER NOT NULL DEFAULT 0, pr INTEGER NOT NULL DEFAULT 0,
+		ask TEXT NOT NULL DEFAULT '', mentions TEXT NOT NULL DEFAULT '', user_turn INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY(thread_id, mail_id))`, ""},
+	// the open mentions at the turn's start (ConfirmMail): an undo removes only what the
+	// undone message added, never mentions the user left open from an earlier turn
+	{`CREATE TABLE IF NOT EXISTS grant_base(thread_id TEXT PRIMARY KEY, mentions TEXT NOT NULL DEFAULT '', used TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL DEFAULT 0)`, ""},
 }
 
 type Store struct {
@@ -2192,18 +2207,16 @@ type pendingMail struct {
 	m     Mail
 	p, r  int
 	ask   string
+	ms    string
 	cost  int // body + run line + attachments JSON + frame slack
 	bytes int // the body's
 }
-
-// pendingMaxRows bounds one read of a chat's waiting mail (what's past it waits its turn).
-const pendingMaxRows = 500
 
 // pendingMeta reads a chat's waiting mail in takeOrderBy's order without the bodies: their
 // lengths come from octet_length, which SQLite answers from the record's header without
 // reading the text (SQLite 3.43+; the bundled one is newer). The caller holds s.mu.
 func (s *Store) pendingMeta(threadID string) ([]pendingMail, error) {
-	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id,mentions,octet_length(body),lines FROM mailbox WHERE thread_id=? AND delivered=0`+takeOrderBy+` LIMIT ?`, threadID, pendingMaxRows)
+	rows, err := s.db.Query(`SELECT id,thread_id,from_thread,kind,created,grant_push,grant_pr,attachments,grant_ask,run_line,event_id,mentions,octet_length(body),lines FROM mailbox WHERE thread_id=? AND delivered=0`+takeOrderBy, threadID)
 	if err != nil {
 		return nil, err
 	}
@@ -2217,6 +2230,7 @@ func (s *Store) pendingMeta(threadID string) ([]pendingMail, error) {
 		}
 		x.m.Attachments = parseAttachments(atts)
 		x.m.Mentions = parseMentions(ms)
+		x.ms = ms
 		x.m.Bytes = x.bytes
 		x.cost = mailCost(x.bytes, len(x.m.RunLine), len(atts))
 		x.m.Cost = x.cost
@@ -2291,11 +2305,13 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 			g.Push, g.PR = g.Push || p == 1, g.PR || r == 1
 			mentioned = addMentions(mentioned, parseMentions(ms)) // (not a permission: an old message's still names its model)
 			userWrote = userWrote || kind == "user"
-			level = max(level, userTurnOf(from, kind))
+			lvl := userTurnOf(from, kind)
+			level = max(level, lvl)
 			if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, now(), id); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`INSERT OR IGNORE INTO grant_mail(thread_id,mail_id) VALUES(?,?)`, threadID, id); err != nil {
+			if _, err := tx.Exec(`INSERT OR REPLACE INTO grant_mail(thread_id,mail_id,push,pr,ask,mentions,user_turn) VALUES(?,?,?,?,?,?,?)`,
+				threadID, id, p, r, ask, ms, lvl); err != nil {
 				return err
 			}
 		}
@@ -2309,11 +2325,46 @@ func (s *Store) ConfirmMail(threadID string, ids []int64) (Grant, error) {
 			}
 		}
 		if userWrote { // (a new message from the user: its mentions, or none, replace those left open)
-			return putMentions(tx, threadID, mentioned, true)
+			if err := putMentions(tx, threadID, mentioned, true); err != nil {
+				return err
+			}
 		}
-		return nil
+		return s.snapshotBaseMentions(tx, threadID)
 	})
 	return g, err
+}
+
+// snapshotBaseMentions records the open mentions as a turn starts, so UndeliverMail lowers
+// them only by what an undone message added (mentions the user left open from an earlier
+// turn stay).
+func (s *Store) snapshotBaseMentions(tx *sql.Tx, threadID string) error {
+	var ids, used string
+	var created int64
+	err := tx.QueryRow(`SELECT ids, used, created FROM open_mentions WHERE thread_id=?`, threadID).Scan(&ids, &used, &created)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		ids, used, created = "", "", 0
+	}
+	_, err = tx.Exec(`INSERT INTO grant_base(thread_id,mentions,used,created) VALUES(?,?,?,?)
+		ON CONFLICT(thread_id) DO UPDATE SET mentions=excluded.mentions, used=excluded.used, created=excluded.created`,
+		threadID, ids, used, created)
+	return err
+}
+
+// ensureBaseMentions snapshots the open mentions before the first mid-turn handover when no
+// turn snapshot exists (a chat whose handover came without ConfirmMail).
+func (s *Store) ensureBaseMentions(tx *sql.Tx, threadID string) error {
+	var one int
+	err := tx.QueryRow(`SELECT 1 FROM grant_base WHERE thread_id=?`, threadID).Scan(&one)
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	return s.snapshotBaseMentions(tx, threadID)
 }
 
 // UndeliverMail puts messages InterjectMail handed over back to waiting: the answer that
@@ -2345,12 +2396,12 @@ func (s *Store) UndeliverMail(threadID string, ids []int64) error {
 	})
 }
 
-// recomputeGrant rebuilds a turn's permission, mentions and user-turn from the mail still
-// delivered in it (grant_mail), after UndeliverMail took a message back to waiting.
+// recomputeGrant lowers a turn's permission, mentions and user-turn after UndeliverMail took
+// a message back to waiting: it only ever lowers, in place, leaving the grant's created clock
+// alone (never reviving an expired grant or extending one), and removes only mentions the
+// undone message added (the turn's base mentions stay).
 func (s *Store) recomputeGrant(tx *sql.Tx, threadID string) error {
-	rows, err := tx.Query(`SELECT m.grant_push,m.grant_pr,m.grant_ask,m.mentions,m.from_thread,m.kind,m.created
-		FROM grant_mail g JOIN mailbox m ON m.thread_id=g.thread_id AND m.id=g.mail_id
-		WHERE g.thread_id=? AND m.delivered>0 ORDER BY m.id`, threadID)
+	rows, err := tx.Query(`SELECT push,pr,ask,mentions,user_turn FROM grant_mail WHERE thread_id=? ORDER BY mail_id`, threadID)
 	if err != nil {
 		return err
 	}
@@ -2360,15 +2411,11 @@ func (s *Store) recomputeGrant(tx *sql.Tx, threadID string) error {
 	var asked *AskedPR
 	askConflict := false
 	for rows.Next() {
-		var p, r int
-		var ask, ms, from, kind string
-		var created int64
-		if err := rows.Scan(&p, &r, &ask, &ms, &from, &kind, &created); err != nil {
+		var p, r, lvl int
+		var ask, ms string
+		if err := rows.Scan(&p, &r, &ask, &ms, &lvl); err != nil {
 			rows.Close()
 			return err
-		}
-		if stale(created) {
-			p, r, ask = 0, 0, ""
 		}
 		if a := parseAsked(ask); a != nil {
 			if asked != nil && !sameAsked(asked, a) {
@@ -2377,45 +2424,77 @@ func (s *Store) recomputeGrant(tx *sql.Tx, threadID string) error {
 			asked = a
 		}
 		mentioned = addMentions(mentioned, parseMentions(ms))
-		push, pr, level = push || p == 1, pr || r == 1, max(level, userTurnOf(from, kind))
+		push, pr, level = push || p == 1, pr || r == 1, max(level, lvl)
 	}
 	if err := rows.Err(); err != nil {
 		rows.Close()
 		return err
 	}
 	rows.Close()
-	// Mentions: what the remaining delivered mail names, keeping which of them were used.
-	if len(mentioned) == 0 {
+	// Mentions: base snapshot at turn start plus those of the mail still delivered, keeping
+	// their original expiry and which of them were used.
+	var baseMentions, baseUsed string
+	var baseCreated int64
+	_ = tx.QueryRow(`SELECT mentions, used, created FROM grant_base WHERE thread_id=?`, threadID).Scan(&baseMentions, &baseUsed, &baseCreated)
+	final := parseMentions(baseMentions)
+	for _, id := range mentioned {
+		final = addMentions(final, []string{id})
+	}
+	var curUsed string
+	var curCreated int64
+	hasOpen := true
+	if err := tx.QueryRow(`SELECT used, created FROM open_mentions WHERE thread_id=?`, threadID).Scan(&curUsed, &curCreated); errors.Is(err, sql.ErrNoRows) {
+		hasOpen, curUsed, curCreated = false, baseUsed, baseCreated
+	} else if err != nil {
+		return err
+	}
+	if len(final) == 0 {
 		if _, err := tx.Exec(`DELETE FROM open_mentions WHERE thread_id=?`, threadID); err != nil {
 			return err
 		}
 	} else {
-		var usedJSON string
-		_ = tx.QueryRow(`SELECT used FROM open_mentions WHERE thread_id=?`, threadID).Scan(&usedJSON)
 		var used []string
-		for _, u := range parseMentions(usedJSON) {
-			if slices.Contains(mentioned, u) {
+		for _, u := range parseMentions(curUsed) {
+			if slices.Contains(final, u) {
 				used = append(used, u)
 			}
 		}
+		created := curCreated
+		if baseCreated > 0 && (created == 0 || baseCreated < created) {
+			created = baseCreated
+		}
+		if !hasOpen && created == 0 {
+			created = now()
+		}
 		if _, err := tx.Exec(`INSERT INTO open_mentions(thread_id,ids,used,created) VALUES(?,?,?,?)
 			ON CONFLICT(thread_id) DO UPDATE SET ids=excluded.ids, used=excluded.used, created=excluded.created`,
-			threadID, mentionsJSON(mentioned), mentionsJSON(used), now()); err != nil {
+			threadID, mentionsJSON(final), mentionsJSON(used), created); err != nil {
 			return err
 		}
 	}
-	if _, err := tx.Exec(`DELETE FROM grants WHERE thread_id=?`, threadID); err != nil {
+	// Grants: lower the current row in place; never insert or re-stamp an expired/absent row.
+	var curPush, curPR, curUser int
+	var curAsk string
+	var grantCreated int64
+	err = tx.QueryRow(`SELECT push,pr,user_turn,ask,created FROM grants WHERE thread_id=? AND active=1`, threadID).Scan(&curPush, &curPR, &curUser, &curAsk, &grantCreated)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
 		return err
 	}
-	newAsk := ""
-	if !askConflict && asked != nil {
-		newAsk = askJSON(asked)
+	if grantCreated <= now()-grantTTL.Milliseconds() { // expired: lowering it can't revive it
+		return nil
 	}
-	if push || pr || level > 0 || newAsk != "" {
-		if _, err := tx.Exec(`INSERT INTO grants(thread_id,push,pr,user_turn,active,created,ask) VALUES(?,?,?,?,1,?,?)`,
-			threadID, b2i(push), b2i(pr), level, now(), newAsk); err != nil {
-			return err
+	newAsk := ""
+	if curAsk != "" && !askConflict && asked != nil {
+		if cur := parseAsked(curAsk); cur != nil && sameAsked(cur, asked) {
+			newAsk = curAsk
 		}
+	}
+	if _, err := tx.Exec(`UPDATE grants SET push=MIN(push,?), pr=MIN(pr,?), user_turn=MIN(user_turn,?), ask=? WHERE thread_id=?`,
+		b2i(push), b2i(pr), level, newAsk, threadID); err != nil {
+		return err
 	}
 	return nil
 }
@@ -2447,16 +2526,21 @@ func (s *Store) InterjectMailInline(threadID string, n, maxInline, maxTotal, max
 	}
 	// Bodies are read only for the mail taken inline; what waits is pointed at by id.
 	take := make([]bool, len(all))
-	over := make([]bool, len(all)) // left waiting for its length or the budget (not the count)
+	over := make([]bool, len(all)) // cannot fit even alone (blocks its sender's later messages); shared-budget-only waits don't
 	totalBytes, totalLines, count := 0, 0, 0
 	for i := range all {
 		x := &all[i]
 		if count >= n {
 			continue
 		}
-		if maxInline > 0 && (x.bytes > maxInline || totalBytes+x.cost > maxTotal || (maxLines > 0 && totalLines+x.m.Lines > maxLines)) {
-			over[i] = true
-			continue
+		if maxInline > 0 {
+			if x.bytes > maxInline || x.cost > maxTotal || (maxLines > 0 && x.m.Lines > maxLines) {
+				over[i] = true
+				continue
+			}
+			if totalBytes+x.cost > maxTotal || (maxLines > 0 && totalLines+x.m.Lines > maxLines) {
+				continue // only the shared budget of this handover is full: another result delivers it
+			}
 		}
 		body, err := s.mailBody(x.m.ID)
 		if err != nil {
@@ -2527,17 +2611,30 @@ func (s *Store) InterjectMailInline(threadID string, n, maxInline, maxTotal, max
 	}
 	defer tx.Rollback()
 	t := now()
+	contribution := make(map[int64]pendingMail, len(picked))
+	for _, x := range picked {
+		contribution[x.m.ID] = x
+	}
 	for _, m := range inline {
 		if _, err := tx.Exec(`UPDATE mailbox SET delivered=? WHERE id=?`, t, m.ID); err != nil {
 			return nil, nil, err
 		}
-		if _, err := tx.Exec(`INSERT OR IGNORE INTO grant_mail(thread_id,mail_id) VALUES(?,?)`, threadID, m.ID); err != nil {
+		x := contribution[m.ID]
+		p, r, ask := x.p, x.r, x.ask
+		if stale(x.m.Created) {
+			p, r, ask = 0, 0, ""
+		}
+		if _, err := tx.Exec(`INSERT OR REPLACE INTO grant_mail(thread_id,mail_id,push,pr,ask,mentions,user_turn) VALUES(?,?,?,?,?,?,?)`,
+			threadID, m.ID, p, r, ask, x.ms, userTurnOf(x.m.FromThread, x.m.Kind)); err != nil {
 			return nil, nil, err
 		}
 	}
 	// The permission a message gives joins the turn's, if that's still in force: an expired
 	// one stays expired. The models it mentions join those open (mentions.go).
 	newAsk := askJSON(asked)
+	if err := s.ensureBaseMentions(tx, threadID); err != nil {
+		return nil, nil, err
+	}
 	if len(mentioned) > 0 {
 		if err := putMentions(tx, threadID, mentioned, false); err != nil {
 			return nil, nil, err
@@ -3198,6 +3295,7 @@ func (s *Store) UseAskGrant(threadID, repo string, num int, action string) bool 
 	// The source mail's Yes is spent: clear it there too so UndeliverMail's recompute can't
 	// bring it back.
 	_, _ = s.db.Exec(`UPDATE mailbox SET grant_ask='' WHERE thread_id=? AND id IN (SELECT mail_id FROM grant_mail WHERE thread_id=?)`, threadID, threadID)
+	_, _ = s.db.Exec(`UPDATE grant_mail SET ask='' WHERE thread_id=?`, threadID)
 	return true
 }
 
@@ -3207,6 +3305,8 @@ func (s *Store) EndGrant(threadID string) {
 	defer s.mu.Unlock()
 	_, _ = s.db.Exec(`DELETE FROM grants WHERE thread_id=?`, threadID)
 	_, _ = s.db.Exec(`DELETE FROM grant_mail WHERE thread_id=?`, threadID)
+	// grant_base stays until the next turn's ConfirmMail replaces it: a late undo of a
+	// machine-relayed answer still needs the turn's base mentions to lower correctly.
 }
 
 func b2i(b bool) int {

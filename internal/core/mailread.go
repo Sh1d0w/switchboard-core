@@ -22,7 +22,10 @@ const (
 	// always, whatever its size); the rest wait, listed in a notice (TakeMailBudget)
 	promptMailMax   = toolOutputMaxBytes
 	promptMailCount = 20
-	noticeMaxBytes  = 4 * 1024 // the long-mail notice itself (entries + "… and N more")
+	// promptMailHardMax caps one message in a turn's prompt: over it the prompt carries the
+	// first read_mail page and a pointer, so a multi-MB report can't fail the turn on context.
+	promptMailHardMax = 128 * 1024
+	noticeMaxBytes    = 4 * 1024 // the long-mail notice itself (entries + "… and N more")
 	// noticeMaxEntries: mail listed in one notice (each one's preview is read from its body)
 	noticeMaxEntries = 20
 	mailReadDefault  = 24_000
@@ -194,8 +197,13 @@ func (e *Engine) mailPreview(t *store.Thread, m store.Mail) string {
 		}
 	}
 	body = e.mailText(t.ProjectID, body)
-	if utf8.RuneCountInString(body) > read {
-		body = string([]rune(body)[:read])
+	n := 0
+	for i := range body { // (byte index of the (read+1)th rune, without copying the body)
+		if n == read {
+			body = body[:i]
+			break
+		}
+		n++
 	}
 	if len(body) > keep {
 		body = strings.ToValidUTF8(body[:keep], "")
@@ -358,6 +366,18 @@ func (e *Engine) readMailTool(t *store.Thread, id int64, offset, limit int) (str
 		}
 	}
 	return strings.TrimLeft(e.noteFrame(t.ID, b.String()), "\n"), nil
+}
+
+// promptTrimMail caps a message too big for any prompt to its first read_mail page plus a
+// pointer (the full text stays in storage, read with switchboard_read_mail).
+func promptTrimMail(m store.Mail) store.Mail {
+	if len(m.Body) <= promptMailHardMax {
+		return m
+	}
+	page, _, end := SliceMail(m.Body, 0, mailReadMax)
+	m.Body = fmt.Sprintf("[Switchboard] This message is %d bytes — over the %d-byte prompt limit. Its first page is below; read the rest with switchboard_read_mail id=%d offset=%d.\n\n%s\n\n[showing bytes 0-%d of %d; call switchboard_read_mail with id=%d offset=%d for the rest]",
+		len(m.Body), promptMailHardMax, m.ID, end, page, end, len(m.Body), m.ID, end)
+	return m
 }
 
 // reportStored is report's confirmation: the report is stored and queued for its parent, not

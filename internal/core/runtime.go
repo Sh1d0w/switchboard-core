@@ -236,6 +236,83 @@ func (rt *threadRT) readWholeNote(mails []store.Mail) string {
 	return note
 }
 
+// readStateOf is the read_mail progress of mails, for an answer that may be lost on its way
+// (a machine relay: undeliveredCall puts it back).
+func (rt *threadRT) readStateOf(mails []store.Mail) map[int64]int {
+	if rt == nil || len(mails) == 0 {
+		return nil
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	var out map[int64]int
+	for _, m := range mails {
+		if v, ok := rt.readOf[m.ID]; ok {
+			if out == nil {
+				out = map[int64]int{}
+			}
+			out[m.ID] = v
+		}
+	}
+	return out
+}
+
+func (rt *threadRT) restoreReadState(state map[int64]int) {
+	if rt == nil || len(state) == 0 {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.readOf == nil {
+		rt.readOf = map[int64]int{}
+	}
+	for id, v := range state {
+		if cur, ok := rt.readOf[id]; !ok || v < 0 || (cur >= 0 && v > cur) {
+			rt.readOf[id] = v
+		}
+	}
+}
+
+func (rt *threadRT) unmarkLongNotified(ids []int64) {
+	if rt == nil || len(ids) == 0 {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	for _, id := range ids {
+		delete(rt.longNotified, id)
+	}
+}
+
+func (rt *threadRT) hasWarnPending() bool {
+	if rt == nil {
+		return false
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	return rt.loop.warnPending
+}
+
+// restoreNudge puts a nudge back when the answer that took it never reached the runner (a
+// machine relay's undelivered call); a loop/progress warning in it waits again (and counts as
+// withheld for the bounded wait).
+func (rt *threadRT) restoreNudge(n string, warn bool) {
+	if rt == nil || n == "" {
+		return
+	}
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if rt.advisor.nudge == "" && rt.loop.nudge == "" {
+		rt.advisor.nudge = n
+	} else {
+		rt.advisor.nudge = joinNotes(rt.advisor.nudge, n)
+	}
+	if warn {
+		rt.loop.warnPending = true
+		rt.loop.withheld = true
+		rt.loop.withheldN++
+	}
+}
+
 // setPromptNoticed records the mail a prompt's notice listed (promptNoticed).
 func (rt *threadRT) setPromptNoticed(mails []store.Mail) {
 	rt.mu.Lock()

@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"path"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -989,10 +990,31 @@ func (e *Engine) undeliveredCall(rt *threadRT, pc *pendingCall) {
 	pc.rec.mu.Unlock()
 	if callPath == "/interject" { // the messages it handed over never got there
 		var in struct {
-			MailIDs []int64 `json:"mail_ids"`
+			MailIDs     []int64        `json:"mail_ids"`
+			ListedIDs   []int64        `json:"listed_ids"`
+			ReadState   map[string]int `json:"read_state"`
+			Nudge       string         `json:"nudge"`
+			WarnPending bool           `json:"warn_pending"`
 		}
-		if json.Unmarshal(body, &in) == nil && len(in.MailIDs) > 0 {
-			_ = e.st.UndeliverMail(rt.id, in.MailIDs)
+		if json.Unmarshal(body, &in) == nil {
+			if len(in.MailIDs) > 0 {
+				_ = e.st.UndeliverMail(rt.id, in.MailIDs)
+			}
+			rt.unmarkLongNotified(in.ListedIDs)
+			if len(in.ReadState) > 0 {
+				state := map[int64]int{}
+				for k, v := range in.ReadState {
+					if id, err := strconv.ParseInt(k, 10, 64); err == nil {
+						state[id] = v
+					}
+				}
+				rt.restoreReadState(state)
+			}
+			if in.WarnPending {
+				rt.restoreNudge(in.Nudge, true)
+			} else {
+				rt.restoreNudge(in.Nudge, false)
+			}
 		}
 		return
 	}

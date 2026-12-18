@@ -141,6 +141,9 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 						http.Error(w, err.Error(), 500)
 						return
 					}
+					for i := range mails {
+						mails[i] = promptTrimMail(mails[i])
+					}
 				}
 				if len(mails) > 0 {
 					ids := make([]int64, len(mails))
@@ -601,13 +604,16 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			}
 			return
 		}
+		warnPending := rt.hasWarnPending()
 		if ij.nudge != "" && !rt.takeNudgeIf(ij.nudge) { // (it grew since it was measured: it goes whole with a later answer)
 			ij = e.interjectAnswer(rt, t, ij.mails, ij.long, room, roomLines, false)
+			warnPending = rt.hasWarnPending()
 		}
 		if ij.nudge == "" {
 			rt.nudgeWithheld() // (one pending had no room in this answer)
 		}
 		mails = ij.mails
+		readState := rt.readStateOf(mails)
 		if len(mails) > 0 {
 			rt.forgetRead(mails)
 		}
@@ -629,7 +635,24 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		files, _ := e.mailFiles(t, mails, false) // a tool's result carries text only
 		// "workspace": the advisor waits for the workspace's uncommitted changes (loopguard.go);
 		// mail_ids: what this answer hands over (a machine's withdrawn call gives them back: undeliveredCall)
-		writeJSON(w, 200, map[string]any{"text": ij.text, "files": files, "workspace": rt.takeWorkRequest(), "mail_ids": nonNilEvents(ids)})
+		resp := map[string]any{"text": ij.text, "files": files, "workspace": rt.takeWorkRequest(), "mail_ids": nonNilEvents(ids)}
+		if len(ij.listed) > 0 { // (a withdrawn machine call resumes them)
+			listed := make([]int64, len(ij.listed))
+			for i, m := range ij.listed {
+				listed[i] = m.ID
+			}
+			resp["listed_ids"] = listed
+		}
+		if len(readState) > 0 {
+			resp["read_state"] = readState
+		}
+		if ij.nudge != "" {
+			resp["nudge"] = ij.nudge
+			if warnPending {
+				resp["warn_pending"] = true
+			}
+		}
+		writeJSON(w, 200, resp)
 	})
 
 	// The workspace's uncommitted changes, which the runner sends when /interject asked for them.

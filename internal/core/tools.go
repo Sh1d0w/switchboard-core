@@ -541,7 +541,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				}
 				// mail waiting for the next turn, already pointed at this turn: no idle summary
 			}
-			if kids, busy := e.helpersAtWork(t); len(kids) > 0 && !busy && rt.sayIdleNow() {
+			kids, busy := e.helpersAtWork(t)
+			if !busy && (len(kids) > 0 || queued > 0) && rt.sayIdleNow() {
 				if queued > 0 { // nothing else is on its way: say so now, not after the timeout
 					return e.waitSummaryQueued(queued), nil
 				}

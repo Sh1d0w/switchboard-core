@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"regexp"
@@ -1277,5 +1278,161 @@ func TestReadWholeInlineDeliveryAddsNote(t *testing.T) {
 	rt.mu.Unlock()
 	if stale {
 		t.Error("read record left after wait_for_messages delivery")
+	}
+}
+
+// Minor 5: a warning that every /interject answer withholds for room still stops a loop after
+// a bounded number of answers (a near-cap result can't let a loop run forever).
+func TestLoopWarningWithheldRepeatedlyStillStops(t *testing.T) {
+	a := newAdvisorSetup(t)
+	h, _ := a.e.st.Thread(a.helper.ID)
+	loopFor := func(rt *threadRT, n int) {
+		for i := 0; i < n; i++ {
+			a.e.loopWatch(rt, h, "tool_call", []json.RawMessage{loopA, loopB}[i%2])
+		}
+	}
+	rt := &threadRT{id: h.ID, ch: make(chan struct{})}
+	a.e.loopWatch(rt, h, "run_started", nil)
+	loopFor(rt, loopWindow)
+	if !strings.Contains(rt.peekNudge(), "going round in a loop") {
+		t.Fatal("no loop warning")
+	}
+	for i := 0; i < withheldMax; i++ {
+		rt.nudgeWithheld()
+	}
+	loopFor(rt, 2*loopWindow)
+	if cancels(rt) == 0 {
+		t.Fatal("turn wasn't stopped even after the warning waited for room in withheldMax answers")
+	}
+}
+
+// Minor 6: a machine-relayed /interject answer that never reaches the runner gives back the
+// mail and its side effects: notified ids, the read record and the taken nudge.
+func TestMachineUndeliveredInterjectRestoresSideEffects(t *testing.T) {
+	a, _, rt := longMailSetup(t)
+	e := a.e
+	rt.mu.Lock()
+	rt.busy = true
+	rt.mu.Unlock()
+	lead, _ := e.st.Thread(a.lead.ID)
+	helper, _ := e.st.Thread(a.helper.ID)
+	short := &store.Mail{ThreadID: lead.ID, FromThread: helper.ID, Kind: "report", Body: "short read message"}
+	if err := e.st.PutMail(short); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.callTool(t.Context(), rt, lead, "read_mail", json.RawMessage(fmt.Sprintf(`{"id":%d}`, short.ID))); err != nil {
+		t.Fatal(err)
+	}
+	long := &store.Mail{ThreadID: lead.ID, FromThread: helper.ID, Kind: "report", Body: strings.Repeat("L", inlineMailMax+100)}
+	if err := e.st.PutMail(long); err != nil {
+		t.Fatal(err)
+	}
+	rt.mu.Lock()
+	rt.loop.nudge = "[Switchboard] You are going round in a loop"
+	rt.loop.warnPending = true
+	rt.mu.Unlock()
+	rec := httptest.NewRecorder()
+	rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/interject", nil))
+	var resp struct {
+		MailIDs     []int64        `json:"mail_ids"`
+		ListedIDs   []int64        `json:"listed_ids"`
+		ReadState   map[string]int `json:"read_state"`
+		Nudge       string         `json:"nudge"`
+		WarnPending bool           `json:"warn_pending"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("%v: %s", err, rec.Body)
+	}
+	if len(resp.MailIDs) != 1 || resp.MailIDs[0] != short.ID || len(resp.ListedIDs) != 1 || resp.ListedIDs[0] != long.ID ||
+		resp.ReadState[fmt.Sprint(short.ID)] != -1 || !strings.Contains(resp.Nudge, "going round in a loop") || !resp.WarnPending {
+		t.Fatalf("response lacks resume state: %s", rec.Body)
+	}
+	// The answer never reached the machine's runner: undo the call's effects.
+	rr := &recorder{header: http.Header{}, status: 200}
+	rr.body.Write(rec.Body.Bytes())
+	e.undeliveredCall(rt, &pendingCall{rec: rr, path: "/interject"})
+	if st, _ := e.st.MailState(short.ID); st != 0 {
+		t.Errorf("short mail not waiting again: %d", st)
+	}
+	if st, _ := e.st.MailState(long.ID); st != 0 {
+		t.Errorf("long mail not waiting: %d", st)
+	}
+	rt.mu.Lock()
+	_, notified := rt.longNotified[long.ID]
+	read, readOK := rt.readOf[short.ID]
+	warnPending, withheld, withheldN := rt.loop.warnPending, rt.loop.withheld, rt.loop.withheldN
+	rt.mu.Unlock()
+	if notified {
+		t.Error("lost answer's listed id stayed pointed at")
+	}
+	if !readOK || read != -1 {
+		t.Errorf("lost answer's read record wasn't restored: %d %v", read, readOK)
+	}
+	if !strings.Contains(rt.peekNudge(), "going round in a loop") || !warnPending || !withheld || withheldN != 1 {
+		t.Errorf("lost answer's nudge wasn't restored: nudge=%q reason=%v withheld=%v n=%d", rt.peekNudge(), warnPending, withheld, withheldN)
+	}
+}
+
+// Minor 7: a prompt too large for any context is capped to the first read_mail page plus a
+// pointer; the full text stays stored and readable.
+func TestPromptCapsOversizeMail(t *testing.T) {
+	a, _, rt := longMailSetup(t)
+	e := a.e
+	lead, _ := e.st.Thread(a.lead.ID)
+	helper, _ := e.st.Thread(a.helper.ID)
+	body := "OVER-START " + strings.Repeat("p", promptMailHardMax+5000) + " OVER-END"
+	var mid int64
+	if err := e.deliverMail(helper, lead, "report", body, runNote{mailID: &mid}); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	rt.ctl.ServeHTTP(rec, httptest.NewRequest("GET", "/next?idle=1", nil))
+	if rec.Code != 200 {
+		t.Fatalf("/next: %d %s", rec.Code, rec.Body)
+	}
+	var cmd Command
+	if err := json.Unmarshal(rec.Body.Bytes(), &cmd); err != nil || cmd.Type != "prompt" {
+		t.Fatalf("command: %+v %v", cmd, err)
+	}
+	if len(cmd.Text) > promptMailHardMax+20_000 {
+		t.Errorf("prompt is %d bytes for a %d-byte mail (hard cap %d)", len(cmd.Text), len(body), promptMailHardMax)
+	}
+	if !strings.Contains(cmd.Text, "over the 131072-byte prompt limit") || !strings.Contains(cmd.Text, "switchboard_read_mail") ||
+		!strings.Contains(cmd.Text, "OVER-START") || strings.Contains(cmd.Text, "OVER-END") {
+		t.Errorf("oversize prompt doesn't carry page+pointer: %q", cmd.Text[:min(len(cmd.Text), 400)])
+	}
+	m, err := e.st.MailByID(mid)
+	if err != nil || m.Body != body {
+		t.Errorf("stored body changed: %d bytes, err %v", len(m.Body), err)
+	}
+	raw, err := e.callTool(t.Context(), rt, lead, "read_mail", json.RawMessage(fmt.Sprintf(`{"id":%d,"offset":%d}`, mid, len(body)-200)))
+	if err != nil || !strings.Contains(raw, "OVER-END") {
+		t.Errorf("read_mail can't read the tail: %v %q", err, raw[len(raw)-100:])
+	}
+}
+
+// Nit 11: a chat with no agents and only already-pointed-at mail waiting answers at once.
+func TestWaitForMessagesNoAgentsQueuedReturnsAtOnce(t *testing.T) {
+	a := newAdvisorSetup(t)
+	e := a.e
+	th, _ := e.st.Thread(a.own.ID)
+	rt := &threadRT{id: th.ID, ch: make(chan struct{})}
+	m := &store.Mail{ThreadID: th.ID, FromThread: a.helper.ID, Kind: "report", Body: strings.Repeat("z", inlineMailMax+1)}
+	if err := e.st.PutMail(m); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := e.callTool(t.Context(), rt, th, "wait_for_messages", json.RawMessage(`{"timeout_seconds":2}`)); err != nil || !strings.Contains(out, "1 message queued") {
+		t.Fatalf("first wait: %q %v", out, err)
+	}
+	start := time.Now()
+	out, err := e.callTool(t.Context(), rt, th, "wait_for_messages", json.RawMessage(`{"timeout_seconds":10}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 3*time.Second {
+		t.Errorf("waited %v with no agents and queued mail", time.Since(start))
+	}
+	if !strings.Contains(out, "queued message is already pointed at") {
+		t.Errorf("second wait: %q", out)
 	}
 }

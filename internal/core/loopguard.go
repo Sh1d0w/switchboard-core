@@ -28,6 +28,11 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
+// withheldMax: an /interject answer may leave a loop/progress warning out for room this many
+// times; after that the turn is stopped on its next loop window anyway (a near-cap result
+// mustn't let a loop run forever).
+const withheldMax = 3
+
 const (
 	loopWindow   = 20 // the latest counted tool calls looked at; also the grace after a warning
 	loopDistinct = 3  // at most this many different calls among them: a loop
@@ -68,6 +73,7 @@ type loopState struct {
 	// warnPending: a loop-guard or progress warning is still in nudge (cleared when taken),
 	// so an unrelated note withheld for room doesn't set withheld after a warning was delivered.
 	withheld    bool
+	withheldN   int // answers that withheld the pending warning for room (bounded: withheldMax)
 	warnPending bool
 }
 
@@ -190,16 +196,25 @@ func (e *Engine) loopWatch(rt *threadRT, t *store.Thread, typ string, payload js
 		why = fmt.Sprintf("it went round in a loop after it was warned earlier in this turn that it was getting nowhere (%d calls this turn), repeating:\n%s", counted, summary)
 	case !l.warned:
 		warn, l.consulting = true, true // (until the warning is delivered: no second one, no stop)
-	case l.withheld: // its warning hasn't reached it yet (no tool result had room for it): not stopped for ignoring it
+	case l.withheld && l.withheldN < withheldMax: // its warning hasn't reached it yet (no tool result had room for it): not stopped for ignoring it
 	default: // the window was emptied when it was warned: it has looped for a whole window since
-		why = fmt.Sprintf("it kept repeating the same few tool calls (%d calls this turn), even after it was told:\n%s", counted, summary)
+		if l.withheld { // waited too many answers for room: stop anyway (otherwise a near-cap loop is never stopped)
+			why = fmt.Sprintf("it kept repeating the same few tool calls (%d calls this turn); its warning waited for room in %d tool results without one", counted, l.withheldN)
+		} else {
+			why = fmt.Sprintf("it kept repeating the same few tool calls (%d calls this turn), even after it was told:\n%s", counted, summary)
+		}
 	}
 	// the progress watchdog (progress.go), when the loop guard has nothing to say: its
 	// warning never asks the advisor; after either guard's warning, a stall stops the turn
 	if why == "" && !warn && !l.consulting {
+		excused := l.withheld && l.withheldN < withheldMax
 		switch {
-		case stalled && (l.looped || l.stalled) && !l.withheld:
-			why = fmt.Sprintf("it was warned earlier in this turn, and still %s (%d calls this turn)", st.what(false), counted)
+		case stalled && (l.looped || l.stalled) && !excused:
+			if l.withheld {
+				why = fmt.Sprintf("it was warned earlier in this turn, and still %s (%d calls this turn); its warning waited for room in %d tool results without one", st.what(false), counted, l.withheldN)
+			} else {
+				why = fmt.Sprintf("it was warned earlier in this turn, and still %s (%d calls this turn)", st.what(false), counted)
+			}
 		case stalled && (l.looped || l.stalled): // (the warning is still on its way to it: neither a second one nor a stop)
 		case stalled:
 			l.stalled, l.warnPending, l.nudge = true, true, joinNotes(l.nudge, stallWarning(t, st))
