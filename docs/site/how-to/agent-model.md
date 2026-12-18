@@ -50,12 +50,10 @@ writes the `@` token and appends it). A mentioned model that has been removed si
 
 Models that let you choose how hard they think (Anthropic's, many on OpenRouter, and
 self-hosted models that reason) show the level in effect. On the desktop and Android it's inside the
-chat header's **model chip**, after the model's name (a small gauge and "High", or
+composer's **model chip**, after the model's name (a small gauge and "High", or
 "Default"); click or tap the chip, or press **Ctrl+K** on the desktop, and the model picker's effort row sets it,
 with **Default** and the levels the model takes (low, medium, high, xhigh, max…), ← and →
-to choose (desktop), alone or with another model at once. When the header is narrow the level leaves
-the chip and the **•••** menu's (Android: the **•••** sheet's) **Model & effort…** row shows it. Android also keeps an
-**effort chip** beside the composer's model chip; tap it for the levels. A project's **Default effort**
+to choose (desktop), alone or with another model at once. A project's **Default effort**
 (project settings) applies to chats that set none, when their model takes that level.
 Changing it re-reads the conversation once (the provider's prompt cache doesn't carry over).
 
