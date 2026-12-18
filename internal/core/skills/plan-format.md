@@ -91,6 +91,13 @@ prose. A long plan without any is sent back.
   text on the lines after; one point each.
 - Task lists `- [ ]` become checkboxes with a progress bar.
 
+The page opens on its lead: the title with its Status as a chip, the other `Key: value` lines
+as up to 4 fact tiles (or the summary's `stats`), then the first `[!DECISION]` callout ("Decision
+for you") and the first `flow`, both moved up out of their sections. Put the one decision you
+need from the reader in that callout. A short table (up to 15 rows) with a Size column reads as
+numbered step rows; a long table without sizes or states, and a section named Reference or
+Appendix, start folded.
+
 Tables: a column named Size, Effort or Estimate shows `S`/`M`/`L`/`XL` as badges and totals
 the days ("M · 3–5 d"); Status, Risk, Priority or Confidence columns show `done`,
 `in progress`, `blocked`, `high`, `medium`, `low`, `new` as coloured pills.

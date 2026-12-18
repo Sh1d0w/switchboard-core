@@ -102,12 +102,42 @@
       for (var i = 1; i < n; i++) if (r[i]) dl += '<dt>' + inline(head[i]) + '</dt><dd>' + cell(r[i], i).replace(/^<td[^>]*>|<\/td>$/g, '') + '</dd>';
       return '<div class="rowcard"><div class="h">' + inline(r[0] || '') + '</div><dl>' + dl + '</dl></div>';
     }).join('');
-    var asCards = long && n >= 4;
-    return '<div class="tbl' + (asCards ? ' as-cards' : '') + '" id="' + id + '"><div class="bar"><span>' + rows.length + ' row' + (rows.length === 1 ? '' : 's') +
-      '</span><span class="sp"></span><button class="btn" data-view="' + id + '">' + (asCards ? 'Table view' : 'Card view') + '</button></div>' +
+    // a short table with a size column reads as steps: a badge, the title, the rest on a line
+    // under it, risk-like pills and the size at the right (every cell is still shown)
+    var sizeAt = kinds.indexOf('size'), stepish = sizeAt > 0 && n <= 6 && rows.length <= 15 && !long;
+    var steps = '';
+    if (stepish) {
+      steps = rows.map(function (r, k) {
+        var badge = String(k + 1), first = 0;
+        if (n > 2 && r[0] && plain(r[0]).trim().length <= 3) { badge = plain(r[0]).trim(); first = 1; }
+        var sub = [], right = '';
+        for (var i = 0; i < n; i++) {
+          if (i === first || (first === 1 && i === 0) || !r[i]) continue;
+          if (i === sizeAt) {
+            var tag = sizeTag(r[i]), restText = r[i].replace(/^\s*\**(XS|S|M|L|XL|XXL)\**\b\s*[·•|-]?\s*/i, '');
+            if (tag) right += '<span class="size ' + tag.toLowerCase() + '">' + tag + '</span>';
+            if (!tag || restText.trim()) sub.unshift(inline(tag ? restText : r[i]));
+          } else if (kinds[i] === 'pill' && r[i].length < 22 && tone(r[i], head[i])) {
+            right = '<span class="pill ' + tone(r[i], head[i]) + '">' + inline(r[i]) + '</span>' + right;
+          } else sub.push(inline(r[i]));
+        }
+        return '<div class="srow"><span class="sn">' + esc(badge) + '</span><div class="stx"><b>' + inline(r[first] || '') + '</b>' +
+          (sub.length ? '<small>' + sub.join(' · ') + '</small>' : '') + '</div><span class="sr">' + right + '</span></div>';
+      }).join('');
+    }
+    var asCards = long && n >= 4, view = stepish ? ' as-steps' : asCards ? ' as-cards' : '';
+    var t = '<div class="tbl' + view + '" id="' + id + '"><div class="bar"><span>' + rows.length + ' row' + (rows.length === 1 ? '' : 's') +
+      '</span><span class="sp"></span><button class="btn" data-view="' + id + '"' + (stepish ? ' data-alt="as-steps"' : '') + '>' +
+      (stepish || asCards ? 'Table view' : 'Card view') + '</button></div>' +
       '<div class="scroll"><table><thead><tr>' + head.map(function (h, i) { return '<th data-col="' + i + '">' + inline(h) + '<span class="s">↕</span></th>'; }).join('') +
-      '</tr></thead><tbody>' + body + '</tbody>' + foot + '</table></div><div class="rows">' + cards + '</div></div>';
+      '</tr></thead><tbody>' + body + '</tbody>' + foot + '</table></div><div class="rows">' + cards + '</div>' +
+      (stepish ? '<div class="steprows">' + steps + '</div>' : '') + '</div>';
+    // a long reference table (no sizes, no states) starts folded
+    if (!stepish && rows.length > 8 && !kinds.some(function (k) { return k; }))
+      t = '<details class="fold"><summary>' + sbIcon('chevron-down', 'chev') + '<span>' + inline(lastHeading || curSection || 'Reference') + ' (' + rows.length + ' rows)</span><span class="f">folded</span></summary>' + t + '</details>';
+    return t;
   }
+  var lastHeading = '', curSection = '';
 
   // the visual blocks (fenced: ```flow and the others): graphic/blocks.js
 
@@ -153,7 +183,7 @@
         continue;
       }
       var h = l.match(/^(#{3,6})\s+(.*)$/);
-      if (h) { out.push('<h' + Math.min(h[1].length, 4) + '>' + inline(h[2].replace(/\s*#+\s*$/, '')) + '</h' + Math.min(h[1].length, 4) + '>'); i++; continue; }
+      if (h) { lastHeading = plain(h[2]).replace(/\s*\{#[\w-]+\}\s*$/, '').replace(/\s*#+\s*$/, ''); out.push('<h' + Math.min(h[1].length, 4) + '>' + inline(h[2].replace(/\s*#+\s*$/, '')) + '</h' + Math.min(h[1].length, 4) + '>'); i++; continue; }
       if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { out.push('<hr>'); i++; continue; }
       if (/^\s*>/.test(l)) {
         var q = [];
@@ -227,10 +257,80 @@
     if (cur) cur.lines.push(lines[i]);
   }
 
+  // ---- the lead: what the page opens on (facts, the decision, a flow), moved up out of its section
+  // take(s, at): the block starting at line at of section s (a fence, a quote or a paragraph), cut out
+  function take(s, at) {
+    var L = s.lines, j = at + 1, f = L[at].match(/^\s*(```+|~~~+)/);
+    if (f) { while (j < L.length && L[j].trim().indexOf(f[1]) !== 0) j++; j++; }
+    else if (/^\s*>/.test(L[at])) while (j < L.length && /^\s*>/.test(L[j])) j++;
+    else while (j < L.length && L[j].trim()) j++;
+    return L.splice(at, Math.min(j, L.length) - at);
+  }
+  // find(test): the first section and line where test(line) holds, outside code
+  function find(test, only) {
+    for (var k = 0; k < sections.length; k++) {
+      if (only && k !== only[0]) continue;
+      var L = sections[k].lines, fence = null;
+      for (var j = 0; j < L.length; j++) {
+        var f = L[j].match(/^\s*(```+|~~~+)/);
+        if (fence) { if (f && L[j].trim().indexOf(fence) === 0) fence = null; continue; }
+        if (test(L[j], j, L)) return [k, j];
+        if (f) fence = f[1];
+      }
+    }
+    return null;
+  }
+  function secLabel(s) { var m = s.title.match(/^\s*(?:(?:\d+|[A-Z])(?:\.\d+)*)[.):]?\s+(.*)$/); return m ? m[1] : s.title; }
+  var tiles = '', decision = '', flow = '';
+  var summaryAt = sections.length && /^(summary|tl;?dr|overview|at a glance|executive summary)\b/i.test(plain(secLabel(sections[0]))) ? [0] : null;
+  var at = summaryAt && find(function (l) { return /^\s*(```+|~~~+)\s*(stats|metrics|kpis)\s*$/i.test(l); }, summaryAt);
+  if (at) tiles = blocks(take(sections[at[0]], at[1]));
+  at = find(function (l, j, L) {
+    if (/^\s*>/.test(l) && (j === 0 || !/^\s*>/.test(L[j - 1]))) { var q = l.replace(/^\s*>\s?/, ''), c = q.match(CALLOUT), w = q.match(CALLOUT_WORD); return (c && /decision/i.test(c[1])) || (w && /decision/i.test(w[1])); }
+    return /^\s*\*\*decisions?:?\*\*/i.test(l) && (j === 0 || !L[j - 1].trim());
+  });
+  if (at) decision = blocks(take(sections[at[0]], at[1])).replace('class="callout', 'class="callout lead')
+    .replace(/<div class="t">Decisions?<\/div>/, '').replace('<div>', '<div><div class="k">Decision for you</div>');
+  at = find(function (l) { return /^\s*(```+|~~~+)\s*(flow|process)\s*$/i.test(l); });
+  if (at) {
+    var fl = take(sections[at[0]], at[1]), body = fl.slice(1, -1).filter(function (x) { return x.trim(); });
+    var chain = body.length === 1 && !/^\s*[^:>|`]{1,40}:\s+/.test(body[0]) && !/\|/.test(body[0]);
+    flow = '<div class="leadflow"><div class="cap">' + inline(secLabel(sections[at[0]])) + '</div>' + (chain ? '<div class="chain">' + body[0].split(/\s*(?:->|→|=>)\s*/).filter(function (g) { return g.trim(); }).map(function (g, k, all) {
+      var st = g.match(/\s*[\(\[](new|changed|removed|done|now|current|blocked)[\)\]]\s*$/i), txt = st ? g.slice(0, st.index) : g;
+      return '<span class="node2' + (st ? ' t-' + st[1].toLowerCase().replace('current', 'now') : k === all.length - 1 ? ' last' : '') + '">' + inline(txt.split(/\s*::\s*/)[0]) + '</span>' +
+        (k < all.length - 1 ? sbIcon('arrow-right', 'arr') : '');
+    }).join('') + '</div>' : blocks(fl)) + '</div>';
+  }
+  // a section the lead emptied goes
+  sections = sections.filter(function (s) { return s.lines.some(function (l) { return l.trim(); }); });
+
+  // header: title, status and version on one line; the plan's other fields as tiles (short ones)
+  // or one line of meta, unless its summary has stats of its own
+  var status = null, ver = '', facts = [], meta = [];
+  chips.forEach(function (c) {
+    if (/^(status|stage|state)$/i.test(c[0]) && !status) status = c;
+    else if (/^(version|updated|date)$/i.test(c[0])) meta.push(c[1]);
+    else if (!tiles && facts.length < 4 && plain(c[1]).length <= 22) facts.push(c);
+    else meta.push(c[0] + ' ' + c[1]);
+  });
+  if (!tiles && facts.length < 2) { meta = facts.map(function (c) { return c[0] + ' ' + c[1]; }).concat(meta); facts = []; }
+  if (facts.length) tiles = '<div class="facts">' + facts.map(function (c) {
+    var t = tone(c[1], c[0]), sz = /^(size|effort|estimate)$/i.test(c[0]) && sizeTag(c[1]);
+    var v = sz ? sz : c[1].replace(/\s*[·•]\s*.*$/, ''), more = sz ? c[1].replace(/^\s*\**(XS|S|M|L|XL|XXL)\**\b\s*[·•|-]?\s*/i, '') : c[1].slice(v.length).replace(/^\s*[·•]\s*/, '');
+    return '<div class="fact"><b' + (t ? ' class="' + t + '"' : '') + '>' + inline(v) + '</b><span>' + inline(c[0].toLowerCase()) + (more ? ' · ' + inline(more) : '') + '</span></div>';
+  }).join('') + '</div>';
+  var root = document.getElementById('sb-plan');
+  var version = root.getAttribute && root.getAttribute('data-version'), byYou = root.getAttribute && root.getAttribute('data-by') === 'user';
+  if (version && +version > 0) ver = 'v' + (+version) + (byYou ? ' · edited by you' : '');
+  else if (byYou) ver = 'edited by you';
+  var lead = tiles + decision + flow;
+
   var toc = '', main = '';
   sections.forEach(function (s, n) {
     var num = s.title.match(/^\s*((?:\d+|[A-Z])(?:\.\d+)*)[.):]?\s+(.*)$/), label = num ? num[2] : s.title, mark = num ? num[1] : String(n + 1);
     var id = slug(label, used), summary = /^(summary|tl;?dr|overview|at a glance|executive summary)\b/i.test(plain(label));
+    var ref = /^(reference|appendix|glossary|fields?|schema|field reference|raw data|evidence|sources)\b/i.test(plain(label));
+    curSection = plain(label); lastHeading = '';
     var subs = '';
     s.lines.forEach(function (l, k) {
       var h3 = l.match(/^###\s+(.*)$/);
@@ -238,17 +338,19 @@
     });
     toc += '<li><a href="#' + id + '"><span class="n">' + esc(mark) + '</span><span>' + inline(plain(label)) + '</span></a></li>' + subs;
     var body = blocks(s.lines).replace(/<h3>(.*?) \{#([\w-]+)\}<\/h3>/g, '<h3 id="$2">$1</h3>');
-    main += '<section class="card' + (summary ? ' summary' : '') + '" id="' + id + '"><header><span class="n">' + esc(mark) + '</span><h2>' + inline(label) +
+    main += '<section class="card' + (summary ? ' summary' : '') + (ref ? ' shut' : '') + '" id="' + id + '"><header><span class="n">' + esc(mark) + '</span><h2>' + inline(label) +
       '</h2>' + sbIcon('chevron-down', 'chev') + '</header><div class="body">' + body + '</div></section>';
   });
 
-  var root = document.getElementById('sb-plan');
   root.innerHTML =
-    '<div class="hero"><div class="kicker">Plan</div><h1>' + inline(title) + '</h1>' + (lede ? '<p class="lede">' + inline(lede) + '</p>' : '') +
-    (chips.length ? '<div class="chips">' + chips.map(function (c) { return '<span class="chip">' + inline(c[0]) + ' <b>' + inline(c[1]) + '</b></span>'; }).join('') + '</div>' : '') + '</div>' +
+    '<header class="top"><div class="line"><h1>' + inline(title) + '</h1>' +
+    (status ? '<span class="pill ' + (tone(status[1]) || 'info') + '">' + inline(status[1]) + '</span>' : '') +
+    (ver ? '<span class="ver">' + esc(ver) + '</span>' : '') + '</div>' +
+    (meta.length ? '<div class="meta">' + meta.map(inline).join('<i>·</i>') + '</div>' : '') +
+    (lede ? '<p class="lede">' + inline(lede) + '</p>' : '') + '</header>' +
     '<nav class="toc"><div class="tools"><input id="q" type="search" placeholder="Filter…" aria-label="Filter the plan"><button class="btn" id="fold" title="Collapse or expand every section">Collapse</button></div>' +
     '<ol>' + toc + '</ol><div class="progress" id="prog" hidden></div></nav>' +
-    '<main>' + main + '<div class="empty" id="empty">Nothing matches.</div></main>';
+    '<main>' + (lead ? '<div class="opener">' + lead + '</div>' : '') + main + '<div class="empty" id="empty">Nothing matches.</div></main>';
   document.title = plain(title);
   if (location.hash) { var target = document.getElementById(decodeURIComponent(location.hash.slice(1))); if (target) setTimeout(function () { target.scrollIntoView(); }, 0); }
 
@@ -320,7 +422,8 @@
       });
     });
     var b = tb.querySelector('[data-view]');
-    b.addEventListener('click', function () { var on = tb.classList.toggle('as-cards'); b.textContent = on ? 'Table view' : 'Card view'; });
+    var alt = b.getAttribute('data-alt') || 'as-cards', name = alt === 'as-steps' ? 'Step view' : 'Card view';
+    b.addEventListener('click', function () { var on = tb.classList.toggle(alt); b.textContent = on ? 'Table view' : name; });
   });
   // filter: sections, then table rows and cards, by text
   var q = document.getElementById('q');
@@ -329,7 +432,7 @@
     cards.forEach(function (c) {
       var hit = !v || c.textContent.toLowerCase().indexOf(v) >= 0;
       c.classList.toggle('hide', !hit);
-      if (hit) { any = true; if (v) c.classList.remove('shut'); }
+      if (hit) { any = true; if (v) { c.classList.remove('shut'); c.querySelectorAll('details.fold').forEach(function (d) { d.open = true; }); } }
       c.querySelectorAll('tbody tr, .rowcard').forEach(function (r) { r.style.display = !v || r.textContent.toLowerCase().indexOf(v) >= 0 ? '' : 'none'; });
     });
     document.getElementById('empty').style.display = any ? 'none' : 'block';

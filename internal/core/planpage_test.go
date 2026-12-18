@@ -36,6 +36,12 @@ func TestPlanPageEscapes(t *testing.T) {
 	if strings.Count(p, "<script") != 2 || !strings.Contains(p, `\u003c/script\u003e\u003cscript\u003ealert`) || strings.Contains(p, "<title>a</title>") {
 		t.Fatalf("the plan broke out of its frame:\n%s", p[:300])
 	}
+	if p := PlanPageAt("T", "# T", 3, "user"); !strings.Contains(p, `id="sb-plan" data-version="3" data-by="user"></div>`) {
+		t.Error("the page doesn't carry its version and author")
+	}
+	if p := PlanPageAt("T", "# T", 0, "agent\" onload=\"x"); strings.Contains(p, "data-by") || strings.Contains(p, "data-version") {
+		t.Error("an agent's or an unknown version leaks into the page")
+	}
 }
 
 // SB_CANVAS_RENDER=in.html:out.html checks a canvas source and writes its page.
@@ -350,7 +356,7 @@ func TestCanvasKeptVariants(t *testing.T) {
 }
 
 // renderPlanJS runs plan.js in node with a stub DOM and returns the HTML it renders for md.
-func renderPlanJS(t *testing.T, md string) string {
+func renderPlanJS(t *testing.T, md string, env ...string) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -359,7 +365,7 @@ func renderPlanJS(t *testing.T, md string) string {
 	stub := `
 const any = () => new Proxy(function () {}, { get: (t, k) => k === "forEach" ? () => {} : k === Symbol.iterator ? [][Symbol.iterator] : k === "length" ? 0 : any(), apply: () => any(), set: () => true });
 let html = "";
-const root = new Proxy({}, { get: (t, k) => k === "querySelectorAll" ? () => [] : k === "innerHTML" ? html : any(), set: (t, k, v) => { if (k === "innerHTML") html = v; return true; } });
+const root = new Proxy({}, { get: (t, k) => k === "querySelectorAll" ? () => [] : k === "getAttribute" ? (a) => process.env["ATTR_" + a.replace(/-/g, "_")] || null : k === "innerHTML" ? html : any(), set: (t, k, v) => { if (k === "innerHTML") html = v; return true; } });
 globalThis.location = { hash: "" };
 globalThis.document = new Proxy({}, { get: (t, k) => k === "getElementById" ? (id) => id === "sb-plan-src" ? { textContent: process.env.MD } : id === "sb-plan" ? root : any() : any() });
 globalThis.window = globalThis; globalThis.addEventListener = () => {}; globalThis.setTimeout = () => {};
@@ -367,7 +373,7 @@ try { const fs = require("fs"); (0, eval)(fs.readFileSync(process.env.ICONS, "ut
 process.stdout.write(html);
 `
 	cmd := exec.Command(node, "-e", stub)
-	cmd.Env = append(os.Environ(), "MD="+md, "JS=pages/plan.js", "ICONS=../../runner/graphic/icons.js", "BLOCKS=../../runner/graphic/blocks.js") // (as PlanPage puts them)
+	cmd.Env = append(append(os.Environ(), "MD="+md, "JS=pages/plan.js", "ICONS=../../runner/graphic/icons.js", "BLOCKS=../../runner/graphic/blocks.js"), env...) // (as PlanPage puts them)
 	b, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, b)
@@ -428,6 +434,43 @@ func TestCanvasCommentsAndAttrs(t *testing.T) {
 	}
 	if p := checkCanvas(strings.Replace(src, "<button", `<svg><symbol id="icon"><path d="M0 0"/></symbol><use href="#icon"/></svg><button`, 1)); p != "" {
 		t.Errorf("a local <use>: %s", p)
+	}
+}
+
+// The page opens on its lead: title, status and version on one line, the plan's fields as
+// tiles, the decision and the first flow moved up out of their sections (once, escaped); a short
+// table with sizes reads as steps; a long reference table and a reference section start folded.
+func TestPlanJSLead(t *testing.T) {
+	md := "# Export chats\nStatus: Proposed\nSize: M · 2 days\nRisk: Low\nOwner: planner\nRepos: switchboard-core, switchboard, switchboard-android\n\nOne file per chat.\n\n" +
+		"## Summary\n\n- Zipped on the server.\n\n> [!DECISION] Ship <b>B</b>\n> One JSON Lines file per chat plus a manifest.\n\n" +
+		"## Files\n\n```flow\nchat -> events -> manifest.json -> export.zip (new)\n```\n\n" +
+		"## Steps\n\n| # | Step | Size | Risk |\n|---|---|---|---|\n| 1 | Writer for chat lines | S · 1 d | low |\n| 2 | Zip on the server | M · 2–3 d | medium |\n\n" +
+		"## Reference\n\n### Fields\n\n| Field | Meaning |\n|---|---|\n" + strings.Repeat("| id | the chat's id |\n", 12)
+	page := renderPlanJS(t, md, "ATTR_data_version=2", "ATTR_data_by=user")
+	for _, want := range []string{
+		`<div class="line"><h1>Export chats</h1><span class="pill new">Proposed</span><span class="ver">v2 · edited by you</span></div>`,
+		`<div class="meta">Repos switchboard-core, switchboard, switchboard-android</div>`,
+		`<div class="fact"><b>M</b><span>size · 2 days</span></div>`, `<div class="fact"><b class="good">Low</b><span>risk</span></div>`,
+		`<div class="callout lead decision">`, `<div class="k">Decision for you</div>`, `Ship &lt;b&gt;B&lt;/b&gt;`,
+		`<div class="leadflow"><div class="cap">Files</div><div class="chain"><span class="node2">chat</span>`, `<span class="node2 t-new">export.zip</span>`,
+		`<div class="tbl as-steps"`, `<span class="sn">1</span><div class="stx"><b>Writer for chat lines</b><small>1 d</small></div><span class="sr"><span class="pill good">low</span><span class="size s">S</span></span>`,
+		`<details class="fold"><summary>`, `<span>Fields (12 rows)</span><span class="f">folded</span>`,
+		`<section class="card shut" id="reference">`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Errorf("the page lacks %s", want)
+		}
+	}
+	if strings.Count(page, "One JSON Lines file") != 1 || strings.Contains(page, `id="files"`) {
+		t.Error("the decision or the flow stayed in its section (or the section it emptied stayed)")
+	}
+	if strings.Index(page, "callout lead") > strings.Index(page, `<section class="card`) {
+		t.Error("the decision isn't before the sections")
+	}
+	// an older plan without fields, decision or flow: no lead, its sections as they were
+	old := renderPlanJS(t, "# Old plan\n\nSome text.\n\n## Summary\n\n- one\n")
+	if strings.Contains(old, `class="opener"`) || strings.Contains(old, `class="ver"`) || !strings.Contains(old, `<section class="card summary" id="summary">`) {
+		t.Errorf("an older plan changed: %s", old)
 	}
 }
 
