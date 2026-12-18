@@ -828,6 +828,7 @@ The transcript has two views. The default, tidy, folds the agent's steps; **Sett
 | `wait_for_messages` | Waiting for agents |
 | `send_message` | Messaging an agent |
 | `team_status` | Checking on agents |
+| `drop_pending` | Dropping a pending agent |
 | `report` | Reporting back |
 | `ask_user` | Asking you |
 | `attach` | Attaching a file |
