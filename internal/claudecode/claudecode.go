@@ -235,38 +235,51 @@ func (i *Installer) install(ctx context.Context, progress func(done, total int64
 	if err := os.MkdirAll(i.root, 0o755); err != nil {
 		return err
 	}
-	tgz := filepath.Join(i.root, i.lock.Version+".tgz")
-	defer os.Remove(tgz)
+	// Its own work folder (private to this user, a name no other install shares): another
+	// installer on this data directory (an agent process that hasn't ended yet) can't write
+	// into the archive this one checked, or into the folder it renames into place.
+	work, err := os.MkdirTemp(i.root, workPrefix)
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(work)
+	tgz := filepath.Join(work, "package.tgz")
 	if err := fetch(ctx, a, tgz, progress); err != nil {
 		return fmt.Errorf("downloading Claude Code %s: %w", i.lock.Version, err)
 	}
-	tmp := i.Dir() + ".tmp"
-	_ = os.RemoveAll(tmp)
-	if err := os.MkdirAll(tmp, 0o755); err != nil {
+	tmp := filepath.Join(work, i.lock.Version)
+	if err := os.Mkdir(tmp, 0o755); err != nil {
 		return err
 	}
 	if err := extractBinary(tgz, filepath.Join(tmp, "claude")); err != nil {
-		_ = os.RemoveAll(tmp)
 		return fmt.Errorf("unpacking Claude Code %s: %w", i.lock.Version, err)
 	}
 	// (chats run as their project's user, not this one: readable and runnable by all,
 	// whatever this process's umask)
 	for _, p := range []string{i.root, tmp, filepath.Join(tmp, "claude")} {
 		if err := os.Chmod(p, 0o755); err != nil {
-			_ = os.RemoveAll(tmp)
 			return err
 		}
 	}
 	_ = os.RemoveAll(i.Dir())
 	if err := os.Rename(tmp, i.Dir()); err != nil {
-		_ = os.RemoveAll(tmp)
 		return err
 	}
 	i.prune()
 	return nil
 }
 
-// prune removes the folders of pins older than the one before the current pin.
+// workPrefix starts an install's work folder in the root (the download and the unpacked
+// program before it moves into place); staleWork is the age past which one is a crashed
+// install's leftovers (an install takes at most installLimit).
+const (
+	workPrefix = ".install-"
+	staleWork  = 2 * installLimit
+)
+
+// prune removes the folders of pins older than the one before the current pin, and what
+// interrupted installs left: their work folders, and the archives and half-made folders of
+// installers before work folders (<version>.tgz, <version>.tmp).
 func (i *Installer) prune() {
 	ents, err := os.ReadDir(i.root)
 	if err != nil {
@@ -278,11 +291,20 @@ func (i *Installer) prune() {
 	}
 	var old []dir
 	for _, e := range ents {
-		if !e.IsDir() || e.Name() == i.lock.Version || strings.HasSuffix(e.Name(), ".tmp") {
+		name := e.Name()
+		fi, err := e.Info()
+		if err != nil || name == i.lock.Version {
 			continue
 		}
-		if fi, err := e.Info(); err == nil {
-			old = append(old, dir{e.Name(), fi.ModTime()})
+		switch {
+		case strings.HasPrefix(name, workPrefix): // (another install's under way: only a stale one goes)
+			if time.Since(fi.ModTime()) > staleWork {
+				_ = os.RemoveAll(filepath.Join(i.root, name))
+			}
+		case !e.IsDir() || strings.HasSuffix(name, ".tmp"):
+			_ = os.RemoveAll(filepath.Join(i.root, name))
+		default:
+			old = append(old, dir{name, fi.ModTime()})
 		}
 	}
 	sort.Slice(old, func(a, b int) bool { return old[a].at.After(old[b].at) }) // (newest first: kept)

@@ -94,8 +94,8 @@ func TestEnsureInstallsThePinnedBinary(t *testing.T) {
 			t.Errorf("%s: %v, want rwxr-xr-x (the chat's user isn't this one)", p, fi.Mode())
 		}
 	}
-	if _, err := os.Stat(filepath.Join(i.root, "9.9.9.tgz")); !os.IsNotExist(err) {
-		t.Fatalf("the archive was kept: %v", err)
+	if ents, _ := os.ReadDir(i.root); len(ents) != 1 || ents[0].Name() != "9.9.9" {
+		t.Fatalf("the data folder holds %v, want the version's folder alone (no archive or work folder kept)", ents)
 	}
 	if err := i.Ensure(context.Background(), nil); err != nil || *hits != 1 {
 		t.Fatalf("again: %v, %d downloads", err, *hits)
@@ -164,17 +164,25 @@ func TestOnlyTheRegistry(t *testing.T) {
 	}
 }
 
-// A new pin keeps the one before it (a running chat may still use it) and removes older ones.
+// A new pin keeps the one before it (a running chat may still use it) and removes older ones,
+// and what interrupted installs left (an old archive, a half-made folder, a stale work
+// folder), but not the work folder of an install under way.
 func TestPruneKeepsThePreviousPin(t *testing.T) {
 	body := tgz(t, map[string]string{"package/claude": "new"})
 	i, _ := served(t, "3.0.0", body, Archive{Size: int64(len(body)), SHA256: sum(body)})
-	for n, v := range []string{"1.0.0", "2.0.0"} {
+	for n, v := range []string{"1.0.0", "2.0.0", "2.0.0.tmp", workPrefix + "crashed", workPrefix + "busy"} {
 		d := filepath.Join(i.root, v)
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			t.Fatal(err)
 		}
 		at := time.Now().Add(time.Duration(n-2) * time.Hour)
+		if v == workPrefix+"crashed" {
+			at = time.Now().Add(-staleWork - time.Minute)
+		}
 		_ = os.Chtimes(d, at, at)
+	}
+	if err := os.WriteFile(filepath.Join(i.root, "2.0.0.tgz"), []byte("half"), 0o644); err != nil {
+		t.Fatal(err)
 	}
 	if err := i.Ensure(context.Background(), nil); err != nil {
 		t.Fatal(err)
@@ -184,7 +192,7 @@ func TestPruneKeepsThePreviousPin(t *testing.T) {
 	for _, e := range ents {
 		names = append(names, e.Name())
 	}
-	if strings.Join(names, ",") != "2.0.0,3.0.0" {
+	if strings.Join(names, ",") != workPrefix+"busy,2.0.0,3.0.0" {
 		t.Fatalf("left %v, want the previous pin and the new one", names)
 	}
 }
