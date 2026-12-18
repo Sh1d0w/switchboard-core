@@ -212,6 +212,33 @@ func TestIdleStop(t *testing.T) {
 	}
 }
 
+// A served VM with containers stops by the idle rule once its chat's turn ended the rule's
+// time ago with no Docker call since; mid-turn, or never told, it runs on.
+func TestIdleAfterTurnEnded(t *testing.T) {
+	r := newRig(t, 50*time.Millisecond)
+	for _, th := range []string{"t1", "t2", "t3"} {
+		ping(t, r.attach(t, th), "/_ping")
+		r.f.Containers[r.m.UnitName(th)] = 1
+	}
+	r.m.SetTurn("t1", false)
+	r.m.SetTurn("t2", true)
+	chatvm.TickForTests(r.m, r.ctx)
+	if s := r.state(t, "t1"); s.State != chatvm.Running || s.IdleAt.IsZero() {
+		t.Fatalf("stopped before the rule's time, or no time given: %+v", s)
+	}
+	time.Sleep(100 * time.Millisecond)
+	r.m.SetTurn("t1", false) // (the runner asking again between turns doesn't restart the clock)
+	chatvm.TickForTests(r.m, r.ctx)
+	if s := r.state(t, "t1"); s.State != chatvm.Stopped || s.By != chatvm.ByIdle || !r.disk("t1") {
+		t.Fatalf("turn ended, containers left running: %+v", s)
+	}
+	for _, th := range []string{"t2", "t3"} {
+		if s := r.state(t, th); s.State != chatvm.Running {
+			t.Fatalf("%s (mid-turn or not told): %+v", th, s)
+		}
+	}
+}
+
 // §3.8: the chat stops: its VM stops, its disk is kept.
 func TestChatStopKeepsDisk(t *testing.T) {
 	r := newRig(t, time.Hour)
@@ -300,6 +327,40 @@ func TestAdopt(t *testing.T) {
 	// it answers the adopted VM's chat once the chat's socket is served again
 	if code, _ := ping(t, r.attach2(t, m2, "t1"), "/_ping"); code != 200 || len(r.f.Started) != 1 {
 		t.Fatalf("adopted VM: %d, starts %v", code, r.f.Started)
+	}
+}
+
+// A restart reads a stopped VM's stop time back (its disk's day stopped counts from it), not
+// its state file's (its start's); one that stopped unseen counts from the restart.
+func TestAdoptKeepsTheStopTime(t *testing.T) {
+	r := newRig(t, time.Hour)
+	ping(t, r.attach(t, "t1"), "/_ping")
+	if err := r.m.Stop(r.ctx, "t1", chatvm.ByUser); err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(r.dir, "vm", "state")
+	started, stopped := time.Now().Add(-72*time.Hour), time.Now().Add(-2*time.Hour)
+	os.Chtimes(filepath.Join(state, "t1.json"), started, started)
+	os.Chtimes(filepath.Join(state, "t1.stopped"), stopped, stopped)
+	adopted := func() time.Time {
+		exe, _ := os.Executable()
+		m, err := chatvm.New(chatvm.Config{Dir: filepath.Join(r.dir, "vm"), Program: exe, Units: r.f, Dial: r.f.Dial, MemMB: 4096, CPUs: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		chatvm.AdoptForTests(m, r.ctx)
+		s, ok := m.Get("t1")
+		if !ok || s.State != chatvm.Stopped {
+			t.Fatalf("not adopted stopped: %+v", s)
+		}
+		return s.StoppedAt
+	}
+	if at := adopted(); at.Sub(stopped).Abs() > time.Second {
+		t.Fatalf("stopped at %v, want %v", at, stopped)
+	}
+	os.Remove(filepath.Join(state, "t1.stopped"))
+	if at := adopted(); time.Since(at) > time.Minute {
+		t.Fatalf("an unseen stop dated %v: its disk would go early", at)
 	}
 }
 

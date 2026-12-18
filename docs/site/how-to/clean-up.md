@@ -101,9 +101,15 @@ swbctl artifact rm <id> <id>             # delete for good
   machine's tidy-up, as on the server.
 - A **chat container on the server that stopped by itself** is removed when Switchboard
   notices (machines already did this).
-- **Low on disk** (below 5 GB free): the server sweeps its images and caches, or a machine
-  tidies itself, at once rather than at the next round (at most every 10 minutes), besides
-  placement avoiding it.
+- **Stopped chat disks:** a chat's Docker, browser and device disks go once a done or archived
+  chat is finished, or after a day stopped while it idles (its workspace stays); a chat folder
+  whose chat is gone goes at the next sweep ([Stopped chat disks](../concepts/done-archive-retention.md#stopped-chat-disks)).
+- **Low on disk** (below 15% of the disk free, at least 5 GiB, at most 100 GiB): the server
+  sweeps its images and caches, or a machine tidies itself, and done and archived chats'
+  stopped disks there are freed, at once rather than at the next round (at most every 10
+  minutes), besides placement avoiding it.
+- Never cleaned automatically: what chats start from (the current base and project images, the
+  shared registry and layer cache with private images, package caches under their cap).
 - Not automatic: chats' motion and recording caches (cleared from the Storage tab only), and
   earlier versions' base images on the server (another Switchboard on the same Docker may
   still use one; the Storage tab shows them).

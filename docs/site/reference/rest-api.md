@@ -999,7 +999,7 @@ The token is shown this once; the server keeps only its hash. Run the install co
   "taken": "2026-12-08T08:35:32Z",
   "partial": false,
   "disk": {"path": "/var/lib/docker", "total": 509943480320, "used": 346139385856, "free": 145273102336},
-  "totals": {"images": 4261820914, "build_cache": 0, "projects": 16781312, "chats": 6291456, "other": 450560, "reclaimable": 99977040},
+  "totals": {"images": 4261820914, "build_cache": 0, "projects": 16781312, "chats": 6291456, "other": 450560, "reclaimable": 99977040, "tidy": 6291456},
   "images": [{"id": "sha256:…", "names": ["127.0.0.1:45497/sb/p-pj_e5ff009473:0123456789ab", "127.0.0.1:45497/sb/p-pj_e5ff009473@sha256:…"],
               "project": "pj_e5ff009473", "project_name": "Harbor Lights", "kind": "project", "current": false, "in_use": false,
               "size": 4100000000, "unique": 30020000, "created": "2026-12-08T08:30:11Z",
@@ -1009,7 +1009,7 @@ The token is shown this once; the server keeps only its hash. Run the install co
                 "parts": {"repos": 5242880, "upstream": 0, "cache": 8388608, "build": 4096, "other": 0},
                 "chats_here": {"running": 0, "held": 0, "freed": 2}, "last_active": "2026-12-01T10:00:00Z",
                 "clean": {"ok": true, "note": "its copy and image here go; …"}, "clean_cache": {"ok": true, "note": "…"}}],
-  "chats": [{"id": "t_mach1", "title": "", "project": "", "state": "unknown", "size": 6291456,
+  "chats": [{"id": "t_mach1", "title": "", "project": "", "state": "deleted", "size": 6291456,
              "parts": {"work": 0, "scratch_cache": 6291456, "renders": 0, "home": 0},
              "clean_cache": {"ok": true, "note": "motion and recording caches and stills: …"}}],
   "other": [{"name": "assets", "size": 450560}, {"name": "tmp", "size": 0}],
@@ -1021,9 +1021,11 @@ The token is shown this once; the server keeps only its hash. Run the install co
 - `images` are Switchboard's: labelled `switchboard=1` and named as Switchboard names them (`switchboard/base:<hash>`, `switchboard/p-<project>:<hash>`, or a pull's registry name), or untagged leftovers of its builds (`names` empty). One per image id with all its names. `unique` is what removing it frees (the layers no other image shares), `size` the whole image. `kind` is `base` or `project`; `current` means chats starting here use it; `current_unknown` (only when true) means that can't be told now (the server can't read its base image: no clean-up then); `pulled` means it came from the server's registry rather than being built there; `in_use` means a container uses it. `totals.images` counts each shared layer once, so it is about, not exactly, the sum.
 - An image is offered for clean-up only when it is this server's or machine's own: every name of it is one its pulls gave (under its own registry proxy) or its builds gave, labelled with its host (`switchboard.host`). On the server itself an earlier base image is never offered: another Switchboard on the same Docker (a test server, another version) may build on it.
 - `projects[].parts`: `repos` (mirrors), `upstream`, `cache` (package caches), `build` (image build files), `other` (memory, skills). `chats_here` counts the project's chats on this machine: `running`, `held` (finished or not, still holding a workspace) and `freed`; `last_active` is the newest of them (empty when none).
-- `chats[].state` is `running`, `idle`, `done`, `archived`, or `unknown` (a folder no chat of this server owns). `parts`: `work`, `scratch_cache` (motion and recording caches and stills: made again when needed), `renders` (videos and recordings in `/work/.scratch`: listed, never cleaned), `home`.
+- `chats[].state` is `running`, `idle`, `done`, `archived`, `deleted` (a folder whose chat is gone: the next sweep removes it), or `unknown`. `parts`: `work`, `scratch_cache` (motion and recording caches and stills: made again when needed), `renders` (videos and recordings in `/work/.scratch`: listed, never cleaned), `home`.
 - Each `clean`, `clean_cache` is `{ok, note}` (what the clean-up costs later) or `{ok: false, why_not}`.
-- `totals.reclaimable` is what the offered clean-ups would free together.
+- `totals.reclaimable` is what the offered clean-ups would free together, but for what chats start from (the current images of projects used there, package caches: offered item by item, not counted), plus every chat's stopped disk (each offered: **Free disk**).
+- `build_cache.stale` (additive, omitted when 0) is the part of the build cache unused for a day: what `tidy` prunes of it.
+- `totals.tidy` (additive) is about what `tidy` frees now: earlier images and the images of projects no chat needs there, the build cache unused for a day, copies no chat needs (on machines), chat folders whose chat is gone, and the stopped Docker, browser and device disks of done and archived chats and of idle chats stopped for a day. Clients show it, when present, as what Tidy frees.
 
 It answers `503` `{"error"}` when the machine can't be measured now (offline, restarting), and `409` `{"error": "update this machine …"}` when the machine runs a Switchboard from before storage reports.
 
@@ -1036,7 +1038,7 @@ It answers `503` `{"error"}` when the machine can't be measured now (offline, re
 | `project_cache` | project id | the project's package cache there |
 | `chat_cache` | chat id | the chat's motion and recording caches and stills (videos, recordings and compositions stay); refused while it runs |
 | `build_cache` | — | Switchboard's own Docker build cache there |
-| `tidy` | — | the regular tidy-up, now: chats and projects the machine no longer needs, earlier images, oversized package caches, the build cache |
+| `tidy` | — | the regular tidy-up, now: chats and projects the machine no longer needs, earlier images, oversized package caches, the build cache, the stopped disks of done and archived chats and of idle chats stopped for a day, chat folders whose chat is gone; never the current images of projects used there, the shared registry or package caches under their cap |
 | `resource_disk` | `<chat>/<kind>` | a chat's Docker VM disk (its images, containers, volumes); refused while it runs |
 | `resource_shared` | the item's `id` | the machine's VM image; refused while a VM uses it (built again on next use) |
 

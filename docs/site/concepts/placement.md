@@ -86,7 +86,7 @@ about as much room. It never sends a chat to a crowded machine because it's chea
 
 Some machines are passed over while others are better:
 
-1. A machine with less than **5 GiB free** on Docker's disk, or less than **1 GiB of
+1. A machine with less than **15% of Docker's disk free** (at least 5 GiB, at most 100 GiB), or less than **1 GiB of
    memory available**, is skipped.
 2. A machine running as many chats as its **capacity** comes after the ones with room.
    Capacity is a preference, not a limit: when every machine is full, the chat still starts
@@ -97,7 +97,8 @@ disk, then the most memory), and the chat shows a warning saying so.
 
 A machine found below the disk floor is also tidied at once (at most every 10 minutes): the
 server sweeps its own images and package caches, another machine runs its tidy-up (what it no
-longer needs, earlier images, oversized caches, the build cache). A lone server is checked every
+longer needs, earlier images, oversized caches, the build cache), and the stopped Docker,
+browser and device disks of done and archived chats there are freed. A lone server is checked every
 5 minutes for this, though placement has nothing to choose. See a machine's storage item by item
 in [Add machines](../how-to/add-machines.md#see-and-free-a-machines-storage).
 

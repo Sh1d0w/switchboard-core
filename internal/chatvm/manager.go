@@ -163,6 +163,8 @@ type vm struct {
 	token                 string
 	started, used, ended  time.Time
 	conns                 int
+	called                time.Time // its last Docker call (used also counts its containers running)
+	turnEnd               time.Time // when its chat's turn ended (zero: mid-turn, or not told: SetTurn)
 	stats                 GuestStats
 	statsAt               time.Time
 	cgroup                string
@@ -313,6 +315,31 @@ func validThread(t string) bool { return threadRe.MatchString(t) }
 func (m *Manager) chatDir(t string) string   { return filepath.Join(m.cfg.Dir, "chats", t) }
 func (m *Manager) statePath(t string) string { return filepath.Join(m.cfg.Dir, "state", t+".json") }
 
+// stopPath marks when a chat's resource stopped: its state file's time is its start's, and
+// a restart reads the stop from here (a later start's state file outdates it).
+func (m *Manager) stopPath(t string) string { return filepath.Join(m.cfg.Dir, "state", t+".stopped") }
+
+func (m *Manager) markStopped(t string) {
+	j, err := os.Stat(m.statePath(t))
+	if err != nil {
+		return
+	}
+	if s, err := os.Stat(m.stopPath(t)); err == nil && !s.ModTime().Before(j.ModTime()) {
+		return // (stopped since its start already: the first stop counts)
+	}
+	_ = os.WriteFile(m.stopPath(t), nil, 0o600)
+}
+
+// stoppedAt: when an adopted stopped resource stopped; now when nothing saw it stop.
+func (m *Manager) stoppedAt(t string) time.Time {
+	j, jerr := os.Stat(m.statePath(t))
+	s, serr := os.Stat(m.stopPath(t))
+	if jerr == nil && serr == nil && !s.ModTime().Before(j.ModTime()) {
+		return s.ModTime()
+	}
+	return time.Now()
+}
+
 // UnitName is the unit of a chat's VM. Its prefix names this manager's folder: servers and
 // machine agents sharing one computer's systemd (a test server beside a machine agent) each
 // keep to their own units.
@@ -383,9 +410,7 @@ func (m *Manager) adopt(ctx context.Context) {
 				v := m.vmLocked(t)
 				v.project, v.work, v.owner, v.cid, v.token = s.Project, s.Work, Owner{s.UID, s.GID}, s.CID, s.Token
 				v.state, v.by, v.progress, v.tier = Stopped, ByMachine, nil, tierOf(s.Tier)
-				if fi, err := os.Stat(m.statePath(t)); err == nil {
-					v.ended = fi.ModTime()
-				}
+				v.ended = m.stoppedAt(t)
 			}
 		}
 		m.mu.Unlock()
@@ -796,8 +821,24 @@ func (m *Manager) stepLine(v *vm) string {
 func (m *Manager) use(v *vm, d int) {
 	m.mu.Lock()
 	v.conns += d
-	v.used = time.Now()
+	v.used, v.called = time.Now(), time.Now()
 	m.mu.Unlock()
+}
+
+// SetTurn tells whether the chat is mid-turn (its runner's calls say): a VM whose chat's
+// turn ended IdleAfter ago, with no Docker call since, stops though containers run in it (a
+// stack left up between turns holds the machine's memory for nothing).
+func (m *Manager) SetTurn(thread string, busy bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	v := m.vms[thread]
+	switch {
+	case v == nil:
+	case busy:
+		v.turnEnd = time.Time{}
+	case v.turnEnd.IsZero(): // (between turns the runner asks again every 25 s: the first says when)
+		v.turnEnd = time.Now()
+	}
 }
 
 // ---------- start and stop ----------
@@ -1365,6 +1406,7 @@ func (m *Manager) remove(thread string) error {
 	if err := os.RemoveAll(m.chatDir(thread)); err != nil {
 		return err
 	}
+	_ = os.Remove(m.stopPath(thread))
 	if err := os.Remove(m.statePath(thread)); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
@@ -1544,8 +1586,8 @@ func (m *Manager) tickOne(ctx context.Context, v *vm) {
 }
 
 // idleLocked: the idle rule stops v now, and as whom (m.mu held): no call and no container
-// for the rule's time, or containers but no chat serving it for UnservedAfter (by its chat,
-// then).
+// for the rule's time; or containers, but its chat's turn ended and no call came for the
+// rule's time; or containers but no chat serving it for UnservedAfter (by its chat, then).
 func (m *Manager) idleLocked(v *vm) (bool, string) {
 	if v.conns != 0 {
 		return false, ""
@@ -1553,7 +1595,14 @@ func (m *Manager) idleLocked(v *vm) (bool, string) {
 	if v.stats.Containers == 0 {
 		return time.Since(v.used) >= m.cfg.IdleAfter, ByIdle
 	}
-	return v.ln == nil && time.Since(v.used) >= m.cfg.UnservedAfter, ByChat
+	if v.ln != nil {
+		return m.turnIdleLocked(v), ByIdle
+	}
+	return time.Since(v.used) >= m.cfg.UnservedAfter, ByChat
+}
+
+func (m *Manager) turnIdleLocked(v *vm) bool {
+	return !v.turnEnd.IsZero() && time.Since(v.turnEnd) >= m.cfg.IdleAfter && time.Since(v.called) >= m.cfg.IdleAfter
 }
 
 // ---------- lists ----------
@@ -1576,6 +1625,8 @@ func (m *Manager) statusOf(v *vm) Status {
 			s.IdleAt = v.used.Add(m.cfg.IdleAfter)
 		case v.ln == nil:
 			s.IdleAt = v.used.Add(m.cfg.UnservedAfter)
+		case !v.turnEnd.IsZero():
+			s.IdleAt = latest(v.turnEnd, v.called).Add(m.cfg.IdleAfter)
 		}
 	} else {
 		s.StartedAt = time.Time{}
@@ -1650,6 +1701,12 @@ func (m *Manager) State(thread string) (string, bool) {
 }
 
 func (m *Manager) changed(v *vm) {
+	m.mu.Lock()
+	stopped := v.state == Stopped || v.state == Failed
+	m.mu.Unlock()
+	if stopped {
+		m.markStopped(v.thread)
+	}
 	if m.cfg.Changed == nil {
 		return
 	}
@@ -1868,3 +1925,10 @@ func (l *connLimiter) give(cid uint32) {
 }
 func (l egressListener) Close() error   { return l.ln.Close() }
 func (l egressListener) Addr() net.Addr { return l.ln.Addr() }
+
+func latest(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}

@@ -310,7 +310,7 @@ needs no reading.
 | Project → **Remove** (machines only) | The project's copy, package cache, image build files and images here | The next chat of it here fetches the repositories and image again |
 | Project → **Empty cache** | The project's package cache here | Its chats download packages again |
 | Chat → **Clear caches** | The chat's motion and recording caches and stills | Tools make them again when needed; videos, recordings and motion compositions stay |
-| **Tidy now** | What the regular tidy-up removes, now: copies of finished and deleted chats, projects no chat needs here, earlier images, oversized package caches, the build cache | As above |
+| **Tidy now** | What the regular tidy-up removes, now: copies of finished and deleted chats, projects no chat needs here (their images too), earlier images, oversized package caches, the build cache unused for a day, the stopped Docker, browser and device disks of done and archived chats and of idle chats stopped a day, folders of deleted chats. Never the shared registry and layer cache, the current images of projects used here, or package caches under their cap | As above |
 
 What can't be cleaned, and why:
 

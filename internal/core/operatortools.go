@@ -1228,7 +1228,7 @@ func opMachineStorage(c *opCallCtx, a opArgs) opResult {
 	}
 	v := map[string]any{"machine": m.Name, "taken": r.Taken, "partial": r.Partial,
 		"disk":   map[string]any{"total": opGB(r.Disk.Total), "used": opGB(r.Disk.Used), "free": opGB(r.Disk.Free)},
-		"totals": map[string]any{"images": gb(r.Totals.Images), "build_cache": gb(r.Totals.BuildCache), "projects": gb(r.Totals.Projects), "chats": gb(r.Totals.Chats), "other": gb(r.Totals.Other), "resources": gb(r.Totals.Resources), "reclaimable": gb(r.Totals.Reclaimable)},
+		"totals": map[string]any{"images": gb(r.Totals.Images), "build_cache": gb(r.Totals.BuildCache), "projects": gb(r.Totals.Projects), "chats": gb(r.Totals.Chats), "other": gb(r.Totals.Other), "resources": gb(r.Totals.Resources), "reclaimable": gb(r.Totals.Reclaimable), "tidy": gb(r.Totals.Tidy)},
 		"images": len(r.Images), "projects": projects,
 		"clean_up": "Settings → Machines → " + m.Name + " → Storage"}
 	return opResult{view: v, title: "Machine storage · " + m.Name}

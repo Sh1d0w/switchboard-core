@@ -234,6 +234,31 @@ func (m *Manager) netDir(t string) string    { return filepath.Join(m.chatDir(t)
 func (m *Manager) statePath(t string) string { return filepath.Join(m.cfg.Dir, "state", t+".json") }
 func (m *Manager) runDir(t string) string    { return filepath.Join(m.devDir(t), "run") }
 
+// stopPath marks when a chat's resource stopped: its state file's time is its start's, and
+// a restart reads the stop from here (a later start's state file outdates it).
+func (m *Manager) stopPath(t string) string { return filepath.Join(m.cfg.Dir, "state", t+".stopped") }
+
+func (m *Manager) markStopped(t string) {
+	j, err := os.Stat(m.statePath(t))
+	if err != nil {
+		return
+	}
+	if s, err := os.Stat(m.stopPath(t)); err == nil && !s.ModTime().Before(j.ModTime()) {
+		return // (stopped since its start already: the first stop counts)
+	}
+	_ = os.WriteFile(m.stopPath(t), nil, 0o600)
+}
+
+// stoppedAt: when an adopted stopped resource stopped; now when nothing saw it stop.
+func (m *Manager) stoppedAt(t string) time.Time {
+	j, jerr := os.Stat(m.statePath(t))
+	s, serr := os.Stat(m.stopPath(t))
+	if jerr == nil && serr == nil && !s.ModTime().Before(j.ModTime()) {
+		return s.ModTime()
+	}
+	return time.Now()
+}
+
 // UnitName is the unit of a chat's device. Its prefix names this manager's folder: servers
 // and machine agents sharing one computer's systemd each keep to their own units.
 func (m *Manager) UnitName(t string) string { return m.unitPre + t }
@@ -312,9 +337,7 @@ func (m *Manager) adopt(ctx context.Context) {
 			d := m.devLocked(t)
 			d.project, d.api, d.profile, d.base = s.Project, s.API, s.Profile, s.Base
 			d.state, d.by = Stopped, ByMachine
-			if fi, err := os.Stat(m.statePath(t)); err == nil {
-				d.ended = fi.ModTime()
-			}
+			d.ended = m.stoppedAt(t)
 		}
 		m.mu.Unlock()
 	}
@@ -585,6 +608,12 @@ func (m *Manager) Running() []string {
 }
 
 func (m *Manager) changed(d *device) {
+	m.mu.Lock()
+	stopped := d.state == Stopped || d.state == Failed
+	m.mu.Unlock()
+	if stopped {
+		m.markStopped(d.thread)
+	}
 	if m.cfg.Changed == nil {
 		return
 	}

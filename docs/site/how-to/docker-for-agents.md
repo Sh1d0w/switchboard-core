@@ -150,7 +150,8 @@ instructions drop it at their next turn. On again: each chat gets it when its co
   the next, from Docker Hub and every other registry, for `docker pull`, `docker build` and
   (when told) k3d, kind and BuildKit inside the containers.
 - Its images, containers, volumes and build cache on a disk of its own, kept while the chat
-  lives: a stopped VM starts again with everything there.
+  lives and uses it: a stopped VM starts again with everything there (after a day stopped
+  while the chat is idle, the disk is freed and the next command starts afresh).
 
 On a machine that can't run it (no KVM and Docker without a VM off, or the packages
 missing), the agent's instructions say so, with the reason its `docker` command gives, and
@@ -334,17 +335,22 @@ the machine's **Resources** tab, each list with its totals and **Stop all**.
 |---|---|---|
 | The agent's first `docker` command | starts (or is built and starts: `preparing`) | made |
 | 10 minutes without a Docker command, no container running | stops | kept |
+| 10 minutes after the chat's turn ended, with no Docker command since, containers running or not | stops (a stack left up between turns holds memory for nothing; the agent starts it again) | kept |
+| Stopped for a day while the chat is idle | n/a | freed (the agent is told; its next `docker` command starts afresh) |
 | **Stop** (the chat's panel, a list's **Stop all**) | stops; the agent is told with its next tool result | kept |
 | **Free disk** (once stopped) | n/a | freed |
-| The chat stops (idle, or **Stop**), or is archived | stops | kept |
+| The chat stops (idle, or **Stop**), or is archived | stops | kept (until the rows below free it) |
 | The chat's container is made again (a new image or runner) | keeps running | kept |
 | The chat's container exits by itself (a crash, out of memory) | stops | kept |
 | No chat serves it for 30 minutes (its container never came back; a VM a restart left whose chat doesn't run any more) | stops, even with containers running (with none: the 10 minutes above) | kept |
 | The chat is marked done, deleted, or moves to another machine | stops | freed |
+| The chat is archived, once it is finished (10 minutes idle), or **Tidy now** in the machine's Storage tab, or the machine is low on disk | n/a | freed |
 | The project is deleted, or the machine removed | stops | freed |
 | It runs out of memory or crashes | `failed`, with why; the next command starts it again | kept |
 
-The machine also frees, every 10 minutes, the disks of chats that are gone.
+The machine also frees, every 10 minutes, the disks of chats that are gone. None of this touches
+what chats start from: the machine's VM image, the shared registry and layer cache (your
+private images included) and the projects' package caches stay.
 
 ## Sizes
 

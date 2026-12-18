@@ -1392,27 +1392,6 @@ func (e *Engine) RunBrowsers(ctx context.Context) {
 	}
 }
 
-// freeDoneBrowsersLowDisk frees, on a machine low on disk, the profiles of stopped browsers
-// whose chat is done or archived (they'd go with the chat later; a running one stays).
-func (e *Engine) freeDoneBrowsersLowDisk(machineID string) []string {
-	var freed []string
-	for _, r := range e.resourcesOf(func(r Resource) bool {
-		return r.Kind == KindBrowser && r.MachineID == machineID && (r.State == ResStopped || r.State == ResFailed)
-	}) {
-		t, err := e.st.Thread(r.ThreadID)
-		if err != nil || !(t.Archived || t.Status == "done") || e.inTurn(t) {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		err = e.FreeResource(ctx, t.ID, KindBrowser)
-		cancel()
-		if err == nil {
-			freed = append(freed, t.ID)
-		}
-	}
-	return freed
-}
-
 // UseBrowsersForTests replaces this server's browser manager (tests in other packages).
 func (e *Engine) UseBrowsersForTests(m *chatweb.Manager) { e.webs = m }
 
