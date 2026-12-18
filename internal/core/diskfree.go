@@ -158,8 +158,5 @@ func ownOf(rs []Resource) int64 {
 
 // disksDone is a Tidy result's words for the disks it freed.
 func disksDone(rs []Resource) string {
-	if len(rs) == 0 {
-		return "no stopped chat disks to free"
-	}
 	return fmt.Sprintf("the stopped disks of %d done, archived or idle chats (%s)", len(rs), HumanBytes(ownOf(rs)))
 }

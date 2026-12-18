@@ -72,7 +72,7 @@ const (
 // lowDisk: free is below the disk's floor, diskFloorPct of total within [diskFloor,
 // diskFloorMax] (a fixed 5 GB was 1% of a 500 GB disk: too late to tidy).
 func lowDisk(free, total uint64) bool {
-	return free < min(max(total/100*diskFloorPct, diskFloor), diskFloorMax)
+	return free < min(max(total*diskFloorPct/100, diskFloor), diskFloorMax)
 }
 
 // usageSample is what placement keeps of a machine's usage.

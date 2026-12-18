@@ -879,8 +879,8 @@ func TestDeviceLowDiskFreesDone(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	freed := e.freeDoneDevicesLowDisk(store.LocalMachine)
-	if len(freed) != 1 || freed[0] != old.ID {
+	freed := e.freeStoppedDisks(store.LocalMachine, false)
+	if len(freed) != 1 || freed[0].ThreadID != old.ID {
 		t.Fatalf("freed %v, want only %s", freed, old.ID)
 	}
 	for th, want := range map[*store.Thread]string{live: ResStopped, running: ResRunning} {

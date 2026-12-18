@@ -519,7 +519,7 @@ func TestStorageReportGuards(t *testing.T) {
 		}
 		return p
 	}
-	pRun, pHeld, pFree := mk("Running"), mk("Held"), mk("Harbor Lights")
+	pRun, pHeld, pFree, pAway := mk("Running"), mk("Held"), mk("Harbor Lights"), mk("Elsewhere")
 	chat := func(p *store.Project, finishedFreed bool) *store.Thread {
 		th := &store.Thread{ProjectID: p.ID, Kind: "chat", Title: "chat of " + p.Name}
 		if err := e.st.CreateThread(th); err != nil {
@@ -539,7 +539,7 @@ func TestStorageReportGuards(t *testing.T) {
 			Own: true, Pulled: true, Current: current, Size: 5 << 30, Unique: 3 << 30}
 	}
 	scan := &StorageScan{Taken: time.Now().UnixMilli(), Running: []string{tRun.ID},
-		Images: []ScanImage{img("a", pRun.ID, true), img("b", pHeld.ID, true), img("c", pFree.ID, true),
+		Images: []ScanImage{img("a", pRun.ID, true), img("b", pHeld.ID, true), img("c", pFree.ID, true), img("f", pAway.ID, true),
 			{ID: "sha256:" + strings.Repeat("d", 64), Names: []string{"switchboard/base:cur"}, Kind: "base", Own: true, Current: true, Size: 2 << 30, Unique: 1 << 20},
 			{ID: "sha256:" + strings.Repeat("e", 64), Names: []string{"switchboard/p-pj_zz:x"}, Kind: "project", Project: "pj_zz", Size: 1 << 30, Unique: 1 << 30}},
 		Projects: []ScanProject{{ID: pRun.ID, Parts: ProjectParts{Repos: 1 << 30, Cache: 1 << 20}}, {ID: pHeld.ID, Parts: ProjectParts{Repos: 1 << 30}},
@@ -596,13 +596,14 @@ func TestStorageReportGuards(t *testing.T) {
 	if chats["t_orphan"].State != "deleted" {
 		t.Error("a chat the control plane doesn't know is deleted")
 	}
-	// current images and package caches aren't counted (chats start from them); the freed
-	// project's copy, the idle chat's scratch cache and the deleted chat's copy are
-	if want := int64(13<<30) + 5<<20 + 1<<20; r.Totals.Reclaimable != want {
+	// current images and package caches aren't counted (chats start from them), but for a
+	// project no chat keeps here (Tidy takes its image); the freed project's copy, the idle
+	// chat's scratch cache and the deleted chat's copy are
+	if want := int64(3<<30) + 13<<30 + 5<<20 + 1<<20; r.Totals.Reclaimable != want {
 		t.Errorf("reclaimable %d, want %d", r.Totals.Reclaimable, want)
 	}
 	// Tidy keeps the project its chat used within keepGrace, and the chats that keep a copy
-	if want := int64(1 << 20); r.Totals.Tidy != want {
+	if want := int64(3<<30) + 1<<20; r.Totals.Tidy != want {
 		t.Errorf("tidy %d, want %d", r.Totals.Tidy, want)
 	}
 
@@ -610,6 +611,12 @@ func TestStorageReportGuards(t *testing.T) {
 	local := e.storageReport(store.LocalMachine, &StorageScan{Projects: []ScanProject{{ID: pFree.ID, Parts: ProjectParts{Repos: 1}}}})
 	if c := local.Projects[0].Clean; c.OK || !strings.Contains(c.WhyNot, "server's own copy") {
 		t.Errorf("local project: %+v", c)
+	}
+	// here too, Tidy takes the current image of a project no chat runs here
+	away := ScanImage{ID: "sha256:" + strings.Repeat("g", 64), Names: []string{"switchboard/p-" + pAway.ID + ":x"}, Kind: "project", Project: pAway.ID,
+		Own: true, Current: true, Size: 5 << 30, Unique: 3 << 30}
+	if local := e.storageReport(store.LocalMachine, &StorageScan{Images: []ScanImage{away}}); local.Totals.Tidy != 3<<30 {
+		t.Errorf("local unused project image: tidy %d", local.Totals.Tidy)
 	}
 	// a deleted chat's folder counts here once Tidy would remove it (orphanAfter)
 	old := filepath.Join(e.cfg.DataDir, "threads", "t_oldgone")

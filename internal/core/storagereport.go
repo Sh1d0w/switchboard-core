@@ -159,8 +159,10 @@ func (e *Engine) MachineStorage(ctx context.Context, id string, refresh bool) (*
 	}
 	now := time.Now()
 	for _, r := range e.resourcesOf(func(r Resource) bool { return r.MachineID == id }) {
-		if ok, _ := e.diskTidyable(r, now, false); ok {
+		if r.State == ResStopped || r.State == ResFailed { // (each offered: Free disk)
 			rep.Totals.Reclaimable += r.Disk.Own
+		}
+		if ok, _ := e.diskTidyable(r, now, false); ok {
 			rep.Totals.Tidy += r.Disk.Own
 		}
 	}
@@ -419,7 +421,10 @@ func (e *Engine) storageReport(mid string, s *StorageScan) *StorageReport {
 		r.Images = append(r.Images, out)
 		r.Totals.Images += im.Unique
 		shared = max(shared, im.Size-im.Unique)
-		if out.Clean.OK && !im.Current { // (not what chats start from: built or fetched again)
+		// (not what chats start from here; a current image goes too where Tidy takes it: no
+		// chat of its project runs here or is kept here)
+		unused := im.Kind == "project" && (local && !e.projectRunsHere(im.Project) || !local && !keepProjects[im.Project])
+		if out.Clean.OK && (!im.Current || unused) {
 			r.Totals.Reclaimable += im.Unique
 			r.Totals.Tidy += im.Unique
 		}
@@ -669,7 +674,7 @@ func (e *Engine) cleanRemote(ctx context.Context, mid, kind, id string) (*CleanR
 	if err := json.Unmarshal(data, &res); err != nil {
 		return nil, fmt.Errorf("the machine sent an unreadable answer")
 	}
-	res.Freed, res.Done = max(0, res.Freed), clip(res.Done, 500)
+	res.Freed = max(0, res.Freed)
 	if kind == "tidy" { // (the machine's resource lists are the control plane's to act on: diskfree.go)
 		disks := e.freeStoppedDisks(mid, false)
 		res.Freed += ownOf(disks)
@@ -677,6 +682,7 @@ func (e *Engine) cleanRemote(ctx context.Context, mid, kind, id string) (*CleanR
 			res.Done += "; " + disksDone(disks)
 		}
 	}
+	res.Done = clip(res.Done, 500)
 	return &res, nil
 }
 
@@ -863,10 +869,8 @@ func (e *Engine) noteDisk(mid string, free, total uint64) {
 	}
 	e.lowDiskAt.Store(mid, now)
 	log.Printf("machine %s is low on disk (%s free): tidying it now", mid, HumanBytes(int64(free)))
-	e.goBG(func() { // (devices.go: done or archived chats' stopped devices, then versions not kept and unused for 14 days)
-		e.freeDoneDevicesLowDisk(mid)
-		e.freeDoneBrowsersLowDisk(mid) // (browser.go)
-		e.freeStoppedDisks(mid, false) // (Docker's too, and idle chats' stopped a day: diskfree.go)
+	e.goBG(func() { // (done or archived chats' stopped disks, idle ones' stopped a day: diskfree.go; then Android versions not kept and unused for 14 days)
+		e.freeStoppedDisks(mid, false)
 		e.tidyAndroidVersions(mid)
 	})
 	if mid == store.LocalMachine {

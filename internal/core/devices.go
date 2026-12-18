@@ -268,32 +268,6 @@ func (e *Engine) tidyAndroidVersionsAll() {
 	}
 }
 
-// freeDoneDevicesLowDisk frees, on a machine low on disk, the disks of stopped devices whose
-// chat is done or archived (they'd go with the chat later; a running one stays).
-func (e *Engine) freeDoneDevicesLowDisk(machineID string) []string {
-	var freed []string
-	for _, r := range e.resourcesOf(func(r Resource) bool {
-		return r.Kind == KindAndroid && r.MachineID == machineID && (r.State == ResStopped || r.State == ResFailed)
-	}) {
-		t, err := e.st.Thread(r.ThreadID)
-		if err != nil || !(t.Archived || t.Status == "done") || e.inTurn(t) {
-			continue
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-		err = e.FreeResource(ctx, t.ID, KindAndroid)
-		cancel()
-		if err != nil {
-			log.Printf("android: low on disk: freeing %s's device: %v", t.ID, err)
-			continue
-		}
-		freed = append(freed, t.ID)
-	}
-	if len(freed) > 0 {
-		log.Printf("android: %s is low on disk: freed the device disks of %d done or archived chats", machineID, len(freed))
-	}
-	return freed
-}
-
 // androidAPIsWithChats: the versions of the projects with devices on that have a chat (not
 // archived, not done) on this machine: those stay whatever their last use.
 func (e *Engine) androidAPIsWithChats(machineID string) map[int]bool {
