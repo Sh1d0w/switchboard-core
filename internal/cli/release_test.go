@@ -346,7 +346,8 @@ type fakeUpdatable struct {
 	version string
 	files   map[string][]byte
 	posted  string
-	pre     bool // the POST asked for a pre-release on purpose
+	pre     bool              // the POST asked for a pre-release on purpose
+	sums    map[string]string // the SHA-256s the POST named
 }
 
 func (f *fakeUpdatable) handler(w http.ResponseWriter, r *http.Request) {
@@ -363,9 +364,12 @@ func (f *fakeUpdatable) handler(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Version    string
 			Prerelease bool
+			Binary     string `json:"binary_sha256"`
+			Sig        string `json:"sig_sha256"`
 		}
 		json.NewDecoder(r.Body).Decode(&req)
 		f.posted, f.pre = req.Version, req.Prerelease
+		f.sums = map[string]string{"swbctl": req.Binary, "swbctl.sig": req.Sig}
 		w.WriteHeader(202)
 		fmt.Fprintf(w, `{"version":%q}`, req.Version)
 		go func() { time.Sleep(50 * time.Millisecond); f.mu.Lock(); f.version = req.Version; f.mu.Unlock() }()
@@ -410,6 +414,12 @@ func TestServerUpdateCommand(t *testing.T) {
 	}
 	if m, _, err := release.UnmarshalUpdateSig(fake.files["swbctl.sig"]); err != nil || string(m) != string(mb) {
 		t.Errorf("swbctl.sig: %v", err)
+	}
+	// the install names the bytes it installs: its one confirmation covers them
+	for name, b := range fake.files {
+		if fake.sums[name] != shaOf(b) {
+			t.Errorf("the POST names %s as %q, not its upload's %s", name, fake.sums[name], shaOf(b))
+		}
 	}
 	fake.mu.Unlock()
 	// once more: it is that version already

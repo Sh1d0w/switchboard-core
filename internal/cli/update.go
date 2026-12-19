@@ -231,6 +231,9 @@ func serverUpdate(ctx context.Context, env *Env, args []string) (err error) {
 		Version   string `json:"version"`
 		Arch      string `json:"arch"`
 		Updatable bool   `json:"updatable"`
+		// its uploads are staging and the POST alone is confirmed (one card for an update);
+		// an older server confirms each of the three requests
+		OneConfirm bool `json:"update_one_confirm"`
 	}
 	if err := call("GET", "/whoami", nil, &w); err != nil {
 		return err
@@ -288,17 +291,21 @@ func serverUpdate(ctx context.Context, env *Env, args []string) (err error) {
 		return nil
 	}
 	say("updating the server at %s: %s → %s (linux/%s)", base, w.Version, version, w.Arch)
-	if err := upload("swbctl", bin, wantSum, ev.progress("upload")); err != nil {
+	binSum, err := upload("swbctl", bin, wantSum, ev.progress("upload"), !w.OneConfirm)
+	if err != nil {
 		return err
 	}
+	// the install names what it installs: the confirmation it asks for covers those bytes
+	req := map[string]any{"version": version, "binary_sha256": binSum}
 	if sigFile != "" {
-		if err := upload(release.UpdateSigName, sigFile, "", nil); err != nil {
+		sigSum, err := upload(release.UpdateSigName, sigFile, "", nil, !w.OneConfirm)
+		if err != nil {
 			return err
 		}
+		req["sig_sha256"] = sigSum
 	}
 	// a pre-release named with --to is asked for on purpose: a server that isn't a pre-release
 	// takes one only then (review S4)
-	req := map[string]any{"version": version}
 	if *to != "" && *to != "latest" && release.IsPrerelease(version) {
 		req["prerelease"] = true
 	}
@@ -325,33 +332,33 @@ func runVersion(ctx context.Context, bin string) (string, error) {
 	return strings.TrimSpace(string(out)), nil
 }
 
-// upload PUTs a file to /server/update/<name>. The file is opened once and hashed (with
-// wantSum, checked to be the verified one), and those same bytes are sent (not the path opened
-// again). The route is owner+confirm and binds its credential to the body's hash, which is
-// known before a byte goes up: a paired swbctl (an Owner device, or the route refuses it
-// anyway) gets its credential first — a card is waited for on GET /auth/confirmations/{id} —
-// and uploads the file once, instead of once to learn confirm_required and again on every
-// poll while the card waits. Without a device token (an optional or grace server's unpaired
-// caller) it sends straight away, and answers a confirm_required the same way.
-func upload(name, path, wantSum string, progress func(done, total int64)) error {
+// upload PUTs a file to /server/update/<name> and gives its SHA-256. The file is opened once and
+// hashed (with wantSum, checked to be the verified one), and those same bytes are sent (not the
+// path opened again). On a server that confirms the upload itself (preconfirm: one from before
+// update_one_confirm) the credential is bound to the body's hash, which is known before a byte
+// goes up: a paired swbctl gets it first — a card is waited for on GET
+// /auth/confirmations/{id} — and uploads the file once, instead of once to learn
+// confirm_required and again on every poll while the card waits. Otherwise it sends straight
+// away, and answers a confirm_required the same way.
+func upload(name, path, wantSum string, progress func(done, total int64), preconfirm bool) (string, error) {
 	target := api.CanonicalTarget("/api/v1/server/update/" + name)
 	purpose := "swbctl PUT " + target
 	f, err := os.Open(path)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil {
-		return err
+		return "", err
 	}
 	h := sha256.New()
 	if _, err := io.Copy(h, f); err != nil {
-		return err
+		return "", err
 	}
 	sum := hex.EncodeToString(h.Sum(nil))
 	if wantSum != "" && sum != wantSum {
-		return fmt.Errorf("%s changed since it was checked against the signed manifest: not sent", path)
+		return "", fmt.Errorf("%s changed since it was checked against the signed manifest: not sent", path)
 	}
 	credential := func() (string, error) {
 		cred, err := confirmCredential("PUT", target, sum, purpose)
@@ -366,9 +373,9 @@ func upload(name, path, wantSum string, progress func(done, total int64)) error 
 		return cred, nil
 	}
 	var cred string
-	if deviceToken() != "" {
+	if preconfirm && deviceToken() != "" {
 		if cred, err = credential(); err != nil {
-			return err
+			return "", err
 		}
 	}
 	for {
@@ -380,7 +387,7 @@ func upload(name, path, wantSum string, progress func(done, total int64)) error 
 		}
 		req, err := request(context.Background(), "PUT", "/server/update/"+name, body)
 		if err != nil {
-			return err
+			return "", err
 		}
 		req.ContentLength = fi.Size()
 		req.Header.Set("Content-Type", "application/octet-stream")
@@ -391,17 +398,17 @@ func upload(name, path, wantSum string, progress func(done, total int64)) error 
 		if err != nil {
 			if cred == "" && err.Error() == "confirm_required" {
 				if cred, err = credential(); err != nil {
-					return err
+					return "", err
 				}
 				continue
 			}
-			return fmt.Errorf("uploading %s: %v", name, err)
+			return "", fmt.Errorf("uploading %s: %v", name, err)
 		}
 		resp.Body.Close()
 		if progress != nil {
 			progress(fi.Size(), fi.Size())
 		}
-		return nil
+		return sum, nil
 	}
 }
 

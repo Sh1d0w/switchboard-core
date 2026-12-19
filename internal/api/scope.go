@@ -18,7 +18,7 @@ func classifyRoute(pattern string) string {
 	if _, ok := publicRoutes[pattern]; ok {
 		return "public"
 	}
-	// owner+confirm (33): the changes that hand out access, move backups, replace a server
+	// owner+confirm (32): the changes that hand out access, move backups, replace a server
 	// or change what a project may do; plus the vault's export, rotate and the forgetting of
 	// retired keys (the new-routes table: each needs a confirmation)
 	switch pattern {
@@ -50,7 +50,6 @@ func classifyRoute(pattern string) string {
 		"POST /api/v1/restore/list",
 		"POST /api/v1/server/restart",
 		"POST /api/v1/server/update",
-		"PUT /api/v1/server/update/{file}",
 		"PUT /api/v1/settings/repositories",
 		"POST /api/v1/vault/export",
 		"POST /api/v1/vault/retired-keys/forget",
@@ -126,6 +125,9 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/projects/{id}/mcp/{server}", "/api/v1/projects/{id}/memory-tidy",
 			"/api/v1/projects/{id}/memory/{path...}", "/api/v1/projects/{id}/skills/{name}",
 			"/api/v1/projects/{id}/skills/{name}/files/{path...}", "/api/v1/providers/{id}/models",
+			// staging an update: the POST that installs it is confirmed, and names these
+			// files' SHA-256s, so one confirmation covers the whole update
+			"/api/v1/server/update/{file}",
 			"/api/v1/schedules/{id}", "/api/v1/settings/advisor", "/api/v1/settings/resources",
 			"/api/v1/settings/retention", "/api/v1/settings/uploads", "/api/v1/websearch":
 			return true

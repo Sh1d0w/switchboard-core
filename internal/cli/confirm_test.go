@@ -331,7 +331,7 @@ func TestUploadConfirmDance(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	if err := upload("swbctl", file, "", nil); err != nil {
+	if _, err := upload("swbctl", file, "", nil, true); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
@@ -384,12 +384,47 @@ func TestUploadPairedConfirmsFirst(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	if err := upload("swbctl", file, shaOf(content), nil); err != nil {
+	if _, err := upload("swbctl", file, shaOf(content), nil, true); err != nil {
 		t.Fatal(err)
 	}
 	mu.Lock()
 	defer mu.Unlock()
 	if puts != 1 {
 		t.Errorf("uploads: %d, want 1", puts)
+	}
+}
+
+// TestUploadOneConfirmServerSendsStraight: on a server whose uploads are staging (the POST that
+// installs them is the confirmed request), a paired swbctl raises no card for an upload.
+func TestUploadOneConfirmServerSendsStraight(t *testing.T) {
+	quietConfirm(t)
+	t.Setenv("SWB_DEVICE_TOKEN", "sbd_paired")
+	file, content := uploadFixture(t)
+	var mu sync.Mutex
+	puts, cards := 0, 0
+	fakeServer(t, "1-2", `{"version":"0.2.0","api":2,"api_min":1}`, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == "PUT" && r.URL.Path == "/api/v1/server/update/swbctl":
+			puts++
+			io.Copy(io.Discard, r.Body)
+			fmt.Fprint(w, `{}`)
+		case strings.HasPrefix(r.URL.Path, "/api/v1/auth/confirm"):
+			cards++
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprint(w, `{"confirmation_id":"cf5"}`)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	})
+	sum, err := upload("swbctl", file, "", nil, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if puts != 1 || cards != 0 || sum != shaOf(content) {
+		t.Errorf("uploads %d, cards %d, sum %s", puts, cards, sum)
 	}
 }
