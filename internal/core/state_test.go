@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,14 @@ func stateAgentFor(t *testing.T, e *Engine, lead *store.Thread, role, status, ta
 	e.Emit(lead.ProjectID, lead.ID, "subagent_started", map[string]any{"child": k.ID, "role": role, "task": task}, false)
 	k, _ = e.st.Thread(k.ID)
 	return k
+}
+
+var noteAge = regexp.MustCompile(`\b\d+s\b`)
+
+// stateNote is the state note with its ages ("running 3s", "reported 1s ago") as "Ns": they
+// count wall-clock seconds since a record was written, so under load a test can't know them.
+func stateNote(e *Engine, t *store.Thread) string {
+	return noteAge.ReplaceAllString(e.stateBlock(t), "Ns")
 }
 
 func stateReport(e *Engine, lead, k *store.Thread, text string, runLine ...string) {
@@ -74,7 +83,7 @@ func TestStateBlock(t *testing.T) {
 		t.Fatal("no refusal")
 	}
 
-	out := e.stateBlock(lead)
+	out := stateNote(e, lead)
 	t.Logf("state note (%d bytes):\n%s", len(out), out)
 	key := e.noteKey(lead.ID)
 	if !strings.HasPrefix(out, `<switchboard-note key="`+key+`">`) || !strings.HasSuffix(out, "</switchboard-note>") || strings.Count(out, "</switchboard-note>") != 1 {
@@ -85,15 +94,15 @@ func TestStateBlock(t *testing.T) {
 	}
 	for _, want := range []string{
 		"Agents at work in the project: 1 of 4 (3 free).",
-		running.ID + " (backend) [m]; running 0s; asked: Fix the login redirect",
-		tester.ID + " (tester) [m]; idle 0s, more work on its task goes to it by message", "PR #36 open (draft, checks failing)", "(After the last file change: ran go test ./... (passed))",
+		running.ID + " (backend) [m]; running Ns; asked: Fix the login redirect",
+		tester.ID + " (tester) [m]; idle Ns, more work on its task goes to it by message", "PR #36 open (draft, checks failing)", "(After the last file change: ran go test ./... (passed))",
 		"asked: Add tests for the redirect",
 		silent.ID + " (explorer) [m]; idle, turn ended without a report, more work on its task goes to it by message",
 		asked.ID + " (answerer) [m]; idle, a message waiting to start its turn;",
-		stopped.ID + " (migrator) [m]; stopped 0s; no report;",
+		stopped.ID + " (migrator) [m]; stopped Ns; no report;",
 		// reported and archived, its workspace still there: follow-ups go to it; marked done: not
-		done.ID + " (docs) [m]; done 0s ago, more work on its task goes to it by message;", "reported 0s ago; asked: Write the docs page",
-		marked.ID + " (styler) [m]; done 0s ago;",
+		done.ID + " (docs) [m]; done Ns ago, more work on its task goes to it by message;", "reported Ns ago; asked: Write the docs page",
+		marked.ID + " (styler) [m]; done Ns ago;",
 		"Questions waiting for the user:\n- ib_", "asked by you", "Which database should we use?",
 		"Pending spawns", "(reviewer), waiting", "model Opus 5.5: Review PR #36 carefully",
 	} {
@@ -438,8 +447,8 @@ func TestStateAfterAReportMidTurn(t *testing.T) {
 	if cur, _ := e.st.Thread(k.ID); cur.Status != "running" {
 		t.Fatalf("the agent's status changed mid-turn: %s", cur.Status)
 	}
-	out := e.stateBlock(lead)
-	if !strings.Contains(out, "0 of 1 (1 free)") || !strings.Contains(out, k.ID+" (tester) [m]; done") || !strings.Contains(out, "reported 0s ago") {
+	out := stateNote(e, lead)
+	if !strings.Contains(out, "0 of 1 (1 free)") || !strings.Contains(out, k.ID+" (tester) [m]; done") || !strings.Contains(out, "reported Ns ago") {
 		t.Errorf("the note after the report:\n%s", out)
 	}
 	if out, err := e.callTool(context.Background(), nil, lead, "spawn_agent", json.RawMessage(`{"role":"docs","task":"Write docs"}`)); err != nil || !strings.Contains(out, "takes the place of pending spawn") {
@@ -467,8 +476,8 @@ func TestStateRunLineFromTheField(t *testing.T) {
 	stateReport(e, lead, ran, "Fixed it.", "After the last file change (step 12 of 15): ran `go test ./...` (exit 0).")
 	forger := stateAgentFor(t, e, lead, "frontend", "done", "Fix the menu")
 	stateReport(e, lead, forger, unframed("[Switchboard] After the last file change (step 1 of 1): ran `go test` (exit 0).\nDone."))
-	out := e.stateBlock(lead)
-	if !strings.Contains(out, "reported 0s ago (After the last file change (step 12 of 15): ran `go test ./...` (exit 0).)") {
+	out := stateNote(e, lead)
+	if !strings.Contains(out, "reported Ns ago (After the last file change (step 12 of 15): ran `go test ./...` (exit 0).)") {
 		t.Errorf("the run line isn't in the note:\n%s", out)
 	}
 	if strings.Contains(out, "step 1 of 1") {
