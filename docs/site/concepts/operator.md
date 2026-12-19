@@ -30,7 +30,7 @@ Operator runs on a model you choose, in **Settings → Operator**:
 - **Model**: any model that can call tools. A self-hosted model is tested first (the tool-call
   test in Settings → Models); until it passes, Operator stays off.
 - **On / off**: off hides nothing and deletes nothing; it only stops new messages.
-- **Daily cap**: the most tokens (input and output together) Operator uses a day, counted from
+- **Daily cap**: the most tokens (input, cache reads and writes, and output together) Operator uses a day, counted from
   your server's midnight. 2,000,000 by default; 0 means no cap. Once it's reached, Operator
   answers again after midnight, or once you raise the cap.
 

@@ -1902,11 +1902,11 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 
 ### SET-001 · Usage
 
-- **Behaviour:** Tokens per project and model for today / 7 / 30 days, with costs for priced models: the totals first (cost, input, cached, output), then a table with a row per project and model. With nothing in the period it says so, and offers the last 30 days.
+- **Behaviour:** Tokens per project and model for today / 7 / 30 days (it opens on today, as the dashboard), with costs for priced models: the period's total tokens (the cache included) and the totals (cost, input, cached, output) first, then a row per project and model, most tokens first. With nothing in the period it says so, and offers the last 30 days.
 - **Acceptance:** the totals match the server's report for each period.
 - **API / events / tools:** API: `GET /usage`.
 - **Desktop:** Settings → Usage.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 
 ### SET-002 · Local preferences
 
@@ -2592,7 +2592,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 
 ### OPS-001 · Operator's settings
 
-- **Behaviour:** Operator runs on one model the user picks; it can be turned off, and has a daily token cap (input and output, from the server's midnight; 2,000,000 by default, 0 none).
+- **Behaviour:** Operator runs on one model the user picks; it can be turned off, and has a daily token cap (every token, the cache included, from the server's midnight; 2,000,000 by default, 0 none).
 - **Acceptance:**
   - a model that can't call tools is refused; a self-hosted one not tested yet is tested in the background, and Operator stays off (`model_ok` false) until it passes;
   - `model_local` is true only for an OpenAI-compatible endpoint on a loopback, private, tailnet or mesh address (a public-looking name isn't local); when false, Settings shows "Operator sends what it reads (masked) to *provider · host*";

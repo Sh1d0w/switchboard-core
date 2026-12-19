@@ -466,7 +466,7 @@ func TestOperatorTools(t *testing.T) {
 		{sc, "list_machines", nil, store.LocalMachine},
 		{sc, "list_automations", nil, "Nightly"},
 		{pc, "automation_runs", map[string]any{"automation": auto.ID}, ""},
-		{sc, "usage_report", nil, `"days":7`},
+		{sc, "usage_report", nil, `"total_tokens":0`},
 		{pc, "waiting_on_you", nil, "questions_and_approvals"},
 		{sc, "docs", nil, "concepts/operator.md"},
 		{sc, "docs", map[string]any{"find": "advisor"}, "concepts/advisor.md"},
