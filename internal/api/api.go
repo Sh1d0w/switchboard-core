@@ -1692,7 +1692,7 @@ func writeArtifact(w http.ResponseWriter, ar *store.Artifact) {
 		writeJSON(w, 200, struct {
 			*store.Artifact
 			Page string `json:"page"`
-		}{ar, core.PlanPage(ar.Title, ar.Content)})
+		}{ar, core.PlanPageAt(ar.Title, ar.Content, ar.Version, ar.Author)})
 		return
 	}
 	if ar.Kind == "html" && ar.Canvas == 2 {

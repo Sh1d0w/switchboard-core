@@ -199,11 +199,17 @@ numbered regions the user clicks to comment on (below). A link in a page to anot
 A plan is text in a set shape (the built-in `plan-format` skill), which agents also use for specs,
 proposals, reviews and written reports: a title with a few
 `Key: value` lines (status, effort, owner), a **Summary** first, then `##` sections. Switchboard
-turns it into a page you scan rather than read:
+turns it into a page you scan rather than read. It opens on what you need first: the title with
+its status and version ("v2 · edited by you" once you've edited it), the plan's facts as tiles,
+the decision it needs from you, and its main flow. Then:
 
 - each section is a numbered card you can fold, listed in a contents column that follows your
-  scroll, with a filter box and **Collapse**/**Expand**;
-- tables get pills for status, size and risk, effort totals, sorting and a card view;
+  scroll, with a filter box and **Collapse**/**Expand** (on a phone, a sticky bar of section
+  chips, without the filter);
+- tables get pills for status, size and risk, effort totals, sorting and a card view; a short
+  table with sizes shows as numbered steps, a table of more than 8 rows without sizes or states
+  starts folded, and so does a section named Reference, Appendix, Glossary, Fields, Schema or
+  Raw data;
 - fenced blocks become visuals with icons and colours: `stats` (headline numbers with a change),
   `flow` (steps with arrows, before and after lanes, steps side by side), `steps` (numbered),
   `timeline` (milestones), `compare` (before and after), `bars`, `layers` (a stack), `cards`,
@@ -211,7 +217,7 @@ turns it into a page you scan rather than read:
   as pictures with labelled arrows between them;
 - `> [!DECISION]`, `[!RISK]`, `[!QUESTION]`… callouts and task lists with progress.
 
-![A plan page: header chips, the contents list and the summary's numbers](../assets/plan-page.png)
+![A plan page: the title with its status, the fact tiles, the decision and the flow](../assets/plan-page.png)
 
 When an agent saves a plan that's one wall of text (no sections, no summary first, all prose,
 very long paragraphs, list items or table cells, HTML, a long plan without any visual, a flow line of one step, a mermaid or other diagram code the page can't draw), Switchboard sends it back once with what's wrong and

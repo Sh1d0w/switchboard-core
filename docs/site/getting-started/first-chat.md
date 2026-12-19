@@ -25,8 +25,8 @@ What you'll see:
 
 - The **status pill** beside the title says how the chat stands (Working, Idle…); hover it
   on the desktop (tap it on Android) for what it's doing right now.
-- The coordinator writes a **plan** as a todo list. It appears in the plan panel at the top
-  right and ticks off live.
+- The coordinator writes a **plan** as a todo list. It appears in the plan ribbon above the
+  composer and ticks off live.
 - It starts **agents**. Each shows as a card in the chat with its role, model, task and
   progress, and under the project in the sidebar.
 - When an agent finishes it **reports back**; the report appears in the coordinator's chat.

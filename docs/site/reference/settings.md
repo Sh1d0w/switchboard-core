@@ -180,7 +180,6 @@ These live on your computer, not on the server, so each app keeps its own. They'
 |---|---|---|---|
 | Show every tool call and thought (debug view) | off | Settings → Chat | `chat/showDetails` |
 | Collapsed projects in the sidebar | none collapsed | Sidebar, the arrow next to a project | `sidebar/collapsed` |
-| To-do panel open (in a wide window) | open | Chat, the to-do panel's toggle | `ui/todoPanel/open` |
 | Notifications: Off, Sound only, Sound and notification | Sound and notification | Settings → Notifications | `notifications/mode` (`off`, `sound`, `both`) |
 | Notify for Needs you (approvals, questions, sign-ins, automations that couldn't start) | on | Settings → Notifications | `notifications/needsYou` |
 | Notify when a chat you started finishes its turn | off | Settings → Notifications | `notifications/finished` |
@@ -192,7 +191,7 @@ The debug view is for debugging agents. When it's off, a chat shows what the age
 
 The app has no theme or language setting of its own. It follows Omarchy: colours come from `~/.local/state/omarchy/current/theme/colors.toml`, the language from the first line of `~/.config/omarchy/language` (English when there is none), and window corners from Hyprland's rounding.
 
-<!-- source: Sh1d0w/switchboard:src/main.cpp:31-33, Sh1d0w/switchboard:src/prefs.cpp, Sh1d0w/switchboard:src/backend.cpp:49-63, Sh1d0w/switchboard:src/backend.cpp:97-103, Sh1d0w/switchboard:src/backend.cpp:140-148, Sh1d0w/switchboard:src/backend.cpp:807, Sh1d0w/switchboard:src/TodoPanel.qml:24-26, Sh1d0w/switchboard:src/ChatSettingsPane.qml:37-53, Sh1d0w/switchboard:src/notifier.cpp (Notifier::Notifier, setMode, setNeedsYou, setFinished), Sh1d0w/switchboard:src/NotificationsPane.qml, Sh1d0w/switchboard:src/theme.cpp:14-28, Sh1d0w/switchboard:src/translator.cpp:12-31 -->
+<!-- source: Sh1d0w/switchboard:src/main.cpp:31-33, Sh1d0w/switchboard:src/prefs.cpp, Sh1d0w/switchboard:src/backend.cpp:49-63, Sh1d0w/switchboard:src/backend.cpp:97-103, Sh1d0w/switchboard:src/backend.cpp:140-148, Sh1d0w/switchboard:src/backend.cpp:807, Sh1d0w/switchboard:src/ChatSettingsPane.qml:37-53, Sh1d0w/switchboard:src/notifier.cpp (Notifier::Notifier, setMode, setNeedsYou, setFinished), Sh1d0w/switchboard:src/NotificationsPane.qml, Sh1d0w/switchboard:src/theme.cpp:14-28, Sh1d0w/switchboard:src/translator.cpp:12-31 -->
 
 ## Project settings
 
