@@ -366,7 +366,7 @@ fi`
 	if err != nil {
 		return "", fmt.Errorf("nothing committed on %s in %s yet; commit first", branch, r.Name)
 	}
-	args := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", projectOwner(e.reposDir(p.ID)).Flag(),
+	args := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", projectOwner(e.reposDir(p.ID)).RunAs(),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g",
 		"--label", "switchboard=1", "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-e", "GIT_NO_LAZY_FETCH=1",
 		"-v", e.mirrorPath(p.ID, r.Name) + ":/sb/repos/" + r.Name + ".git:ro", "-v", out + ":/out", // (only this mirror: its alternates can't reach another's)

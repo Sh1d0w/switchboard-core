@@ -748,7 +748,7 @@ func WorkspaceStatus(ctx context.Context, image string, work string, tips map[st
 			}
 		}
 	}
-	out, err := checkContainer(ctx, 90*time.Second, name, in.String(), 8<<20, "--user", threadOwner(work).Flag(), // (as the chat: chatuser.go)
+	out, err := checkContainer(ctx, 90*time.Second, name, in.String(), 8<<20, "--user", threadOwner(work).RunAs(), // (as the chat: chatuser.go)
 
 		"--cpus", "1", "--read-only", "--tmpfs", "/tmp:rw,size=32m,mode=1777", "-v", work+":/work:ro",
 		image, "timeout", "80", "sh", "-c", workspaceScript, "sh")
@@ -784,6 +784,7 @@ func checkContainer(ctx context.Context, timeout time.Duration, name, stdin stri
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	dockerFresh([]string{"start"})
 	cmd := exec.CommandContext(ctx, "docker", "start", "-a", "-i", name)
 	cmd.Stdin = strings.NewReader(stdin)
 	out := &capped{max: max}

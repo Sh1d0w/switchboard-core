@@ -1,11 +1,9 @@
 package core
 
 import (
-	"context"
 	"database/sql"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -13,45 +11,11 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// gitContainersRunAsRoot makes this test's git containers run as root where they must be: an
-// agent container's Docker VM shows every mounted file as root's, so the project's 0700
-// mirrors are unreadable as this process's user inside a container and the git containers run
-// as root (matching the VM's view). A host that keeps UIDs — CI, a local daemon — lets them
-// run as this process's user, the fixtures' owner: root there, with --cap-drop ALL, can't
-// traverse a 0700 dir of another user's, and even with capabilities git refuses another
-// user's repository (dubious ownership). Probed with a container before choosing.
-func gitContainersRunAsRoot(t *testing.T, e *Engine, p *store.Project) {
-	t.Helper()
-	image, _, err := e.EnsureBaseImage(context.Background(), func(string) {})
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	uid, gid := os.Getuid(), os.Getgid()
-	_, err = docker(ctx, "run", "--rm", "--pull=never", "--network", "none",
-		"--user", strconv.Itoa(uid)+":"+strconv.Itoa(gid), "--cap-drop", "ALL",
-		"-v", e.reposDir(p.ID)+":/x:ro", image, "sh", "-c", "cd /x")
-	if err == nil {
-		return // (a container as this process's user reads the fixtures: the default flow, as in production)
-	}
-	prev := ChatTarget()
-	SetChatUser(0, 0)
-	t.Cleanup(func() {
-		SetChatUser(prev.UID, prev.GID)
-		_ = os.Remove(e.reposDir(p.ID) + ".owner")
-	})
-	if err := writeMarker(e.reposDir(p.ID)+".owner", Owner{0, 0}); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // Retention leaves a chat whose committed work isn't in the project's base, its parent's
 // branch or upstream yet: deleting it would lose that work. Work that's in one of them (as an
 // ancestor: what git in the container decides, not an equal tip) lets the chat go.
 func TestRetentionKeepsUnacceptedWork(t *testing.T) {
 	e, p, parent, remote := newRepoProject(t)
-	gitContainersRunAsRoot(t, e, p)
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(e.cfg.DataDir, "db"))
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +97,6 @@ func TestRetentionKeepsUnacceptedWork(t *testing.T) {
 // forever.)
 func TestRetentionAcceptsWorkMergedByPatch(t *testing.T) {
 	e, p, parent, remote := newRepoProject(t)
-	gitContainersRunAsRoot(t, e, p)
 	db, err := sql.Open("sqlite", "file:"+filepath.Join(e.cfg.DataDir, "db"))
 	if err != nil {
 		t.Fatal(err)

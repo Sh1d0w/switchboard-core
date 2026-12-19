@@ -85,7 +85,7 @@ func TestStartingChatsOlderContainerGoesBeforeTheHandOver(t *testing.T) {
 	me, target := procOwner(), Owner{54321, 54321}
 	run := func(thread, project string, o Owner) string {
 		t.Helper()
-		id, err := testDocker(t, "run", "-d", "--pull=never", "--network", "none", "--user", me.Flag(),
+		id, err := testDocker(t, "run", "-d", "--pull=never", "--network", "none", "--user", me.RunAs(),
 			"--label", "switchboard=1", "--label", "switchboard.thread="+thread, "--label", "switchboard.project="+project,
 			"--label", "switchboard.host="+e.hostLabel(), "--label", "switchboard.user="+o.Flag(), image, "sleep", "600")
 		if err != nil {

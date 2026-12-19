@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -273,7 +272,7 @@ func TestWorkspaceCheckRunsNoSubmoduleFilter(t *testing.T) {
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
 	out, err := checkContainer(context.Background(), 90*time.Second, "sb-check-"+hex.EncodeToString(b), "SB-x\n", 1<<20,
-		"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--read-only", "--tmpfs", "/tmp:rw,size=32m,mode=1777",
+		"--user", procOwner().RunAs(), "--read-only", "--tmpfs", "/tmp:rw,size=32m,mode=1777",
 		"-v", work+":/work:ro", "-v", marks+":/mark", image, "sh", "-c", workspaceScript, "sh")
 	if _, serr := os.Stat(filepath.Join(marks, "PWNED")); serr == nil {
 		t.Error("the workspace check ran the submodule's filter")
@@ -303,7 +302,7 @@ func TestCheckoutChecksAllowNoProtocolTheCheckoutTurnsOn(t *testing.T) {
 			b := make([]byte, 6)
 			_, _ = rand.Read(b)
 			_, _ = checkContainer(context.Background(), 90*time.Second, "sb-check-"+hex.EncodeToString(b), "SB-x\n", 1<<20,
-				"--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()), "--read-only", "--tmpfs", "/tmp:rw,size=32m,mode=1777",
+				"--user", procOwner().RunAs(), "--read-only", "--tmpfs", "/tmp:rw,size=32m,mode=1777",
 				"-v", work+":/work:ro", "-v", marks+":/mark", image, "sh", "-c", workspaceScript, "sh")
 			if _, err := os.Stat(filepath.Join(marks, "PWNED")); err == nil {
 				t.Error("the workspace check ran the checkout's promisor program")

@@ -85,7 +85,7 @@ func VerifyChatMounts(ctx context.Context, container string, want []MountWant) e
 		err = fmt.Errorf("couldn't check the chat's mounts: %v", err)
 	} else {
 		for i, w := range want {
-			if got[i] != fmt.Sprintf("%d:%d", w.Dev, w.Ino) {
+			if got[i] != fmt.Sprintf("%d:%d", dockerDev(w.Dev), w.Ino) {
 				err = fmt.Errorf("%s in the chat's container isn't the directory Switchboard prepared (something put a link in its place, and Docker followed it): the chat was stopped", w.Path)
 				break
 			}

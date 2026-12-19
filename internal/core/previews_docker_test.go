@@ -6,7 +6,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -39,7 +38,7 @@ func TestRenderPreviewForReal(t *testing.T) {
 	_ = os.Chmod(dir, 0o777)
 	_ = os.WriteFile(filepath.Join(dir, "report.md"), []byte("# Quarterly report\n\n## Summary\n\nSales grew in every region.\n\n- North: 2.4M\n- South: 1.1M\n\n---\n\n## Next\n\nHire two people.\n"), 0o644)
 	_ = os.WriteFile(filepath.Join(dir, "deck.md"), []byte("# Launch plan\nQ3 2026\n\n## Why now\n- Customers asked for it\n- Two competitors shipped\n\n## Revenue\n- North 2.4M\n- South 1.1M\n"), 0o644)
-	if out, err := testDocker(t, "run", "--rm", "--network", "none", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+	if out, err := testDocker(t, "run", "--rm", "--network", "none", "--user", procOwner().RunAs(),
 		"-e", "HOME=/tmp", "-e", "SB_WORK_DIR=/out", "-v", sbdoc+":/opt/sbdoc:ro", "-v", dir+":/out", tag, "sh", "-c",
 		"python3 -I /opt/sbdoc docx /out/report.md -o /out/report.docx && python3 -I /opt/sbdoc pptx /out/deck.md -o /out/deck.pptx"); err != nil {
 		t.Fatalf("making the fixtures: %v\n%s", err, out)
@@ -80,7 +79,8 @@ func TestRenderPreviewForReal(t *testing.T) {
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(out), "\n")
-	want := []string{"1073741824", "256", "lo", "read-only", "tmp-ok", fmt.Sprint(os.Getuid()), "sbdoc"}
+	uid, _, _ := strings.Cut(procOwner().RunAs(), ":")
+	want := []string{"1073741824", "256", "lo", "read-only", "tmp-ok", uid, "sbdoc"}
 	if len(lines) != len(want) {
 		t.Fatalf("inside the container: %q", lines)
 	}

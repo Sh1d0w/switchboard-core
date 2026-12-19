@@ -96,6 +96,7 @@ func TestSearxngSettingsSecretFromVault(t *testing.T) {
 }
 
 func TestSearxngArgs(t *testing.T) {
+	noDockerShift(t)
 	args := strings.Join(searxngArgs("sb-searxng", "h", "inst", "/d/searxng", "/run/sx", 1000, 1000), " ")
 	for _, want := range []string{"--name sb-searxng", "--label switchboard=1", "--label switchboard.instance=inst", "--network bridge",
 		"--restart unless-stopped", "--memory 512m", "--cpus 1", "--read-only", "--cap-drop ALL", "--user 1000:1000",

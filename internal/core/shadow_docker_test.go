@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -62,7 +61,7 @@ func TestChatConfigCantBeSwapped(t *testing.T) {
 		if err := prepareShadows(paths); err != nil {
 			t.Fatal(err)
 		}
-		args := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		args := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", procOwner().RunAs(),
 			"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-e", "HOME=/home/sb",
 			"-v", paths.Work + ":/work", "-v", paths.Home + ":/home/sb", "-v", paths.Cfg + ":/sb/cfg:ro", "-v", runnerDir + ":/sb/runner:ro"}
 		args = append(args, keep(shadowArgs(paths))...)

@@ -14,11 +14,9 @@ import (
 func runWorkspaceScript(t *testing.T, work string, tips string) []RepoStatus {
 	t.Helper()
 	tmp := t.TempDir()
-	// (/tmp first: the temporary /work is itself under /tmp;
-	// and git's own "worktrees" directory isn't /work)
-	script := strings.ReplaceAll(workspaceScript, "/tmp/", tmp+"/")
-	script = strings.ReplaceAll(script, "/worktrees/", "\x00")
-	script = strings.ReplaceAll(strings.ReplaceAll(script, "/work", work), "\x00", "/worktrees/")
+	// (in one pass: the temporary directories may themselves be under /tmp or /work; and
+	// git's own "worktrees" directory isn't /work)
+	script := strings.NewReplacer("/tmp/", tmp+"/", "/worktrees/", "/worktrees/", "/work", work).Replace(workspaceScript)
 	cmd := exec.Command("sh", "-c", script, "sh")
 	cmd.Stdin = strings.NewReader("SB-x\n" + tips)
 	out, err := cmd.Output()
