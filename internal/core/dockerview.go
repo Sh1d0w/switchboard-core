@@ -33,7 +33,7 @@ func dockerDev(dev uint64) uint64 {
 
 // dockerFresh is run before each container Docker starts or enters (docker).
 func dockerFresh(args []string) {
-	if v := dockerShift.Load(); v != nil && v.fresh != nil && len(args) > 0 && (args[0] == "run" || args[0] == "create" || args[0] == "exec") {
+	if v := dockerShift.Load(); v != nil && v.fresh != nil && len(args) > 0 && (args[0] == "run" || args[0] == "create" || args[0] == "start" || args[0] == "exec") {
 		v.fresh()
 	}
 }

@@ -30,7 +30,8 @@ func needDocker(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
 		t.Skipf("skipped: this test needs Docker, and its daemon isn't reachable (docker info: %v: %s)", err, strings.TrimSpace(string(out)))
 	}
-	if dockerTmp != "" { // (prepareDockerHost)
+	dockerHostOnce.Do(func() { dockerHostCleanup = prepareDockerHost() })
+	if dockerTmp != "" {
 		t.Setenv("TMPDIR", dockerTmp)
 		if d := t.TempDir(); !strings.HasPrefix(d, dockerTmp+string(filepath.Separator)) {
 			t.Fatalf("call needDocker before the test's first t.TempDir: Docker can't see %s", filepath.Dir(d))

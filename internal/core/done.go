@@ -784,6 +784,7 @@ func checkContainer(ctx context.Context, timeout time.Duration, name, stdin stri
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	dockerFresh([]string{"start"})
 	cmd := exec.CommandContext(ctx, "docker", "start", "-a", "-i", name)
 	cmd.Stdin = strings.NewReader(stdin)
 	out := &capped{max: max}
