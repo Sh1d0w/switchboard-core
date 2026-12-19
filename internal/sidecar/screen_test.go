@@ -263,9 +263,10 @@ func TestEndStaysLast(t *testing.T) {
 	h.mu.Lock()
 	delete(h.viewers, v)
 	h.mu.Unlock()
+	// (a wait would take the whole minute; returning at once takes no time even on a loaded machine)
 	t0 = time.Now()
-	h.Drained(time.Second)
-	if time.Since(t0) > 100*time.Millisecond {
+	h.Drained(time.Minute)
+	if time.Since(t0) > 30*time.Second {
 		t.Error("waited without viewers")
 	}
 }

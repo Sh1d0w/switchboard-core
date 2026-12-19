@@ -7,7 +7,9 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"runtime"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -899,33 +901,37 @@ func TestCanvasDefsSecondReview(t *testing.T) {
 	if page := expandCanvas(src); !strings.Contains(page, `<linearGradient id="a"><stop stop-color="teal"/></linearGradient>`+canvasCopiesClose) {
 		t.Errorf("a gradient inside a CSS data URL was taken for the real one")
 	}
-	// pathological sources stay fast
-	// (linear takes ~1.5 s here, a quadratic scan minutes. The race detector slows this
-	// ~15×: there the sources are 8× smaller, with room)
-	n, limit := 40000, 10*time.Second
+	// pathological sources stay fast: linear, so 4× the elements costs ~4× the work (a quadratic
+	// scan ~16×). Judged by the work's own CPU time, which the machine's load doesn't stretch
+	// like wall time; the race detector slows it ~15×, so its sources are 8× smaller.
+	n := 40000
 	if raceOn {
-		n, limit = n/8, 2*limit
+		n /= 8
 	}
 	for _, name := range []string{"unclosed", "nested"} {
-		var b strings.Builder
-		if name == "unclosed" {
-			for i := 0; i < n; i++ {
-				fmt.Fprintf(&b, `<circle id="c%d" r="1">`, i)
+		src := func(n int) string {
+			var b strings.Builder
+			if name == "unclosed" {
+				for i := 0; i < n; i++ {
+					fmt.Fprintf(&b, `<circle id="c%d" r="1">`, i)
+				}
+			} else {
+				for i := 0; i < n/2; i++ {
+					fmt.Fprintf(&b, `<g id="g%d">`, i)
+				}
+				b.WriteString(strings.Repeat("</g>", n/2))
 			}
-		} else {
-			for i := 0; i < n/2; i++ {
-				fmt.Fprintf(&b, `<g id="g%d">`, i)
-			}
-			b.WriteString(strings.Repeat("</g>", n/2))
+			return head + board("A", `<svg>`+b.String()+`</svg>`) + tail
 		}
-		src := head + board("A", `<svg>`+b.String()+`</svg>`) + tail
-		start := time.Now()
-		checkCanvas(src)
-		expandCanvas(src)
-		d := time.Since(start)
-		t.Logf("%s (%d elements): %v", name, n, d)
-		if d > limit {
-			t.Errorf("%s: %v (limit %v)", name, d, limit)
+		small, large := canvasWorkCPU(src(n/4)), canvasWorkCPU(src(n))
+		ratio := float64(large) / float64(small)
+		t.Logf("%s: %d elements %v CPU, %d elements %v CPU (×%.1f)", name, n/4, small, n, large, ratio)
+		if ratio >= 8 {
+			t.Errorf("%s: not linear: 4× the elements took ×%.1f the CPU (%v → %v)", name, ratio, small, large)
+		}
+		// (a catastrophe guard, not a speed spec: linear is ~2 s of CPU here)
+		if large > time.Minute {
+			t.Errorf("%s: %d elements took %v of CPU", name, n, large)
 		}
 	}
 	// an <image>, <text> or <svg> with an id can be drawn with <use>; one left open is named so
@@ -942,6 +948,31 @@ func TestCanvasDefsSecondReview(t *testing.T) {
 	if back := compactCanvas(old); strings.Contains(back, "data-sb-defs") || strings.Count(back, `<symbol id="i">`) != 1 {
 		t.Errorf("an older page's copies stay in its artboard:\n%s", back)
 	}
+}
+
+// canvasWorkCPU is the least CPU time of three runs of checkCanvas and expandCanvas on src, each
+// on one locked thread (the work runs on it alone).
+func canvasWorkCPU(src string) time.Duration {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	least := time.Duration(-1)
+	for range 3 {
+		start := threadCPUTime()
+		checkCanvas(src)
+		expandCanvas(src)
+		if d := threadCPUTime() - start; least < 0 || d < least {
+			least = d
+		}
+	}
+	return least
+}
+
+func threadCPUTime() time.Duration {
+	var ru syscall.Rusage
+	if err := syscall.Getrusage(syscall.RUSAGE_THREAD, &ru); err != nil {
+		panic(err)
+	}
+	return time.Duration(ru.Utime.Nano() + ru.Stime.Nano())
 }
 
 // The third review's cases: a copied <svg> that ends in "</defs></svg>" itself (minified exports),
