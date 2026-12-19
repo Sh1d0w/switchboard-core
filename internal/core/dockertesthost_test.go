@@ -23,6 +23,7 @@ var dockerTmp string
 var (
 	dockerHostOnce    sync.Once
 	dockerHostCleanup = func() {}
+	startTmp          = os.TempDir() // (the probe runs in a test, which may have set TMPDIR)
 )
 
 // prepareDockerHost fits the Docker tests to an agent's Docker VM, which shares only the
@@ -43,7 +44,7 @@ func prepareDockerHost() (cleanup func()) {
 			return
 		}
 	}
-	base, err := os.MkdirTemp("", "sb-docker-probe-")
+	base, err := os.MkdirTemp(startTmp, "sb-docker-probe-")
 	if err != nil {
 		return
 	}
@@ -51,7 +52,7 @@ func prepareDockerHost() (cleanup func()) {
 	if !dockerSees(base) {
 		root, err := moduleRoot()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "docker test host: Docker can't see %s, and %v\n", os.TempDir(), err)
+			fmt.Fprintf(os.Stderr, "docker test host: Docker can't see %s, and %v\n", startTmp, err)
 			return
 		}
 		top := filepath.Join(root, ".testtmp")
@@ -69,7 +70,7 @@ func prepareDockerHost() (cleanup func()) {
 		}
 		defer os.RemoveAll(probe)
 		if !dockerSees(probe) {
-			fmt.Fprintf(os.Stderr, "docker test host: Docker sees neither %s nor %s\n", os.TempDir(), top)
+			fmt.Fprintf(os.Stderr, "docker test host: Docker sees neither %s nor %s\n", startTmp, top)
 			return
 		}
 		dockerTmp, base = run, probe
