@@ -85,6 +85,7 @@ func TestProjectCachesMountedAndPointedAt(t *testing.T) {
 // what's in it, Go's read-only module files included; the hourly sweep empties a cache past the
 // limit and leaves a smaller one alone.
 func TestProjectCacheEmptiedAndCapped(t *testing.T) {
+	needDocker(t)
 	e := newTestEngine(t)
 	_ = baseImage(t, e) // (Go's module cache is read-only: removing it takes the clean-up image)
 	small := &store.Project{Name: "small"}

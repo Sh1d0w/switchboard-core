@@ -132,7 +132,7 @@ func (e *Engine) Changes(ctx context.Context, threadID string) (out []RepoChange
 		// must be the one looked at here. The separator, a line an agent can't put into a
 		// commit or file, comes on stdin: nothing in the container can read it from the
 		// command line.
-		args := []string{"--user", projectOwner(e.reposDir(p.ID)).Flag(), "--read-only",
+		args := []string{"--user", projectOwner(e.reposDir(p.ID)).RunAs(), "--read-only",
 			"--memory", "2g", "--tmpfs", "/tmp:rw,size=" + changesTmp + ",mode=1777", // (/tmp counts as memory)
 			"-v", mirror + ":/sb/repos/" + r.Name + ".git:ro"}
 		if up := e.upstreamPath(p.ID, r.Name); r.URL != "" && exists(up) {
@@ -379,7 +379,8 @@ func patchPath(hdr string) (string, bool) {
 	return "", false
 }
 
-// dirID is a directory's "device:inode", Lstat'd: a link is an error, never followed.
+// dirID is a directory's "device:inode" as a container sees it (dockerDev), Lstat'd: a link is
+// an error, never followed.
 func dirID(path string) (string, error) {
 	fi, err := os.Lstat(path)
 	if err != nil {
@@ -389,7 +390,7 @@ func dirID(path string) (string, error) {
 	if !fi.IsDir() || !ok {
 		return "", fmt.Errorf("%s isn't a directory", path)
 	}
-	return fmt.Sprintf("%d:%d", st.Dev, st.Ino), nil
+	return fmt.Sprintf("%d:%d", dockerDev(uint64(st.Dev)), st.Ino), nil
 }
 
 // changesMemo: each chat's last answer of Changes, while what it was read from is unchanged

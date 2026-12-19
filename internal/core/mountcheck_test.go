@@ -55,19 +55,19 @@ func TestChatMountsCheckWithDocker(t *testing.T) {
 	needDocker(t)
 	e := newTestEngine(t)
 	image := baseImage(t, e)
-	dir := t.TempDir()
-	paths := ChatPaths{Home: filepath.Join(dir, "home"), Repos: filepath.Join(dir, "repos")}
-	for _, d := range append(homeParents, "../repos/app.git") {
-		_ = os.MkdirAll(filepath.Join(paths.Home, d), 0o700)
-	}
-	spec := &ChatSpec{Repos: []string{"app"}}
-	want, err := ChatMountWants(spec, paths)
-	if err != nil {
-		t.Fatal(err)
-	}
 	b := make([]byte, 6)
 	_, _ = rand.Read(b)
 	for i, swap := range []bool{false, true} {
+		// (fresh paths each: a Docker VM's shared files may show a path it just looked up as it was)
+		dir := t.TempDir()
+		paths := ChatPaths{Home: filepath.Join(dir, "home"), Repos: filepath.Join(dir, "repos")}
+		for _, d := range append(homeParents, "../repos/app.git") {
+			_ = os.MkdirAll(filepath.Join(paths.Home, d), 0o700)
+		}
+		want, err := ChatMountWants(&ChatSpec{Repos: []string{"app"}}, paths)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if swap {
 			elsewhere := filepath.Join(dir, "host-dir")
 			_ = os.MkdirAll(elsewhere, 0o700)
@@ -75,7 +75,7 @@ func TestChatMountsCheckWithDocker(t *testing.T) {
 			_ = os.Symlink(elsewhere, filepath.Join(paths.Repos, "app.git"))
 		}
 		name := fmt.Sprintf("sb-mountcheck-%x-%d", b, i)
-		args := []string{"run", "-d", "--name", name, "--pull=never", "--network", "none", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid())}
+		args := []string{"run", "-d", "--name", name, "--pull=never", "--network", "none", "--user", procOwner().RunAs()}
 		for _, d := range homeParents {
 			args = append(args, "-v", filepath.Join(paths.Home, d)+":/home/sb/"+d)
 		}
@@ -84,7 +84,7 @@ func TestChatMountsCheckWithDocker(t *testing.T) {
 			t.Fatalf("%v: %s", err, out)
 		}
 		t.Cleanup(func() { _, _ = testDocker(t, "rm", "-f", name) })
-		err := VerifyChatMounts(context.Background(), name, want)
+		err = VerifyChatMounts(context.Background(), name, want)
 		if swap && (err == nil || !strings.Contains(err.Error(), "/sb/repos/app.git")) {
 			t.Errorf("a followed link passed: %v", err)
 		}

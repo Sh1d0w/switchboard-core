@@ -32,6 +32,7 @@ func commit(t *testing.T, dir, msg string) string {
 
 // The real check, in a container, on a real workspace (mounted at /work as in a chat).
 func TestWorkspaceStatus(t *testing.T) {
+	needDocker(t)
 	e := newTestEngine(t)
 	image := baseImage(t, e)
 	mirror := filepath.Join(t.TempDir(), "app.git")
@@ -192,6 +193,7 @@ func linkWorktree(t *testing.T, work, repo, name, hostDir, chatPath string, args
 // come from the reflog, filters a worktree's own config names are off, a worktree outside
 // /work keeps the chat, and a detached worktree HEAD that isn't a commit id fails the check.
 func TestWorkspaceStatusCantBeFooled(t *testing.T) {
+	needDocker(t)
 	e := newTestEngine(t)
 	image := baseImage(t, e)
 	work := filepath.Join(t.TempDir(), "work")
@@ -240,6 +242,7 @@ func TestWorkspaceStatusCantBeFooled(t *testing.T) {
 
 // A check cut short leaves no container behind.
 func TestWorkspaceStatusCleansUp(t *testing.T) {
+	needDocker(t)
 	e := newTestEngine(t)
 	image := baseImage(t, e)
 	work := t.TempDir()
@@ -268,6 +271,7 @@ func TestWorkspaceStatusCleansUp(t *testing.T) {
 // A chat reopened after its workspace was freed continues from its own published branch
 // (the runner's prepareWorkspace, run in the base image), not from its parent's.
 func TestReopenedChatStartsFromItsBranch(t *testing.T) {
+	needDocker(t)
 	e := newTestEngine(t)
 	image := baseImage(t, e)
 	runner, _ := filepath.Abs("../../runner")
@@ -285,7 +289,7 @@ func TestReopenedChatStartsFromItsBranch(t *testing.T) {
 	}
 	for branch, want := range map[string]string{"sb/x": tips["sb/x"], "sb/new": tips["sb/parent"]} {
 		work := t.TempDir()
-		_, err := testDocker(t, "run", "--rm", "--pull=never", "--network", "none", "--user", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
+		_, err := testDocker(t, "run", "--rm", "--pull=never", "--network", "none", "--user", procOwner().RunAs(),
 			"-e", "HOME=/tmp", "-e", "SB_THREAD=x", "-e", "SB_BRANCH="+branch, "-e", `SB_REPOS=[{"name":"app","base":"sb/parent"}]`,
 			"-v", repos+":/sb/repos", "-v", work+":/work", "-v", runner+":/sb/runner:ro", "-w", "/work", image,
 			"node", "-e", `import("/sb/runner/git.ts").then(m => m.prepareWorkspace()).then(p => { if (p.length) { console.error(p); process.exit(1) } })`)

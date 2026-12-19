@@ -1068,7 +1068,7 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 		"--label", "switchboard.runner=" + RunnerVersion, // (an older one is restarted: ctl.go)
 		"--label", "switchboard.image=" + spec.ImageID, // (one on an older image too: staleImage)
 		"--label", "switchboard.user=" + fmt.Sprintf("%d:%d", uid, gid), // (a project's older chats keep its files: ClaimProject)
-		"--network", "none", "--user", fmt.Sprintf("%d:%d", uid, gid),
+		"--network", "none", "--user", Owner{uid, gid}.RunAs(),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--pids-limit", "2048", "--memory", "8g", "--cpus", chatCPUs(),
 		// No core dumps unless the agent asks (ulimit -c unlimited: the hard limit stays
@@ -1299,7 +1299,7 @@ func unsavedCheckouts(dir string, names []string, image string, o Owner) []strin
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	out, err := docker(ctx, append([]string{"run", "--rm", "--pull=never", "--network", "none",
-		"--user", o.Flag(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+		"--user", o.RunAs(), "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
 		"--label", "switchboard=1", "-e", "HOME=/tmp", "-v", dir + ":/x:ro", image, "sh", "-c", unsavedScript, "sh"}, names...)...)
 	if err != nil {
 		log.Printf("looking at checkouts set aside in %s: %v", dir, err)

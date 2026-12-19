@@ -22,7 +22,10 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "docker" {
 		os.Exit(fakeDocker(os.Args[1:]))
 	}
-	os.Exit(m.Run())
+	cleanup := prepareDockerHost()
+	code := m.Run()
+	cleanup()
+	os.Exit(code)
 }
 
 type fakeMount struct{ Source, Destination string }
@@ -59,6 +62,9 @@ func installFakeDocker(t *testing.T) *fakeDockerCtl {
 	state := filepath.Join(dir, "state.json")
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("FAKE_DOCKER_STATE", state)
+	if v := dockerShift.Swap(nil); v != nil { // (the fake sees this host's files as they are)
+		t.Cleanup(func() { dockerShift.Store(v) })
+	}
 	t.Cleanup(bootstrapPrunes.Wait) // (a build's prune in the background, before this Docker goes)
 	return &fakeDockerCtl{t: t, path: state}
 }
