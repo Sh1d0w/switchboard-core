@@ -282,8 +282,8 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 ### CHAT-011 · Dashboard
 
-- **Behaviour:** One page over every project (or one, from the scope chip): the counts of chats working, needing you, queued, idle and done today; the feed (CHAT-021) beside "On it now"; "On it now" (active chats with their current step and task progress, then what finished today); the first Needs you items; tasks in flight; machines with CPU, memory and disk (the disk Docker keeps images on; red below 5 GiB free); automations; pull requests; today's cost, tokens, chats and requests. It shows in place of the chat, and the apps open on it (a notification or a shared file opens its chat instead); selecting a chat or Esc leaves it. The page reads itself when it opens, a cold start included; the Pull requests card loads — a skeleton — until the first answer: when every read fails it says so with a retry, and a partial answer shows what answered, so its empty state only ever means no pull requests. See [Dashboard](../concepts/dashboard.md).
-- **Acceptance:** every widget follows the scope except Today and Machines, which are server-wide; a chat's row opens it; the counts match the sidebar's states; on the desktop exactly one row is lit, the one under the pointer, and it stays lit, without dropping out or fading back in, while chats, the inbox, plans and requests update (rows are matched by id, so one that stays is never remade).
+- **Behaviour:** One page over every project (or one, from the scope chip): three tiles (Need you by kind, At work with the queued count, Done today with the scope's cost and tokens); the feed (CHAT-021) beside "Moving now", or on a server without it one line at the foot opening Settings › Server; "Moving now" (chats at work, queued, then other chats with a task list under way, each with its current step and progress, then automations whose last run failed, then what finished today, up to eight rows); the first Needs you items; machines, one row each with CPU, memory and disk in a line, only a reading in trouble red (CPU or memory at 90%+, the Docker disk below the server's floor), "offline 3d"; pull requests; today's cost, tokens, chats and requests. It shows in place of the chat, and the apps open on it (a notification or a shared file opens its chat instead); selecting a chat or Esc leaves it. The page reads itself when it opens, a cold start included; the Pull requests card loads — a skeleton — until the first answer: when every read fails it says so with a retry, and a partial answer shows what answered, so its empty state only ever means no pull requests. See [Dashboard](../concepts/dashboard.md).
+- **Acceptance:** every widget follows the scope except Today and Machines, which are server-wide; a failed automation stays marked failed in Moving now; a chat waiting on you is in Needs you, not Moving now, unless its task list is under way; a chat's row opens it; the counts match the sidebar's states; on the desktop exactly one row is lit, the one under the pointer, and it stays lit, without dropping out or fading back in, while chats, the inbox, plans and requests update (rows are matched by id, so one that stays is never remade).
 - **API / events / tools:** API: `GET /threads`, `GET /threads/{id}` (todos), `GET /inbox`, `GET /automations`, `GET /machines`, `GET /machines/{id}/usage`, `GET /usage?days=1`, `GET /projects/{id}/pulls`; events: `todo_update`.
 - **Desktop:** sidebar entry above Automations; Ctrl+Shift+H. Row hover as above.
 - **Android:** drawer entry above Automations; one column; the time chip reloads.
@@ -393,7 +393,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 ### CHAT-021 · The Dashboard feed
 
-- **Behaviour:** The project's agents and automations post short items for the user to read, and the Dashboard shows them beside *On it now*. An item is one of five kinds (digest, list, alert, reminder, note; alerts carry info/attention/urgent and unread ones sit in a *Needs a look* band above the day groups), a plain-text title (120 characters), a markdown body (8 KB, the app's own renderer with tables), up to six labels, a reminder's due time, and at most one artifact or `https` link. An item posted again with the same key replaces the earlier one and goes unread again. Read items collapse to one line; pin, mark read and dismiss (with Undo) on hover; **All**/**Unread** and **Mark all read** in the card's header. The feed card and "On it now" share one fixed height, each scrolling inside itself: the row never grows with content, and a narrow window stacks the two, each keeping that height.
+- **Behaviour:** The project's agents and automations post short items for the user to read, and the Dashboard shows them beside *Moving now*. An item is one of five kinds (digest, list, alert, reminder, note; alerts carry info/attention/urgent and unread ones sit in a *Needs a look* band above the day groups), a plain-text title (120 characters), a markdown body (8 KB, the app's own renderer with tables), up to six labels, a reminder's due time, and at most one artifact or `https` link. An item posted again with the same key replaces the earlier one and goes unread again. Read items collapse to one line; pin, mark read and dismiss (with Undo) on hover; **All**/**Unread** and **Mark all read** in the card's header. The feed card and "Moving now" share one fixed height, each scrolling inside itself: the row never grows with content, and a narrow window stacks the two, each keeping that height.
 - **Acceptance:**
   - the feed is project-scoped by the Dashboard's chip (every project's items with none, the source naming each project); newest content first, unread before read within a group; groups are *Needs a look*, *Pinned*, then a day each;
   - a post from an open chat's tool call appears without a reload (the `feed` event patches it by id), and a change made in one app shows in another;
@@ -402,8 +402,8 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
   - the body is rendered markdown, tables scroll sideways, links open on a click only, and the title is never markup;
   - read or dismissed items go after 30 days, unread ones after 90, pinned ones never; a project holds 200 items and a chat posts at most 30 an hour.
 - **API / events / tools:** API: `GET /feed`, `PATCH /feed/{id}`, `POST /feed/read-all` (additive: `/whoami` carries `"feed": true`, and a client shows the card only then); events: `feed` (ephemeral); tools: `feed_post`, `feed_dismiss`.
-- **Desktop:** the Dashboard's second row, beside "On it now" (`src/DashboardPage.qml`, `backend.feed*`).
-- **Android:** the Dashboard's card above "On it now" (`app/.../dashboard/DashboardScreen.kt`), the same groups, kinds and actions.
+- **Desktop:** the Dashboard's second row, beside "Moving now" (`src/DashboardPage.qml`, `backend.feed*`).
+- **Android:** the Dashboard's card above "Moving now" (`app/.../dashboard/DashboardScreen.kt`), the same groups, kinds and actions.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ## TRANS: transcript
@@ -1273,16 +1273,16 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Behaviour:** Run the capability test and show tools / vision / reasoning chips. Self-hosted models are tested on their own in the background: those a refresh finds, those untested at server start, and the model of a chat that starts. One test runs at a time per provider; a failed one waits 15 minutes, or runs again at once on Refresh or Test. Until a model is tested it is **untested**: its chats are text-only and every app labels it. A test that changes what the model can do reloads the provider's running chats.
 - **Acceptance:** the chips reflect the test result after it finishes. A timeout or 5xx saves nothing (the model stays untested, with the reason in its note); a 4xx refusal of the image records "no vision". A chat on an untested model shows **model untested**, and a click tests it; after the test, the running chat sees images without a restart. A second test of a model under test joins the first.
 - **API / events / tools:** API: `POST /models/test`; `GET /models` (`untested`, `testing`); event `models` `{provider_id}`.
-- **Desktop:** Settings → Models → Test and the **untested** / **testing** chip; model picker chip; chat header **model untested** chip.
-- **Parity:** Desktop ✅ · Android ✅ (Settings → Models chip and line, composer chip, both pickers) · swbctl ✅ (`models --test`)
+- **Desktop:** Settings → Models: each row's dot says its state (green: tested, with when; yellow: untested; red: its last test failed, with why), and only an untested or failing row shows **Test** / **Re-test** inline (a tested one has it in its ⋯ menu); a failure from this visit clears once a later test passes. Model picker chip; chat header **model untested** chip.
+- **Parity:** Desktop ✅ · Android ✅ (Settings → Models dot and line, composer chip, both pickers) · swbctl ✅ (`models --test`)
 
 ### MODEL-003 · Context size and prices
 
 - **Behaviour:** Set a model's context size and its input, cached and output prices.
 - **Acceptance:** values outside the server's ranges are refused and saved values show on the model's row.
 - **API / events / tools:** API: `PATCH /models/{id}`.
-- **Desktop:** Settings → Models → price tag and ctx field.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Desktop:** Settings → Models → a row's ⋯ menu → **Name, prices and context**. The provider's header says once what all its models share (tools, vision, reasoning, and the smallest context); a row adds only what differs (a larger or unknown context, a capability the others lack). Older versions of a family fold under the newest ("N older models"); the default, the advisor and a failing model never fold.
+- **Parity:** Desktop ✅ · Android ✅ (the same shared line, ⋯ menu and fold) · swbctl ☐
 
 ### MODEL-004 · Rate-limit fallback
 
@@ -1931,10 +1931,10 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 
 ### SET-005 · The Settings panel
 
-- **Behaviour:** One panel for the app's and the server's settings. Its sections are listed on the left with an icon each, in two groups: **Agents** (Models, Connections, Web search, Chat, Notifications) and **Server** (Server, Machines, Backups, Usage); on a narrow window the list shows only the icons. The open section is on the right with its title, one line on what it's for, and its own scroll. Every section is built from the same parts: titled groups, cards, setting rows (name and a short line on the left, the control in a column on the right; the longer story in an info tooltip), list rows with aligned columns, and a friendly empty state. **Connections** has three parts picked at its top: Git hosts, Connected tools and Repositories.
+- **Behaviour:** One panel for the app's and the server's settings. Its sections are listed on the left with an icon each, in two groups: **Agents** (Models, Connections, Web search, Chat, Notifications) and **Server** (Server, Machines, Backups, Usage); on a narrow window the list shows only the icons. The open section is on the right with its title, a help icon beside it whose tip says what it's for (Tab reaches it), and its own scroll. Every section is built from the same parts: titled groups, cards, setting rows (name and a short line on the left, the control in a column on the right; the longer story in an info tooltip), list rows with aligned columns (40 px; the section list's rows stay 32 px), and a friendly empty state. **Connections** has three parts picked at its top: Git hosts, Connected tools and Repositories.
 - **Acceptance:** each section loads what it shows when it's opened, and keeps its number for links from elsewhere (0 Models, 1 Connections, 2 Usage, 3 Server, 4 Machines, 5 Chat, 6 Backups, 7 Web search); Esc and the close button close it; what's typed in one section survives a visit to another.
 - **Desktop:** the gear in the sidebar, or Ctrl+Shift+S. (Settings.qml, SettingsSection.qml, SettingsCard.qml, SettingRow.qml, SettingsListRow.qml, EmptyState.qml)
-- **Parity:** Desktop ✅ · Android ☐ (the same sections and groups; a list that opens each section full screen) · swbctl n/a
+- **Parity:** Desktop ✅ · Android ✅ (the same sections and groups; one-line rows, each with what it holds on the right — Models: the default model's provider and how many there are; Connections: their names; Machines: how many are online — opening the section full screen) · swbctl n/a
 
 
 ---
