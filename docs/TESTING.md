@@ -222,8 +222,8 @@ merge their branches, run the tests.”*
    open a PR.”* The composer offers **Allow: push / open PR/MR**
    chips — click them to give that permission with this message (words alone never grant).
 2. Expect a “Pushed sb/… to …” card and an “Opened pull request #N” card with links.
-3. Without the chips, ask again: an **approval card** appears in the chat (and under **Needs you** at the bottom of the sidebar,
-   Ctrl+I) showing the exact commit; **Approve** publishes exactly that commit.
+3. Without the chips, ask again: an **approval card** appears in the chat (and under **Needs you**: Ctrl+I, or from the
+   Dashboard) showing the exact commit; **Approve** publishes exactly that commit.
 4. Anything but the chat's own branch always asks first.
 5. In the project's main chat, an agent does the push or PR on its branch. The chips on your
    message pass to the agents the main chat starts or messages for it, so the push happens

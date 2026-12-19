@@ -106,7 +106,7 @@ On Android the feed is a card of the same Dashboard, above *Moving now*, with th
 kinds, groups and actions.
 
 The sidebar entry shows a lamp with the number of working chats and a badge with how many
-need you.
+need you, approval requests put off with Later included.
 
 On Android the Dashboard is the drawer's entry above Automations, the same page in one
 column. The time chip reloads it.

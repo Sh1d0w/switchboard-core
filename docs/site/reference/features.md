@@ -1803,10 +1803,10 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 
 ### NOTIF-001 · Needs you inbox
 
-- **Behaviour:** Everything waiting for you across projects: push/PR approvals (exact commit), ask-mode command/edit requests, questions, skill saves, connected tool calls set to Ask ("Approve Jira: Create an issue" with the approval card, MCP-008), and sign-in items (kind `mcp_auth`: "Jira needs you to sign in again", the reason, **Sign in** and **Dismiss**, MCP-004). A count in the sidebar footer. Only a click on its card approves an approval: a message in the chat never does, and the agent is told so with that message (the card's id, "nothing went out"). An agent that asks again for exactly the same push or pull request (same commit) while its card waits gets that card back, not a second one.
+- **Behaviour:** Everything waiting for you across projects: push/PR approvals (exact commit), ask-mode command/edit requests, questions, skill saves, connected tool calls set to Ask ("Approve Jira: Create an issue" with the approval card, MCP-008), and sign-in items (kind `mcp_auth`: "Jira needs you to sign in again", the reason, **Sign in** and **Dismiss**, MCP-004). Its count is on the sidebar's Dashboard entry (with approval requests put off with Later), and the Dashboard opens it; the sidebar's footer is New project and Settings. Only a click on its card approves an approval: a message in the chat never does, and the agent is told so with that message (the card's id, "nothing went out"). An agent that asks again for exactly the same push or pull request (same commit) while its card waits gets that card back, not a second one.
 - **Acceptance:** the count matches pending items and answering removes the item on every client; an `mcp_auth` item opens Settings → Connections and closes itself (`inbox_resolved`) when the server signs in again.
 - **API / events / tools:** API: `GET /inbox`, `POST /inbox/{id}/answer` (`always` for a connected tool call; `dismiss` for `mcp_auth`); events: `approval`, `question`, `approval_resolved`, `answer`, `mcp_auth`, `inbox_resolved`.
-- **Desktop:** Ctrl+I; "N needs you" badge.
+- **Desktop:** Ctrl+I; the "N need you" badge on the sidebar's Dashboard entry (approval requests put off with Later included).
 - **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`inbox`, `approve [--always]`, `deny`, `answer`)
 
 ### NOTIF-002 · Approval cards in the chat
