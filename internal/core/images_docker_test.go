@@ -28,8 +28,9 @@ func TestAptError(t *testing.T) {
 // A bootstrap whose package install fails is a failed build, even when the script goes on
 // (a failing command in a && chain doesn't stop set -e); Rebuild runs the script again.
 func TestBootstrapBuildFailsOnAptErrors(t *testing.T) {
+	needDocker(t)
 	e := newTestEngine(t)
-	baseImage(t, e) // (skips without Docker)
+	baseImage(t, e)
 	b := e.images
 	pid := fmt.Sprintf("pj_apt%d", time.Now().UnixNano()%1_000_000_000) // (its own images: a run never reuses another's)
 	t.Cleanup(func() {

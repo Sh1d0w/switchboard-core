@@ -27,7 +27,7 @@ const ChatUserName = "sb-chat"
 // chats write, run as.
 type Owner struct{ UID, GID int }
 
-// Flag is Docker's --user value.
+// Flag is o as uid:gid (the switchboard.user label, a tree's owner marker).
 func (o Owner) Flag() string { return fmt.Sprintf("%d:%d", o.UID, o.GID) }
 
 func procOwner() Owner { return Owner{os.Getuid(), os.Getgid()} }

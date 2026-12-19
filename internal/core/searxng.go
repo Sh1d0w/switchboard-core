@@ -189,7 +189,7 @@ func searxngArgs(name, hash, instance, cfgDir, sockDir string, uid, gid int) []s
 		"--label", "switchboard.instance=" + instance, "--label", "switchboard.searxng.config=" + hash,
 		"--network", "bridge", // the internet, through Docker's default bridge; never a chat's network
 		"--restart", "unless-stopped",
-		"--user", fmt.Sprintf("%d:%d", uid, gid),
+		"--user", Owner{uid, gid}.RunAs(),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
 		"--memory", "512m", "--memory-swap", "512m", "--cpus", "1", "--pids-limit", "256",
 		"--tmpfs", "/var/cache/searxng:mode=1777,size=64m", "--tmpfs", "/tmp:mode=1777,size=64m",

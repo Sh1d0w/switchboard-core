@@ -429,7 +429,7 @@ func (e *Engine) renderPreview(ctx context.Context, ext string, data []byte) (pr
 // previewFlags: the render container's limits, on top of checkContainer's (no network, no
 // capabilities, no new privileges; its 512 MB and 128 processes raised, the later flag wins).
 func (e *Engine) previewFlags(sbdoc string) []string {
-	return []string{"--user", fmt.Sprintf("%d:%d", e.cfg.UID, e.cfg.GID), "--cpus", "1", "--memory", "1g", "--memory-swap", "1g",
+	return []string{"--user", Owner{e.cfg.UID, e.cfg.GID}.RunAs(), "--cpus", "1", "--memory", "1g", "--memory-swap", "1g",
 		"--pids-limit", "256", "--read-only", "--tmpfs", "/tmp:rw,size=768m,mode=1777", "-e", "SB_WORK_DIR=/tmp/work",
 		"-v", sbdoc + ":/opt/sbdoc:ro"}
 }
