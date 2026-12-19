@@ -929,7 +929,7 @@ func TestCanvasDefsSecondReview(t *testing.T) {
 		if ratio >= 8 {
 			t.Errorf("%s: not linear: 4× the elements took ×%.1f the CPU (%v → %v)", name, ratio, small, large)
 		}
-		// (a catastrophe guard, not a speed spec: linear is ~5 s of CPU here)
+		// (a catastrophe guard, not a speed spec: linear is ~2 s of CPU here)
 		if large > time.Minute {
 			t.Errorf("%s: %d elements took %v of CPU", name, n, large)
 		}
@@ -950,15 +950,21 @@ func TestCanvasDefsSecondReview(t *testing.T) {
 	}
 }
 
-// canvasWorkCPU is the CPU time checkCanvas and expandCanvas take on src, on one locked thread
-// (the work runs on it alone).
+// canvasWorkCPU is the least CPU time of three runs of checkCanvas and expandCanvas on src, each
+// on one locked thread (the work runs on it alone).
 func canvasWorkCPU(src string) time.Duration {
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
-	start := threadCPUTime()
-	checkCanvas(src)
-	expandCanvas(src)
-	return threadCPUTime() - start
+	least := time.Duration(-1)
+	for range 3 {
+		start := threadCPUTime()
+		checkCanvas(src)
+		expandCanvas(src)
+		if d := threadCPUTime() - start; least < 0 || d < least {
+			least = d
+		}
+	}
+	return least
 }
 
 func threadCPUTime() time.Duration {
