@@ -41,7 +41,7 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 - `model_id`: the model Operator runs on; `""` when none is chosen (Operator is then off, whatever `enabled` says).
 - `model_ok`: the model exists, is enabled and passed the tool-call test. When false, the page says so and offers Settings.
 - `model_local`: the model's provider is an openai-compatible endpoint on a loopback, private, tailnet or mesh address. When false, Settings shows the notice "Operator sends what it reads (masked) to *provider · host*".
-- `daily_cap`: total input + output tokens a day (server's local midnight). `0` means no cap.
+- `daily_cap`: total tokens a day, input, cache reads and writes, and output (server's local midnight). `0` means no cap.
 - `used_today`: tokens used since midnight.
 - `proposable`: the change kinds Operator may propose (read-only; for the Settings list).
 

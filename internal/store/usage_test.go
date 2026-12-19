@@ -34,3 +34,34 @@ func TestOldUsageIsPricedOnce(t *testing.T) {
 		t.Fatalf("cost = %v, want 4.5", cost)
 	}
 }
+
+// A row's tokens count everything the model read and wrote, cache reads and writes too: a
+// Claude Code chat's prompt is almost all cache, so input plus output alone would hide it.
+func TestUsageTokensCountTheCache(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	for range 120 { // Claude Code through the subscription: 6 in, 58k read from cache, 1.8k written
+		if err := s.AddUsage(Usage{ProjectID: "p", ThreadID: "t1", ModelID: "sub/claude-opus-5-5", Input: 6, Cached: 58000, CacheWrite: 1800, Output: 720}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 40 { // an API key's model, priced
+		if err := s.AddUsage(Usage{ProjectID: "p", ThreadID: "t2", ModelID: "oa/gpt-5.2", Input: 3200, Cached: 9000, Output: 650, Cost: 0.0123}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := s.UsageSince(0)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("usage = %+v, %v", rows, err)
+	}
+	sub, api := rows[0], rows[1] // (the most tokens first)
+	if sub.ModelID != "sub/claude-opus-5-5" || sub.Tokens != 120*(6+58000+1800+720) || sub.Tokens != sub.Input+sub.CacheWrite+sub.Cached+sub.Output {
+		t.Errorf("subscription row %+v", sub)
+	}
+	if api.ModelID != "oa/gpt-5.2" || api.Tokens != 40*(3200+9000+650) || api.Requests != 40 {
+		t.Errorf("API key row %+v", api)
+	}
+}

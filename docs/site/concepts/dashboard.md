@@ -62,9 +62,11 @@ opens its chat instead.
   changed after local midnight, archived ones included: finishing a chat archives it.
 - **Chats started** counts chats created since midnight, archived ones included.
 - **Cost, tokens and model requests** add up the server's usage records since the server's
-  local midnight (`GET /usage?days=1`). Tokens are input plus output; cached input isn't
-  counted. Model requests are model calls. The *Done today* tile takes the scope's rows only;
-  the *Today* card all of them.
+  local midnight (`GET /usage?days=1`). Tokens are every token the models read and wrote:
+  input, cache reads and writes, and output (the rows' `tokens`), as Settings → Usage counts
+  them; the bar splits input (cache reads with it) from output, and the line under it says
+  input, cached and output as Settings → Usage does. Model requests are model calls. The
+  *Done today* tile takes the scope's rows only; the *Today* card all of them.
 - **Machines online** counts machines the server sees connected now.
 
 The numbers come from what the server already answers: threads, the inbox, automations,

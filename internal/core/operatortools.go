@@ -1334,11 +1334,13 @@ func opUsageReport(c *opCallCtx, a opArgs) opResult {
 		Input    int64   `json:"input"`
 		Output   int64   `json:"output"`
 		Cached   int64   `json:"cached"`
+		Tokens   int64   `json:"tokens"`
 		Cost     float64 `json:"cost_usd"`
 		Requests int64   `json:"requests"`
 	}
 	out := []row{}
 	var cost float64
+	var tokens int64
 	names := map[string]string{}
 	for _, u := range us {
 		if !c.inScope(u.ProjectID) || (c.c.Scope != "" && u.Operator) {
@@ -1351,11 +1353,12 @@ func opUsageReport(c *opCallCtx, a opArgs) opResult {
 			}
 			name = names[u.ProjectID]
 		}
-		out = append(out, row{Project: name, Model: u.ModelID, Input: u.Input + u.CacheWrite, Output: u.Output, Cached: u.Cached, Cost: u.Cost, Requests: u.Requests})
+		out = append(out, row{Project: name, Model: u.ModelID, Input: u.Input + u.CacheWrite, Output: u.Output, Cached: u.Cached, Tokens: u.Tokens, Cost: u.Cost, Requests: u.Requests})
 		cost += u.Cost
+		tokens += u.Tokens
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Cost > out[j].Cost })
-	return opResult{view: map[string]any{"days": days, "rows": out, "total_cost_usd": cost, "note": "Costs use the models' prices as set (0 for a model without prices)."},
+	return opResult{view: map[string]any{"days": days, "rows": out, "total_cost_usd": cost, "total_tokens": tokens, "note": "Costs use the models' prices as set (0 for a model without prices)."},
 		title: fmt.Sprintf("Usage · %d days", days)}
 }
 

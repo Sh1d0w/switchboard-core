@@ -315,3 +315,21 @@ func hasSkill(l []map[string]any, name, source string) bool {
 	}
 	return false
 }
+
+// GET /usage answers each row's tokens, the cache included.
+func TestUsageAnswersTokens(t *testing.T) {
+	e, h := newTestAPIEngine(t)
+	if err := e.Store().AddUsage(store.Usage{ProjectID: "p", ThreadID: "t", ModelID: "sub/claude-opus-5-5", Input: 6, Cached: 58000, CacheWrite: 1800, Output: 720}); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("GET", "/api/v1/usage?days=1", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	var rows []map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &rows); err != nil || rec.Code != 200 || len(rows) != 1 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if rows[0]["tokens"] != float64(60526) {
+		t.Errorf("tokens = %v, want 60526: %s", rows[0]["tokens"], rec.Body)
+	}
+}

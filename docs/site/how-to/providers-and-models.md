@@ -116,8 +116,9 @@ chats' agents after their current turn, keeping the conversation.
 
 Press the price tag next to a model to set its prices in USD per million tokens: input,
 cached input and output. **Settings → Usage** then shows tokens per project and model for
-today, 7 or 30 days: the totals first (cost, input, cached and output tokens), then a row
-per project and model, with costs for priced models. Costs use the prices a model had when it
+today, 7 or 30 days (it opens on today, as the dashboard): the period's total tokens, the
+cache included, and the totals (cost, input, cached and output tokens) first, then a row per
+project and model, most tokens first, with costs for priced models. Costs use the prices a model had when it
 was used. The gateway reads usage from every response, streamed or not.
 
 ![Settings → Usage](../assets/settings-usage.png)

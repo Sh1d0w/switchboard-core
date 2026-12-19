@@ -108,7 +108,7 @@ type OperatorSettings struct {
 	// ModelLocal: its provider is an OpenAI-compatible endpoint on this computer or the user's
 	// network (loopback, private, tailnet or mesh), so what Operator reads stays there
 	ModelLocal bool  `json:"model_local"`
-	DailyCap   int64 `json:"daily_cap"`  // tokens a day, input and output (0: no cap)
+	DailyCap   int64 `json:"daily_cap"`  // tokens a day, the cache included (0: no cap)
 	UsedToday  int64 `json:"used_today"` // since the server's local midnight
 	// Proposable: the kinds of change Operator may propose
 	Proposable []string `json:"proposable"`
