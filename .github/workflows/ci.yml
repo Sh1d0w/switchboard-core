@@ -1,9 +1,10 @@
 name: CI
 
-# By hand (Actions → CI → Run workflow) and as the test stage of a release (release.yml calls this
-# file with the commit it is about to release). No push or pull-request triggers: this repo is
-# private, so every run counts against the plan's Actions minutes.
+# On every pull request, by hand (Actions → CI → Run workflow), and as the test stage of a release
+# (release.yml calls this file with the commit it is about to release). No push trigger: changes
+# land through pull requests, which already ran this.
 on:
+  pull_request:
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -15,12 +16,13 @@ on:
 permissions:
   contents: read
 
-# Runs by hand on the same branch queue rather than cancel each other. When release.yml calls this
-# file, github.workflow is the caller's name ("Release"), so the release's tests never wait on a
-# CI run of the branch, nor deadlock on the caller's own group.
+# A new push to a pull request cancels its superseded run; runs by hand queue rather than cancel.
+# When release.yml calls this file, github.workflow is the caller's name ("Release") and the event
+# is its workflow_dispatch, so the release's tests are never cancelled, never wait on a CI run of
+# the branch, nor deadlock on the caller's own group.
 concurrency:
   group: ci-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
   run:
