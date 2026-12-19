@@ -19,6 +19,7 @@ package core
 // fingerprint, and it took varied research for loops.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -302,7 +303,9 @@ func (e *Engine) warnLoop(rt *threadRT, t *store.Thread, turn, counted int, summ
 			"context":   fmt.Sprintf("After %d tool calls this turn, its last %d were only these, over and over:\n%s", counted, loopWindow, summary),
 			"workspace": workspace,
 		})
-		advice, model, err := e.consult(e.bgCtx, rt, t, args)
+		ctx, cancel := rt.whileTurn(e.bgCtx, turn) // (a stop or a new turn ends its guest)
+		advice, model, err := e.consult(ctx, rt, t, args)
+		cancel()
 		if err != nil {
 			deliver(plain)
 			return
@@ -323,6 +326,33 @@ func (e *Engine) warnLoop(rt *threadRT, t *store.Thread, turn, counted int, summ
 
 // joinNotes puts two notes for the same tool result together.
 func joinNotes(a, b string) string { return strings.TrimSpace(a + "\n\n" + b) }
+
+// whileTurn: ctx, ended once turn is over (a new one began, the user stopped the chat, or the
+// guard stopped it).
+func (rt *threadRT) whileTurn(ctx context.Context, turn int) (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(ctx)
+	gen := rt.generation()
+	go func() {
+		tick := time.NewTicker(time.Second)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-rt.wait():
+			case <-tick.C:
+			}
+			rt.mu.Lock()
+			over := rt.cancelGen != gen || rt.loop.turn != turn || rt.loop.stopped > 0
+			rt.mu.Unlock()
+			if over {
+				cancel()
+				return
+			}
+		}
+	}()
+	return ctx, cancel
+}
 
 // stopLoop ends the turn and says why: to the agent that started it (which decides what
 // next), and in the chat.

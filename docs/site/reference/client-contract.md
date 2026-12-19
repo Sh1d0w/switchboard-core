@@ -1493,7 +1493,7 @@ Kinds: `markdown`, `plan` (rendered as markdown), `code` (monospace source), `ht
   - **The token's form, checked before sending:** strip every space and line break from the pasted token (a terminal wraps it). A setup-token (`sk-ant-oat…`) is taken only for `claude-subscription`, and only a setup-token is: an API key there is refused, and a setup-token pasted as another kind's key is refused with "add it as a Claude subscription". The server refuses both with `400` all the same.
   - **A server without the kind** (before 1.10) answers `400` "unknown provider kind": show "This server doesn't offer Claude subscriptions yet: update it, then add it again." rather than the raw error.
   - **Typed keys don't linger:** the token or key field is cleared when the kind changes and when the page or dialog closes.
-  - Its models can't be the advisor, Operator's model or be tested: the server refuses each with a message to show.
+  - Its models can't be Operator's model or be tested: the server refuses each with a message to show. They can be the advisor (server or project: the advice runs as a read-only guest agent); a server from before that refuses it with `400` and a message to show. Advisor pickers list every model of every provider; the memory-search picker keeps its own list (no subscription models).
 - **Every provider card: Rename** in place (`PATCH /providers/{id}` `{name}`): 1 to 60 characters, unique whatever the case; a `409` keeps the field open with the server's error. Other clients hear the transient `provider` event and reload names (model picker groups, mention rows, tokens' account part).
 
 <!-- source: internal/api/api.go (PATCH /providers/{id}, PATCH /threads/{id}); internal/core/effort.go; internal/core/providers.go -->

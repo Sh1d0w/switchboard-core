@@ -106,7 +106,8 @@ type consultRecord struct {
 	Asker     string `json:"asker"`
 	Task      string `json:"task"`                // the request, as the consult reads it (the user's words, or the agent's instructions)
 	Asked     int64  `json:"asked"`               // when (ms)
-	Initiator string `json:"initiator,omitempty"` // "agent" when the asker's agent asked it (request_consult); "" the user (@model)
+	Initiator string `json:"initiator,omitempty"` // "agent" when the asker's agent asked it (request_consult); "advisor" its advice (advisorguest.go); "" the user (@model)
+	Advice    string `json:"advice,omitempty"`    // an advisor's guest: its answer
 	Mail      int64  `json:"mail"`                // the user's message to the asker (its request to hand over)
 	Summary   bool   `json:"summary"`             // the asker handed over
 	Launched  int64  `json:"launched"`            // when its runner was asked to start (ms; 0: not yet)
@@ -505,6 +506,9 @@ func (rt *threadRT) consultTurnStarted() {
 
 // emitConsult tells the apps how a consult stands, in the chat that asked it (its card).
 func (e *Engine) emitConsult(asker, c *store.Thread, state string, extra map[string]any) {
+	if e.consultRec(c.ID).Initiator == advisorInitiator { // (its advice card is the asker's: advisorguest.go)
+		return
+	}
 	p := map[string]any{"child": c.ID, "model": c.ModelID, "label": e.modelName(c.ModelID), "title": c.Title, "state": state}
 	for k, v := range extra {
 		p[k] = v
@@ -647,6 +651,9 @@ func (e *Engine) launchConsult(id, summary, why string) bool {
 
 // consultTask is the consult's first message.
 func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary, why string) string {
+	if rec.Initiator == advisorInitiator { // (the advisor's frame and the plane's brief: advisorguest.go)
+		return rec.Task
+	}
 	var b strings.Builder
 	agent := rec.Initiator == "agent" // (an agent asked it with request_consult: its instructions are the task, no handover to wait for)
 	if agent {
@@ -1233,6 +1240,10 @@ func (e *Engine) consultTurnEnded(c *store.Thread, stopReason string) {
 	if c.Consult != consultWorking {
 		return
 	}
+	if e.consultRec(c.ID).Initiator == advisorInitiator {
+		e.advisorTurnEnded(c, stopReason)
+		return
+	}
 	switch rec := e.consultRec(c.ID); {
 	case rec.Report != 0:
 		e.goBG(func() { e.endConsult(c.ID, outcomeFinished, "") })
@@ -1331,7 +1342,7 @@ func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone bool) {
 				e.Emit(asker.ProjectID, asker.ID, "artifact", map[string]any{"id": a.ID, "title": a.Title, "kind": a.Kind, "version": a.Version, "action": "moved", "by": id}, false)
 			}
 		}
-		if rec.Report == 0 { // (its report told the asker of its changes: consultReported)
+		if rec.Report == 0 && rec.Initiator != advisorInitiator { // (its report told the asker of its changes: consultReported; an advisor's answer or failure is its call's result)
 			e.consultChangesEvent(asker, c, edited, ran)
 			if outcome != outcomeCancelled || !(e.userStopped(asker) || why == whyAskerDone) { // (the user's Stop or Done of the chat: nothing for it to act on)
 				e.tellAskerEnded(asker, c, outcome, why, edited, ran)
@@ -1714,6 +1725,12 @@ func (e *Engine) retryEnds(running map[string]bool) {
 func (e *Engine) restoreConsults(threads []store.Thread) {
 	for _, t := range threads {
 		if !isConsult(&t) {
+			continue
+		}
+		if t.Consult != consultEnded && e.consultRec(t.ID).Initiator == advisorInitiator { // (the call that waited for its advice ended with the server)
+			e.goBG(func() {
+				e.endConsult(t.ID, outcomeCancelled, "Switchboard restarted: nothing waits for its advice any more")
+			})
 			continue
 		}
 		switch t.Consult {
