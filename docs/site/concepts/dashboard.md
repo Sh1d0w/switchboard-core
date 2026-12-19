@@ -72,7 +72,10 @@ opens its chat instead.
 The numbers come from what the server already answers: threads, the inbox, automations,
 machines, `/usage?days=1`, each project's pulls, and the feed. They're read when the page
 opens, when the scope changes and when you reload. The task steps, the feed and the other
-live widgets stay live from the stream.
+live widgets stay live from the stream. The server sends no event when it records a model
+request, so while the page shows, the apps also read `/usage?days=1` again when a chat changes
+(at most once every 1.5 s while agents work) and every 30 s, which also crosses midnight:
+cost, tokens and requests move with the chat counts beside them.
 
 ## The feed
 
