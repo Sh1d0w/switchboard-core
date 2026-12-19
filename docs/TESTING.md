@@ -103,18 +103,18 @@ from the GitLab list.
 ## 4a. The chat header
 
 One row: the title, the status pill (the state's word; hover it for what it's doing), the
-speed ("58 tok/s"; hover it for the context panel), then the model chip (the model and the
-effort in effect), the gear and **•••**.
+speed ("58 tok/s"; hover it for the context panel), the views' icon pills (Changes, Pull
+requests, Artifacts), then the timers chip, the gear and **•••**. The model and effort are in
+the composer's chip, not the header.
 
-1. Widen the window: the effort shows in the model chip and the timers chip (when the chat
-   has timers) in the bar. Narrow it to 900 px: both leave for **•••** (**Model & effort…**
-   shows the level, **Timers** the count and opens the list); the title elides first, and
-   hovering it shows it whole; the gear and ••• never clip.
+1. Widen the window: the timers chip (when the chat has timers) is in the bar. Narrow it to
+   900 px: it leaves for **•••** (**Timers** shows the count and opens the list); the title
+   elides first, and hovering it shows it whole; the gear and ••• never clip.
 2. At a width where the bar just stays roomy, let the chat go from Idle to Stopped or Error,
    and its speed change: the bar keeps its form (nothing jumps in or out).
 3. Open **•••**: **Views** (Pull requests, Artifacts, Memory, Skills, Connected tools, with
    counts, trouble in red or yellow as on the dock's pills, and their keys), **This chat**
-   (Model & effort…, Project settings…, and Stop / Mark done / End while they apply) and
+   (Project settings…, and Stop / Mark done / End while they apply) and
    **Where it runs** (the machine, and the branch: an agent's own, or the coordinator's
    "plans and delegates · base sb/main"). Each row does what its pill or button does.
 4. Stop from ••• in an agent reads "Stop", **Ctrl+.**; in the coordinator or a plain chat
@@ -122,14 +122,13 @@ effort in effect), the gear and **•••**.
 5. Hover **on `<machine>`** in a chat the server placed: "Started here: …" (long reasons
    wrap); in one that wasn't placed, no tip.
 6. Keyboard: open •••, **↓** lights the first row, **↓/↑** move, **Enter** runs it, **Esc**
-   closes. With a screen reader the model chip reads "Model: …, reasoning effort: …".
-7. With the plan's pill at the dock's end and a narrow chat, the dock goes bare: Artifacts,
-   Memory, Skills and Tools leave it together (they're in •••); Changes and the request's
-   number and glyph stay.
+   closes. With a screen reader the composer's model chip reads "Model: …, reasoning effort: …".
+7. Memory, Skills and Tools have no pill in the header: they're in •••, and by their keys.
+   The plan is a ribbon above the composer, never in the header.
 
 ## 4b. The dock's views (no side panel)
 
-Each pill under the chat's header opens its view over the window; its key again closes it,
+Each view pill in the chat's header opens its view over the window; its key again closes it,
 another view's key switches to that one, Esc or a click outside closes it (a file opened over
 Memory or Skills closes first, leaving the view). A click on a view never reaches the pill or
 chat under it.
