@@ -124,7 +124,10 @@ build out of `swbctl.old`). The server logs which kind it is when it starts (`up
 
 Over the API: `PUT /api/v1/server/update/swbctl` (the binary), `PUT
 /api/v1/server/update/swbctl.sig` (its release's manifest and signature), then
-`POST /api/v1/server/update`; or `POST /api/v1/server/restart`. See the
+`POST /api/v1/server/update`; or `POST /api/v1/server/restart`. An update asks for one
+confirmation, for the install (the bootstrap secret, or one approval on another Owner device):
+the uploads need none, and the install names their SHA-256s, so that approval covers exactly
+what is installed. See the
 [REST API](../reference/rest-api.md#server-update-and-restart).
 
 <!-- source: internal/api/update.go; internal/cli/update.go; internal/release -->

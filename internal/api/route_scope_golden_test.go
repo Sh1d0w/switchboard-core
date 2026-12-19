@@ -295,7 +295,7 @@ var goldenRouteScopes = map[string]string{
 	"PUT /api/v1/projects/{id}/skills/{name}/files/{path...}":       "owner",
 	"PUT /api/v1/providers/{id}/models":                             "owner",
 	"PUT /api/v1/schedules/{id}":                                    "owner",
-	"PUT /api/v1/server/update/{file}":                              "owner+confirm",
+	"PUT /api/v1/server/update/{file}":                              "owner",
 	"PUT /api/v1/settings/advisor":                                  "owner",
 	"PUT /api/v1/settings/repositories":                             "owner+confirm",
 	"PUT /api/v1/settings/resources":                                "owner",

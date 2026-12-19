@@ -1140,12 +1140,12 @@ The vault key seals every stored credential and is kept out of the backups, so a
 
 | Method | Path | What it does |
 | --- | --- | --- |
-| `PUT` | `/api/v1/server/update/swbctl` | Upload the new binary |
-| `PUT` | `/api/v1/server/update/swbctl.sig` | Upload its release's signed manifest (every server but a development build requires it) |
-| `POST` | `/api/v1/server/update` | Install the uploaded server and restart into it |
+| `PUT` | `/api/v1/server/update/swbctl` | Upload the new binary (Owner) |
+| `PUT` | `/api/v1/server/update/swbctl.sig` | Upload its release's signed manifest (every server but a development build requires it; Owner) |
+| `POST` | `/api/v1/server/update` | Install the uploaded server and restart into it (Owner + confirm) |
 | `POST` | `/api/v1/server/restart` | Restart into what's installed now |
 
-This is how a client updates a server to a newer release it has (the desktop: the swbctl it pins, from `swbctl release fetch`). An update is one file, `swbctl` (the server, the machines' binary and the CLI). Upload the raw binary as the body of `PUT /api/v1/server/update/swbctl`, at most 512 MB, built for the server's CPU (`arch` in `whoami`). Then `POST /api/v1/server/update` with `{"version": "<the build you uploaded>"}`; add `"prerelease": true` to move a server that runs a release (`1.0.0`) to a pre-release (`1.1.0-rc.1`) on purpose: without it that is refused (`prerelease`). A server that is a pre-release itself (an rc, or a development build) needs no flag.
+This is how a client updates a server to a newer release it has (the desktop: the swbctl it pins, from `swbctl release fetch`). An update is one file, `swbctl` (the server, the machines' binary and the CLI). Upload the raw binary as the body of `PUT /api/v1/server/update/swbctl`, at most 512 MB, built for the server's CPU (`arch` in `whoami`). Then `POST /api/v1/server/update` with `{"version": "<the build you uploaded>", "binary_sha256": "<its SHA-256, hex>", "sig_sha256": "<swbctl.sig's>"}`. The uploads are an Owner's staging and need no confirmation; the POST is the one confirmed request of an update (`whoami` says `"update_one_confirm": true`; an older server confirms each upload too), and the hashes bind that confirmation to the staged bytes: a POST whose hashes aren't what is staged is refused (`staged_changed`), and one without them (an older client) installs only what its own device staged; add `"prerelease": true` to move a server that runs a release (`1.0.0`) to a pre-release (`1.1.0-rc.1`) on purpose: without it that is refused (`prerelease`). A server that is a pre-release itself (an rc, or a development build) needs no flag.
 
 **Signed releases.** A server installs only a signed release unless it is a development build (its `version` is `dev` or has a `dev` pre-release identifier, like `1.0.1-dev.5+g1a2b3c4`) started with `swbctl serve -allow-unsigned-updates` (a release such as `1.0.0`, any other stamp such as `1.0.0+local`, and a development build without the flag all require it). Such a server installs only a release, and never one older than itself (`release … is older than this server (…): a server never goes back to an older release through the API …`; or, when its own version can't be ordered, it refuses every update): upload, as `PUT /api/v1/server/update/swbctl.sig`, the release's `manifest.json` and `manifest.json.sig` in one JSON body, at most 1 MB:
 
@@ -1181,6 +1181,7 @@ The server then runs the upload's `version` command to check that it runs on thi
 | `trial_open` | The last update hasn't answered its own `/health` yet. |
 | `doesnt_run` | The upload doesn't run on this CPU, or says another version. |
 | `already_running` | The upload is the very build the server runs now: nothing to install. |
+| `staged_changed` | The staged `swbctl` or `swbctl.sig` isn't the one the POST's `binary_sha256` or `sig_sha256` names (or a POST without them: another device staged it): upload it again. |
 | `upload_busy` | Another upload is being received (`409`): try again once it's done. |
 | `not_restartable` | This server can't restart itself. |
 | `package` | A package installed this server: update the package. |

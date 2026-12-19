@@ -2,6 +2,8 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -52,6 +54,7 @@ const (
 	codeDoesntRun      = "doesnt_run"      // the upload doesn't run here, or says another version
 	codeUploadBusy     = "upload_busy"     // another upload is in progress (409)
 	codeAlreadyRunning = "already_running" // the upload is the very build the server runs
+	codeStagedChanged  = "staged_changed"  // the staged files aren't the ones the POST names
 )
 
 const maxUpdateFile = release.MaxBinary
@@ -84,12 +87,14 @@ type updater struct {
 	exe     string // the binary to replace; "" is the running one (tests set it)
 	running string // the program running now, known good; "" is release.RunningBinary() (tests set it)
 	staged  *release.Staged
-	sigMu   sync.Mutex
-	sigKey  string // the stats runningSig's answer was found for
-	sig     []byte // that answer: the running build's swbctl.sig, or nil (none)
-	runKey  string // the running file's stat its hash was taken for
-	runSum  string
-	runSize int64
+	// stagedBy: the device that staged each file (by name), for a POST that names no SHA-256s
+	stagedBy map[string]string
+	sigMu    sync.Mutex
+	sigKey   string // the stats runningSig's answer was found for
+	sig      []byte // that answer: the running build's swbctl.sig, or nil (none)
+	runKey   string // the running file's stat its hash was taken for
+	runSum   string
+	runSize  int64
 
 	// allowUnsigned: serve -allow-unsigned-updates (honoured by a development build only)
 	allowUnsigned bool
@@ -211,13 +216,14 @@ func (u *updater) info() map[string]any {
 	// apps gate the Dashboard's feed card on this, never on a level); log: it serves its own
 	// log (GET /log, log.go), gated the same way.
 	return map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH,
-		"updatable": can, "restartable": u.restart != nil, "feed": true, "log": true}
+		"updatable": can, "restartable": u.restart != nil, "feed": true, "log": true,
+		"update_one_confirm": true} // (the uploads are staging; the POST naming them is confirmed)
 }
 
 // put stores one uploaded file. One upload is received at a time (another answers 409
 // upload_busy); the body is streamed to a fresh file of its own without the lock (a slow upload
 // doesn't hold up an apply), which is taken only to put it in place.
-func (u *updater) put(name string, body io.Reader) error {
+func (u *updater) put(name, by string, body io.Reader) error {
 	as, known := updateFiles[name]
 	if legacyUploads[name] {
 		return release.Refuse(codeAppOlder, errors.New(errAppOlder))
@@ -242,6 +248,7 @@ func (u *updater) put(name string, body io.Reader) error {
 		}
 		u.mu.Lock()
 		defer u.mu.Unlock()
+		u.stageBy(as, by)
 		return os.WriteFile(filepath.Join(u.dir, as), b, 0o600)
 	}
 	st, err := release.Stage(u.dir, ".upload-*", body, maxUpdateFile)
@@ -254,6 +261,7 @@ func (u *updater) put(name string, body io.Reader) error {
 	u.mu.Lock()
 	old := u.staged
 	u.staged = st
+	u.stageBy(as, by)
 	u.mu.Unlock()
 	if old != nil {
 		old.Remove()
@@ -265,8 +273,9 @@ func (u *updater) put(name string, body io.Reader) error {
 // run at all) and that it runs here and says so, then puts it in place of the running one and
 // restarts. The build running now is kept beside it as swbctl.prev until the new one answers its
 // own /health, then as swbctl.old (release.Replace, PassTrial): the last known-good build, to go
-// back to by hand. prerelease: the request asks for a pre-release on purpose.
-func (u *updater) apply(version string, prerelease bool) error {
+// back to by hand. prerelease: the request asks for a pre-release on purpose. want: the SHA-256s
+// the confirmed POST named, so its one confirmation covers exactly the staged bytes.
+func (u *updater) apply(version string, prerelease bool, want stagedSums) error {
 	exe, can := u.target()
 	if !can {
 		if u.restart == nil {
@@ -283,7 +292,7 @@ func (u *updater) apply(version string, prerelease bool) error {
 	// installed or not, the upload goes: its own files only, never an upload being received now
 	// (review S3)
 	sigPath := filepath.Join(u.dir, release.UpdateSigName)
-	defer func() { u.staged = nil; st.Remove(); os.Remove(sigPath) }()
+	defer func() { u.staged, u.stagedBy = nil, nil; st.Remove(); os.Remove(sigPath) }()
 	// the very build running now: installing it again would put the build it replaced, the last
 	// known-good one, out of swbctl.old (review S5)
 	if sum, size, ok := u.runningSum(); ok && sum == st.SHA256 && size == st.Size {
@@ -293,6 +302,9 @@ func (u *updater) apply(version string, prerelease bool) error {
 	sig, err := os.ReadFile(sigPath)
 	if err != nil {
 		sig = nil // none uploaded
+	}
+	if err := want.check(st.SHA256, sig, u.stagedBy); err != nil {
+		return err
 	}
 	if err := u.verifyUpdate(st.SHA256, st.Size, version, prerelease, sig); err != nil {
 		return err
@@ -319,6 +331,46 @@ func (u *updater) apply(version string, prerelease bool) error {
 	}
 	log.Printf("updated to %s; restarting", version)
 	go func() { time.Sleep(300 * time.Millisecond); u.restart() }() // after the reply
+	return nil
+}
+
+// stagedSums are the SHA-256s (hex) of the files a POST /server/update installs, and the device
+// sending it (By). A POST that names none (a client from before them) installs only files its
+// own device staged: the uploads aren't confirmed, so another device's could be swapped in.
+type stagedSums struct {
+	Binary string `json:"binary_sha256"`
+	Sig    string `json:"sig_sha256"`
+	By     string `json:"-"`
+}
+
+func (u *updater) stageBy(name, by string) {
+	if u.stagedBy == nil {
+		u.stagedBy = map[string]string{}
+	}
+	u.stagedBy[name] = by
+}
+
+func (w stagedSums) check(binary string, sig []byte, stagedBy map[string]string) error {
+	if w.Binary == "" {
+		for _, by := range stagedBy {
+			if by != w.By {
+				return release.Refuse(codeStagedChanged, fmt.Errorf("the uploads came from another device: upload them again"))
+			}
+		}
+		return nil
+	}
+	if !strings.EqualFold(w.Binary, binary) {
+		return release.Refuse(codeStagedChanged, fmt.Errorf("the uploaded swbctl isn't the one this update names: upload it again"))
+	}
+	if w.Sig == "" && sig != nil {
+		return release.Refuse(codeStagedChanged, fmt.Errorf("a swbctl.sig is uploaded that this update doesn't name: upload again"))
+	}
+	if w.Sig != "" {
+		got := sha256.Sum256(sig)
+		if sig == nil || !strings.EqualFold(w.Sig, hex.EncodeToString(got[:])) {
+			return release.Refuse(codeStagedChanged, fmt.Errorf("the uploaded swbctl.sig isn't the one this update names: upload it again"))
+		}
+	}
 	return nil
 }
 
@@ -367,7 +419,7 @@ func (a *API) updateRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 	h("PUT /api/v1/server/update/{file}", func(w http.ResponseWriter, r *http.Request) error {
 		rc := http.NewResponseController(w)
 		defer rc.SetReadDeadline(time.Time{})
-		if err := a.up.put(r.PathValue("file"), stallBody{r.Body, rc, time.Now().Add(uploadMax)}); err != nil {
+		if err := a.up.put(r.PathValue("file"), deviceID(r), stallBody{r.Body, rc, time.Now().Add(uploadMax)}); err != nil {
 			return refused(w, err)
 		}
 		return ok(w, nil)
@@ -376,11 +428,13 @@ func (a *API) updateRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 		var req struct {
 			Version    string `json:"version"`
 			Prerelease bool   `json:"prerelease"` // a pre-release for a release server, on purpose
+			stagedSums
 		}
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		if err := a.up.apply(req.Version, req.Prerelease); err != nil {
+		req.By = deviceID(r)
+		if err := a.up.apply(req.Version, req.Prerelease, req.stagedSums); err != nil {
 			return refused(w, err)
 		}
 		writeJSON(w, 202, map[string]string{"version": req.Version})
