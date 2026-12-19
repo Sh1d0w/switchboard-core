@@ -125,9 +125,9 @@ asking chat's own container (as [consult agents](consult-agents.md) are), with t
 task. It reads the workspace itself — the checkout, its history, the uncommitted changes — so an
 agent names the files that matter rather than quoting them. Its posture:
 
-- **Reads only.** OpenCode's `edit` (edit, write, patch) and `shell` are denied, as are its
-  sub-agents and its own web search; reading, searching and listing files (`read`, `glob`,
-  `grep`, `list`) and `webfetch` (under the project's network rules) stay.
+- **Reads only.** OpenCode's `edit` (edit, write, patch), `shell` and `webfetch` are denied (what
+  it reads can't leave through a URL), as are its sub-agents and its own web search; reading,
+  searching and listing files (`read`, `glob`, `grep`, `list`) stay.
 - **Of Switchboard's tools** it keeps those that read — `memory_read`, `memory_search`,
   `memory_list`, `artifact_read`, `artifact_list`, `artifact_search`, `skill`, `web_search` —
   and `switchboard_report`, its answer. No messages, no writes, no pull requests, no consults
@@ -135,15 +135,18 @@ agent names the files that matter rather than quoting them. Its posture:
 - Its answer is the `advise` call's result (a guest that answers in words instead of the report:
   its last words). It mails no one and needs no acknowledgement; the asking chat shows the
   advisor card, not a consult card. The guest's chat stays as a read-only archive under the
-  asking chat.
+  asking chat, with its task (the brief, masked) and its steps.
+- It ends with the call: when it answers, fails, or runs out of time, and when the asking chat
+  is stopped or its turn ends first (the loop guard's own question included). A restart cancels
+  any guest still open.
 
 Any model that runs agents can be the advisor this way, a [Claude subscription](../how-to/claude-subscription.md)'s
 included: its guest runs Claude Code like any agent on it, and the token stays in the gateway. A
 model without tool support can't be an agent: Switchboard asks it directly instead, with the
 provider's key, and it reads nothing (the agent quotes the code it needs). The same holds where a
-guest can't start (the asking chat is at the last [level](consult-agents.md), say): an API model
-is asked directly; a subscription's model can't be, and the agent is told the advisor isn't
-available there.
+guest can't start (the asking chat is at the last [level](consult-agents.md), or has no workspace
+for one): an API model is asked directly; a subscription's model can't be, so that chat has no
+advisor.
 
 Project secrets are masked (`•••`) in the brief, before anything is cut to size, and in the
 answer. A consultation may run for up to 270 seconds, the guest's start included.

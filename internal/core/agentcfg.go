@@ -228,8 +228,13 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 	if p.Permission == "ask" {
 		perm = "ask"
 	}
-	if e.advisorGuest(t) { // read-only: no edits, no commands (advisorguest.go)
+	guest := e.advisorGuest(t)
+	if guest { // read-only: no edits, no commands (advisorguest.go)
 		perm = "deny"
+	}
+	perms := chatPermissions(t, perm)
+	if guest { // (nor fetches: what it reads can't leave through a URL; web_search stays)
+		perms["webfetch"] = "deny"
 	}
 	providerID, provider := "sb", map[string]any{
 		// the gateway (socket-forwarded to 127.0.0.1:4000) swaps in the real key
@@ -258,7 +263,7 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 		"tool_output": map[string]any{"max_bytes": toolOutputMaxBytes, "max_lines": toolOutputMaxLines},
 		// skill: OpenCode's own skills come from files an agent can write (the workspace, its
 		// home); Switchboard's skill tool serves the project's instead
-		"permission": chatPermissions(t, perm),
+		"permission": perms,
 		// summarise the conversation as it fills the context (at compactAt of it). An agent's old
 		// tool output (builds, test runs) is pruned first; a coordinator's isn't: its tool results
 		// are small, each prune rewrites the conversation (the provider's cache of it is lost:

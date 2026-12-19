@@ -73,7 +73,7 @@ func TestAdvisorGuest(t *testing.T) {
 		Permission map[string]string `json:"permission"`
 	}
 	_ = json.Unmarshal([]byte(files["opencode.json"]), &cfg)
-	if cfg.Permission["edit"] != "deny" || cfg.Permission["shell"] != "deny" {
+	if cfg.Permission["edit"] != "deny" || cfg.Permission["shell"] != "deny" || cfg.Permission["webfetch"] != "deny" {
 		t.Errorf("its permissions: %v", cfg.Permission)
 	}
 	if strings.Contains(e.advisorSection(g), "## The advisor") {
@@ -154,4 +154,33 @@ func waitConsult(t *testing.T, e *Engine, id, state string) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	t.Fatalf("consult %s never got %s", id, state)
+}
+
+// whileTurn's context ends when the user stops the chat, and when a new turn begins.
+func TestWhileTurnEnds(t *testing.T) {
+	rt := &threadRT{ch: make(chan struct{})}
+	ctx, cancel := rt.whileTurn(context.Background(), 0)
+	defer cancel()
+	select {
+	case <-ctx.Done():
+		t.Fatal("ended before anything happened")
+	case <-time.After(50 * time.Millisecond):
+	}
+	rt.push(Command{Type: "cancel"})
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("a stop didn't end it")
+	}
+
+	ctx, cancel = rt.whileTurn(context.Background(), 0)
+	defer cancel()
+	rt.mu.Lock()
+	rt.loop.turn++
+	rt.mu.Unlock()
+	select {
+	case <-ctx.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("a new turn didn't end it")
+	}
 }

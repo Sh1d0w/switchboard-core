@@ -2553,7 +2553,7 @@ See [The advisor](../concepts/advisor.md).
   - a `FAIL` line deep in an older successful call's output, and the end of each of the latest 8 calls' output, reach the advisor;
   - an agent's brief includes its rules (the "Verify before done" rule) and its tools (`switchboard_report`);
   - the question comes last;
-  - the guest is read-only (`edit`/`shell` denied, only reading tools), its report is the call's result (no mail, no consult card, no acknowledgement), its words count when it answers without the report, and a failed guest is an error the agent sees;
+  - the guest is read-only (`edit`/`shell`/`webfetch` denied, only reading tools), its report is the call's result (no mail, no consult card, no acknowledgement), its words count when it answers without the report, and a failed guest is an error the agent sees;
   - usage counts for the project and the advisor's model;
   - an empty or failed answer is an error the agent sees;
   - at most 6 consultations per turn.

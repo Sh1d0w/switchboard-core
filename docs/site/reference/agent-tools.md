@@ -1014,7 +1014,7 @@ Consults the [advisor](../concepts/advisor.md), a model chosen for the server or
 
 Without `question`, a `plan` (or situation `plan`) asks "Is my plan sound? …" and a `context` (or situation `stuck`) asks "I'm stuck on this: …". Situation `asked` with neither is refused with an example of what to pass.
 
-The runner adds the workspace's uncommitted changes (`git status`, diff summary and diff per repository). The control plane builds the brief from the chat's record and hands it to a read-only consult guest on the advisor's model in the chat's container (edits and commands denied; Switchboard's reading tools and `report` only), whose report is the answer; a model without tool support is called directly instead. The project pays, as for any consult.
+The runner adds the workspace's uncommitted changes (`git status`, diff summary and diff per repository). The control plane builds the brief from the chat's record and hands it to a read-only consult guest on the advisor's model in the chat's container (edits, commands and webfetch denied; Switchboard's reading tools and `report` only), whose report is the answer; a model without tool support is called directly instead. The project pays, as for any consult.
 
 The advisor also gets the agent's latest reasoning, the output of its latest steps, and its rules and tools (see [What the advisor sees](../concepts/advisor.md#what-the-advisor-sees)).
 

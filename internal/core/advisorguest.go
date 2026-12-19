@@ -35,10 +35,13 @@ var advisorGuestTools = setOf("report", "memory_read", "memory_search", "memory_
 // then asked directly.
 var errNoGuest = errors.New("no advisor's guest here")
 
-// guestCanAdvise: m advises t as a guest: it runs agents, and t may host a consult (not past
-// the last level; the rest consultChecks says when it's asked).
+// guestCanAdvise: m advises t as a guest: it runs agents, and t may host a consult.
 func (e *Engine) guestCanAdvise(t *store.Thread, m *store.Model) bool {
-	return CanRunAgents(*m) && e.level(t)+1 <= maxLevels
+	if !CanRunAgents(*m) {
+		return false
+	}
+	_, err := e.consultChecks(t)
+	return err == nil
 }
 
 // advisorGuest: t is an advisor's guest. A record that can't be read counts as one (fail
@@ -62,16 +65,17 @@ func (e *Engine) adviseByGuest(ctx context.Context, t *store.Thread, m *store.Mo
 		return "", fmt.Errorf("%w: %v", errNoGuest, err)
 	}
 	if err := e.claudeForConsult(host, m.ID); err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", errNoGuest, err)
 	}
-	c := &store.Thread{ProjectID: t.ProjectID, ParentID: t.ID, Kind: "sub", Role: "consult", Title: "Advisor: " + stateLine(question, 70),
+	c := &store.Thread{ID: store.NewID("t"), ProjectID: t.ProjectID, ParentID: t.ID, Kind: "sub", Role: "consult", Title: "Advisor: " + stateLine(question, 70),
 		ModelID: m.ID, Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID}
-	if err := e.st.CreateThread(c); err != nil {
-		return "", err
-	}
+	// its record first: a chat that exists is never without it (advisorGuest, restoreConsults)
 	e.updateConsult(c.ID, func(r *consultRecord) {
 		r.Asker, r.Task, r.Asked, r.Initiator = t.ID, advisorSystem+advisorReads+"\n\n"+brief, time.Now().UnixMilli(), advisorInitiator
 	})
+	if err := e.st.CreateThread(c); err != nil {
+		return "", err
+	}
 	e.Emit(c.ProjectID, c.ID, "thread", c, false)
 	if !e.launchConsult(c.ID, "", "") {
 		e.endConsult(c.ID, outcomeFailed, "its start didn't go through")
