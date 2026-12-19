@@ -61,6 +61,18 @@ func newAdvisorSetup(t *testing.T) *advisorSetup {
 		}
 	}
 	a.advisor = pv.ID + "/wise"
+	// the guest stood in for: its model answers through the fake server, metered as its gateway would
+	a.e.adviseSeam = func(ctx context.Context, th *store.Thread, m *store.Model, system, brief string) (string, error) {
+		mpv, err := a.e.st.Provider(m.ProviderID)
+		if err != nil {
+			return "", err
+		}
+		ans, used, err := completeWith(ctx, mpv, m.Name, system, brief, advisorMaxTokens)
+		if err == nil {
+			a.e.recordUsage(th, m, used.Normalise(mpv.Kind))
+		}
+		return ans, err
+	}
 	a.p = &store.Project{Name: "demo", DefaultModel: pv.ID + "/worker", Repos: []store.Repo{{Name: "app"}}}
 	if err := a.e.st.CreateProject(a.p); err != nil {
 		t.Fatal(err)

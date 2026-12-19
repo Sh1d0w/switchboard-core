@@ -2,10 +2,11 @@ package core
 
 // The advisor: a model a working chat (a helper or a plain chat, never the coordinator, which
 // only delegates) consults for a second opinion: right after it writes its plan, when it's
-// stuck, or when the user asks. The control plane makes the call itself (keys never reach a
-// container, and the chat pays for it, as for its own requests), with context it assembles
-// from the record rather than the agent's account of it: a stuck agent misreads its own
-// situation. The project chooses the model, or none; by default the server's.
+// stuck, or when the user asks. The plane assembles the context from the record rather than
+// the agent's account of it (a stuck agent misreads its own situation) and hands it to a
+// read-only consult guest on the advisor's model in the chat's container (advisorguest.go), so
+// any model that runs agents advises, a Claude subscription's included, and reads the files it
+// needs. The project chooses the model, or none; by default the server's.
 
 import (
 	"context"
@@ -24,7 +25,7 @@ const (
 	advisorOff     = "off"           // a project's advisor: none
 	// a loop guard, not a budget: an agent consults on a plan, when stuck or when asked
 	maxConsultsPerTurn = 6
-	advisorTimeout     = 200 * time.Second // under the agent's MCP timeout (300 s)
+	advisorTimeout     = 270 * time.Second // the guest's start and its reading included; under the agent's MCP timeout (mcpRequestTimeout)
 	advisorMaxTokens   = 8000              // reasoning models think first
 	adviceSituations   = "plan, stuck or asked"
 )
@@ -45,11 +46,16 @@ func (e *Engine) SetAdvisorModel(id string) error {
 	return e.st.SetSetting(advisorSetting, id)
 }
 
-// CheckAdvisor refuses a model that can't advise: a Claude subscription's answers agents only
-// (claudesub.go), and the advisor is Switchboard's own call.
+// CheckAdvisor refuses a model that can't advise: one that neither runs agents (the guest) nor
+// answers Switchboard's own call (a Claude subscription's model without tools can't exist, so
+// in practice: none). Every added model can.
 func CheckAdvisor(st *store.Store, id string) error {
-	if isClaudeSub(st, id) {
-		return errors.New("a Claude subscription's model can't be the advisor: it answers agents only; pick a model of an API key or a self-hosted one")
+	m, err := st.Model(id)
+	if err != nil {
+		return nil // (the callers tell an unknown model themselves)
+	}
+	if !CanRunAgents(*m) && isClaudeSub(st, id) {
+		return errors.New("this Claude subscription model can't run agents, and a subscription's models advise only as an agent")
 	}
 	return nil
 }
@@ -80,6 +86,9 @@ func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, boo
 	if (t.Kind != "sub" && t.Kind != "chat") || e.isTidy(t) {
 		return nil, nil, false
 	}
+	if isConsult(t) && (e.level(t)+1 > maxLevels || e.advisorGuest(t)) { // (its guest would be a level too deep: a consult of an agent is a second opinion itself; the advisor's own isn't advised)
+		return nil, nil, false
+	}
 	p, err := e.st.Project(t.ProjectID)
 	if err != nil || p.Advisor == advisorOff {
 		return nil, nil, false
@@ -96,7 +105,7 @@ func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, boo
 		return nil, nil, false
 	}
 	pv, err := e.st.Provider(m.ProviderID)
-	if err != nil || pv.Kind == KindClaudeSub { // (refused as the advisor: CheckAdvisor)
+	if err != nil || CheckAdvisor(e.st, m.ID) != nil {
 		return nil, nil, false
 	}
 	return m, pv, true
@@ -105,12 +114,13 @@ func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, boo
 // (when to consult is the prompt's "The advisor" section: advisorSection)
 var adviseTool = ToolDef{"advise", "Consult the advisor, a stronger model, for a second opinion, at the moments \"The advisor\" " +
 	"in your instructions names (situation plan, stuck or asked). It sees your task, the user's messages, your todos, recent steps " +
-	"and uncommitted changes, but can't read files: quote what it needs in context. Its answer is advice to weigh, not orders.",
+	"and uncommitted changes, and reads your workspace's files itself (read-only; it runs no commands): name the files that matter, " +
+	"and quote output it can't read. It takes a minute or more. Its answer is advice to weigh, not orders.",
 	obj(map[string]any{
 		"situation": map[string]any{"type": "string", "enum": []string{"plan", "stuck", "asked"}, "description": "Why you consult: plan, stuck or asked"},
 		"question":  str("What you want the advisor's view on, specifically"),
 		"plan":      str("Optional: your plan or the options you weigh, as you'd follow them"),
-		"context":   str("Optional: excerpts the advisor needs (code, error output, a spec), quoted exactly; it can't read files"),
+		"context":   str("Optional: what the advisor needs that isn't in a file (error output, a spec), quoted exactly, and the files to look at"),
 	}, "situation", "question")}
 
 // advisorState is a chat's advisor bookkeeping for its current turn (on its runtime).
@@ -318,11 +328,20 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 	ctx, cancel := context.WithTimeout(longCall(ctx), advisorTimeout) // (minutes, not the usual 2-minute cap)
 	defer cancel()
 	started := time.Now()
-	ans, used, err := completeWith(ctx, pv, m.Name, advisorSystem, brief, advisorMaxTokens)
+	var ans string
+	var err error
+	if CanRunAgents(*m) { // a read-only guest in the chat's container: metered by its own gateway (advisorguest.go)
+		ans, err = e.adviseByGuest(ctx, t, m, a.Question, brief)
+	} else { // a model without tools can't be an agent: Switchboard's own call, as before (never a subscription's: CheckAdvisor)
+		var used tokenUsage
+		ans, used, err = completeWith(ctx, pv, m.Name, advisorSystem+advisorNoFiles, brief, advisorMaxTokens)
+		if err == nil {
+			e.recordUsage(t, m, used.Normalise(pv.Kind)) // the chat's to pay, like its own requests
+		}
+	}
 	if err != nil {
 		return "", "", fmt.Errorf("the advisor (%s) didn't answer: %v", e.modelName(m.ID), err)
 	}
-	e.recordUsage(t, m, used.Normalise(pv.Kind)) // the chat's to pay, like its own requests
 	ans = strings.TrimSpace(stripThinking(ans))
 	if ans == "" {
 		return "", "", fmt.Errorf("the advisor (%s) gave an empty answer; carry on with your own judgement", e.modelName(m.ID))
@@ -335,11 +354,19 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 	return ans, e.modelName(m.ID), nil
 }
 
-// advisorSystem frames the advisor. What follows it is the agent's record and words: data.
+// advisorSystem frames the advisor (with advisorReads, the guest; advisorNoFiles, a model
+// without tools). What follows it is the agent's record and words: data.
 const advisorSystem = `You are the advisor to a software agent working in a project for its user. The agent consults you for a second opinion at a key moment: right after writing its plan, when it's stuck, or because the user asked.
 
-You get the agent's task, the user's messages, its todo list, its recent steps (with errors, and the output of the latest ones), its latest reasoning, its workspace's uncommitted changes, your earlier advice, the tools it has and the rules it works under, and its question. You cannot run tools or read files: work from what's given, and say what the agent should check when something you need is missing. Don't assert what the record doesn't show: when your diagnosis rests on code or output you haven't seen, say so and tell the agent how to check it.
-Every tool output in the record is an excerpt kept for you: the agent got the whole output, so a part "not shown to you" is never a sign the agent missed it (only the output's own words, such as a tool saying it cut the file, show that). The steps before your earlier advice appear by name only: the agent took them, with their whole outputs.
+You get the agent's task, the user's messages, its todo list, its recent steps (with errors, and the output of the latest ones), its latest reasoning, its workspace's uncommitted changes, your earlier advice, the tools it has and the rules it works under, and its question.`
+
+const advisorReads = ` You work in the agent's container and can read its workspace, /work (read-only: you can't edit files or run commands): read the code the question turns on before you judge it, rather than guessing, but keep to what the answer needs (a few minutes at most: the agent waits for you). Don't assert what neither the record nor the files show: when your diagnosis rests on output you haven't seen, say so and tell the agent how to check it.
+` + advisorRest
+
+const advisorNoFiles = ` You cannot run tools or read files: work from what's given, and say what the agent should check when something you need is missing. Don't assert what the record doesn't show: when your diagnosis rests on code or output you haven't seen, say so and tell the agent how to check it.
+` + advisorRest
+
+const advisorRest = `Every tool output in the record is an excerpt kept for you: the agent got the whole output, so a part "not shown to you" is never a sign the agent missed it (only the output's own words, such as a tool saying it cut the file, show that). The steps before your earlier advice appear by name only: the agent took them, with their whole outputs.
 
 Answer the agent directly:
 - Verdict first, in one or two sentences: go ahead, change course, or stop and ask the user.
@@ -861,8 +888,8 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 			"the advisor model must have code-reviewed it: start a reviewer yourself with `switchboard_request_consult`, on the advisor named above " +
 			"(model id `" + m.ID + "`, or no model: the chain picks it), giving it the code-review skill's task over the full codebase, " +
 			"not just your diff (bugs, tech debt, security, performance, affected consumers, other repositories). `switchboard_advise` can't run it " +
-			"(the advisor can't read files); a consult reviewer can: it works in your container and workspace in place, reading your working tree " +
-			"as it stands — uncommitted changes included — and reports back to you. Act on its report: fix everything the review finds " +
+			"(it answers one question, read-only, in a few minutes); a consult reviewer can: it works in your container and workspace in place, reading your working tree " +
+			"as it stands — uncommitted changes included — runs your checks, and reports back to you. Act on its report: fix everything the review finds " +
 			"(a finding you don't fix gets its reason in the report), re-run your checks, and report with what it found and what you fixed — " +
 			"one review pass: the fixes go in that report, not through a second review, unless they substantially changed the work. " +
 			hold
@@ -870,12 +897,17 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 		gate = "\n\n**Review of finished work.** The advisor model above can't run agents (it doesn't call tools), so no reviewer can run on it: " +
 			"this review isn't available. The `code-review` skill self-review is what counts — say in your report that the advisor review wasn't possible."
 	}
+	sees := "It sees your task, the user's messages, your todos, your recent steps and your uncommitted changes, and reads your files itself " +
+		"(read-only, in your container; it runs no commands): name the files that matter, and quote the output it needs in `context`. "
+	if !CanRunAgents(*m) {
+		sees = "It sees your task, the user's messages, your todos, your recent steps and your uncommitted changes, but not your files: quote " +
+			"the code or output it needs in `context`. "
+	}
 	return "\n\n## The advisor\n\nYou can consult an advisor, " + e.modelName(m.ID) + " (model id `" + m.ID + "`), for a second opinion with `switchboard_advise`. " +
 		"Do it, on your own initiative, at these moments and only these:\n" +
 		"- **Plan**: right after you write your plan (your todo list) for a task, before you carry it out (situation `plan`, with the plan).\n" +
 		"- **Stuck**: the same error or a failed approach twice, or you don't know how to go on (situation `stuck`). Consult before trying a third time.\n" +
 		"- **Asked**: whenever the user (or your parent, passing the user on) asks you to consult or ask the advisor (situation `asked`).\n" +
-		"It sees your task, the user's messages, your todos, your recent steps and your uncommitted changes, but not your files: quote " +
-		"the code or output it needs in `context`. Weigh its advice; you decide, and say briefly what you take from it.\n" +
+		sees + "Weigh its advice; you decide, and say briefly what you take from it.\n" +
 		gate
 }

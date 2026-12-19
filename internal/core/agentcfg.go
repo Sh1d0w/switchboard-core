@@ -228,6 +228,9 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 	if p.Permission == "ask" {
 		perm = "ask"
 	}
+	if e.advisorGuest(t) { // read-only: no edits, no commands (advisorguest.go)
+		perm = "deny"
+	}
 	providerID, provider := "sb", map[string]any{
 		// the gateway (socket-forwarded to 127.0.0.1:4000) swaps in the real key
 		"npm":  k.npm,
@@ -275,7 +278,7 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 		// same instructions. OpenCode's tools, its environment block and AGENTS.md stay.
 		"agent": map[string]any{"title": map[string]bool{"disable": true}, "build": map[string]string{"prompt": basePrompt(t)}},
 	}
-	if perm == "ask" { // formatters and language servers run the repositories' programs unasked
+	if perm != "allow" { // formatters and language servers run the repositories' programs unasked
 		cfg["formatter"], cfg["lsp"] = false, false
 	}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
@@ -380,6 +383,9 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 	}
 	if isConsult(t) {
 		kind = "consult"
+		if e.advisorGuest(t) {
+			kind = "advisor-guest"
+		}
 	}
 	common := strings.Replace(prompt("common"), "{{WORKSPACE}}\n", prompt(workspace), 1) // (before r: it has placeholders)
 	common = strings.Replace(common, "{{DOCKER}}\n", e.dockerPreamble(p, t), 1)

@@ -11,7 +11,7 @@ func init() { core.NoClaudeDownload = true } // (no test downloads Claude Code: 
 
 // A Claude subscription is added with the token `claude setup-token` prints, at Anthropic's
 // address only; it lists the pinned Claude Code's models and when the token runs out. A
-// replaced token must be one too, and its models can't be the advisor.
+// replaced token must be one too, and its models can be the advisor (as a guest agent).
 func TestClaudeSubscriptionProvider(t *testing.T) {
 	h := newTestAPI(t)
 	for name, body := range map[string]string{
@@ -47,11 +47,11 @@ func TestClaudeSubscriptionProvider(t *testing.T) {
 	if code, out := do(t, h, "PATCH", "/api/v1/providers/"+id, "", `{"api_key":"sk-ant-oat01-new"}`); code != 200 {
 		t.Errorf("a new token: %d %v", code, out)
 	}
-	if code, out := do(t, h, "PUT", "/api/v1/settings/advisor", "", `{"model":"`+model+`"}`); code != 400 {
+	if code, out := do(t, h, "PUT", "/api/v1/settings/advisor", "", `{"model":"`+model+`"}`); code != 200 { // (it advises as a guest agent)
 		t.Errorf("the server's advisor: %d %v", code, out)
 	}
 	_, pr := do(t, h, "POST", "/api/v1/projects", "", `{"name":"demo"}`)
-	if code, out := do(t, h, "PATCH", "/api/v1/projects/"+pr["id"].(string), "", `{"advisor":"`+model+`"}`); code != 400 {
+	if code, out := do(t, h, "PATCH", "/api/v1/projects/"+pr["id"].(string), "", `{"advisor":"`+model+`"}`); code != 200 {
 		t.Errorf("a project's advisor: %d %v", code, out)
 	}
 }

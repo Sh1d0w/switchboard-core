@@ -57,7 +57,7 @@ toward them.
 When a project has an advisor, a chat that changes code must have the advisor model review the
 finished work before it considers the task done and hands it over (an agent reports to its
 coordinator; a plain chat to you). The advisor of `switchboard_advise` can't run the review — it
-can't read files — so the chat starts a **consult agent** on the advisor model itself
+answers one question, read-only, within minutes — so the chat starts a **consult agent** on the advisor model itself
 (`switchboard_request_consult`, the model id its instructions show, or none: the chain picks the
 advisor), with the `code-review` skill: a full sweep of the codebase, not just the diff — bugs,
 tech debt, security, performance, affected consumers, other repositories. The consult works in
@@ -120,11 +120,35 @@ advisor is told a cut is never a sign the agent missed something. Without that, 
 cut read as a file the agent hadn't finished, and the advisor kept telling the agent to read a
 spec it had read.
 
-The advisor can't run tools or read files: an agent quotes the code it needs. Project secrets are
-masked (`•••`) in the brief, before anything is cut to size, and in the answer. The call may run
-for up to 200 seconds (a reasoning model thinks first).
+The brief goes to a **read-only guest**: a consult agent on the advisor's model, started in the
+asking chat's own container (as [consult agents](consult-agents.md) are), with the brief as its
+task. It reads the workspace itself — the checkout, its history, the uncommitted changes — so an
+agent names the files that matter rather than quoting them. Its posture:
 
-<!-- source: internal/core/advisor.go (advisorBrief, recentSteps, callsBefore, excerpt, userMessages, helperTask), runner/toolcall.ts (recordOutput), runner/git.ts (workspaceChanges), runner/mcp.ts -->
+- **Reads only.** OpenCode's `edit` (edit, write, patch) and `shell` are denied, as are its
+  sub-agents and its own web search; reading, searching and listing files (`read`, `glob`,
+  `grep`, `list`) and `webfetch` (under the project's network rules) stay.
+- **Of Switchboard's tools** it keeps those that read — `memory_read`, `memory_search`,
+  `memory_list`, `artifact_read`, `artifact_list`, `artifact_search`, `skill`, `web_search` —
+  and `switchboard_report`, its answer. No messages, no writes, no pull requests, no consults
+  of its own, and it isn't advised itself.
+- Its answer is the `advise` call's result (a guest that answers in words instead of the report:
+  its last words). It mails no one and needs no acknowledgement; the asking chat shows the
+  advisor card, not a consult card. The guest's chat stays as a read-only archive under the
+  asking chat.
+
+Any model that runs agents can be the advisor this way, a [Claude subscription](../how-to/claude-subscription.md)'s
+included: its guest runs Claude Code like any agent on it, and the token stays in the gateway. A
+model without tool support can't be an agent: Switchboard asks it directly instead, with the
+provider's key, and it reads nothing (the agent quotes the code it needs). The same holds where a
+guest can't start (the asking chat is at the last [level](consult-agents.md), say): an API model
+is asked directly; a subscription's model can't be, and the agent is told the advisor isn't
+available there.
+
+Project secrets are masked (`•••`) in the brief, before anything is cut to size, and in the
+answer. A consultation may run for up to 270 seconds, the guest's start included.
+
+<!-- source: internal/core/advisor.go (advisorBrief, recentSteps, callsBefore, excerpt, userMessages, helperTask, consult), internal/core/advisorguest.go, internal/core/agentcfg.go (chatPermissions), runner/toolcall.ts (recordOutput), runner/git.ts (workspaceChanges), runner/mcp.ts -->
 
 ## What happens with the answer
 
@@ -132,9 +156,9 @@ for up to 200 seconds (a reasoning model thinks first).
   (Advice Switchboard asked for about a loop comes as its instruction instead; see above.)
 - The chat shows an **advisor card**: the situation, the advisor's model and how long it took,
   the question, and the advice, folded to a few lines with **Show all advice**.
-- **Cost:** the control plane makes the call with the provider's key, so keys never enter a
-  container. The tokens count in **Usage** under the project and the advisor's model, like the
-  chat's own requests.
+- **Cost:** the guest's requests go through its own gateway, so keys never enter a container.
+  Its tokens count in **Usage** under the project and the advisor's model, like any consult
+  agent's (the direct call for a model without tools counts under the asking chat).
 - If the advisor fails or answers nothing, the agent is told and carries on with its own
   judgement.
 
