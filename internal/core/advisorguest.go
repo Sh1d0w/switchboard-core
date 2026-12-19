@@ -31,6 +31,16 @@ var advisorPoll = newTunable(500 * time.Millisecond)
 var advisorGuestTools = setOf("report", "memory_read", "memory_search", "memory_list", "artifact_read", "artifact_list",
 	"artifact_search", "skill", "web_search")
 
+// errNoGuest: the guest can't start in this chat (what consultChecks refuses); an API model is
+// then asked directly.
+var errNoGuest = errors.New("no advisor's guest here")
+
+// guestCanAdvise: m advises t as a guest: it runs agents, and t may host a consult (not past
+// the last level; the rest consultChecks says when it's asked).
+func (e *Engine) guestCanAdvise(t *store.Thread, m *store.Model) bool {
+	return CanRunAgents(*m) && e.level(t)+1 <= maxLevels
+}
+
 // advisorGuest: t is an advisor's guest. A record that can't be read counts as one (fail
 // closed: it keeps only the read-only tools).
 func (e *Engine) advisorGuest(t *store.Thread) bool {
@@ -49,7 +59,7 @@ func (e *Engine) adviseByGuest(ctx context.Context, t *store.Thread, m *store.Mo
 	}
 	host, err := e.consultChecks(t)
 	if err != nil {
-		return "", err
+		return "", fmt.Errorf("%w: %v", errNoGuest, err)
 	}
 	if err := e.claudeForConsult(host, m.ID); err != nil {
 		return "", err

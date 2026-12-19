@@ -86,7 +86,7 @@ func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, boo
 	if (t.Kind != "sub" && t.Kind != "chat") || e.isTidy(t) {
 		return nil, nil, false
 	}
-	if isConsult(t) && (e.level(t)+1 > maxLevels || e.advisorGuest(t)) { // (its guest would be a level too deep: a consult of an agent is a second opinion itself; the advisor's own isn't advised)
+	if e.advisorGuest(t) { // (the advisor's own isn't advised)
 		return nil, nil, false
 	}
 	p, err := e.st.Project(t.ProjectID)
@@ -106,6 +106,9 @@ func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, boo
 	}
 	pv, err := e.st.Provider(m.ProviderID)
 	if err != nil || CheckAdvisor(e.st, m.ID) != nil {
+		return nil, nil, false
+	}
+	if pv.Kind == KindClaudeSub && !e.guestCanAdvise(t, m) { // (a subscription's model advises only as a guest)
 		return nil, nil, false
 	}
 	return m, pv, true
@@ -329,10 +332,13 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 	defer cancel()
 	started := time.Now()
 	var ans string
-	var err error
-	if CanRunAgents(*m) { // a read-only guest in the chat's container: metered by its own gateway (advisorguest.go)
+	err := errNoGuest
+	if e.guestCanAdvise(t, m) { // a read-only guest in the chat's container: metered by its own gateway (advisorguest.go)
 		ans, err = e.adviseByGuest(ctx, t, m, a.Question, brief)
-	} else { // a model without tools can't be an agent: Switchboard's own call, as before (never a subscription's: CheckAdvisor)
+	}
+	if errors.Is(err, errNoGuest) && pv.Kind != KindClaudeSub {
+		// no guest (a model without tools, a chat one can't start from): Switchboard's own call
+		// (never a subscription's)
 		var used tokenUsage
 		ans, used, err = completeWith(ctx, pv, m.Name, advisorSystem+advisorNoFiles, brief, advisorMaxTokens)
 		if err == nil {
@@ -899,7 +905,7 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 	}
 	sees := "It sees your task, the user's messages, your todos, your recent steps and your uncommitted changes, and reads your files itself " +
 		"(read-only, in your container; it runs no commands): name the files that matter, and quote the output it needs in `context`. "
-	if !CanRunAgents(*m) {
+	if !e.guestCanAdvise(t, m) {
 		sees = "It sees your task, the user's messages, your todos, your recent steps and your uncommitted changes, but not your files: quote " +
 			"the code or output it needs in `context`. "
 	}

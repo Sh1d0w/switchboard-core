@@ -554,3 +554,45 @@ func TestAdvisorGateAtTheLastLevel(t *testing.T) {
 		t.Errorf("the gate for a chat at the last level: %q", s)
 	}
 }
+
+// At the last level no guest can start: an API advisor answers by Switchboard's own call (and
+// says it can't read files); a subscription's model isn't offered there at all.
+func TestAdvisorAtTheLastLevelAsksDirectly(t *testing.T) {
+	a := newAdvisorSetup(t)
+	_ = a.e.SetAdvisorModel(a.advisor)
+	guests := 0
+	seam := a.e.adviseSeam
+	a.e.adviseSeam = func(ctx context.Context, th *store.Thread, m *store.Model, system, brief string) (string, error) {
+		guests++
+		return seam(ctx, th, m, system, brief)
+	}
+	deep := &store.Thread{ProjectID: a.p.ID, ParentID: a.helper.ID, Kind: "sub", ModelID: a.helper.ModelID, Role: "backend"}
+	if err := a.e.st.CreateThread(deep); err != nil {
+		t.Fatal(err)
+	}
+	if s := a.e.advisorSection(deep); !strings.Contains(s, "but not your files") {
+		t.Errorf("the advisor at the last level reads files: %q", s)
+	}
+	out, err := a.e.callTool(context.Background(), &threadRT{id: deep.ID, ch: make(chan struct{})}, deep, "advise",
+		json.RawMessage(`{"situation":"stuck","question":"Why?"}`))
+	if err != nil || !strings.Contains(out, a.answer) || guests != 0 {
+		t.Fatalf("advise at the last level: %q %v (guests %d)", out, err, guests)
+	}
+	a.mu.Lock()
+	system := a.sent[len(a.sent)-1]["messages"].([]any)[0].(map[string]any)["content"].(string)
+	a.mu.Unlock()
+	if !strings.Contains(system, "cannot run tools or read files") {
+		t.Errorf("the direct call's system: %q", clip(system, 200))
+	}
+
+	_, sub := claudeSubChat(t, a.e, "https://api.anthropic.com/v1", "sk-ant-oat01-x", "open")
+	if err := a.e.SetAdvisorModel(sub.ModelID); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := a.e.advisorFor(deep); ok {
+		t.Error("a subscription's model advises at the last level, where no guest can start")
+	}
+	if _, _, ok := a.e.advisorFor(a.helper); !ok {
+		t.Error("a subscription's model doesn't advise a helper")
+	}
+}
