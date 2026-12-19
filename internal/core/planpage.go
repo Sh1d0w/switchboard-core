@@ -38,7 +38,11 @@ func runnerFile(name string) string {
 // and effort totals, flows, stats, timelines and tick-able task lists. The markdown goes
 // in as JSON (Go escapes "<", so nothing in it can end the script); the page runs nothing
 // the plan says.
-func PlanPage(title, markdown string) string {
+func PlanPage(title, markdown string) string { return PlanPageAt(title, markdown, 0, "") }
+
+// PlanPageAt is PlanPage for one version of the artifact: its header names the version, and
+// "edited by you" when author is "user".
+func PlanPageAt(title, markdown string, version int, author string) string {
 	src, _ := json.Marshal(markdown)
 	var b strings.Builder
 	b.WriteString("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
@@ -47,7 +51,14 @@ func PlanPage(title, markdown string) string {
 	b.WriteString("</title>\n<style>\n")
 	b.WriteString(planCSS)
 	b.WriteString(planBlocksCSS)
-	b.WriteString("</style>\n</head>\n<body>\n<div class=\"sbp\" id=\"sb-plan\"></div>\n<script type=\"application/json\" id=\"sb-plan-json\">")
+	b.WriteString("</style>\n</head>\n<body>\n<div class=\"sbp\" id=\"sb-plan\"")
+	if version > 0 {
+		fmt.Fprintf(&b, " data-version=\"%d\"", version)
+	}
+	if author == "user" {
+		b.WriteString(" data-by=\"user\"")
+	}
+	b.WriteString("></div>\n<script type=\"application/json\" id=\"sb-plan-json\">")
 	b.Write(src)
 	b.WriteString("</script>\n<script>\n(function(){var j=document.getElementById('sb-plan-json');var s=document.createElement('script');s.type='text/plain';s.id='sb-plan-src';s.textContent=JSON.parse(j.textContent);document.body.appendChild(s);})();\n")
 	b.WriteString(planIcons)

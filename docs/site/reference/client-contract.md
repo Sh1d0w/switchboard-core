@@ -548,7 +548,7 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 | `reasoning` | yes | `message_id`, `text` | Tidy: widens the work row's time span. Debug: final text of the reasoning row. |
 | `tool_progress` | no | `id`, `title`, `kind`, `status`, `input`; a running shell command (`kind` `execute`, `status` `in_progress`, newer servers) also `since` (Unix ms: when it started, the server's clock). OpenCode sends no output while a command runs: there is none to show before its `tool_call` | Activity and agent stage from `kind` and `title`. Tidy: a step in the work row. Debug: a tool row, status `running`. With `since` (`in_progress` only: a `pending` call may wait for the user's permission): the activity line reads "Running <title> · 2m 10s" (the time ticking each second from `since`, "Ns" under a minute; the server's clock, so the app adds its offset from the stream's `ts`es, or ignores a `since` ahead of its own clock). It goes on the next `tool_call` for that `id`, any status but `running`/`starting`, and `run_finished`. |
 | `tool_call` | yes | `id`, `title`, `kind`, `status` (`completed` or `failed`), `input`, `output`; for a shell command (`kind` `execute`) also `exit` (integer, or `null` when stopped) and `timed_out` (optional); `stopped` (optional); `tree`, `head`, `tree_changed`, `tree_more`, `tree_skipped` (the work tree's fingerprint: the server's, clients ignore them) | Tidy: a step in the work row. Debug: the tool row's final status and output. |
-| `todo_update` | yes | `items`: `[{content, status, priority}]` (at most 200 items, 500 bytes each) | Replaces the chat's todo list (plan panel, agent card progress). No transcript row. |
+| `todo_update` | yes | `items`: `[{content, status, priority}]` (at most 200 items, 500 bytes each) | Replaces the chat's todo list (plan ribbon, agent card progress). No transcript row. |
 | `start_hook` | yes | `ok`, `code`, `output` | When `ok` is false: an error row "Start hook failed:" with the output. Otherwise nothing. |
 | `runner` | yes | `state`: `agent_exited`, `resumed`, `fresh_session` or `ready` (`cleared` never reaches clients: it becomes `context_cleared`); `ready` carries `repos`, `server_ms`, `prepare_ms`, `workspace_ms`, `hook_ms`, `agent_ms`, `runner_ms` (each may be missing) | `fresh_session`: a system line "The agent's session couldn't be restored; it continues from a summary of this chat." `ready`: a system line with a clock icon, "Ready in 4.0 s: repositories 1.2 s, checkout 0.6 s, start script 1.1 s, agent 0.9 s": the total is `server_ms + runner_ms`; repositories (`prepare_ms`) and checkout (`workspace_ms`) only when `repos` > 0, start script only with `hook_ms`, agent with `agent_ms`; a time is "N.N s" under 10 s (at least 0.1 s), whole seconds under a minute, else "M min S s" ("M min" on the minute). A warm start's (ahead of any message) isn't sent. Others: no rendering. |
 | `error` | yes | `message` (also sent by the server, below) | An error row with the message. |
@@ -974,9 +974,9 @@ Todos come from `todo_update` events for any chat, and from `GET /threads/{child
 
 <!-- source: Sh1d0w/switchboard:src/chatmodel.cpp:419-444; Sh1d0w/switchboard:src/backend.cpp:53-56, 73-95, 124-138, 1552-1576; Sh1d0w/switchboard:src/MessageDelegate.qml:399-567 -->
 
-### The plan panel and the team plan
+### The plan ribbon and the team plan
 
-The plan floats at the top right of the transcript. It shows the open chat's own todo list. **When the chat has no todos, its agents stand in as the plan** (the "team plan"); this applies to any chat, and in practice to a coordinator that delegates instead of keeping a list.
+The plan is a one-line **ribbon** above the composer, and a tap opens its **stepper**. It shows the open chat's own todo list. **When the chat has no todos, its agents stand in as the plan** (the "team plan"); this applies to any chat, and in practice to a coordinator that delegates instead of keeping a list.
 
 Team plan items (`Backend::teamPlan`): the agent cards after the last user message (scan back from the end until a user row), oldest first. For each:
 
@@ -989,17 +989,19 @@ Team plan items (`Backend::teamPlan`): the agent cards after the last user messa
 
 The item's text is the agent's title, or its role. Items carry a stable `id` (the agent's thread id) so the panel can key rows by it.
 
-Panel rules:
+Ribbon and stepper rules (both clients, the same words):
 
-- Hidden (fades out) when there are no items. Header "Plan", or "Agents" for the team plan.
-- Done = `completed` + `cancelled`. Current = the first `in_progress`. A ring and a bar show done / total (green when all done); "N of M done" or "All N done".
-- Collapsed it's a pill: ring, "done / total", and the current item (220 px at most) or "All done".
-- **Roomy** when the space beside the 760 px text column is at least 334 px: the panel sits beside the text (300 px wide) and its open/collapsed state is remembered (`ui/todoPanel/open`, default open). Not roomy: it starts as the pill and opens floating over the transcript; that isn't remembered, and it closes when the window becomes roomy again.
-- **The pill never lies on a message** (desktop). Where the space beside the text column is less than the pill's widest (its step at 220 px, whatever the step now is, so a new step never moves it) and 30 px, the pill sits in the dock's row, at its end, 26 px high as the dock's pills and without its shadow: the dock keeps the pill's width and 22 px free there (its pills take the form that fits what's left, and scroll beside the pill, not under it). The pill's step gets what the dock's form 1 leaves, 220 px at most, and goes under 48 px (the ring and "done / total" stay). Opened from there, the card drops under the dock, over the transcript, and the dock keeps the room. Android: the pill floats at the transcript's top right, and the transcript keeps 56 dp free at its top for it.
-- Items: pending is a hollow circle; cancelled a hollow circle with a slash and struck-through text; in progress a ring with a pulsing core and a highlighted row in bold; completed a green check that pops in. Text wraps to 3 lines.
-- The list is updated in place by id (falling back to content when an item has no id) (removed, inserted, moved, status changed) so changes animate; opening another chat replaces it outright.
+- Hidden (fades out) when there are no items.
+- **Steps** are the items not `cancelled` (dropped); M is their number, K the `completed` ones. Current = the first `in_progress`, else the first step not completed.
+- **The ribbon**, full width above the composer: a progress ring (K / M, green when all done; desktop 22 px, Android 28 dp), the current step's text (14 px bold, one line, elided; "All done" when every step is done; "Every step dropped" when every item is dropped) and under it the status line (12 px, muted): "Step N of M" (N the current step's place among the steps), then " · D dropped" when D items are dropped, else " · K done" when K > 0. The team plan says "K of M agents done" (all done too, then with "All done" above it); a todo list all done, "All M done"; either with " · D dropped". With every item dropped there are no steps: the status is "D dropped" alone and the ring empty. A chevron at the end; the whole ribbon is one button. It starts closed and its state isn't remembered.
+- **The stepper** (desktop: a popover rising from the ribbon, closed by a click elsewhere or Esc; Android: a bottom sheet). Header "Plan" (or "Agents") with "K of M done" at the right, and a segmented bar under it: one segment a step, green done, accent current, the line colour pending.
+  - Done steps: a green check, muted text. The current step: bold, its row tinted (desktop) and "now" in the accent (desktop: yellow, at the row's right; Android: under the text), with a sweep under it on Android. Pending: a hollow circle. Android joins the circles with a line (green between two done steps).
+  - Dropped steps are folded behind one line, "1 dropped step folded" / "D dropped steps folded"; a click shows them in place (a struck-through crossed circle) and the line becomes "Fold the dropped step(s)". There is no "Hide done".
+  - Todos carry no times, so the stepper shows no durations.
+- Text wraps to 3 lines in the stepper. A chat named by its id in a step shows by its title, as a link to that chat (the ribbon shows the title as text).
+- The list is updated in place by id (falling back to content when an item has no id) so changes animate; opening another chat replaces it outright.
 
-<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml:1-323; Sh1d0w/switchboard:src/backend.cpp:105-122; Sh1d0w/switchboard:src/chatmodel.cpp:241-247; Sh1d0w/switchboard:src/ChatPane.qml:538-548 -->
+<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml; Sh1d0w/switchboard:src/backend.cpp:105-122; Sh1d0w/switchboard:src/chatmodel.cpp:241-247; Sh1d0w/switchboard:src/ChatPane.qml (chatPlan, before Composer); switchboard-android app/src/main/java/app/switchboard/chat/PlanRibbon.kt -->
 
 ### Status pill, sidebar glyphs and counts
 
@@ -1617,11 +1619,11 @@ The view rows reach the same views as the dock's pills, and the only ones in a c
 
 The Chat details button carries the coordinator's needs-you count, or a yellow mark when something beside its agents failed, and opens the **chat sheet**, a Material 3 modal bottom sheet: the dock's chips (below), then in the coordinator's chat on a phone its Overview's **Needs you** and **Agents**, one line each, empty sections left out (docked beside the chat from `Overview.DOCK_WIDTH_DP`, they don't show here), then a **This chat** card with the menu's rows, minus the shortcuts and the model row: Project settings… (not in an agent's chat), Stop, Mark done and End only while they apply, what runs beside it, and where it runs (the machine and the branch, read-only; the machine's row reads **on the server** when the server placed the chat on its own machine and the project has more than one machine, and its tap says "Started here: REASON" with the placement's warning). A row closes the sheet first, then opens its screen. Each row is one button to a screen reader. The sheet and the timers list close when another chat opens.
 
-<!-- source: Sh1d0w/switchboard:src/ChatPane.qml:114-410; Sh1d0w/switchboard:src/OverflowMenu.qml; Sh1d0w/switchboard:src/ChatDock.qml:240-257 (bare, the menu's state); Sh1d0w/switchboard:src/StatusPill.qml; Sh1d0w/switchboard:src/ContextGauge.qml; Sh1d0w/switchboard:src/TimersList.qml; Sh1d0w/switchboard:src/Ui.qml (keys); Sh1d0w/switchboard:src/Main.qml:219-240; switchboard-android app/src/main/java/app/switchboard/chat/ChatHeader.kt (the status line, the pill, the gauge, the chat sheet), TimersChip.kt (TimersSheet), Composer.kt (ModelPickerSheet) -->
+<!-- source: Sh1d0w/switchboard:src/ChatPane.qml:114-410; Sh1d0w/switchboard:src/OverflowMenu.qml; Sh1d0w/switchboard:src/ChatDock.qml (the menu's state); Sh1d0w/switchboard:src/StatusPill.qml; Sh1d0w/switchboard:src/ContextGauge.qml; Sh1d0w/switchboard:src/TimersList.qml; Sh1d0w/switchboard:src/Ui.qml (keys); Sh1d0w/switchboard:src/Main.qml:219-240; switchboard-android app/src/main/java/app/switchboard/chat/ChatHeader.kt (the status line, the pill, the gauge, the chat sheet), TimersChip.kt (TimersSheet), Composer.kt (ModelPickerSheet) -->
 
 ### The chat dock
 
-A row of pills directly under the chat header, shown whenever a chat is open: one per view of the chat and project, each with its live state. On the desktop a pill opens its view large over the window (not in a side panel; the coordinator's Overview panel is a static column of its own, not one of these views): Changes, Pull requests, Artifacts, Memory, Skills (see "The dock's views" below); the pill of the view showing is active. Tools, the last pill, opens a list under itself instead, has no shortcut, and is active while its list shows. It replaces the header's pull-request button (with its badge). Order in the chat's column: header, dock, the uncommitted-work banner, transcript; the header's scroll hairline sits at the dock's bottom edge, and the plan panel sits under the dock (its pill at the end of the dock's row when it has no room beside the text: "The plan panel and the team plan").
+A row of pills directly under the chat header, shown whenever a chat is open: one per view of the chat and project, each with its live state. On the desktop a pill opens its view large over the window (not in a side panel; the coordinator's Overview panel is a static column of its own, not one of these views): Changes, Pull requests, Artifacts, Memory, Skills (see "The dock's views" below); the pill of the view showing is active. Tools, the last pill, opens a list under itself instead, has no shortcut, and is active while its list shows. It replaces the header's pull-request button (with its badge). Order in the chat's column: header, dock, the uncommitted-work banner, transcript; the header's scroll hairline sits at the dock's bottom edge. The plan's ribbon sits above the composer, not in the dock ("The plan ribbon and the team plan").
 
 **Which pills.** One rule, on every client: the chat is **lean** (the coordinator) when its `kind` is `orchestrator` and it has no `parent_id`.
 
@@ -1795,7 +1797,7 @@ A project has **skills**: named instructions an agent loads when a task matches 
 - A message whose whole text (trimmed) is `/compact` or `/clear` runs the action when sent (Enter or the send button), whether or not the list is open; the composer empties. Attachments waiting in the composer stay. Anything after the name makes it an ordinary message.
 - `/clear` asks first, with no dialog: the first run arms it. Armed, its row's description reads "Press Enter again (or click) to clear the agent's context" in the warning colour (the icon tile too), and with the list closed the pill reads "Press Enter again to clear the agent's context · Esc cancels" in the warning colour. The second Enter or tap clears. Esc, or any edit that changes the text from `/clear`, disarms it.
 - The answer is `202 {"after_turn": bool}`. A toast: `/compact` "Compacting the context…", or "The context is compacted when the agent's current turn ends" when `after_turn`; `/clear` with `after_turn`: "The context is cleared when the agent's current turn ends" (else no toast: the line shows). An error (`409` "Nothing to compact yet: the agent has no conversation.", "Nothing to compact: the context was just cleared.") is shown as a toast with the server's text. With no chat open, nothing is sent and the toast says "Open a chat first: /name acts on the open chat".
-- `/compact` then shows as a turn: `run_started` / `run_finished` with `compact: true`, the summary as `assistant_text`, and `context_compacted` (folded as in "The compaction line"). `/clear` shows the `context_cleared` line when it happened, with the transcript above it gone from the view; the plan panel empties with the `todo_update` (`items: []`) just before it, and the context gauge drops with the `chat_stats` that follows.
+- `/compact` then shows as a turn: `run_started` / `run_finished` with `compact: true`, the summary as `assistant_text`, and `context_compacted` (folded as in "The compaction line"). `/clear` shows the `context_cleared` line when it happened, with the transcript above it gone from the view; the plan ribbon empties with the `todo_update` (`items: []`) just before it, and the context gauge drops with the `chat_stats` that follows.
 
 **Starting a message with a skill** (the Skills tab's **Use in the chat**, or **Ask the agent** for the bootstrap script in project settings): the text `/name ` is put before what the user had already written (a `/word` already at the start gives way), with the cursor at the end. **Ask the agent** sends it to the project's main chat, opening it first if an agent (or nothing) is open. Nothing is added while a send waits for uploads.
 
@@ -2188,7 +2190,6 @@ Other answers: `409` "you're not in control" (the token isn't in control: it lap
 |---|---|---|---|
 | `sidebar/collapsed` | QSettings | list of project ids | Collapsed projects |
 | `chat/showDetails` | QSettings | bool, default false | **Show every tool call and thought** |
-| `ui/todoPanel/open` | QSettings (`ui/` prefix via `pref`) | bool, default true | Plan panel open when roomy |
 | `ui/colorPicker/recent` | QSettings (`ui/` prefix via `pref`); Android: `colorPicker/recent`, comma-separated | list of `#rrggbb[aa]`, newest first, at most 8 | The colour picker's recent colours ([Hex colours](#hex-colours)) |
 | server URL | file `$XDG_CONFIG_HOME/switchboard/server` | text | The chosen server |
 | this computer | file `$XDG_CONFIG_HOME/switchboard/local` | empty | Use the local server |
@@ -2196,7 +2197,7 @@ Other answers: `409` "you're not in control" (the token isn't in control: it lap
 
 Kept in memory only (lost on restart): unread marks, ask-card drafts, open archives and their searches, each chat's waiting files and the composer's grants. Everything else (projects, chats, memory, settings) lives on the server, so every device shows the same.
 
-<!-- source: Sh1d0w/switchboard:src/backend.cpp:49-51, 63, 97-103, 140-154, 269-290, 807, 1069-1072, 1228-1235; Sh1d0w/switchboard:src/TodoPanel.qml:23-28; Sh1d0w/switchboard:src/backend.h:268, 284-288 -->
+<!-- source: Sh1d0w/switchboard:src/backend.cpp:49-51, 63, 97-103, 140-154, 269-290, 807, 1069-1072, 1228-1235; Sh1d0w/switchboard:src/TodoPanel.qml:11-34; Sh1d0w/switchboard:src/backend.h:268, 284-288 -->
 
 ### Desktop-only parts
 

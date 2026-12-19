@@ -1,11 +1,11 @@
 ---
-title: Todos and the plan panel
-description: How agents keep a live todo list, and how the plan panel shows it or, for a coordinator, its agents.
+title: Todos and the plan
+description: How agents keep a live todo list, and how the plan ribbon shows it or, for a coordinator, its agents.
 sidebar_position: 9
 tags: [concepts, todos, chat]
 ---
 
-# Todos and the plan panel
+# Todos and the plan
 
 Agents plan out loud with a **todo list** you watch tick off live. It's how you see progress
 without reading every step.
@@ -38,7 +38,7 @@ list first, then carries on.
   steps aren't narrated.
 - **The coordinator** is encouraged to keep one item per agent (named after what it
   delivers), plus integrate and report. It isn't forced to: without a list of its own, the
-  plan panel shows its agents instead (below).
+  plan ribbon shows its agents instead (below).
 
 The todo tool is the agent harness's own (OpenCode's). The runner picks up any tool call
 whose title mentions "todo" and whose input has a `todos` list, and ACP plan updates, and
@@ -51,22 +51,25 @@ cleared conversation's plan, and the agent's fresh session starts without one.
 
 <!-- source: internal/core/prompts/common.md "Todos"; internal/core/prompts/subagent.md; internal/core/todowatch.go; internal/core/helperwork.go (reportTodo); internal/core/prompts/orchestrator.md item 4; runner/main.ts:204-227; internal/core/ctl.go:349-368; internal/store/store.go:1255-1269; internal/core/agentcfg.go:204-207 -->
 
-## The plan panel
+## The plan ribbon
 
-The open chat's plan floats beside the transcript, at the top right.
+The open chat's plan is a one-line **ribbon** above the composer: a progress ring, the
+current step, and "Step 3 of 4 · 1 dropped" under it. Click (or tap) it to open the
+**stepper**.
 
-![The plan panel: 2 of 4 done, the current step highlighted](../assets/plan-panel.png)
+![The plan's stepper: done steps checked, the current one highlighted, a dropped step folded](../assets/plan-panel.png)
 
-- It shows progress ("2 of 4 done"), a bar, and each item with its state; the current item is
-  highlighted.
-- Collapse it to a pill that shows progress and the current step. Whether it's open or
-  collapsed is remembered on this computer.
-- When the window is too narrow to sit beside the text, it starts as the pill and floats over
-  the transcript when opened. A pill that has no room beside the text sits at the end of the
-  row of pills under the chat's header, so it never covers a message.
-- Items animate in, out and into place as the agent edits its list.
+- The stepper shows "2 of 4 done" and a segmented bar (green done, accent current), then every
+  step in order: done ones checked and muted, the current one bold and marked **now**, the
+  rest as open circles.
+- Dropped steps don't count as steps: they're folded behind one line ("1 dropped step
+  folded") that shows them on a click.
+- The desktop opens the stepper as a popover over the transcript; the Android app as a bottom
+  sheet. Both show the same words.
+- New steps slide in and a step's change of state animates in place as the agent edits its list
+  (the desktop also animates steps leaving and moving).
 
-<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml:5-30 -->
+<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml; switchboard-android app/src/main/java/app/switchboard/chat/PlanRibbon.kt -->
 
 ### The team plan fallback
 
@@ -81,7 +84,7 @@ coordinator) still has a plan: its **agents** stand in for it, under the heading
 | Idle (waiting, not reported back) | pending |
 | Anything else (working, starting…) | in progress |
 
-<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml:11-13,182; Sh1d0w/switchboard:src/backend.cpp:105-122 (teamPlan) -->
+<!-- source: Sh1d0w/switchboard:src/TodoPanel.qml:11-13; Sh1d0w/switchboard:src/backend.cpp:105-122 (teamPlan) -->
 
 ## Agents' progress
 
