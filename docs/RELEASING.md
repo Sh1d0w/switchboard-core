@@ -32,7 +32,7 @@ Merge commits don't count; the commits they bring in do. The release notes list 
 
 ## Cutting a release
 
-1. Run CI on `main` by hand first, and wait for it to go green (CI has no push trigger, so `main` has no standing result):
+1. Run CI on `main` by hand first, and wait for it to go green (CI runs on pull requests, not on pushes, so `main` has no standing result):
    ```sh
    gh workflow run ci.yml -R Sh1d0w/switchboard-core --ref main
    gh run watch -R Sh1d0w/switchboard-core
