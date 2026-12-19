@@ -99,11 +99,13 @@ made with its token but the agents'):
 
 - **Chat titles**: a chat on a subscription keeps its first words as its title.
 - **Model tests**: there's nothing to test; the models' capabilities are known.
-- **The advisor**: a subscription's model can't be the server's or a project's advisor. Pick
-  one of an API key, or a self-hosted one.
 - **Memory search**: a subscription's model can't embed memory.
 - **Operator**: a subscription's model can't be Operator's model (Settings → Operator). Operator
   runs on Switchboard's own model client, not through Claude Code.
+
+A subscription's model **can be the advisor** (the server's or a project's): the advice runs as a
+read-only agent on it in the asking chat's container, through Claude Code like any agent's
+requests (see [The advisor](../concepts/advisor.md#what-the-advisor-sees)).
 
 **Usage** shows the tokens each chat used, at no cost (your plan covers them) unless you set
 prices on the models. When you hit

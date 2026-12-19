@@ -1605,6 +1605,8 @@ type Usage struct {
 	CacheWrite int64   `json:"cache_write"`
 	Cost       float64 `json:"cost"`
 	Requests   int64   `json:"requests"`
+	// Tokens is every token: Input + CacheWrite + Cached + Output
+	Tokens int64 `json:"tokens"`
 	// Operator: these are Operator's own requests (thread op_…, no project): the usage report's
 	// "Operator" row
 	Operator bool `json:"operator,omitempty"`
@@ -1652,8 +1654,9 @@ func (s *Store) ThreadUsage(threadID string, limit int) ([]RequestUsage, error) 
 // UsageSince sums usage per project and model since a time (unix ms).
 func (s *Store) UsageSince(since int64) ([]Usage, error) {
 	rows, err := s.db.Query(`SELECT project_id, model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), COUNT(*),
+		SUM(input+cache_write+cached+output) AS tokens,
 		project_id='' AND thread_id LIKE 'op\_%' ESCAPE '\' AS operator
-		FROM usage WHERE ts >= ? GROUP BY project_id, model_id, operator ORDER BY SUM(input)+SUM(output)+SUM(cached) DESC`, since)
+		FROM usage WHERE ts >= ? GROUP BY project_id, model_id, operator ORDER BY tokens DESC`, since)
 	if err != nil {
 		return nil, err
 	}
@@ -1661,7 +1664,7 @@ func (s *Store) UsageSince(since int64) ([]Usage, error) {
 	var out []Usage
 	for rows.Next() {
 		var u Usage
-		if err := rows.Scan(&u.ProjectID, &u.ModelID, &u.Input, &u.Output, &u.Cached, &u.CacheWrite, &u.Cost, &u.Requests, &u.Operator); err != nil {
+		if err := rows.Scan(&u.ProjectID, &u.ModelID, &u.Input, &u.Output, &u.Cached, &u.CacheWrite, &u.Cost, &u.Requests, &u.Tokens, &u.Operator); err != nil {
 			return nil, err
 		}
 		out = append(out, u)

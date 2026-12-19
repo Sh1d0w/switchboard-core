@@ -228,6 +228,14 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 	if p.Permission == "ask" {
 		perm = "ask"
 	}
+	guest := e.advisorGuest(t)
+	if guest { // read-only: no edits, no commands (advisorguest.go)
+		perm = "deny"
+	}
+	perms := chatPermissions(t, perm)
+	if guest { // (nor fetches: what it reads can't leave through a URL; web_search stays)
+		perms["webfetch"] = "deny"
+	}
 	providerID, provider := "sb", map[string]any{
 		// the gateway (socket-forwarded to 127.0.0.1:4000) swaps in the real key
 		"npm":  k.npm,
@@ -255,7 +263,7 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 		"tool_output": map[string]any{"max_bytes": toolOutputMaxBytes, "max_lines": toolOutputMaxLines},
 		// skill: OpenCode's own skills come from files an agent can write (the workspace, its
 		// home); Switchboard's skill tool serves the project's instead
-		"permission": chatPermissions(t, perm),
+		"permission": perms,
 		// summarise the conversation as it fills the context (at compactAt of it). An agent's old
 		// tool output (builds, test runs) is pruned first; a coordinator's isn't: its tool results
 		// are small, each prune rewrites the conversation (the provider's cache of it is lost:
@@ -275,7 +283,7 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 		// same instructions. OpenCode's tools, its environment block and AGENTS.md stay.
 		"agent": map[string]any{"title": map[string]bool{"disable": true}, "build": map[string]string{"prompt": basePrompt(t)}},
 	}
-	if perm == "ask" { // formatters and language servers run the repositories' programs unasked
+	if perm != "allow" { // formatters and language servers run the repositories' programs unasked
 		cfg["formatter"], cfg["lsp"] = false, false
 	}
 	b, _ := json.MarshalIndent(cfg, "", "  ")
@@ -380,6 +388,9 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 	}
 	if isConsult(t) {
 		kind = "consult"
+		if e.advisorGuest(t) {
+			kind = "advisor-guest"
+		}
 	}
 	common := strings.Replace(prompt("common"), "{{WORKSPACE}}\n", prompt(workspace), 1) // (before r: it has placeholders)
 	common = strings.Replace(common, "{{DOCKER}}\n", e.dockerPreamble(p, t), 1)

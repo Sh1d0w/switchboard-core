@@ -258,8 +258,9 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 	var out []ToolDef
 	mcpOK := sync.OnceValue(func() bool { return e.mcpAllowed(t) }) // (both connected-tool tools ask; every server is read once)
 	agentWrote := e.agentInitiated(t)                               // (a consult an agent asked for itself: consult.go)
+	advisor := e.advisorGuest(t)                                    // (an advisor's guest reads, and answers: advisorguest.go)
 	for _, d := range allTools {
-		if isConsult(t) && consultOff[d.Name] {
+		if isConsult(t) && consultOff[d.Name] || advisor && !advisorGuestTools[d.Name] {
 			continue
 		}
 		switch d.Name {
@@ -595,6 +596,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		parent, err := e.st.Thread(t.ParentID)
 		if err != nil {
 			return "", fmt.Errorf("no parent to report to")
+		}
+		if e.advisorGuest(t) { // its advice is the asker's call's result, not mail (advisorguest.go)
+			return e.advisorAnswered(t, s("result"))
 		}
 		if s("result") == "" && !e.isTidy(t) {
 			return "", fmt.Errorf("result is required: what you did, your branch, how you verified it, open issues")

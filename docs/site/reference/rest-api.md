@@ -778,7 +778,7 @@ An item that was already answered gets `409`.
 | --- | --- | --- |
 | `GET` | `/api/v1/usage` | Tokens and cost per project and model |
 
-`?days=` is the number of days, counted from local midnight (1 is today). The default is 30, at most 366. It answers rows of `{project_id, model_id, input, output, cached, cache_write, cost, requests}`. `cost` is in USD, from the prices you set on the model. Operator's own requests are rows of their own with `"operator": true` and `project_id` `""` (shown as **Operator**, apart from the projects).
+`?days=` is the number of days, counted from local midnight (1 is today). The default is 30, at most 366. It answers rows of `{project_id, model_id, input, output, cached, cache_write, cost, requests, tokens}`, the most tokens first. `input` excludes the cache: `cached` is input read from cache, `cache_write` input written to it. `tokens` is every token of the row, `input + cache_write + cached + output`. `cost` is in USD, from the prices you set on the model. Operator's own requests are rows of their own with `"operator": true` and `project_id` `""` (shown as **Operator**, apart from the projects).
 
 Per-chat stats (context used, tokens per second, time to first token) are in `GET /api/v1/threads/{id}` and the `chat_stats` event.
 
