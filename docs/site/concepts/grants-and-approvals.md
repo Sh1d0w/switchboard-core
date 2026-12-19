@@ -73,8 +73,8 @@ an **approval card**:
    server from its own staged copy, not from the agent's copy of the repository: an agent
    can't change what you see there after asking. It's compared with the branch the PR targets,
    or the remote's default branch.
-3. It appears in the chat and under **Needs you** (Ctrl+I, and the badge at the bottom of
-   the sidebar).
+3. It appears in the chat and under **Needs you** (Ctrl+I, or from the Dashboard, whose
+   sidebar entry counts what needs you).
 4. **Approve** publishes exactly the staged commit, even if the agent committed more since.
    **Deny** refuses. Either way the agent is told.
 
