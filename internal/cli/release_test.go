@@ -348,6 +348,10 @@ type fakeUpdatable struct {
 	posted  string
 	pre     bool              // the POST asked for a pre-release on purpose
 	sums    map[string]string // the SHA-256s the POST named
+	// oneConfirm: whoami says update_one_confirm (its uploads need no card); cards counts
+	// the confirmations raised
+	oneConfirm bool
+	cards      int
 }
 
 func (f *fakeUpdatable) handler(w http.ResponseWriter, r *http.Request) {
@@ -355,7 +359,10 @@ func (f *fakeUpdatable) handler(w http.ResponseWriter, r *http.Request) {
 	defer f.mu.Unlock()
 	switch {
 	case r.URL.Path == "/api/v1/whoami":
-		fmt.Fprintf(w, `{"version":%q,"arch":"arm64","updatable":true,"api":2,"api_min":1}`, f.version)
+		fmt.Fprintf(w, `{"version":%q,"arch":"arm64","updatable":true,"update_one_confirm":%v,"api":2,"api_min":1}`, f.version, f.oneConfirm)
+	case strings.HasPrefix(r.URL.Path, "/api/v1/auth/confirmations"):
+		f.cards++
+		http.NotFound(w, r)
 	case r.Method == "PUT" && strings.HasPrefix(r.URL.Path, "/api/v1/server/update/"):
 		b, _ := io.ReadAll(r.Body)
 		f.files[strings.TrimPrefix(r.URL.Path, "/api/v1/server/update/")] = b
@@ -383,7 +390,9 @@ func TestServerUpdateCommand(t *testing.T) {
 	dir := makeReleaseDir(t, priv, "0.2.0")
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
 	setBuild(t, "0.2.0")
-	fake := &fakeUpdatable{version: "0.1.9", files: map[string][]byte{}}
+	// a paired swbctl and a server whose uploads are staging: no card is raised for them
+	t.Setenv("SWB_DEVICE_TOKEN", "sbd_paired")
+	fake := &fakeUpdatable{version: "0.1.9", files: map[string][]byte{}, oneConfirm: true}
 	fakeServer(t, "1-2", "", ok200) // (for its clean-up of base and the levels; the server is srv)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Switchboard-Api", "1-2")
@@ -409,6 +418,9 @@ func TestServerUpdateCommand(t *testing.T) {
 	bin, _ := os.ReadFile(filepath.Join(dir, "swbctl-linux-arm64")) // the server's CPU, not ours
 	mb, _ := os.ReadFile(filepath.Join(dir, "manifest.json"))
 	fake.mu.Lock()
+	if fake.cards != 0 {
+		t.Errorf("%d confirmations raised for the uploads", fake.cards)
+	}
 	if string(fake.files["swbctl"]) != string(bin) || fake.posted != "0.2.0" || fake.pre {
 		t.Errorf("uploaded %q, posted %q", fake.files["swbctl"], fake.posted)
 	}

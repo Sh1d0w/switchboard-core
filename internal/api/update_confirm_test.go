@@ -3,8 +3,14 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // An update takes one confirmation: its uploads are staging (an Owner's, no card), and the
@@ -48,5 +54,48 @@ func TestServerUpdateNeedsOneConfirmation(t *testing.T) {
 	}
 	if _, c := doReq(t, h, "GET", "/api/v1/auth/confirmations/"+id, owner, "", nil); c["status"] != "used" {
 		t.Errorf("the card: %v", c)
+	}
+}
+
+// A POST that names no SHA-256s (a client from before them) installs only what its own device
+// staged: the uploads aren't confirmed, so another Owner device could have swapped them in.
+func TestServerUpdateWithoutSumsTakesOnlyItsOwnUploads(t *testing.T) {
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "bin", "swbctl")
+	_ = os.MkdirAll(filepath.Dir(exe), 0o755)
+	_ = os.WriteFile(exe, []byte("old"), 0o755)
+	up := newUpdater(filepath.Join(dir, "update"), Updates{Restart: func() {}})
+	up.exe, up.running = exe, exe
+	install := func(binBy, sigBy string) error {
+		t.Helper()
+		if err := up.put("swbctl", binBy, strings.NewReader("a new swbctl")); err != nil {
+			t.Fatal(err)
+		}
+		if sigBy != "" {
+			if err := up.put(release.UpdateSigName, sigBy, strings.NewReader("{}")); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return up.apply("0.2.0", false, stagedSums{By: "d1"})
+	}
+	code := func(err error) string {
+		var ue *release.UpdateError
+		errors.As(err, &ue)
+		if ue == nil {
+			return ""
+		}
+		return ue.Code
+	}
+	for name, err := range map[string]error{"another device's binary": install("d2", ""), "another device's signature": install("d1", "d2")} {
+		if code(err) != codeStagedChanged {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	// its own uploads reach the updater, which refuses this test's bytes on its own terms
+	if c := code(install("d1", "d1")); c == codeStagedChanged || c == "" {
+		t.Errorf("its own uploads: %q", c)
+	}
+	if b, _ := os.ReadFile(exe); string(b) != "old" {
+		t.Errorf("swbctl was replaced")
 	}
 }

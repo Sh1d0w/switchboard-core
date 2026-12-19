@@ -113,8 +113,9 @@ func TestServerUpdateSigned(t *testing.T) {
 	hex256 := func(s string) string { b := sha256.Sum256([]byte(s)); return hex.EncodeToString(b[:]) }
 	// the confirmed POST names the staged files: another upload in between is refused
 	for name, body := range map[string]string{
-		"another binary":    fmt.Sprintf(`{"version":"0.2.0","binary_sha256":%q}`, hex256("other")),
-		"another signature": fmt.Sprintf(`{"version":"0.2.0","binary_sha256":%q,"sig_sha256":%q}`, hex256(bin), hex256("other")),
+		"another binary":       fmt.Sprintf(`{"version":"0.2.0","binary_sha256":%q}`, hex256("other")),
+		"another signature":    fmt.Sprintf(`{"version":"0.2.0","binary_sha256":%q,"sig_sha256":%q}`, hex256(bin), hex256("other")),
+		"an unnamed signature": fmt.Sprintf(`{"version":"0.2.0","binary_sha256":%q}`, hex256(bin)),
 	} {
 		stage()
 		if code, r := do(t, mux, "POST", "/api/v1/server/update", "", body); code == 202 || r["code"] != codeStagedChanged {
@@ -392,10 +393,10 @@ func TestUpdateUploadsCleared(t *testing.T) {
 	if _, err := os.Stat(updir); !os.IsNotExist(err) {
 		t.Fatalf("the upload directory survived the start: %v", err)
 	}
-	if err := up.put("swbctl", strings.NewReader("#!/bin/sh\necho 0.2.0\n")); err != nil {
+	if err := up.put("swbctl", "", strings.NewReader("#!/bin/sh\necho 0.2.0\n")); err != nil {
 		t.Fatal(err)
 	}
-	if err := up.put(release.UpdateSigName, strings.NewReader("{}")); err != nil {
+	if err := up.put(release.UpdateSigName, "", strings.NewReader("{}")); err != nil {
 		t.Fatal(err)
 	}
 	// an upload being received while the install runs: its own temporary file
