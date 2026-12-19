@@ -73,9 +73,11 @@ The numbers come from what the server already answers: threads, the inbox, autom
 machines, `/usage?days=1`, each project's pulls, and the feed. They're read when the page
 opens, when the scope changes and when you reload. The task steps, the feed and the other
 live widgets stay live from the stream. The server sends no event when it records a model
-request, so while the page shows, the apps also read `/usage?days=1` again when a chat changes
-(at most once every 1.5 s while agents work) and every 30 s, which also crosses midnight:
-cost, tokens and requests move with the chat counts beside them.
+request, so while the page shows (not while the app is minimized or in the background), the
+apps also read `/usage?days=1` again 1.5 s after a chat changes (its `updated` moves on; the
+changes during the wait share that read) and every 30 s, which also crosses the server's
+midnight: cost, tokens and requests move with the chat counts beside them. An older answer
+never replaces a newer one.
 
 ## The feed
 
