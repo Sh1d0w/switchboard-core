@@ -96,7 +96,7 @@ async function beforeShell(callID: unknown, command: string): Promise<string | u
 // OpenCode bounds a generic tool's result (tool_output: 51,200 B / 2,000 lines, pinned in
 // the agent's config: internal/core/agentcfg.go, which a test ties to these) after
 // execute.after, so with what the plugin appended; a result that bounds itself
-// (metadata.truncated set: OpenCode 2.4.3's shell and grep) isn't bounded again. afterTool
+// (metadata.truncated set: OpenCode 2.x's shell and grep) isn't bounded again. afterTool
 // measures the room a result leaves and passes it to /interject, which hands over only what
 // fits it, and always calls it: the loop guard's, the watchdog's and the advisor's notes go
 // with the same answer (in what room there is), and the advisor's workspace request too.
