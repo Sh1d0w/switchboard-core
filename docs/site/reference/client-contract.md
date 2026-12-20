@@ -2042,7 +2042,7 @@ A chat's **browser** is a resource of kind `browser`: a Chrome of the chat's own
 
   | Field | Type | Meaning |
   |---|---|---|
-  | `chrome` | string | Chrome's version: the running one's, else the one its next start gets (`159.0.8154.59`) |
+  | `chrome` | string | Chrome's version: the running one's, else the one its next start gets (`159.0.8154.112`) |
   | `shape` | string | `desktop` (1280×800, the default), `laptop` (1440×900), `tablet` (820×1180); `""` or an unknown one: show `width`×`height`. (No phone shape: headless Chrome widens a window that narrow, so a phone's viewport is a per-page setting the agent's client makes) |
   | `width`, `height` | int | Its pages' viewport in CSS pixels |
   | `viewers` | int | How many watch it now |

@@ -96,9 +96,9 @@ RUN case "$(uname -m)" in \
 # move on, change the lock and these three together (Google publishes no sums: the lock's are ours,
 # its MD5s Google's).
 FROM ${NODE} AS render
-ARG RENDER_CHROME=159.0.8154.59
-ARG RENDER_SHA256_AMD64=175781202ddace36fc99c5f7ea3d610bb43a6e0bebe318ac61fd4480b0d3f693
-ARG RENDER_SHA256_ARM64=d5ab64c278bdc6902aa45101a5b35901436e6f1334c4792a5272a1f1976f1359
+ARG RENDER_CHROME=159.0.8154.112
+ARG RENDER_SHA256_AMD64=698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802
+ARG RENDER_SHA256_ARM64=c9133d3f2ab193c266b6b5611e65d30813c8168896e15d00440df4030757bd00
 RUN case "$(uname -m)" in \
       x86_64) p=linux64 sum="$RENDER_SHA256_AMD64" ;; \
       aarch64) p=linux-arm64 sum="$RENDER_SHA256_ARM64" ;; \
