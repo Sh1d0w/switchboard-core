@@ -195,6 +195,15 @@ func TestClaudeSubSidePaths(t *testing.T) {
 			t.Errorf("%s: %d", sub, code)
 		}
 	}
+	for _, c := range []struct {
+		kind, suffix string
+		side         bool
+	}{{KindAnthropic, "/messages", false}, {KindAnthropic, "/messages/count_tokens", true}, {KindGoogle, "/models/g:streamGenerateContent", false},
+		{KindGoogle, "/models/g:countTokens", true}, {KindOpenAI, "/responses", false}, {KindOpenRouter, "/chat/completions", false}} {
+		if sideRoute(c.kind, c.suffix) != c.side {
+			t.Errorf("sideRoute(%s, %s) = %v", c.kind, c.suffix, !c.side)
+		}
+	}
 }
 
 // A subscription chat runs on OpenCode's Claude Agent provider through the gateway, with Claude

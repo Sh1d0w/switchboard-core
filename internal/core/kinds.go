@@ -68,7 +68,8 @@ var kinds = map[string]providerKind{
 	// placeholder OAuth token; the gateway puts the real one in its place. Inference only (no
 	// model list: Claude Code knows its models, and Switchboard makes no calls of its own with it).
 	// evaluate_safeguards: in the pinned binary for the /v1/messages/ paths its changelog
-	// announces from 2027-01-05 (not yet seen sent); threads/... stays refused.
+	// announces from 2027-01-05 (not yet seen sent); threads/... (beta message-threads-2026-12-01)
+	// stays refused.
 	KindClaudeSub: {
 		baseURL: "https://api.anthropic.com/v1", prefix: "/v1",
 		routes: regexp.MustCompile(`^POST /messages(/count_tokens|/evaluate_safeguards)?$`),
