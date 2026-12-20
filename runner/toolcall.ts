@@ -35,9 +35,17 @@ export function recordOutput(s: string, n: number): string {
     s = s.slice(0, marker.index);
   }
   const at = s.lastIndexOf("\n\n<switchboard-note key=");
-  const [body, note] = at < 0 ? [s, ""] : [s.slice(0, at), s.slice(at)];
+  let [body, note] = at < 0 ? [s, ""] : [s.slice(0, at), s.slice(at)];
+  // OpenCode's shell (2.5) cuts the middle out, its marker there: moved to the end, past the clipping
+  const mid = oc || body.length <= n ? null : shellCut.exec(body);
+  if (mid) {
+    oc = mid[1];
+    body = body.slice(0, mid.index) + "\n" + body.slice(mid.index + mid[0].length);
+  }
   return clipEnds(body, n) + (note.length > 2000 ? cutAt(note, 2000, -1) + "\n…" : note) + (oc ? "\n" + oc : "");
 }
+
+const shellCut = /\n(\[[^\n[\]]{1,120} cut(?: \([^\n)]{1,40}\))?; full output (?:saved to|could not be saved)[^\n]{1,300}\])\n/;
 
 function clipEnds(s: string, n: number): string {
   if (s.length <= n) return s;

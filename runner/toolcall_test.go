@@ -65,6 +65,8 @@ console.log(JSON.stringify([
   recordOutput("a" + "\n\n<switchboard-note key=\"k\">" + "n".repeat(5000) + "</switchboard-note>" + marker, 4000),
   recordOutput(body + "\n[showing lines 2-2001 of 2001; full output saved to /x]\nExit code: 1", 4000),
   recordOutput(body + marker + note, 4000),
+  recordOutput("START" + "1\n".repeat(3000) + "[lines 1001-4000 of 5000 cut (15 KB); full output saved to /x]\n" + "2\n".repeat(1000) + "\nExit code: 2" + note, 4000),
+  recordOutput("ab\n[part of line 1 of 1 cut (67 KB); full output saved to /x]\ncd", 4000),
 ]));
 `
 	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script)
@@ -123,6 +125,14 @@ console.log(JSON.stringify([
 	}
 	if s := got[8].(string); !strings.Contains(s, marker+"\n\n<switchboard-note") || !strings.HasSuffix(s, "</switchboard-note>") {
 		t.Errorf("a marker before the note: %q", s[max(0, len(s)-500):])
+	}
+	// OpenCode 2.5's shell cuts the middle, its marker there: moved past the clipping, after the note
+	const mid = "\n[lines 1001-4000 of 5000 cut (15 KB); full output saved to /x]"
+	if s := got[9].(string); !strings.HasSuffix(s, "</switchboard-note>"+mid) || !strings.Contains(s, "Exit code: 2\n\n<switchboard-note") {
+		t.Errorf("the shell's middle marker: %q", s[max(0, len(s)-500):])
+	}
+	if s := got[10].(string); s != "ab\n[part of line 1 of 1 cut (67 KB); full output saved to /x]\ncd" {
+		t.Errorf("a short output with the middle marker changed: %q", s)
 	}
 }
 

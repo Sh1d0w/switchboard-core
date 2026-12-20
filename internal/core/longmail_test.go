@@ -986,6 +986,10 @@ func TestWithoutNoteKeepsTheCutMarker(t *testing.T) {
 	if got := withoutNote("output" + note + marker); got != "output"+marker {
 		t.Errorf("marker after the note: %q", got)
 	}
+	const shell = "\n[lines 1001-4000 of 5000 cut (15 KB); full output saved to /tmp/sh_1.out]"
+	if got := withoutNote("output" + note + shell); got != "output"+shell {
+		t.Errorf("the shell's marker after the note: %q", got)
+	}
 	if got := withoutNote("output" + note); got != "output" {
 		t.Errorf("no marker: %q", got)
 	}
