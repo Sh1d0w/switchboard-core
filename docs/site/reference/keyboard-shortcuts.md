@@ -12,8 +12,6 @@ This page lists all of them, including the ones that work only in a panel or dia
 
 ![The keyboard help overlay (Ctrl+? or F1)](../assets/keyboard-help.png)
 
-<!-- screenshot needed: the help overlay as it is now, with the Navigate group (Ctrl+E, Ctrl+P, Ctrl+D, Ctrl+O, Ctrl+A, Ctrl+M, Ctrl+,) -->
-
 ## Everywhere
 
 The window has only these keys. Everything else (the sidebar, the dock's views, Stop, the
