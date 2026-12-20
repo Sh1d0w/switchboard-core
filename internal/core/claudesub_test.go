@@ -130,6 +130,82 @@ func TestClaudeSubGateway(t *testing.T) {
 	}
 }
 
+// Claude Code's /v1/messages/ routes: evaluate_safeguards and count_tokens go with the token, on
+// the chat's model only, and never count as the agent's step or its compaction (their usage
+// isn't the conversation's); any other subpath (threads, batches) isn't forwarded.
+func TestClaudeSubSidePaths(t *testing.T) {
+	e := newTestEngine(t)
+	var got *http.Request
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/messages":
+			_, _ = io.WriteString(w, `{"id":"m","type":"message","role":"assistant","content":[{"type":"text","text":"summary"}],"usage":{"input_tokens":10,"output_tokens":2}}`)
+		case "/v1/messages/count_tokens":
+			_, _ = io.WriteString(w, `{"input_tokens":42}`)
+		default:
+			_, _ = io.WriteString(w, `{"type":"evaluation","content":[{"type":"text","text":"summary"}],"usage":{"input_tokens":3,"output_tokens":1}}`)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	claudeSubAddress = func(*store.Provider) error { return nil }
+	t.Cleanup(func() { claudeSubAddress = AtVendor })
+	_, th := claudeSubChat(t, e, srv.URL+"/v1", "sk-ant-oat01-real", "none")
+	gw := newGateway(e, th.ID)
+	claude := map[string]string{"Authorization": "Bearer " + claudePlaceholder, "Anthropic-Beta": "claude-code-20250219"}
+	send := func(path, body string) int {
+		got = nil
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest("POST", path, strings.NewReader(body))
+		for k, v := range claude {
+			r.Header.Set(k, v)
+		}
+		gw.ServeHTTP(rec, r)
+		return rec.Code
+	}
+	stats := func() ChatStats {
+		e.statsMu.Lock()
+		defer e.statsMu.Unlock()
+		return e.stats[th.ID]
+	}
+	step := `{"model":"claude-sonnet-5-5","tools":[{"name":"mcp__opencode__read","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`
+	if code := send("/v1/messages?beta=true", step); code != 200 || stats().Context != 12 {
+		t.Fatalf("the agent's step: %d, stats %+v", code, stats())
+	}
+	compact := `{"model":"claude-sonnet-5-5","messages":[{"role":"user","content":"` + compactionAsk + `"}]}`
+	for _, sub := range []string{"/count_tokens", "/evaluate_safeguards"} {
+		for _, body := range []string{step, compact} {
+			if code := send("/v1/messages"+sub+"?beta=true", body); code != 200 || got == nil {
+				t.Fatalf("%s: %d", sub, code)
+			}
+			if got.URL.Path != "/v1/messages"+sub || got.Header.Get("Authorization") != "Bearer sk-ant-oat01-real" || !slices.Contains(got.Header.Values("Anthropic-Beta"), claudeOAuthBeta) {
+				t.Errorf("%s sent to %s with %v", sub, got.URL, got.Header)
+			}
+			if s := stats(); s.Context != 12 || s.Compact != 0 {
+				t.Errorf("%s counted as the agent's step or compaction: %+v", sub, s)
+			}
+		}
+		if code := send("/v1/messages"+sub, `{"model":"claude-opus-5-5","messages":[]}`); code != http.StatusBadRequest || got != nil {
+			t.Errorf("%s on another model: %d", sub, code)
+		}
+	}
+	for _, sub := range []string{"/threads/t1/messages", "/batches", "/foo", "/evaluate_safeguards/x", "/../models"} {
+		if code := send("/v1/messages"+sub, step); code != http.StatusNotFound || got != nil {
+			t.Errorf("%s: %d", sub, code)
+		}
+	}
+	for _, c := range []struct {
+		kind, suffix string
+		side         bool
+	}{{KindAnthropic, "/messages", false}, {KindAnthropic, "/messages/count_tokens", true}, {KindGoogle, "/models/g:streamGenerateContent", false},
+		{KindGoogle, "/models/g:countTokens", true}, {KindOpenAI, "/responses", false}, {KindOpenRouter, "/chat/completions", false}} {
+		if sideRoute(c.kind, c.suffix) != c.side {
+			t.Errorf("sideRoute(%s, %s) = %v", c.kind, c.suffix, !c.side)
+		}
+	}
+}
+
 // A subscription chat runs on OpenCode's Claude Agent provider through the gateway, with Claude
 // Code signed in with the placeholder; the token itself is in neither its config nor its
 // environment. Switchboard makes no calls of its own with it.

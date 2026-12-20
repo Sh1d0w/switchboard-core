@@ -67,9 +67,12 @@ var kinds = map[string]providerKind{
 	// The subscription: Claude Code in the container sends Anthropic's Messages API with a
 	// placeholder OAuth token; the gateway puts the real one in its place. Inference only (no
 	// model list: Claude Code knows its models, and Switchboard makes no calls of its own with it).
+	// evaluate_safeguards: in the pinned binary for the /v1/messages/ paths its changelog
+	// announces from 2027-01-05 (not yet seen sent); threads/... (beta message-threads-2026-12-01)
+	// stays refused.
 	KindClaudeSub: {
 		baseURL: "https://api.anthropic.com/v1", prefix: "/v1",
-		routes: regexp.MustCompile(`^POST /messages(/count_tokens)?$`),
+		routes: regexp.MustCompile(`^POST /messages(/count_tokens|/evaluate_safeguards)?$`),
 		auth:   claudeSubAuth, wire: KindAnthropic, agent: "claude-agent",
 		// (its betas pass on every network: Claude Code needs its own with the token, as
 		// measured; vendor-side tools are refused from the body off open networks all the same)

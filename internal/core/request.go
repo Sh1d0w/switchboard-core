@@ -96,6 +96,18 @@ func parseRequest(kind, suffix string, body []byte) (*modelRequest, error) {
 	return r, nil
 }
 
+// sideRoute: a request that may repeat a step's tools and conversation but is never the step
+// or the compaction itself (counting tokens, Anthropic's other /messages/... routes).
+func sideRoute(kind, suffix string) bool {
+	switch kind {
+	case KindAnthropic:
+		return suffix != "/messages"
+	case KindGoogle:
+		return strings.HasSuffix(suffix, ":countTokens")
+	}
+	return false
+}
+
 // notContent are keys under which a request carries tool calls, tool results and the
 // vendor's own output (citations), not content the vendor would fetch: the agent's tools use
 // those, and history repeats them.

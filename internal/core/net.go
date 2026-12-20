@@ -665,6 +665,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	wire := wireKind(pv.Kind) // (the API its requests speak: the subscription's is Anthropic's)
 	suffix, ok := strings.CutPrefix(path.Clean(r.URL.Path), k.prefix)
 	if !ok || !k.routes.MatchString(r.Method+" "+suffix) {
+		log.Printf("gateway %s: refused %s %q", g.threadID, r.Method, path.Clean(r.URL.Path))
 		http.Error(w, "this API call is not forwarded", http.StatusNotFound)
 		return
 	}
@@ -703,12 +704,13 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			err = req.check(wire, m.Name, openNetwork)
 		}
 		if err != nil {
+			log.Printf("gateway %s: refused POST %q: %v", g.threadID, suffix, err)
 			// 400, not 403: OpenCode reads a 401 or 403 as the provider's key failing and
 			// shows "Authentication required", not the reason
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		main := r.Header.Get("X-Opencode-Parent-Session-Id") == ""
+		main := r.Header.Get("X-Opencode-Parent-Session-Id") == "" && !sideRoute(wire, suffix)
 		isCompaction := req.Compaction || req.CompactAsk && g.e.compacting(t.ID) // (the runner says so before it asks: run_started)
 		agentStep, compaction = main && len(req.Tools) > 0 && !isCompaction, main && isCompaction
 		// then what Switchboard sets: the chat's effort on the agent's steps (requests with

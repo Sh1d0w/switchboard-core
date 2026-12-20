@@ -70,7 +70,17 @@ project's default or its agent model as you would any other.
 - **Claude Code makes no other calls.** Containers run it with
   `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`: its only request is `POST /v1/messages`
   (measured with a mock of Anthropic's API: without the variable it would call Anthropic
-  directly for feature flags and telemetry). Its updates are off too. These variables
+  directly for feature flags and telemetry). Its updates are off too. Claude Code's changelog
+  says sessions with custom certificate or TLS settings already send some model requests to
+  paths under `/v1/messages/`, and all subscriptions behind a proxy or custom CA may from
+  January 5, 2027. The gateway forwards `/v1/messages/count_tokens` (as for an API key) and
+  `/v1/messages/evaluate_safeguards` (named in the pinned binary) the same way, on the chat's
+  model only, and records any usage they report, but never as the chat's context or a
+  compaction. Any other subpath, such as `/v1/messages/threads/…`, is refused with `404`;
+  each refusal, and each request refused for its body (another model, say), is logged on the
+  server (`gateway <chat>: refused POST "…"`). With a custom CA, and with the clock moved past
+  January 6 and past February 16, 2027, the pinned binary still sent nothing but
+  `POST /v1/messages` against the mock. These variables
   (`CLAUDE_CODE_*`, `DISABLE_*`, `OPENCODE_CLAUDE_PATH`) are set in every chat while a
   subscription exists and win over a project's own variables of the same name.
 - **One pinned version.** Switchboard downloads the Claude Code release it was built with
@@ -134,7 +144,9 @@ agents on your plan, and sees when the token runs out, never the token. See
 Everything above was measured in the design spike, with the pinned Claude Code and the real
 runner against a local mock of Anthropic's API, never with a real token
 (`SB_CLAUDE_E2E=1 go test ./internal/claudecode -run TestPinnedBinaryOffline` repeats the
-binary's part; it isn't in CI). Not yet confirmed: that Anthropic accepts the token from your server's address, the
+binary's part; it isn't in CI). Not yet confirmed: that Anthropic accepts the token from your server's address, which
+`/v1/messages/` paths Claude Code really sends from 2027 (that switch may be Anthropic's own
+flag, which a mock can't turn on), the
 exact errors at a plan's limits, the model list and context sizes for each plan, and the
 token's exact form (Switchboard takes `sk-ant-oat01-` followed by letters, digits, `-` and `_`
 only, the characters such tokens are made of).
