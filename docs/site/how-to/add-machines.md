@@ -8,7 +8,7 @@ tags: [how-to, machines, operations]
 # Add machines
 
 Chats run in Docker on a pool of machines. The control plane's own computer is the first,
-**This machine**. Add more Linux computers on the server's network (its tailnet or mesh) to
+**Control Plane**. Add more Linux computers on the server's network (its tailnet or mesh) to
 run more chats at once, or to give some projects bigger hardware.
 
 ![Settings → Machines with three machines, one offline](../assets/machines-pane.png)
@@ -383,7 +383,7 @@ Only a server that removed the machine tells it to uninstall. A server that neve
 token (a wrong address, or a new server not restored yet) gets the agent to stop, and nothing
 is deleted.
 
-Turn **Runs chats** off on **This machine** to keep the server's CPU and memory for itself.
+Turn **Runs chats** off on **Control Plane** to keep the server's CPU and memory for itself.
 
 <!-- source: internal/core/machines.go:380-460; internal/cli; docs/STATUS.md "Machines" -->
 

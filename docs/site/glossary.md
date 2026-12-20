@@ -84,7 +84,7 @@ tags: [reference, glossary]
 - **Lean**: How the coordinator runs: the plain base image, no repositories, no checkout, no start
   hook.
 
-- **Machine**: A Linux computer with Docker in the pool that runs chats. **This machine** is the control
+- **Machine**: A Linux computer with Docker in the pool that runs chats. **Control Plane** is the control
   plane's own.
 
 - **Machine token**: The `sbm_…` token a pool machine uses on `/machine/v1/`.

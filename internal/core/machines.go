@@ -61,7 +61,7 @@ var (
 // there is none or it can't be read. The client half of `tailscale version` (the binary's own
 // version) prints without the daemon's socket, so it works as any user; a machine not on
 // Tailscale simply reports nothing. The agent sends it with every hello, and the control
-// plane reads its own for "This machine" (Machines).
+// plane reads its own for the Control Plane (Machines).
 func TailscaleVersion() string {
 	bin, err := exec.LookPath("tailscale")
 	if err != nil {
@@ -96,7 +96,7 @@ func TailscaleVersion() string {
 }
 
 // localTailscaleVersion is this computer's own Tailscale version (Machines shows it for
-// "This machine", which never says hello), read at most every few minutes: the app reloads
+// "Control Plane", which never says hello), read at most every few minutes: the app reloads
 // the pool on every machine's sign of life.
 func (e *Engine) localTailscaleVersion() string {
 	e.tsMu.Lock()
@@ -593,12 +593,10 @@ type MachineView struct {
 	Docker *DockerHost `json:"docker,omitempty"`
 }
 
-// ensureLocalMachine makes this computer a member of the pool (New calls it), so it can be
-// given a capacity and labels, or drained, like the others.
+// ensureLocalMachine makes the control plane a member of the pool (New calls it), so it
+// can be given a capacity and labels, or drained, like the others. CreateLocalMachine is
+// idempotent and also renames a local machine still called "This machine".
 func (e *Engine) ensureLocalMachine() error {
-	if _, err := e.st.Machine(store.LocalMachine); err == nil {
-		return nil
-	}
 	return e.st.CreateLocalMachine(max(4, e.cfg.MaxActive))
 }
 

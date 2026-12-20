@@ -109,7 +109,7 @@ func (e *Engine) localMachineName() string {
 	if m, err := e.st.Machine(store.LocalMachine); err == nil && m.Name != "" {
 		return m.Name
 	}
-	return "this server"
+	return store.LocalMachineName
 }
 
 // dockerOn: the project lets its agents run Docker.

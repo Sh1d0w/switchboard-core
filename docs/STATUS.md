@@ -263,7 +263,7 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
 
 ## Machines (a pool to run chats on)
 
-- The control plane's computer is one machine ("This machine"); others join with
+- The control plane's computer is one machine ("Control Plane"); others join with
   `swbctl machine add` or Settings → Machines, which give an install command and a one-time
   token (`sbm_…`, hashed, valid only on `/machine/v1/`). The installer downloads this same
   binary (`swbctl`) from the control plane and runs `swbctl machine serve` as a systemd user service.
@@ -273,7 +273,7 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
   downloads the control plane's binary and restarts itself.
 - Each machine reports the Tailscale it runs with every hello (`tailscale version`'s client
   half, which needs no daemon socket; empty when there is none), and the server reads its own
-  for "This machine"; the Machines list shows it. A tailscale update restarts tailscaled — a
+  for "Control Plane"; the Machines list shows it. A tailscale update restarts tailscaled — a
   few seconds' blip the agent reconnects through, chats keep running — so the version a
   machine reports refreshes when its agent next reconnects: at once on a tailnet network (the
   restart drops the agent's connection to the control plane), or whenever it reconnects for

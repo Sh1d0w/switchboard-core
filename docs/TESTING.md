@@ -303,7 +303,7 @@ computer on your tailnet:
    It installs what's missing there and joins the pool. (Or **Install it by hand**: a command
    and a machine token to paste there.)
 3. Within seconds it shows up online in Settings → Machines with its CPUs and memory.
-4. Turn **Runs chats** off on **This machine** and start a chat: the header says **on <machine>**, and the
+4. Turn **Runs chats** off on **Control Plane** and start a chat: the header says **on <machine>**, and the
    machine's load reads 1 of N. Commit something in that chat: Changes shows it.
 5. Give a project **Runs on** = `big`: its chats only start on machines labelled `big`;
    with none online the chat says so.

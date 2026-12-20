@@ -50,7 +50,7 @@ type MachineInfo struct {
 	Build    string `json:"build,omitempty"`   // the binary's version (core.Build)
 	// TailscaleVersion is the Tailscale installed here, reported by the machine's agent
 	// (core.TailscaleVersion); empty when there is none, it can't be read, or the machine
-	// is not on Tailscale. The control plane reads its own for "This machine".
+	// is not on Tailscale. The control plane reads its own for the Control Plane.
 	TailscaleVersion string `json:"tailscale_version,omitempty"`
 	// Docker is its Docker when it said hello (the machines list shows a newer reading)
 	Docker *DockerHost `json:"docker,omitempty"`
@@ -233,7 +233,12 @@ func (s *Store) SetThreadMachine(threadID, machineID string) error {
 	return err
 }
 
-// CreateLocalMachine adds "this machine" to the pool (it needs no token).
+// LocalMachineName is the control plane's own name in the pool.
+const LocalMachineName = "Control Plane"
+
+// CreateLocalMachine adds the control plane to the pool (it needs no token).
+// It also renames a local machine still carrying the old default name; a
+// name the user set is left alone.
 func (s *Store) CreateLocalMachine(capacity int) error {
 	b := make([]byte, 32)
 	if _, err := rand.Read(b); err != nil {
@@ -241,8 +246,11 @@ func (s *Store) CreateLocalMachine(capacity int) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO machines(id,name,token_hash,labels,capacity,state,created) VALUES(?,?,?,?,?,?,?)`,
-		LocalMachine, "This machine", "unusable:"+hex.EncodeToString(b), "[]", capacity, "active", now())
+	if _, err := s.db.Exec(`INSERT OR IGNORE INTO machines(id,name,token_hash,labels,capacity,state,created) VALUES(?,?,?,?,?,?,?)`,
+		LocalMachine, LocalMachineName, "unusable:"+hex.EncodeToString(b), "[]", capacity, "active", now()); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(`UPDATE machines SET name=? WHERE id=? AND name=?`, LocalMachineName, LocalMachine, "This machine")
 	return err
 }
 
