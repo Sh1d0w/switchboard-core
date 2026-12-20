@@ -168,7 +168,7 @@ text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helveti
 <text class="xs mu" x="646.0" y="718.5" text-anchor="middle">dial in: long-poll /machine/v1, pull images</text>
 <rect class="box-amber" x="48.0" y="752" width="388.0" height="200" rx="16"/>
 <g class="ic-amber" transform="translate(64.0,767)"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M3 7l9 5 9-5M12 12v10"/></g>
-<text class="h3" x="98.0" y="786">Control Plane</text>
+<text class="h3" x="98.0" y="786">This machine</text>
 <text class="xs mu" x="64.0" y="810">the server's own computer, run by swbctl serve</text>
 <rect class="panel2" x="64.0" y="826" width="172.0" height="80" rx="10"/>
 <text class="xs fa" x="76.0" y="848">CHAT CONTAINER</text>

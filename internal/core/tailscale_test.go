@@ -13,7 +13,7 @@ import (
 )
 
 // The Tailscale a machine runs: its agent reports the installed version with every hello,
-// and the control plane reads its own for the Control Plane (which never says hello).
+// and the control plane reads its own for "This machine" (which never says hello).
 
 func TestTailscaleVersionReadsTheBinary(t *testing.T) {
 	fake := t.TempDir()
@@ -116,7 +116,7 @@ func TestMachineHelloCarriesItsTailscaleVersion(t *testing.T) {
 	}
 }
 
-// "Control Plane" never says hello: the control plane reads the Tailscale installed on its
+// "This machine" never says hello: the control plane reads the Tailscale installed on its
 // own computer for it, so the Machines list shows a version for every machine.
 func TestLocalMachineShowsItsTailscaleVersion(t *testing.T) {
 	fake := t.TempDir()

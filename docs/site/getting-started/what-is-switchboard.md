@@ -17,7 +17,7 @@ conversation, the project's memory, documents the agents write, and what they ch
 | Piece | What it is | Where it runs |
 |---|---|---|
 | **The control plane** (also "the server"), `swbctl serve` | A Go program that holds your projects, chats, API keys, memory and settings, and starts the agents. Switchboard is one binary, `swbctl`: the server, a pool machine (`swbctl machine serve`) and the command-line client. | An always-on Linux box, or your own computer |
-| **Machines** | Linux computers with Docker that run chat containers. The control plane's own computer is the first ("Control Plane"). | Your tailnet or mesh |
+| **Machines** | Linux computers with Docker that run chat containers. The control plane's own computer is the first ("This machine"). | Your tailnet or mesh |
 | **Chat containers** | One Docker container per chat, with the agent harness (OpenCode) and Switchboard's runner inside. | On a machine |
 | **The desktop app** | A Qt/QML app for Omarchy/Arch. A client only: it shows what the server holds. | Your computer |
 | **`swbctl`** | The same binary as a command-line client for the same API. | Anywhere that reaches the server |
