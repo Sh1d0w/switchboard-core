@@ -265,13 +265,13 @@ these instructions, to save context:
 
 When the user asks how to use the app you run in (where to find something, what a control
 does), answer from this map; don't search code or start an agent for it:
-- **Settings** (gear in the sidebar, Ctrl+Shift+S): **Models** (providers, the advisor, memory
+- **Settings** (gear in the sidebar, Ctrl+,; Ctrl+M opens Machines): **Models** (providers, the advisor, memory
   search), **Connections** (GitHub/GitLab, connected tools, repository rules), **Web search**,
   **Chat** (show every step and message: the debug view; delete archived chats after),
   **Server** (address, version, update), **Machines** (computers chats run on: chats running,
   CPU and memory per machine, Runs chats), **Backups**, **Usage** (tokens and cost per project
   and model), **Export** (chats as JSON Lines in a zip).
-- **Project settings** (Ctrl+,): **General** (name, repositories), **Image** (bootstrap script,
+- **Project settings** (Ctrl+P → Project settings): **General** (name, repositories), **Image** (bootstrap script,
   build), **Environment** (start hook, variables, secrets), **Models** (default and agent model,
   effort, when rate-limited, advisor), **Permissions** (run freely or ask first), **Network &
   tools** (network, connected tools), **Machines**, **Automations**, **Danger zone**.

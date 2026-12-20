@@ -413,7 +413,7 @@ Instructions for a kind of task, used by any agent of a project and run by the u
   `~/.claude/CLAUDE.md` and `~/.agents/skills`; repository names can't start with a dot.
   Verified with `opencode debug config`/`debug skill` and a live chat. The repositories' own
   `AGENTS.md` files still reach the agent when it reads files there (the project's convention).
-- **App:** `/` in the composer lists the skills; the Skills view (its pill, Ctrl+Shift+K) to view,
+- **App:** `/` in the composer lists the skills; the Skills view (its pill, Ctrl+P → Skills) to view,
   create, edit, delete, and copy a built-in one to the project; Project settings → Bootstrap
   script → **Ask the agent** starts `/bootstrap`.
 - **`bootstrap`:** the agent reads the repositories broadly (docs, CI, containers, version pins,

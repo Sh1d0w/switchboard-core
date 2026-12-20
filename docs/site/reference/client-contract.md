@@ -1605,7 +1605,7 @@ Desktop. One 48 px row over the dock, its left edge the dock's (24 px, 52 with t
 | | Memory | | opens Memory (Ctrl+P → Memory) |
 | | Skills | | opens Skills (Ctrl+P → Skills) |
 | | Connected tools | how many are on; a glyph red when one can't be reached, yellow when one needs signing in (as the Tools pill); `unplug` without network | opens the project's settings at Network & tools |
-| This chat | Project settings… | not in an agent's chat | opens project settings (Ctrl+,) |
+| This chat | Project settings… | not in an agent's chat | opens project settings (also Ctrl+P → Project settings) |
 | | Timers | the count; only at the tight form, when the chat has timers | opens the timers list under ••• |
 | | Stop | red; while the chat works (not an ended consult agent). An agent: "Stop"; another chat: "Stop chat and its agents" | `POST /threads/{id}/stop` (with `?tree=1` for another chat) |
 | | Mark done | an agent (not a consult agent) that isn't working and isn't done; tip as in [Mark done](#mark-done) | `POST /threads/{id}/done` |
