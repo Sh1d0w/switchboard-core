@@ -62,4 +62,4 @@ func withoutNote(out string) string {
 }
 
 // cutMarker is OpenCode's truncation marker as the last line of a record (recordOutput's).
-var cutMarker = lazyRegexp(`\n\[(?:showing [^\n]{1,300}|[^\n\[\]]{1,120} cut(?: \([^\n)]{1,40}\))?); full output (?:saved to|could not be saved)[^\n]{0,300}\]$`)
+var cutMarker = lazyRegexp(`\n\[(?:showing [^\n]{1,300}|[^\n\[\]]{1,120} cut(?: \([^\n)]{1,40}\))?); full output (?:saved to|could not be saved)[^\n]{0,300}\]$`) // runner/toolcall.ts: change both together
