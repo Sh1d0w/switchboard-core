@@ -48,7 +48,7 @@ agent whose model can't see pictures gets the checks without the sheet.
 
 **Files from elsewhere.** A document you attach is opened inside the chat's container, like
 everything else the agent does. LibreOffice runs there with its own settings for each run (run no
-macros, follow no links out of the document), with a limit on its memory and time, and a file that unpacks to more than
+macros, follow no links out of the document, fetch no web address the document names), with a limit on its memory and time, and a file that unpacks to more than
 1 GB isn't opened at all.
 
 <!-- source: internal/core/skills/documents.md; runner/bin/sbdoc; runner/document.ts; images/base/Dockerfile -->

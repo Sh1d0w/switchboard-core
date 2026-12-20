@@ -304,15 +304,26 @@ print("slides", ",".join(re.findall(r'<p:sldId id="(\d+)"', x)), "section", ",".
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fetched.Add(1); http.NotFound(w, r) })}
+	// (connections, not requests: an https link fails its handshake here and still counts)
+	srv := &http.Server{Handler: http.NotFoundHandler(), ConnState: func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			fetched.Add(1)
+		}
+	}}
 	go srv.Serve(ln)
 	defer srv.Close()
 	addr := "http://" + ln.Addr().String()
+	saddr := "https://" + ln.Addr().String()
+	// (a chat's no_proxy names loopback: LibreOffice's dead proxy alone isn't what holds)
+	t.Setenv("no_proxy", "127.0.0.1,localhost")
+	t.Setenv("NO_PROXY", "127.0.0.1,localhost")
 	write("link.odt", `<?xml version="1.0" encoding="UTF-8"?>
 <office:document xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" office:version="1.3" office:mimetype="application/vnd.oasis.opendocument.text">
 <office:body><office:text><text:p>Linked picture <draw:frame draw:name="i" text:anchor-type="as-char" svg:width="2cm" svg:height="2cm"><draw:image xlink:href="`+addr+`/odt.png" xlink:type="simple" xlink:show="embed" xlink:actuate="onLoad"/></draw:frame></text:p></office:text></office:body></office:document>`)
 	has("an .odt with a linked picture", must("text", "link.odt"), "Linked picture")
-	write("link.html", `<html><body><p>Linked page</p><img src="`+addr+`/html.png"><link rel="stylesheet" href="`+addr+`/x.css"></body></html>`)
+	write("link.html", `<html><body><p>Linked page</p><img src="`+addr+`/html.png"><link rel="stylesheet" href="`+addr+`/x.css"><img src="`+saddr+`/s.png"><link rel="stylesheet" href="`+saddr+`/s.css">`+
+		`<link rel="stylesheet" href="webdav://`+ln.Addr().String()+`/w.css"><link rel="stylesheet" href="vnd.sun.star.webdav://`+ln.Addr().String()+`/v.css">`+
+		`<link rel="stylesheet" href="webdavs://`+ln.Addr().String()+`/ws.css"></body></html>`)
 	has("a web page through LibreOffice", must("convert", "link.html", "--to", "docx"), "link.docx")
 	if n := fetched.Load(); n != 0 {
 		t.Errorf("LibreOffice fetched %d addresses a document named", n)
@@ -336,12 +347,26 @@ shutil.rmtree(prof)
 print("rewritten" if after != before and after.count("<item") > before.count("<item") else "NOT REWRITTEN")
 for _, name, _ in sb.LO_SETTINGS:
     print(("kept " if 'oor:name="%s"' % name in after else "DROPPED ") + name)
+for name in sb.LO_REMOVED_PROVIDERS:
+    print(("removed " if '<node oor:name="%s" oor:op="remove"/>' % name in after else "NOT REMOVED ") + name)
+import glob, re
+# (every other content provider LibreOffice has reads only local files, or a new one is named here)
+local = {"com.sun.star.help.XMLHelp"} | {"com.sun.star.ucb.%sContentProvider" % k for k in
+         ("Hierarchy", "File", "Package", "Expand", "TransientDocuments", "Extension", "Image")}
+reg = os.path.join(os.path.dirname(os.path.realpath(shutil.which("soffice"))), "..", "share", "registry", "*.xcd")
+seen = set()
+for f in glob.glob(reg):
+    for n, svc in re.findall(r'<node oor:name="([^"]+)" oor:op="replace">\s*<prop oor:name="ServiceName">\s*<value>([^<]*)</value>', open(f).read()):
+        seen.add(n)
+        if n not in sb.LO_REMOVED_PROVIDERS and svc not in local:
+            print("LEFT " + n + " " + svc)
+print("providers found" if seen >= set(sb.LO_REMOVED_PROVIDERS) | {"Provider2"} else "PROVIDERS NOT FOUND " + " ".join(sorted(seen)))
 `)
 	settings := pyrun("profile.py", sbdoc)
 	has("LibreOffice's settings", settings, "rewritten", "kept MacroSecurityLevel", "kept DisableMacrosExecution", "kept BlockUntrustedRefererLinks",
 		"kept Link", "kept ooInetProxyType", "kept ooInetHTTPProxyName", "kept ooInetHTTPProxyPort", "kept ooInetHTTPSProxyName", "kept ooInetHTTPSProxyPort",
-		"DROPPED NoSuchSetting")
-	if strings.Count(settings, "DROPPED") != 1 || strings.Contains(settings, "NOT REWRITTEN") {
+		"DROPPED NoSuchSetting", "removed Provider3", "removed Provider12", "providers found")
+	if strings.Count(settings, "DROPPED") != 1 || strings.Contains(settings, "NOT REWRITTEN") || strings.Contains(settings, "NOT REMOVED") || strings.Contains(settings, "LEFT ") {
 		t.Errorf("LibreOffice didn't take sbdoc's settings: %s", settings)
 	}
 	// the same Markdown builds the same deck, byte for byte (attach knows a deck it has shown)
