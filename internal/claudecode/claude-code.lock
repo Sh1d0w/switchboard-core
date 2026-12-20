@@ -1,15 +1,15 @@
 {
-  "version": "2.1.332",
+  "version": "2.1.352",
   "archives": {
     "amd64": {
-      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.332.tgz",
-      "size": 186117258,
-      "sha256": "1c89f2f1e0bee93742cff8de9181fc07c702ce0651f1492bb3b97487d3a84af1"
+      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-x64/-/claude-code-linux-x64-2.1.352.tgz",
+      "size": 162471018,
+      "sha256": "aa6c5fe617c96991641336efaa28c37f302a8cd4ea30b7b2c1fae20c0932b2b6"
     },
     "arm64": {
-      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.332.tgz",
-      "size": 183973219,
-      "sha256": "171a15f1192f411094f606a6602d11617e20d69984733ded2a79e85d9f5cc236"
+      "url": "https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.352.tgz",
+      "size": 166808230,
+      "sha256": "34f415063aba3eb8e8289d446cb1ceac4dc07021a9c81ee54d3e8d488e900b31"
     }
   }
 }
