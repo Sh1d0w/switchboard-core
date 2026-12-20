@@ -34,7 +34,7 @@ from its catalog): see [Connect OpenRouter](openrouter.md).
 
 ## Add one in the app
 
-1. **Settings → Models** (Ctrl+Shift+S).
+1. **Settings → Models** (Ctrl+,).
 2. Under **Add a provider**, pick **Self-hosted**, **Anthropic**, **OpenAI** or **Google**.
    For a vendor, **Get a key** opens its key page.
 3. Enter a name, the address (self-hosted only) and the key, then **Add provider**.
@@ -130,7 +130,7 @@ API: `PATCH /api/v1/models/{id}` with `price_in`, `price_cached`, `price_out` an
 
 ## Switch a chat's model
 
-Click the model chip in the composer, or press **Ctrl+K** on the desktop, and pick another model. The chip shows the model and, for a
+Click the model chip in the composer, or press **Ctrl+P** → Switch model on the desktop, and pick another model. The chip shows the model and, for a
 model with effort levels, the level in effect; the picker sets both (see
 [Reasoning effort](agent-model.md#reasoning-effort)).
 

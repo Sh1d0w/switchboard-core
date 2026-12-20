@@ -209,7 +209,7 @@ remote. Whether that happens without asking depends on your
 
 ## Seeing what changed
 
-The **Changes** panel (Ctrl+Shift+D) shows what the open chat committed on its branch, per
+The **Changes** panel (Ctrl+P → Changes) shows what the open chat committed on its branch, per
 repository and file, compared with the default branch. It updates after each turn.
 
 The diff is read in a throwaway container that sees only that repository's mirror and upstream copy, read-only, and

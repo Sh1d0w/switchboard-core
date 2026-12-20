@@ -92,10 +92,10 @@ plan), their open **pull requests** (the ones in trouble first) and the project'
 agent's chat, the request in your browser, the artifact. Only the coordinator has it; the
 chat itself is unchanged.
 
-On the desktop, **Ctrl+Shift+L** puts the focus on the panel (the arrow keys move between
-rows, Enter opens); press it again or Esc to go back to the message box. In a window narrower
+On the desktop, the arrow keys move between the panel's rows once it has the focus (a click
+or Tab), Enter opens; Esc goes back to the message box. In a window narrower
 than 1164 px the projects sidebar tucks away to make room (your setting isn't changed): open it
-over the chat with its button or **Ctrl+Shift+B**. On an Android phone the panel is a sheet
+over the chat with its button. On an Android phone the panel is a sheet
 behind the **Overview** button in the chat's top bar, which shows how many items need you; on a
 tablet or a wide window it sits at the chat's right.
 
@@ -316,7 +316,7 @@ coordinator for those.
 ### Questions for you
 
 When an agent needs a decision that's genuinely yours, it asks with `switchboard_ask_user`:
-a card in the chat (and under **Needs you**, Ctrl+I) with a choice of 2–6 options, several
+a card in the chat (and under **Needs you**) with a choice of 2–6 options, several
 to tick, yes/no, or free text. Unless the agent turned it off, you can always answer in your
 own words.
 
@@ -332,8 +332,8 @@ out of draft or merge it: only the Yes on its card permits that, so answer it th
 
 ## Stopping
 
-- **Stop** (Ctrl+.) halts one chat.
-- **Stop tree** (Ctrl+Shift+.) halts a chat and all its agents.
+- **Stop** (the ■ button, or Ctrl+P → Stop) halts one chat.
+- **Stop tree** (in a coordinator, the same button) halts a chat and all its agents.
 
 Stopping also denies the chat's pending permission requests and ends its push grant. The
 messages you had queued for it go, and so do Switchboard's nudges to carry on (a timer, an open

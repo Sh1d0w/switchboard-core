@@ -7,7 +7,7 @@ tags: [reference, settings]
 
 This page lists every setting you can change in Switchboard: for the whole server, for a project, a model, a machine and a single chat, plus the few that live only in the desktop app. For each one you get its default, where to change it in the app, and the API field or `swbctl` flag. The last section lists the built-in values (timeouts, limits, sizes) that you can't change but that shape how Switchboard behaves. The `swbctl serve` command-line flags, such as `-idle-stop`, are on the [environment page](./environment.md).
 
-In the app, **Settings** (Ctrl+Shift+S) is a panel with its sections listed on the left, in two groups: **Agents** (Models, Connections, Web search, Chat, Notifications) and **Server** (Server, Machines, Backups, Usage, Export). The open section is on the right, with its own scroll; Esc or the close button in its corner closes the panel. **Connections** has three parts, picked at its top: Git hosts, Connected tools and Repositories. **Project settings** opens from the gear in a project chat's header (Ctrl+,) and is laid out the same way; see [Project settings](#project-settings).
+In the app, **Settings** (Ctrl+,) is a panel with its sections listed on the left, in two groups: **Agents** (Models, Connections, Web search, Chat, Notifications) and **Server** (Server, Machines, Backups, Usage, Export). The open section is on the right, with its own scroll; Esc or the close button in its corner closes the panel. **Connections** has three parts, picked at its top: Git hosts, Connected tools and Repositories. **Project settings** opens from the gear in a project chat's header (Ctrl+,) and is laid out the same way; see [Project settings](#project-settings).
 
 <!-- source: Sh1d0w/switchboard:src/Settings.qml:15-44, Sh1d0w/switchboard:src/ChatPane.qml:155 -->
 
@@ -195,7 +195,7 @@ The app has no theme or language setting of its own. It follows Omarchy: colours
 
 ## Project settings
 
-Open **Project settings** from the gear in the project chat's header (Ctrl+,); **New project** (Ctrl+N) is the same panel. Its sections are listed on the left: **Project** (General, Image, Environment), **Agents** (Models, Permissions, Network & tools), **Running** (Machines, Automations) and the **Danger zone**. It's one form: what you type in one section stays while you look at another, a dot marks each section with unsaved changes, and **Save** (Ctrl+S) sends them all at once. Esc or Cancel closes it without saving. Secrets, connected tools, **Rebuild** and **Delete project** don't wait for Save: they act at once, and say so. A new project needs only a name; Enter in the name field creates it. With `swbctl`, use `swbctl project create` or `swbctl project set`. Through the API, send any of the fields below to `PATCH /api/v1/projects/{id}`. Fields you leave out keep their value.
+Open **Project settings** from the gear in the project chat's header (or Ctrl+P → Project settings); **New project** is the same panel. Its sections are listed on the left: **Project** (General, Image, Environment), **Agents** (Models, Permissions, Network & tools), **Running** (Machines, Automations) and the **Danger zone**. It's one form: what you type in one section stays while you look at another, a dot marks each section with unsaved changes, and **Save** (Ctrl+S) sends them all at once. Esc or Cancel closes it without saving. Secrets, connected tools, **Rebuild** and **Delete project** don't wait for Save: they act at once, and say so. A new project needs only a name; Enter in the name field creates it. With `swbctl`, use `swbctl project create` or `swbctl project set`. Through the API, send any of the fields below to `PATCH /api/v1/projects/{id}`. Fields you leave out keep their value.
 
 | Setting | API field | Default | Where in the app | `swbctl` flag |
 |---|---|---|---|---|
@@ -215,9 +215,9 @@ Open **Project settings** from the gear in the project chat's header (Ctrl+,); *
 | Fallback model | `fallback_model` | empty (wait and retry) | Models → When rate-limited | `--fallback-model ID` |
 | Default effort | `default_effort` | empty (the model's default) | Models → Default effort | none (`PATCH /api/v1/projects/{id}`) |
 | Advisor | `advisor` | empty (the server's default) | Models → Advisor | `--advisor <model>\|off\|default` |
-| Automations | separate routes | none | Automations (Ctrl+Shift+T); project settings → Automations lists the project's | `swbctl automation add` |
+| Automations | separate routes | none | Automations (Ctrl+A); project settings → Automations lists the project's | `swbctl automation add` |
 | Connected tools: which servers, its own servers, and each tool's policy | separate routes (`PUT`/`DELETE /api/v1/projects/{id}/mcp/{server}`, `POST /api/v1/mcp/servers` with `scope`) | the servers on everywhere | Network & tools → Connected tools (applies at once) | `swbctl project mcp on`, `off`, `policy`; `swbctl mcp add --scope` |
-| Skills | separate route | the built-in `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video`, `video-edit`, `graphics`, `documents` and `skill-creator` skills | the chat's Skills pill → Skills view (Ctrl+Shift+K) | `swbctl skill save`, `swbctl skill rm` |
+| Skills | separate route | the built-in `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video`, `video-edit`, `graphics`, `documents` and `skill-creator` skills | the chat's Skills pill → Skills view (Ctrl+P → Skills) | `swbctl skill save`, `swbctl skill rm` |
 | Memory tidy: how often (`weekly`, `monthly`, `off` = only by hand) and housekeeping model | separate route (`PUT /api/v1/projects/{id}/memory-tidy`: `schedule`, `model`) | `weekly`, the project's model | Memory view → Housekeeping card | none (`swbctl memory tidy` starts one) |
 
 <!-- source: internal/api/api.go:768-848, internal/api/api.go:862-892, internal/store/store.go:434-454, internal/store/store.go:481-495, Sh1d0w/switchboard:src/ProjectDialog.qml, internal/cli -->
@@ -362,7 +362,7 @@ The reasoning effort the project's chats use when they set none of their own: on
 
 ### Automations
 
-Scheduled runs are now [automations](../concepts/automations.md): an agent started with instructions on a timetable (once, hourly, daily, weekdays, weekly, monthly or cron, in a time zone), under the main chat or as a chat of its own, on all of the project's repositories or a subset, with its own notify and after-the-run settings and user-only push and PR toggles. They're managed in the Automations screen (Ctrl+Shift+T); project settings → Automations lists the project's (timetable, next run, paused) and opens each one there.
+Scheduled runs are now [automations](../concepts/automations.md): an agent started with instructions on a timetable (once, hourly, daily, weekdays, weekly, monthly or cron, in a time zone), under the main chat or as a chat of its own, on all of the project's repositories or a subset, with its own notify and after-the-run settings and user-only push and PR toggles. They're managed in the Automations screen (Ctrl+A); project settings → Automations lists the project's (timetable, next run, paused) and opens each one there.
 
 ```bash
 swbctl automation add pj_abc --name nightly --cron "0 3 * * *" --tz Europe/Berlin "Update dependencies, run the tests and report what broke."
@@ -394,7 +394,7 @@ Skills are instructions for a kind of task, written once and used by any agent o
 
 Switchboard ships eleven system skills, `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video`, `video-edit`, `graphics`, `documents` and `skill-creator`. A project skill with the same name replaces one, and deleting that project skill brings the system one back. Project skills are kept on the control plane in a git repository (see [data directory](./data-directory.md)), never read from your repositories.
 
-- **In the app:** the Skills view (the dock's pill, Ctrl+Shift+K). Type `/` at the start of a message to pick one.
+- **In the app:** the Skills view (the dock's pill, Ctrl+P → Skills). Type `/` at the start of a message to pick one.
 - **With swbctl:** `swbctl skills <project-id> [name]`, `swbctl skill save <project-id> <name> <file.md>`, `swbctl skill rm <project-id> <name>`.
 - **API:** `GET`, `PUT` and `DELETE` on `/api/v1/projects/{id}/skills/{name}`, and `GET /api/v1/projects/{id}/skills` for the list.
 
@@ -471,8 +471,8 @@ swbctl machine drain mc_abc
 
 | Setting | API field | Default | Where in the app | CLI |
 |---|---|---|---|---|
-| Model | `model_id` | the project's default model | The composer's model chip (Ctrl+K); an @mention in any chat but the project's main chat | `swbctl model <chat-id> <model-id>` |
-| Reasoning effort | `effort` | empty (the project's default effort when the model takes it, else the model's) | The model picker's effort row (from the composer's model chip, which shows the level in effect, or Ctrl+K) | `swbctl effort <chat-id> <level\|default>` |
+| Model | `model_id` | the project's default model | The composer's model chip (or Ctrl+P → Switch model); an @mention in any chat but the project's main chat | `swbctl model <chat-id> <model-id>` |
+| Reasoning effort | `effort` | empty (the project's default effort when the model takes it, else the model's) | The model picker's effort row (from the composer's model chip, which shows the level in effect, or Ctrl+P → Switch model) | `swbctl effort <chat-id> <level\|default>` |
 | Title | `title` | `New chat` (`Orchestrator` for a main chat); agents get one made from their task | not in the app | `swbctl chat new --title T` |
 | Archived | `archived` | `false` | Sidebar → Archive / Restore from archive; an agent's header → Archive | none |
 

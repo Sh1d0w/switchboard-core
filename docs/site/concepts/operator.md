@@ -20,7 +20,7 @@ It looks before it answers: it reads chats' records and transcripts, the server'
 models, machines, automations, usage and backups, and Switchboard's own user guide. When a
 change would help, it proposes it as a card, and nothing changes until you approve it.
 
-Open it from the sidebar (desktop: **Operator**, or **Ctrl+Shift+O**), or from a chat's menu with
+Open it from the sidebar (desktop: **Operator**, or **Ctrl+O**), or from a chat's menu with
 **Ask Operator about this chat**.
 
 ## Setting it up

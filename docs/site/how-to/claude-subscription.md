@@ -40,7 +40,7 @@ Switchboard sends nothing to Anthropic but the agents' model requests.
 1. On any computer with Claude Code, run `claude setup-token` and sign in. It prints a token
    starting `sk-ant-oat01-`, valid for **one year**. It's a long-lived sign-in to your Claude
    account: treat it like a password.
-2. In the app: **Settings → Models** (Ctrl+Shift+S) → **Add a provider** → **Anthropic** →
+2. In the app: **Settings → Models** (Ctrl+,) → **Add a provider** → **Anthropic** →
    **Claude subscription**. Give it a name, paste the token, and press **Add provider**.
    On a server with paired devices this needs an Owner device and a confirmation, as for
    any provider's key.

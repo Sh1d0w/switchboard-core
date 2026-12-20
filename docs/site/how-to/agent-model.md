@@ -39,7 +39,7 @@ while the first is there.
 In any other chat (a plain chat, or an agent's chat you're talking to), a mention asks that model
 as a **consult agent**: it works in that chat's container and workspace, alongside it, reports
 back to it and then ends ([Consult agents](../concepts/consult-agents.md)). The chat keeps its own
-model (to switch it, use Ctrl+K). Mention one model there; two are refused. Mentioning the chat's
+model (to switch it, use the model chip or Ctrl+P → Switch model). Mention one model there; two are refused. Mentioning the chat's
 own model only names it.
 
 From the command line: `swbctl send <chat> "review it with" --mention <model-id>` (the server
@@ -51,7 +51,7 @@ writes the `@` token and appends it). A mentioned model that has been removed si
 Models that let you choose how hard they think (Anthropic's, many on OpenRouter, and
 self-hosted models that reason) show the level in effect. On the desktop and Android it's inside the
 composer's **model chip**, after the model's name (a small gauge and "High", or
-"Default"); click or tap the chip, or press **Ctrl+K** on the desktop, and the model picker's effort row sets it,
+"Default"); click or tap the chip, or press **Ctrl+P** → Switch model on the desktop, and the model picker's effort row sets it,
 with **Default** and the levels the model takes (low, medium, high, xhigh, max…), ← and →
 to choose (desktop), alone or with another model at once. A project's **Default effort**
 (project settings) applies to chats that set none, when their model takes that level.
@@ -130,7 +130,7 @@ swbctl models --resolve "opus 5.5"     # prints the model id, or why not
 ```
 
 `GET /api/v1/models/resolve?q=opus%205.5` does the same. Switching a chat's model yourself
-(Ctrl+K) picks an exact model.
+(or Ctrl+P → Switch model) picks an exact model.
 
 ## Make it a habit
 

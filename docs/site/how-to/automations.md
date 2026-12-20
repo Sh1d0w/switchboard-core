@@ -15,7 +15,7 @@ make one, check its runs and let agents manage them for you. For how runs work, 
 ## In the app
 
 1. Open **Automations**: the row under the Switchboard name in the sidebar, or
-   `Ctrl+Shift+T` from anywhere. (From a project's settings: **Automations → Open
+   `Ctrl+A` from anywhere outside a text field. (From a project's settings: **Automations → Open
    Automations**.)
 2. Press **New** (`Ctrl+N`).
 3. **What runs**
@@ -48,11 +48,10 @@ its outcome and a link to its chat.
 
 | Keys | Does |
 |---|---|
-| `Ctrl+Shift+T` | Open Automations (pressed again, the same as `Esc`) |
+| `Ctrl+A` | Open Automations (pressed again, the same as `Esc`) |
 | `Ctrl+N` | New automation |
 | `Ctrl+S` | Save |
 | `Ctrl+Enter` | Run now |
-| `Ctrl+D` | Duplicate |
 | `Ctrl+F` | Search |
 | `Up` / `Down` | Move through the list (from the search box, into the list) |
 | `Space` | Switch the focused automation on or off |

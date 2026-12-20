@@ -266,7 +266,7 @@ read-only: the agent doesn't change the code. To review a branch yourself, line 
 
 ## Managing skills
 
-Open **Skills** (Ctrl+Shift+K, or the **Skills** pill in the chat's dock; on the desktop it
+Open **Skills** (Ctrl+P → Skills, or the **Skills** pill in the chat's dock; on the desktop it
 opens over the window, and stays open while a skill is being edited) to view, create, edit and delete skills. Built-in skills are read-only; **Copy to project** makes an editable copy that
 replaces the built-in one.
 

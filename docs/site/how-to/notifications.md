@@ -24,7 +24,7 @@ a desktop notification with a short chime, plays the chime alone, or stays quiet
 | Setting | What it does | Default |
 |---|---|---|
 | **Notifications** | **Off**: nothing. **Sound only**: the chime, no notification. **Sound and notification**: a notification and the chime. | Sound and notification |
-| **Needs you** | Questions and approvals from your agents, sign-ins to connected tools, and automations that couldn't start: everything in **Needs you** (Ctrl+I). | On |
+| **Needs you** | Questions and approvals from your agents, sign-ins to connected tools, and automations that couldn't start: everything in **Needs you**. | On |
 | **Agent finished** | A chat you started finished its turn, and none of its agents is still working. | Off |
 
 **Test notification** shows one ("Notifications work") and plays the chime, as the mode says.
