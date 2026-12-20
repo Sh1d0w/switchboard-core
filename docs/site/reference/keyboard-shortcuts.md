@@ -7,42 +7,33 @@ tags: [reference, app, keyboard]
 
 # Keyboard shortcuts
 
-Press **F1** (or **Ctrl+/**) in the app to see the main shortcuts. This page lists all of
-them, including the ones that work only in a panel or dialog.
+Press **Ctrl+?** (Ctrl+Shift+/ on a US layout) or **F1** in the app to see the main shortcuts.
+This page lists all of them, including the ones that work only in a panel or dialog.
 
-![The keyboard help overlay (F1)](../assets/keyboard-help.png)
-
-<!-- The screenshot predates the Ctrl+Shift+F, "/", Ctrl+Shift+K and Ctrl+Shift+P rows; the tables below follow the code. -->
-<!-- screenshot needed: the F1 help overlay as it is now, with the skills rows, F1 / Ctrl+/ and Ctrl+Shift+> -->
+![The keyboard help overlay (Ctrl+? or F1)](../assets/keyboard-help.png)
 
 ## Everywhere
 
+The window has only these keys. Everything else (the sidebar, the dock's views, Stop, the
+model) is a button, or a row in **Ctrl+P**.
+
 | Keys | Action |
 |---|---|
-| **F1** or **Ctrl+/** | Show or hide the keyboard help |
-| **Ctrl+K** | Switch the open chat's model |
-| **Ctrl+N** | New project |
-| **Ctrl+,** | Project settings (when a project is open) |
-| **Ctrl+Shift+S** | Settings (models, connections, usage, server, machines, chat) |
-| **Ctrl+.** | Stop this chat |
-| **Ctrl+Shift+>** (Ctrl+Shift+. on a US layout) | Stop this chat and all its agents |
-| **Ctrl+I** | Needs you: approvals and questions waiting for you |
-| **Ctrl+↑** / **Ctrl+↓** | Previous / next chat in the sidebar |
-| **Ctrl+Shift+B** | Show or hide the sidebar (projects and chats); it stays as you left it. In a coordinator chat in a window under 1164 px the sidebar has tucked away for the Overview panel: the key opens it over the chat until you pick something in it, press Esc, click outside it or press the key again |
-| **Ctrl+Shift+L** | The coordinator's Overview panel: the focus goes to its first row (pressed again, or Esc: back to the message box) |
-| **Ctrl+Shift+D** | Changes on the chat's branch, over the window (the dock's views: the key again closes it, another view's key switches to that one) |
-| **Ctrl+Shift+A** | Artifacts: the list and the one picked |
-| **Ctrl+Shift+M** | Project memory |
-| **Ctrl+Shift+K** | Project skills |
-| **Ctrl+Shift+P** | Pull requests (the project's, by the agent that opened them; the coordinator's: open ones only) |
-| **Ctrl+Shift+F** | Search and manage artifacts (the Artifacts browser; when a project is open) |
-| **Ctrl+Shift+T** | Automations (pressed again: the same as Esc) |
-| **Ctrl+Shift+O** | Operator, the assistant built into the server (pressed again, or Esc: back to the chat) |
-| **Ctrl+Shift+H** | Dashboard: every project at a glance (pressed again, or Esc: back to the chat) |
+| **Ctrl+E** | Go to a chat: every project's coordinator and the agents at work (working, needing you, queued), grouped by project, collapsed projects included. Type to filter, **↑** / **↓** to move, **Enter** to open, **Esc** to close |
+| **Ctrl+P** | The open project's and chat's actions: Pull requests, Artifacts, Memory, Skills, Connected tools, Project settings, Ask coordinator; for the chat: Changes, Switch model, Timers, Ask Operator about this chat, Stop. Filter, arrows and **Enter** as in Ctrl+E (when a project is open) |
+| **Ctrl+D** | Dashboard: every project at a glance (pressed again, or Esc: back to the chat) |
+| **Ctrl+O** | Operator, the assistant built into the server (when the server has it; pressed again, or Esc: back to the chat) |
+| **Ctrl+A** | Automations (pressed again: the same as Esc). In a text field, such as the message box, Ctrl+A selects all instead |
+| **Ctrl+M** | Settings › Machines (the server's owner only) |
+| **Ctrl+,** | Settings (models, connections, usage, server, machines, chat) |
+| **Ctrl+?** (Ctrl+Shift+/) or **F1** | Show or hide the keyboard help |
 | **Esc** | Close the help, the image viewer, the open artifact or the Dashboard (when no dialog is open); dialogs close with Esc too |
 | **Ctrl+Q** | Quit |
 
-<!-- source: Sh1d0w/switchboard:src/Main.qml:69-95; Sh1d0w/switchboard:src/HelpOverlay.qml:31-41 -->
+Ctrl+E and Ctrl+P work while you type; pressed again they close. Ctrl+D, Ctrl+O, Ctrl+M and
+Ctrl+, wait while a dialog or menu is open.
+
+<!-- source: Sh1d0w/switchboard:src/Main.qml (the window's Shortcuts); Sh1d0w/switchboard:src/ChatSwitcher.qml; Sh1d0w/switchboard:src/ProjectActions.qml; Sh1d0w/switchboard:src/HelpOverlay.qml -->
 
 ## In the Changes diff
 
@@ -94,7 +85,7 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 
 <!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml:178; Sh1d0w/switchboard:src/MemoryView.qml:296; Sh1d0w/switchboard:src/SkillsEditor.qml:427; Sh1d0w/switchboard:src/ProjectDialog.qml (Shortcut Ctrl+S); Sh1d0w/switchboard:src/Main.qml (saveKeyTaken) -->
 
-## In the Artifacts browser (Ctrl+Shift+F)
+## In the Artifacts browser
 
 | Keys | Action |
 |---|---|
@@ -143,14 +134,13 @@ Not while you type in the note field, except **Esc** and **Ctrl+Enter**. See
 
 <!-- source: Sh1d0w/switchboard:src/AskCard.qml:82-83,169-170 -->
 
-## In Automations (Ctrl+Shift+T)
+## In Automations (Ctrl+A)
 
 | Keys | Action |
 |---|---|
 | **Ctrl+N** | New automation |
 | **Ctrl+S** | Save |
 | **Ctrl+Enter** | Run now (when saved) |
-| **Ctrl+D** | Duplicate (an unsaved, paused copy) |
 | **Ctrl+F** | Search |
 | **↑** / **↓** | Move through the list (from the search box, into the list) |
 | **Space** | Switch the focused automation on or off |

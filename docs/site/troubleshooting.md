@@ -137,7 +137,7 @@ make status                                # running? which chat containers are 
   addresses are always refused.
 
 - **The agent is stuck asking to run a command**: The project is in **Ask me first** mode: answer the card in the chat or under **Needs you**
-  (Ctrl+I). Unanswered requests are denied after 30 minutes.
+ . Unanswered requests are denied after 30 minutes.
 
 <!-- source: internal/core/machines.go:340-365; internal/core/tools.go:493-510; internal/core/images.go:121-155; internal/core/net.go:230-245; internal/core/permissions.go:16 -->
 
@@ -146,7 +146,7 @@ make status                                # running? which chat containers are 
 - **Mark done refuses with a list of files**: The workspace holds unsaved work. Choose **Keep it** and ask the agent to commit and
   publish, or **Discard and mark done**.
 
-- **`… is still working: wait for it to finish (or stop it) first`**: An agent in the tree is busy. Stop it (Ctrl+.) or wait.
+- **`… is still working: wait for it to finish (or stop it) first`**: An agent in the tree is busy. Stop it (Ctrl+P → Stop) or wait.
 
 - **`the project's main chat can't be marked done`** / **can't be deleted on its own**: The coordinator runs the project. Mark its agents done instead; it goes only with the
   project.

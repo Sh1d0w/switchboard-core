@@ -8,10 +8,10 @@ tags: [concepts, dashboard, desktop]
 # Dashboard
 
 The **Dashboard** is one overview across your projects. Open it from the sidebar entry above
-Automations, or with **Ctrl+Shift+H**. It shows in place of the chat, and the apps open on it:
+Automations, or with **Ctrl+D**. It shows in place of the chat, and the apps open on it:
 the desktop app and the Android app start on the Dashboard, with the last project's chat
 ready behind it. Picking any chat, from the Dashboard or the sidebar, leaves it, and so does
-**Esc** (Back on Android) or Ctrl+Shift+H again. An Android notification or a shared file
+**Esc** (Back on Android) or Ctrl+D again. An Android notification or a shared file
 opens its chat instead.
 
 ![The Dashboard](../assets/dashboard.png)
@@ -40,7 +40,7 @@ opens its chat instead.
   waiting on you are in *Needs you*, not here. Below them, up to eight rows in all, is what
   **finished today**. Click a row to open the chat.
 - **Needs you:** the first approvals and questions from the [Needs you inbox](../reference/features.md#notif-001--needs-you-inbox).
-  **Answer** opens the inbox (Ctrl+I).
+  **Answer** opens the inbox.
 - **Machines:** "2 of 3 online", then one row each: how many chats it runs and its CPU,
   memory and disk use in a line ("CPU 34% · RAM 50% · disk 62%"), only a reading in trouble
   in red (CPU or memory at 90% and up; the disk Docker keeps images on below the server's

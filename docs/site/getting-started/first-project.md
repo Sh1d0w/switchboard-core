@@ -13,7 +13,7 @@ model to work with.
 
 ## 1. Add a model
 
-Open **Settings → Models** (Ctrl+Shift+S) and add a provider:
+Open **Settings → Models** (Ctrl+,) and add a provider:
 
 - **Self-hosted**: any server with an OpenAI-compatible API (vLLM, llama.cpp, Ollama's
   OpenAI endpoint…). Enter a name, its address such as `http://box:8000/v1`, and an optional
@@ -43,14 +43,14 @@ works from your laptop. More in [Add providers and models](../how-to/providers-a
 
 ## 2. Create the project
 
-Press **New project** at the bottom of the sidebar (Ctrl+N).
+Press **New project** at the bottom of the sidebar.
 
 ![Project settings: name, repositories, bootstrap script, start hook, variables](../assets/project-settings.png)
 
 <!-- screenshot needed: the New project panel (sections on the left, General open); project-settings.png shows the old single-column dialog -->
 
 It's a panel like Settings, with its sections on the left. The first one, **General**, is all
-you need to start: only the name is required, and the rest can wait until later (Ctrl+, opens
+you need to start: only the name is required, and the rest can wait until later (Ctrl+P → Project settings opens
 the same panel for an existing project).
 
 | Section | Field | What it does |

@@ -98,7 +98,7 @@ server stores it decoded (`mobile & desktop`).
 
 <!-- source: internal/store/artifacttitle.go ArtifactTitle -->
 
-**Artifacts** (Ctrl+Shift+A, or the **Artifacts** pill in the chat's dock, which shows how
+**Artifacts** (Ctrl+P → Artifacts, or the **Artifacts** pill in the chat's dock, which shows how
 many the project has) opens over the window in two columns: the project's artifacts on the
 left (newest first, with a title filter once there are more than six, and the search button
 for the browser), the one you pick on the right, in a column wide enough to read tables and
@@ -361,7 +361,7 @@ text to copy into the chat.
 
 ## The Artifacts browser
 
-**Ctrl+Shift+F** (or the search box at the top of the Artifacts tab) opens a browser for
+The search box at the top of the Artifacts tab opens a browser for
 the whole project:
 
 - search titles and content (all words must match, any case);

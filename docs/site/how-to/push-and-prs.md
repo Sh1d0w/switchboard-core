@@ -53,7 +53,7 @@ hears the result.
 ## Without permission: approve the exact commit
 
 If your message didn't allow it, or the agent wants to push to a branch other than its own,
-you get an **approval card** in the chat and under **Needs you** (Ctrl+I):
+you get an **approval card** in the chat and under **Needs you**:
 
 - it names the repository, branch and the **exact commit** Switchboard staged;
 - **Show changes** unfolds that commit's diff, read from Switchboard's staged copy: what

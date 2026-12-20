@@ -115,7 +115,7 @@ Switchboard's own copies, its transcript and its artifacts.
 
 ### Can I switch models mid-chat?
 
-Yes: **Ctrl+K**. Files and branch stay; the agent continues from a brief of the recent
+Yes: **Ctrl+P** → Switch model. Files and branch stay; the agent continues from a brief of the recent
 conversation. Switched while it's working, it stops that step and carries on by itself on the
 new model; switched between turns, the brief goes with your next message.
 
@@ -123,7 +123,7 @@ new model; switched between turns, the brief goes with your next message.
 
 Tell any agent: "from now on, …". It saves the rule to `RULES.md` in project memory, which
 is in every agent's instructions, on every model. Or edit `RULES.md` in the Memory tab
-(Ctrl+Shift+M). When you change your mind, say so: the agent replaces the rule.
+(Ctrl+P → Memory). When you change your mind, say so: the agent replaces the rule.
 
 ### Does memory fill up every agent's context as the project grows?
 

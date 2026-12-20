@@ -15,7 +15,7 @@ Anthropic, OpenAI and Google. You pay OpenRouter; Switchboard records what each 
 
 <!-- source: Sh1d0w/switchboard:src/OpenRouterConnect.qml, Sh1d0w/switchboard:src/loopbackauth.cpp, Sh1d0w/switchboard:src/backend.cpp (connectOpenRouter), internal/core/openrouter.go:380-506, internal/api/api.go:138-178 -->
 
-1. **Settings → Models** (Ctrl+Shift+S), and under **Add a provider** pick **OpenRouter**.
+1. **Settings → Models** (Ctrl+,), and under **Add a provider** pick **OpenRouter**.
 2. Press **Connect with OpenRouter**. Your browser opens openrouter.ai; sign in and approve.
    You can give the new key a credit limit there.
 3. The settings page shows **Waiting for you in the browser…** with **Cancel** while you
@@ -45,7 +45,7 @@ doesn't accept. Once connected, the last step has **Reconnect** and **Replace ke
 <!-- source: Sh1d0w/switchboard:src/OpenRouterModels.qml, internal/core/openrouter.go:131-333 -->
 
 OpenRouter lists hundreds of models, so you pick the ones you want; only those become
-models in Switchboard (the model picker, Ctrl+K, project defaults, and the list agents
+models in Switchboard (the model picker, project defaults, and the list agents
 choose agents from).
 
 - **Search** by name, vendor or id ("claude 5").

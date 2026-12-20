@@ -177,7 +177,7 @@ swbctl provider add embed http://localhost:8001/v1
 
 ## Editing memory yourself
 
-Open **Memory** (Ctrl+Shift+M, or the **Memory** pill in the chat's dock; on the desktop it
+Open **Memory** (Ctrl+P → Memory, or the **Memory** pill in the chat's dock; on the desktop it
 opens over the window) to list and search the files: `RULES.md`
 first, then `MEMORY.md`, notes, the work log (newest month first) and the archive. A file
 opens large over the window, as an artifact does: read it, edit it (Ctrl+S to save) or delete

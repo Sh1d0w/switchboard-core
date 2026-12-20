@@ -100,7 +100,7 @@ tags: [reference, glossary]
 - **Mirror**: The project's shared copy of a repository (`origin` in chats), where chats publish their
   branches.
 
-- **Needs you**: The inbox of approvals and questions waiting for you (Ctrl+I).
+- **Needs you**: The inbox of approvals and questions waiting for you.
 
 - **OpenCode**: The open-source agent harness inside every chat container.
 

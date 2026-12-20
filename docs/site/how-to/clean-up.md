@@ -60,7 +60,7 @@ once.
 
 ## Tidy artifacts
 
-- **By hand**: press **Ctrl+Shift+F**, filter by kind or search, sort by size or date, select
+- **By hand**: open the Artifacts browser (the search box at the top of the Artifacts tab), filter by kind or search, sort by size or date, select
   (Ctrl/Shift-click, Ctrl+A) and press **Delete**, then click again to confirm.
 - **Ask the coordinator**: *"Delete the plans we no longer need."* It lists candidates with
   `artifact_list` (for example `older_than_days`), deletes them when it's clear which you mean

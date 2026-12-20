@@ -18,7 +18,7 @@ To have an agent review a change instead, ask it ("review PR #42") or run
 
 ## Comment on a line
 
-1. Open the chat and its **Changes** panel (Ctrl+Shift+D). Pick the repository and the file.
+1. Open the chat and its **Changes** panel (Ctrl+P → Changes). Pick the repository and the file.
    Each repository's chip shows how many files the agent changed there, and the panel opens
    on the first repository with changes.
 2. Hover a line: a comment button appears next to its number. Click it, or press on a line
