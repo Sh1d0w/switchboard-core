@@ -23,11 +23,9 @@ export function shellResult(rawOutput: any): { exit?: number | null; timed_out?:
 // agent's plugin appends it: opencode-plugin) is kept apart, so it never takes the end's place,
 // and kept whole up to 2000 characters, its opening always (withoutNote finds it by that).
 export function recordOutput(s: string, n: number): string {
-  // OpenCode's truncation marker ([showing …; full output saved to …]) is the evidence a result
-  // was cut: keep it whole at the end, whatever the body and note clipping does. Only a short
-  // one (OpenCode's are under 200 characters): a long last line shaped like it is output, and
-  // clipped as such. (One followed by more, the shell's "Exit code: N", stays in the end the
-  // clipping keeps.)
+  // OpenCode's truncation marker is the evidence a result was cut: kept whole at the end, whatever
+  // the clipping does. Generic tools end with a short [showing …; full output saved to …] (a long
+  // lookalike is output); the shell cuts its middle out, the marker there (shellCut).
   const marker = /(?:\n|^)(\[showing [^\n]{1,300}\])$/.exec(s);
   let oc = "";
   if (marker && /full output (?:saved to|could not be saved)/.test(marker[1])) {
@@ -35,9 +33,24 @@ export function recordOutput(s: string, n: number): string {
     s = s.slice(0, marker.index);
   }
   const at = s.lastIndexOf("\n\n<switchboard-note key=");
-  const [body, note] = at < 0 ? [s, ""] : [s.slice(0, at), s.slice(at)];
+  let [body, note] = at < 0 ? [s, ""] : [s.slice(0, at), s.slice(at)];
+  // (the match nearest the middle: a lookalike line in the output is likelier near its ends)
+  let mid: RegExpExecArray | null = null;
+  if (!oc && body.length > n) {
+    for (const m of body.matchAll(shellCut)) {
+      if (!mid || Math.abs(m.index - body.length / 2) < Math.abs(mid.index - body.length / 2)) mid = m;
+    }
+  }
+  if (mid) {
+    oc = mid[1];
+    const head = body.slice(0, mid.index), tail = body.slice(mid.index + mid[0].length);
+    body = head && tail ? head + "\n\n" + tail : head + tail;
+  }
   return clipEnds(body, n) + (note.length > 2000 ? cutAt(note, 2000, -1) + "\n…" : note) + (oc ? "\n" + oc : "");
 }
+
+// OpenCode 2.5 joins head, marker and tail with blank lines, leaving out an empty head or tail.
+const shellCut = /(?:^|\n\n)(\[[^\n[\]]{1,120} cut(?: \([^\n)]{1,40}\))?; full output (?:saved to|could not be saved)[^\n]{0,300}\])(?:\n\n|$)/g;
 
 function clipEnds(s: string, n: number): string {
   if (s.length <= n) return s;

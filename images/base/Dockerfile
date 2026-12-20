@@ -14,10 +14,10 @@ ARG NODE=node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3
 # release's SHA256SUMS. (The slim image has no curl: Node's fetch downloads it.) To move on,
 # change OPENCODE and both sums together.
 FROM ${NODE} AS opencode
-ARG OPENCODE=2.4.3
+ARG OPENCODE=2.5.1
 RUN case "$(uname -m)" in \
-      x86_64) v=x64-baseline sum=1bf509e8055b00693bf14d1623fd74712a7c6c107565e2acf38044944e7535d7 ;; \
-      aarch64) v=arm64 sum=6c7390a391917b0c241a1530b2efb40ac7255d9a2c49dd363f5c7dc8178adaeb ;; \
+      x86_64) v=x64-baseline sum=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def ;; \
+      aarch64) v=arm64 sum=6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372 ;; \
       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
  && NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/opencode.tgz", Buffer.from(b)))' \
       "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE}/opencode-linux-$v.tar.gz" \
@@ -96,9 +96,9 @@ RUN case "$(uname -m)" in \
 # move on, change the lock and these three together (Google publishes no sums: the lock's are ours,
 # its MD5s Google's).
 FROM ${NODE} AS render
-ARG RENDER_CHROME=159.0.8154.59
-ARG RENDER_SHA256_AMD64=175781202ddace36fc99c5f7ea3d610bb43a6e0bebe318ac61fd4480b0d3f693
-ARG RENDER_SHA256_ARM64=d5ab64c278bdc6902aa45101a5b35901436e6f1334c4792a5272a1f1976f1359
+ARG RENDER_CHROME=159.0.8154.112
+ARG RENDER_SHA256_AMD64=698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802
+ARG RENDER_SHA256_ARM64=c9133d3f2ab193c266b6b5611e65d30813c8168896e15d00440df4030757bd00
 RUN case "$(uname -m)" in \
       x86_64) p=linux64 sum="$RENDER_SHA256_AMD64" ;; \
       aarch64) p=linux-arm64 sum="$RENDER_SHA256_ARM64" ;; \

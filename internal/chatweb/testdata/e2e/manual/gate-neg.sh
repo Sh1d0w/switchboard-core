@@ -7,7 +7,7 @@ set -u
 M=/var/lib/sbe2e/mgr; C=/var/lib/sbe2e/gneg; ROOT=$(echo $M/shared/images/*/root)
 systemctl stop sbe2e-gneg-b sbe2e-gneg-a 2>/dev/null
 rm -rf $C; mkdir -p $C/{b,a}/{profile,cache,share,run,net}; chmod 711 $C; chown -R sbchat:sbchat $C/b $C/a; chown root:root $C/a/net; chmod 755 $C/a/net
-echo '{"mode":"system","own_pids":false,"pids_unit":false,"chrome":"159.0.8154.59","width":1280,"height":800,"start_s":60}' > $C/spec.json
+echo '{"mode":"system","own_pids":false,"pids_unit":false,"chrome":"159.0.8154.112","width":1280,"height":800,"start_s":60}' > $C/spec.json
 COMMON=(-p Type=exec -p KillMode=mixed -p MemoryMax=2G -p MemorySwapMax=0 -p User=sbchat -p Group=sbchat -p NoNewPrivileges=yes -p CapabilityBoundingSet=
   -p PrivateNetwork=yes -p PrivateTmp=yes -p PrivateIPC=yes -p ProtectSystem=strict -p ProtectHome=yes -p RootDirectory=$ROOT -p MountAPIVFS=yes -p PrivateDevices=yes
   -p TemporaryFileSystem=/run -p TemporaryFileSystem=/dev/shm -p ProtectKernelTunables=yes -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes
