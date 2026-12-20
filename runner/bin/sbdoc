@@ -282,11 +282,10 @@ def plural(n, word):
 
 # LibreOffice opens files that came from anywhere, so its profile (a new one per run) turns off what a
 # document could make it do: macros never run, links out of the document aren't followed (a picture
-# or section linked from a web address or another file), it has no content providers for web
-# addresses (http, https, WebDAV, CMIS: a web page's stylesheet is fetched through them whatever
-# the settings say), and should one remain, it goes to a proxy that isn't there, with no proxy
-# variables of the chat's to get past it. Chats usually have no network at all; this holds in a
-# project that has one too.
+# or section linked from a web address or another file), it has no http, https, WebDAV or CMIS
+# content providers to fetch with, and anything left goes to a proxy that isn't there (without the
+# chat's no_proxy, which curl would honour past it). Chats usually have no network at all; this
+# holds in a project that has one too.
 LO_SETTINGS = [
     ("/org.openoffice.Office.Common/Security/Scripting", "MacroSecurityLevel", "3"),
     ("/org.openoffice.Office.Common/Security/Scripting", "DisableMacrosExecution", "true"),
