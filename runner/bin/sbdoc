@@ -113,7 +113,7 @@ def _limits():
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 
 
-def run(args, timeout=TIMEOUT, what=None, limit=True):
+def run(args, timeout=TIMEOUT, what=None, limit=True, env=None):
     """Runs a command in its own process group (LibreOffice and the renderer start helpers), killed whole on timeout
     or when sbdoc itself is stopped; no input, and (limit) a cap on its memory. The renderer takes no such cap: it
     reserves far more address space than it uses."""
@@ -125,7 +125,7 @@ def run(args, timeout=TIMEOUT, what=None, limit=True):
     if shutil.which("timeout"):  # (should sbdoc itself be killed outright, the command still ends: a minute after its time)
         args = ["timeout", "-k", "5", str(int(timeout) + 60)] + list(args)
     p = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, errors="replace",
-                         start_new_session=True, preexec_fn=_limits if limit else None)
+                         start_new_session=True, preexec_fn=_limits if limit else None, env=env)
     try:
         out, err = p.communicate(timeout=timeout)
     except BaseException as e:  # (out of time, or sbdoc stopped: nothing it started stays behind)
@@ -282,8 +282,10 @@ def plural(n, word):
 
 # LibreOffice opens files that came from anywhere, so its profile (a new one per run) turns off what a
 # document could make it do: macros never run, links out of the document aren't followed (a picture
-# or section linked from a web address or another file), and anything it would still fetch over
-# HTTP goes to a proxy that isn't there. Chats usually have no network at all; this holds in a
+# or section linked from a web address or another file), it has no content providers for web
+# addresses (http, https, WebDAV, CMIS: a web page's stylesheet is fetched through them whatever
+# the settings say), and should one remain, it goes to a proxy that isn't there, with no proxy
+# variables of the chat's to get past it. Chats usually have no network at all; this holds in a
 # project that has one too.
 LO_SETTINGS = [
     ("/org.openoffice.Office.Common/Security/Scripting", "MacroSecurityLevel", "3"),
@@ -297,12 +299,16 @@ LO_SETTINGS = [
     ("/org.openoffice.Inet/Settings", "ooInetHTTPSProxyPort", "9"),
     ("/org.openoffice.Inet/Settings", "ooInetNoProxy", ""),
 ]
+LO_PROVIDERS = "/org.openoffice.ucb.Configuration/ContentProviders/Local/SecondaryKeys/Office/ProviderData"
+LO_REMOVED_PROVIDERS = ["Provider3", "Provider4", "Provider4a", "Provider12", "Provider12a", "Provider12b", "Provider43"]
+PROXY_ENV = {"http_proxy", "https_proxy", "all_proxy", "no_proxy", "ftp_proxy"}
 
 
 def lo_profile():
     prof = tempfile.mkdtemp(prefix="sbdoc-lo-")
     os.makedirs(os.path.join(prof, "user"))
     items = "".join(f'<item oor:path="{p}"><prop oor:name="{n}" oor:op="fuse"><value>{v}</value></prop></item>\n' for p, n, v in LO_SETTINGS)
+    items += "".join(f'<item oor:path="{LO_PROVIDERS}"><node oor:name="{n}" oor:op="remove"/></item>\n' for n in LO_REMOVED_PROVIDERS)
     with open(os.path.join(prof, "user", "registrymodifications.xcu"), "w", encoding="utf-8") as f:
         f.write('<?xml version="1.0" encoding="UTF-8"?>\n<oor:items xmlns:oor="http://openoffice.org/2001/registry" '
                 'xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">\n' + items + "</oor:items>\n")
@@ -319,7 +325,8 @@ def soffice(src, fmt, outdir, infilter=None):
         if infilter:
             args.append("--infilter=" + infilter)
         args += ["--convert-to", fmt, "--outdir", outdir, os.path.abspath(src)]
-        code, out, err = run(args, what="LibreOffice")
+        env = {k: v for k, v in os.environ.items() if k.lower() not in PROXY_ENV}
+        code, out, err = run(args, what="LibreOffice", env=env)
     finally:
         shutil.rmtree(prof, ignore_errors=True)
     ext = fmt.split(":")[0]
