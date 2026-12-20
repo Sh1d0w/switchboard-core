@@ -665,6 +665,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	wire := wireKind(pv.Kind) // (the API its requests speak: the subscription's is Anthropic's)
 	suffix, ok := strings.CutPrefix(path.Clean(r.URL.Path), k.prefix)
 	if !ok || !k.routes.MatchString(r.Method+" "+suffix) {
+		log.Printf("gateway %s: refused %s %q", g.threadID, r.Method, path.Clean(r.URL.Path))
 		http.Error(w, "this API call is not forwarded", http.StatusNotFound)
 		return
 	}
@@ -708,7 +709,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		main := r.Header.Get("X-Opencode-Parent-Session-Id") == ""
+		// (Anthropic's /messages/... routes, count_tokens and the like, may repeat the step's
+		// tools and conversation but are never the step or the compaction itself)
+		main := r.Header.Get("X-Opencode-Parent-Session-Id") == "" && (wire != KindAnthropic || suffix == "/messages")
 		isCompaction := req.Compaction || req.CompactAsk && g.e.compacting(t.ID) // (the runner says so before it asks: run_started)
 		agentStep, compaction = main && len(req.Tools) > 0 && !isCompaction, main && isCompaction
 		// then what Switchboard sets: the chat's effort on the agent's steps (requests with

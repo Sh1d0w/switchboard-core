@@ -13,8 +13,10 @@ package core
 // Measured against a mock of Anthropic's API (docs/site/how-to/claude-subscription.md): with
 // CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 the only request Claude Code 2.1.352 makes is
 // POST /v1/messages to that URL; without it, it calls api.anthropic.com directly (feature flags,
-// bootstrap, telemetry) with the placeholder. Not checked live: whether Anthropic takes the
-// token from the server's address, the plan's real limit errors, and the model list below.
+// bootstrap, telemetry) with the placeholder. Still only that with the clock past 2027-01-06,
+// though its changelog announces /v1/messages/ subpaths then (the routes allow the ones the
+// binary names: kinds.go). Not checked live: whether Anthropic takes the token from the
+// server's address, the subpaths it really sends, the plan's limit errors, the model list.
 
 import (
 	"cmp"
