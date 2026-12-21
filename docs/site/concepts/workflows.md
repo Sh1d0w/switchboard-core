@@ -61,6 +61,19 @@ pass, or stop.
   your note) or stop.
 - A server restart picks runs up where they were; a pass whose chat was lost asks you.
 
+### Services shared between blocks
+
+Blocks share the run's container, and with it its Docker (images, containers, volumes), browser
+and Android device: nothing is torn down between blocks, and while the run works none of them
+is stopped for being idle. A block that starts, stops or changes services (a Compose stack, a
+dev server, a database) says in its report how it left them: the Compose project and file, the
+URLs or ports, where the data lives and how it was seeded, the test credentials, and how to
+check it's healthy. Every later block's prompt carries that, with the rule to check it and
+reuse a running stack, on its data, before starting one: data stays in named volumes, a stop
+keeps them, and a restart doesn't seed again unless the block needs fresh data. While a run
+waits on you, the usual idle rules apply; the next block starts the stack again on the same
+data.
+
 ## Starting one
 
 - In the composer, type `$`, pick a workflow, then write the task and send: the run starts on
@@ -68,6 +81,15 @@ pass, or stop.
 - **Feature dev** is the starter: Planner → your approval → Implementer → Tester and Reviewer side
   by side → Verifier → a draft pull request. Tester and your approval can send the work back
   (each at most 3 times). Add it from the Control Room's **New workflow**.
+
+### Drafting one with your coordinator
+
+Ask your coordinator (or any of your chats) to draft or change a workflow: it reads the
+project's workflows, checks a graph, and proposes the whole thing. You see an approval with
+what it changes — blocks, fields, edges and loop caps — and only your **Approve** saves it,
+through the same save as the editor: it then shows in the editor and the Control Room, and `$`
+starts it. If the workflow was saved since the agent read it (you edited it meanwhile), the
+approval saves nothing and the agent reads it again. It can also start a run when you ask.
 
 ## The Control Room
 

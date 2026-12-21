@@ -312,7 +312,8 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			if t.Kind == "sub" {
 				continue
 			}
-		case "automation_list", "automation_save", "automation_pause", "automation_delete":
+		case "automation_list", "automation_save", "automation_pause", "automation_delete",
+			"workflow_list", "workflow_read", "workflow_validate", "workflow_save", "workflow_start":
 			if !automationToolsFor(t) { // the coordinator and the user's own chats only
 				continue
 			}
@@ -875,6 +876,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 
 	case "automation_list", "automation_save", "automation_pause", "automation_delete":
 		return e.automationTool(t, name, a)
+	case "workflow_list", "workflow_read", "workflow_validate", "workflow_save", "workflow_start":
+		return e.workflowTool(t, name, a)
 	case "project_bootstrap", "project_bootstrap_save":
 		return e.bootstrapTool(t, name, a)
 	case "set_timer", "cancel_timer":
@@ -1573,6 +1576,10 @@ func (e *Engine) resolveApproval(it *store.InboxItem, answer string, always bool
 	}
 	if a["action"] == "automation_save" { // an agent's automation, saved only as the user approved it
 		e.resolveAutomationApproval(it, approved, a)
+		return nil
+	}
+	if a["action"] == "workflow_save" { // an agent's workflow, saved only as the user approved it, at the rev it read
+		e.resolveWorkflowApproval(it, approved, a)
 		return nil
 	}
 	if a["action"] == "bootstrap_save" { // an agent's bootstrap script, saved and built as the user approved it

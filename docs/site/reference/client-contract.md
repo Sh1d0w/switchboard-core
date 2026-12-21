@@ -1148,6 +1148,7 @@ What the app tells the user outside its window while it runs (feature NOTIF-005;
   - `skill_save` / `skill_import` / `skill_delete`: "<chat> wants to save / install / delete a skill", then the name.
   - `automation_save`: "<chat> wants to save an automation" ("…to change an automation" for `op` `edit`).
   - `bootstrap_save`: "<chat> wants to change the bootstrap script".
+  - `workflow_save`: "<chat> wants to save a workflow" ("…to change a workflow" for `op` `edit`), then the name.
   - Automation notices: "Automation couldn't start: <name>" (its `error`), or "Automations paused after a restore" (its `error`, the server's explanation).
   - `mcp_auth`: "<server_name> needs you to sign in again" (the reason).
   - Anything else: "<chat> needs your approval" (an approval) or "<chat> needs you". With no chat, "An agent".
