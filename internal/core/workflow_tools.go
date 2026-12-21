@@ -207,8 +207,8 @@ func (e *Engine) toolWorkflowSave(t *store.Thread, a map[string]any, reason stri
 		}
 		x.Graph = raw
 	}
-	if x.Name == "" {
-		return "", errors.New("give the workflow a name (nothing was proposed)")
+	if workflowSlug(x.Name) == "" {
+		return "", errors.New("give the workflow a name with letters or digits (nothing was proposed)")
 	}
 	if len(x.Graph) == 0 {
 		return "", errors.New("give the workflow its graph (nothing was proposed)")
@@ -237,8 +237,11 @@ func (e *Engine) toolWorkflowSave(t *store.Thread, a map[string]any, reason stri
 		projName = proj.Name
 	}
 	def, _ := json.Marshal(map[string]any{"name": x.Name, "description": x.Description, "graph": x.Graph})
-	body, _ := json.Marshal(map[string]string{"action": "workflow_save", "op": op, "name": x.Name, "project": projName, "project_id": t.ProjectID,
-		"workflow_id": x.ID, "rev": strconv.Itoa(rev), "payload": string(def), "changes": strings.Join(changes, "\n"), "reason": reason})
+	if ps == nil {
+		ps = []wfProblem{}
+	}
+	body, _ := json.Marshal(map[string]any{"action": "workflow_save", "op": op, "name": x.Name, "project": projName, "project_id": t.ProjectID,
+		"workflow_id": x.ID, "rev": strconv.Itoa(rev), "payload": string(def), "changes": strings.Join(changes, "\n"), "reason": reason, "problems": ps})
 	it := &store.InboxItem{ProjectID: t.ProjectID, ThreadID: t.ID, Kind: "approval", Body: string(body)}
 	if err := e.st.PutInbox(it); err != nil {
 		return "", err
@@ -246,9 +249,6 @@ func (e *Engine) toolWorkflowSave(t *store.Thread, a map[string]any, reason stri
 	ev := map[string]any{"id": it.ID, "action": "workflow_save", "op": op, "workflow_id": x.ID, "rev": rev, "project_id": t.ProjectID,
 		"project_name": projName, "name": x.Name, "description": x.Description, "graph": x.Graph, "before": before, "changes": changes,
 		"problems": ps, "reason": reason}
-	if ps == nil {
-		ev["problems"] = []wfProblem{}
-	}
 	e.Emit(t.ProjectID, t.ID, "approval", ev, false)
 	note := ""
 	if len(ps) > 0 {
@@ -386,6 +386,6 @@ func (e *Engine) resolveWorkflowApproval(it *store.InboxItem, approved bool, a m
 		}
 	}
 	e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": approved, "action": "workflow_save",
-		"workflow_id": id, "outcome": outcome, "message": msg}, false)
+		"workflow_id": id, "outcome": outcome, "message": forUser(msg)}, false)
 	e.tellOutcome(it.ThreadID, msg, "", false)
 }

@@ -27,6 +27,9 @@ import (
 var ErrNotFound = errors.New("not found")
 var ErrConflict = errors.New("version conflict")
 
+// ErrSlugTaken: another of the project's workflows is started by that name.
+var ErrSlugTaken = errors.New("slug taken")
+
 const schema = `
 CREATE TABLE IF NOT EXISTS providers(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL, api_key TEXT NOT NULL DEFAULT '',

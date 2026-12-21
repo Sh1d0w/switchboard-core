@@ -70,3 +70,38 @@ func TestWorkflowStore(t *testing.T) {
 		t.Fatalf("runs: %d", len(runs))
 	}
 }
+
+// A slug another workflow of the project has is refused on create and rename; an older
+// database's duplicate stays editable while it keeps its slug.
+func TestWorkflowSlugTaken(t *testing.T) {
+	s, err := Open(filepath.Join(t.TempDir(), "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	g := json.RawMessage(`{"blocks":[]}`)
+	a := &Workflow{ProjectID: "p1", Name: "Bug fix", Slug: "bug-fix", Graph: g}
+	if err := s.SaveWorkflow(a, 0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveWorkflow(&Workflow{ProjectID: "p1", Name: "Bug Fix", Slug: "bug-fix", Graph: g}, 0); !errors.Is(err, ErrSlugTaken) {
+		t.Fatalf("create: %v", err)
+	}
+	if err := s.SaveWorkflow(&Workflow{ProjectID: "p2", Name: "Bug fix", Slug: "bug-fix", Graph: g}, 0); err != nil {
+		t.Fatalf("another project: %v", err)
+	}
+	b := &Workflow{ProjectID: "p1", Name: "Triage", Slug: "triage", Graph: g}
+	if err := s.SaveWorkflow(b, 0); err != nil {
+		t.Fatal(err)
+	}
+	b.Slug = "bug-fix"
+	if err := s.SaveWorkflow(b, 1); !errors.Is(err, ErrSlugTaken) {
+		t.Fatalf("rename: %v", err)
+	}
+	if _, err := s.db.Exec(`INSERT INTO workflows(`+wfCols+`) VALUES('wf_dup','p1','Bug fix','bug-fix','',1,'{}','user',1,1)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveWorkflow(&Workflow{ID: "wf_dup", ProjectID: "p1", Name: "Bug fix", Slug: "bug-fix", Graph: g}, 1); err != nil {
+		t.Fatalf("an older duplicate can't be edited: %v", err)
+	}
+}

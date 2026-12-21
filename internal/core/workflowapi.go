@@ -4,6 +4,8 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -75,9 +77,15 @@ func (e *Engine) SaveWorkflow(w *store.Workflow, baseRev int) (*WorkflowView, er
 	}
 	w.Name = strings.TrimSpace(w.Name)
 	w.Slug = workflowSlug(w.Name)
+	if w.Slug == "" {
+		return nil, errors.New("give the workflow a name with letters or digits: `$` starts it by that name")
+	}
 	if err := e.st.SaveWorkflow(w, baseRev); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return nil, wfConflict("the workflow changed since you opened it; reload it")
+		}
+		if errors.Is(err, store.ErrSlugTaken) {
+			return nil, fmt.Errorf("the project has a workflow started by $%s already: pick another name", w.Slug)
 		}
 		return nil, err
 	}
@@ -111,7 +119,11 @@ func (e *Engine) AddFeatureDevWorkflow(projectID string) (*WorkflowView, error) 
 		return nil, err
 	}
 	m := p.DefaultModel
-	w := &store.Workflow{ProjectID: projectID, Name: "Feature dev", Description: "Plan, approve, build and test in a loop, review alongside, verify, then a draft pull request.",
+	name, have := "Feature dev", e.mustWorkflows(projectID)
+	for n := 2; n <= 100 && slices.ContainsFunc(have, func(w store.Workflow) bool { return w.Slug == workflowSlug(name) }); n++ {
+		name = fmt.Sprintf("Feature dev %d", n)
+	}
+	w := &store.Workflow{ProjectID: projectID, Name: name, Description: "Plan, approve, build and test in a loop, review alongside, verify, then a draft pull request.",
 		Graph: featureDevPreset(m, m, m)}
 	return e.SaveWorkflow(w, 0)
 }
@@ -229,7 +241,6 @@ func (e *Engine) ControlRoomView() (*ControlRoom, error) {
 			continue
 		}
 		cr.Live = append(cr.Live, *v)
-		cr.Counts[v.Status]++
 		g, _ := parseGraph(v.Graph)
 		for _, q := range v.Questions {
 			rq := RoomQuestion{WorkflowQuestion: q, Project: v.Project, RunName: v.Name, RunTask: stateLine(v.Task, 120), Block: q.BlockID, ThreadID: v.HostThread}
@@ -249,14 +260,26 @@ func (e *Engine) ControlRoomView() (*ControlRoom, error) {
 		return nil, err
 	}
 	since := time.Now().Add(-24 * time.Hour).UnixMilli()
+	gone := map[string]bool{}
 	for i := range ended {
+		gone[ended[i].ID] = true
 		if ended[i].Ended < since {
 			continue
 		}
 		if v, err := e.runView(&ended[i], false); err == nil {
 			cr.Recent = append(cr.Recent, *v)
-			cr.Counts[v.Status]++
 		}
 	}
+	cr.settle(gone)
 	return cr, nil
+}
+
+// settle drops from the live runs (and their questions) the ones that ended between the two
+// reads, so each run shows once, ended; then counts them.
+func (cr *ControlRoom) settle(ended map[string]bool) {
+	cr.Live = slices.DeleteFunc(cr.Live, func(v RunView) bool { return ended[v.ID] })
+	cr.Questions = slices.DeleteFunc(cr.Questions, func(q RoomQuestion) bool { return ended[q.RunID] })
+	for _, v := range append(slices.Clone(cr.Live), cr.Recent...) {
+		cr.Counts[v.Status]++
+	}
 }

@@ -177,7 +177,8 @@ func (s *Store) WorkflowAt(id string, rev int) (json.RawMessage, error) {
 }
 
 // SaveWorkflow creates w (no ID) or saves a new rev of it; every rev's graph is kept.
-// baseRev, when > 0, must be the stored rev (ErrConflict otherwise).
+// baseRev, when > 0, must be the stored rev (ErrConflict otherwise). A new slug another of the
+// project's workflows has is refused (ErrSlugTaken); one kept on an edit isn't, so older duplicates stay editable.
 func (s *Store) SaveWorkflow(w *Workflow, baseRev int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -187,6 +188,19 @@ func (s *Store) SaveWorkflow(w *Workflow, baseRev int) error {
 	}
 	defer tx.Rollback()
 	t := now()
+	oldSlug := ""
+	if w.ID != "" {
+		_ = tx.QueryRow(`SELECT slug FROM workflows WHERE id=?`, w.ID).Scan(&oldSlug)
+	}
+	if w.Slug != oldSlug {
+		var n int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM workflows WHERE project_id=? AND slug=? AND id<>?`, w.ProjectID, w.Slug, w.ID).Scan(&n); err != nil {
+			return err
+		}
+		if n > 0 {
+			return ErrSlugTaken
+		}
+	}
 	if w.ID == "" {
 		w.ID, w.Rev, w.Created = NewID("wf"), 1, t
 		if w.CreatedBy == "" {

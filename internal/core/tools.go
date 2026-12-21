@@ -1062,8 +1062,11 @@ func (e *Engine) sameApproval(t *store.Thread, a map[string]string) string {
 	ids, _ := e.st.PendingInboxItems(t.ID, a["action"])
 	for _, id := range ids {
 		it, err := e.st.InboxItem(id)
-		var b map[string]string
-		if err != nil || it.Kind != "approval" || json.Unmarshal([]byte(it.Body), &b) != nil {
+		if err != nil || it.Kind != "approval" {
+			continue
+		}
+		b, err := approvalFields(it.Body)
+		if err != nil {
 			continue
 		}
 		same := true
@@ -1560,9 +1563,25 @@ func (e *Engine) AnswerInboxAlways(id, answer string, always bool) error {
 	return nil
 }
 
+// approvalFields: an approval's body, its string fields (a workflow's also carries its problems).
+func approvalFields(body string) (map[string]string, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		return nil, err
+	}
+	a := make(map[string]string, len(raw))
+	for k, v := range raw {
+		var s string
+		if json.Unmarshal(v, &s) == nil {
+			a[k] = s
+		}
+	}
+	return a, nil
+}
+
 func (e *Engine) resolveApproval(it *store.InboxItem, answer string, always bool) error {
-	var a map[string]string
-	if err := json.Unmarshal([]byte(it.Body), &a); err != nil {
+	a, err := approvalFields(it.Body)
+	if err != nil {
 		return err
 	}
 	approved := answer == "approve"

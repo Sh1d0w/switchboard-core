@@ -1899,8 +1899,8 @@ func (e *Engine) declineMcpApprovals(threadID string) {
 		if err != nil {
 			continue
 		}
-		var a map[string]string
-		if json.Unmarshal([]byte(got.Body), &a) != nil {
+		a, err := approvalFields(got.Body)
+		if err != nil {
 			continue
 		}
 		if t, err := e.st.Thread(threadID); err == nil {

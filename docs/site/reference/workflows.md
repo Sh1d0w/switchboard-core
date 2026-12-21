@@ -24,8 +24,8 @@ Every route is Device scope (any paired device, as the chats are).
 | --- | --- | --- |
 | `GET` | `/api/v1/workflows` | `{"workflows": [Workflow]}`, every project's, or `?project=` one's, by name |
 | `GET` | `/api/v1/workflows/{id}` | One `Workflow` |
-| `POST` | `/api/v1/workflows` | `{"project_id", "name", "description", "graph"}`, or `{"project_id", "preset": "feature-dev"}` (the starter, on the project's default model); answers the `Workflow` |
-| `PUT` | `/api/v1/workflows/{id}` | `{"name", "description", "graph", "rev"}`: a new rev. `rev` is the one it was read at: `409` when it moved. A graph with problems is saved (drafts) |
+| `POST` | `/api/v1/workflows` | `{"project_id", "name", "description", "graph"}`, or `{"project_id", "preset": "feature-dev"}` (the starter, on the project's default model, named "Feature dev", else "Feature dev 2"…); answers the `Workflow`. `400` when the name has no letters or digits, or another of the project's workflows has its `slug` |
+| `PUT` | `/api/v1/workflows/{id}` | `{"name", "description", "graph", "rev"}`: a new rev. `rev` is the one it was read at: `409` when it moved. A graph with problems is saved (drafts). `400` when a new name's `slug` is another workflow's of the project (a name that keeps its slug is always taken) |
 | `DELETE` | `/api/v1/workflows/{id}` | Delete it and its revs (its runs stay); `400` while a run of it is going |
 | `POST` | `/api/v1/workflows/validate` | `{"graph"}` → `{"problems": [Problem]}`, nothing saved |
 | `POST` | `/api/v1/workflows/{id}/runs` | `{"task"}`: start a run of its current rev; answers the `Run`. `400` with the first problem when it can't run |
@@ -80,7 +80,8 @@ reached its cap, a pass was refused too often or its chat ended without a report
 
 **ControlRoom**: `live` (`[Run]` with graphs), `recent` (`[Run]` ended in the last 24 h),
 `questions` (`[Question]` plus `project`, `run_name`, `run_task`, `block` (its title) and
-`thread_id` (the pass's chat, else the run's)), `counts` (`{status: n}`).
+`thread_id` (the pass's chat, else the run's)), `counts` (`{status: n}`). A run is in one of
+`live` and `recent` only: one that ends while the view is read is in `recent`, its questions gone.
 
 ## Events
 
