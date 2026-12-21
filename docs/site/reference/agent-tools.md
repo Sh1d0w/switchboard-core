@@ -67,6 +67,7 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 | `project_bootstrap` | yes | yes | yes |
 | `project_bootstrap_save` | yes (not in a chat an automation started) | yes (not in a chat an automation started) | yes (not in a chat an automation started, nor an agent of one) |
 | `automation_list`, `automation_save`, `automation_pause`, `automation_delete` | yes | yes (not in a chat an automation started) | no |
+| `workflow_list`, `workflow_read`, `workflow_validate`, `workflow_save`, `workflow_start` | yes | yes (not in a chat an automation started) | no (nor a workflow's blocks) |
 | `hand_over`, `ack_consult`, `request_consult` | no (a mention there starts an agent) | yes | yes |
 
 How the list is filtered:
@@ -1307,6 +1308,43 @@ Pauses an automation at once. Parameters: `id`, `reason` (both required). Your c
 Deletes an automation and its run history at once (its runs' chats stay). Parameters: `id`, `reason` (both required). Your chat shows "Deleted <Name>" with **Restore**, which brings it back paused.
 
 <!-- source: internal/core/automation_tools.go, internal/core/tools.go (toolsFor, callTool, resolveApproval) -->
+
+## Workflows
+
+Your coordinator and your own chats draft, change and start [workflows](../concepts/workflows.md) when you ask them to. They save through the editor's own save and validation, so the editor and the Control Room show what they made, and `$` starts it like any other. `workflow_save` and `workflow_start` work only in a turn your own message started; otherwise they fail with `changing or starting workflows needs the user's request in this turn…`.
+
+### `switchboard_workflow_list`
+
+Lists the project's workflows: id, name, `$` name, revision, its blocks in order and its first problem. No parameters.
+
+### `switchboard_workflow_read`
+
+`id` (the id or `$` name). Returns the name, description, revision, graph (as `workflow_save` takes it) and problems.
+
+### `switchboard_workflow_validate`
+
+`graph`. Returns the problems that would keep it from running, or that there are none. Nothing is saved.
+
+### `switchboard_workflow_save`
+
+Proposes a new workflow, or a change to one. Nothing is saved until you approve.
+
+| Parameter | Type | Required | Description |
+|---|---|---|---|
+| `id` | string | no | The workflow to change (id or `$` name); leave out to create one. |
+| `rev` | integer | with `id` | The revision the agent read; another one is refused before you're asked. |
+| `name` | string | for a new one | Its name; `$` picks it by this. A name with no a–z or 0–9, or another workflow's, is refused. |
+| `description` | string | no | One line. |
+| `graph` | object | for a new one | The whole graph (blocks and edges, as in [the workflows contract](workflows.md)). |
+| `reason` | string | yes | What you asked for. |
+
+- The graph is parsed and validated first; one that can't be read is refused. One with problems is proposed as a draft, and the agent is told what keeps it from running.
+- The approval (`approval` event, action `workflow_save`) carries the proposal and, for a change, the workflow before it and `changes`: a line per field, block and edge it changes. At most 3 wait per chat.
+- On approval it's saved at the revision the agent read. If you (or anyone) saved the workflow since, nothing is saved (`outcome: "stale"`) and the agent is told to read it again: a proposal never overwrites your edit.
+
+### `switchboard_workflow_start`
+
+`id` (id or `$` name) and `task`. Starts a run, as `$` does; the run shows in the Control Room and the chat is told when it ends.
 
 ## Todos come from OpenCode's own todo tool
 

@@ -7,7 +7,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
-import { ctl, GUEST, saveFiles, sleep, SOCK_DIR, type PromptFile } from "./ctl.ts";
+import { ctl, GUEST, WRITER, saveFiles, sleep, SOCK_DIR, type PromptFile } from "./ctl.ts";
 import { agentPath, cleanStale, guestCommand } from "./guests.ts";
 import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDirs } from "./git.ts";
 import { checkConfigMounts } from "./mounts.ts";
@@ -456,7 +456,7 @@ async function runPrompt(text: string, mailIds: number[], files: PromptFile[] = 
   }
   await watch.stop();
   closeBuf();
-  const unpublished = GUEST ? [] : await publishBranches(); // (a consult agent never commits or pushes)
+  const unpublished = GUEST && !WRITER ? [] : await publishBranches(); // (a consult agent never commits or pushes; a write block does)
   if (unpublished.length) emit("error", { message: `branch not published: ${unpublished.join("; ")}` });
   emit("run_finished", { stop_reason: stopReason, usage });
   await flush();

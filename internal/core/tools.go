@@ -259,8 +259,16 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 	mcpOK := sync.OnceValue(func() bool { return e.mcpAllowed(t) }) // (both connected-tool tools ask; every server is read once)
 	agentWrote := e.agentInitiated(t)                               // (a consult an agent asked for itself: consult.go)
 	advisor := e.advisorGuest(t)                                    // (an advisor's guest reads, and answers: advisorguest.go)
+	block := e.workflowBlockOf(t)                                   // (a workflow block's guest: workflows.go)
 	for _, d := range allTools {
-		if isConsult(t) && consultOff[d.Name] || advisor && !advisorGuestTools[d.Name] {
+		if isConsult(t) && consultOff[d.Name] && !(block != nil && workflowOn[d.Name]) || advisor && !advisorGuestTools[d.Name] {
+			continue
+		}
+		if block != nil && len(block.Tools) > 0 && d.Name != "report" && !slices.Contains(block.Tools, d.Name) {
+			continue
+		}
+		if block != nil && d.Name == "report" {
+			out = append(out, wfReportTool)
 			continue
 		}
 		switch d.Name {
@@ -304,7 +312,8 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 			if t.Kind == "sub" {
 				continue
 			}
-		case "automation_list", "automation_save", "automation_pause", "automation_delete":
+		case "automation_list", "automation_save", "automation_pause", "automation_delete",
+			"workflow_list", "workflow_read", "workflow_validate", "workflow_save", "workflow_start":
 			if !automationToolsFor(t) { // the coordinator and the user's own chats only
 				continue
 			}
@@ -600,6 +609,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if err != nil {
 			return "", fmt.Errorf("no parent to report to")
 		}
+		if e.workflowGuest(t) { // (its report is checked and routed by its run: workflows.go)
+			return e.workflowReported(t, a)
+		}
 		if e.advisorGuest(t) { // its advice is the asker's call's result, not mail (advisorguest.go)
 			return e.advisorAnswered(t, s("result"))
 		}
@@ -864,6 +876,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 
 	case "automation_list", "automation_save", "automation_pause", "automation_delete":
 		return e.automationTool(t, name, a)
+	case "workflow_list", "workflow_read", "workflow_validate", "workflow_save", "workflow_start":
+		return e.workflowTool(t, name, a)
 	case "project_bootstrap", "project_bootstrap_save":
 		return e.bootstrapTool(t, name, a)
 	case "set_timer", "cancel_timer":
@@ -1048,8 +1062,11 @@ func (e *Engine) sameApproval(t *store.Thread, a map[string]string) string {
 	ids, _ := e.st.PendingInboxItems(t.ID, a["action"])
 	for _, id := range ids {
 		it, err := e.st.InboxItem(id)
-		var b map[string]string
-		if err != nil || it.Kind != "approval" || json.Unmarshal([]byte(it.Body), &b) != nil {
+		if err != nil || it.Kind != "approval" {
+			continue
+		}
+		b, err := approvalFields(it.Body)
+		if err != nil {
 			continue
 		}
 		same := true
@@ -1506,6 +1523,11 @@ func (e *Engine) AnswerInbox(id, answer string) error {
 // AnswerInboxAlways is AnswerInbox; always, with an approved connected-tool call, also sets
 // that tool to Allow in the project.
 func (e *Engine) AnswerInboxAlways(id, answer string, always bool) error {
+	if it, err := e.st.InboxItem(id); err == nil && it.Answered == 0 {
+		if qid := runQuestion(it); qid != "" { // a workflow run's question: the run takes the answer
+			return e.answerRunCard(it, qid, answer)
+		}
+	}
 	var asked Ask
 	it, err := e.st.AnswerInbox(id, answer, func(it *store.InboxItem, answer string) (string, error) {
 		var ask Ask
@@ -1546,9 +1568,25 @@ func (e *Engine) AnswerInboxAlways(id, answer string, always bool) error {
 	return nil
 }
 
+// approvalFields: an approval's body, its string fields (a workflow's also carries its problems).
+func approvalFields(body string) (map[string]string, error) {
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(body), &raw); err != nil {
+		return nil, err
+	}
+	a := make(map[string]string, len(raw))
+	for k, v := range raw {
+		var s string
+		if json.Unmarshal(v, &s) == nil {
+			a[k] = s
+		}
+	}
+	return a, nil
+}
+
 func (e *Engine) resolveApproval(it *store.InboxItem, answer string, always bool) error {
-	var a map[string]string
-	if err := json.Unmarshal([]byte(it.Body), &a); err != nil {
+	a, err := approvalFields(it.Body)
+	if err != nil {
 		return err
 	}
 	approved := answer == "approve"
@@ -1562,6 +1600,10 @@ func (e *Engine) resolveApproval(it *store.InboxItem, answer string, always bool
 	}
 	if a["action"] == "automation_save" { // an agent's automation, saved only as the user approved it
 		e.resolveAutomationApproval(it, approved, a)
+		return nil
+	}
+	if a["action"] == "workflow_save" { // an agent's workflow, saved only as the user approved it, at the rev it read
+		e.resolveWorkflowApproval(it, approved, a)
 		return nil
 	}
 	if a["action"] == "bootstrap_save" { // an agent's bootstrap script, saved and built as the user approved it

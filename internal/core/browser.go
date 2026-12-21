@@ -109,6 +109,7 @@ func browserOn(p *store.Project) bool { return p != nil && p.BrowserOn() }
 // browserFor: the chat has a browser (a working chat with a shell, in a project with the
 // browser on, whose container started with it).
 func (e *Engine) browserFor(t *store.Thread) bool {
+	t = e.resourceChat(t)
 	if leanChat(t) || isConsult(t) {
 		return false
 	}
@@ -815,6 +816,7 @@ func browserAnswer(s chatweb.Status) BrowserAnswer {
 
 // browserTool runs the agent's browser_start, browser_status and browser_stop.
 func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread, name string, raw json.RawMessage) (string, error) {
+	t, rt = e.resourceRT(t, rt)
 	if !e.browserFor(t) {
 		return "", errors.New(e.noBrowserWhy(t))
 	}
@@ -924,6 +926,7 @@ func (e *Engine) browserRefusedAtLimit(machineID, why string) {
 
 // browserPreamble is the agent's line about its browser ("" when it has none).
 func (e *Engine) browserPreamble(p *store.Project, t *store.Thread) string {
+	t = e.resourceChat(t)
 	if !browserOn(p) || leanChat(t) || isConsult(t) {
 		return ""
 	}
@@ -947,7 +950,7 @@ func (e *Engine) noBrowserWhy(t *store.Thread) string {
 	if p, err := e.st.Project(t.ProjectID); err == nil && !browserOn(p) {
 		return "this project's browser is off (the user turns it on in Project settings → Docker & devices)"
 	}
-	if leanChat(t) || isConsult(t) {
+	if t = e.resourceChat(t); leanChat(t) || isConsult(t) {
 		return "this chat has no browser (it has no shell)"
 	}
 	return "this chat has no browser yet: the browser was turned on after its container started (it gets one when its container next starts)"
@@ -1306,7 +1309,7 @@ func (e *Engine) browserQuietIdle(ctx context.Context, now time.Time) {
 		if e.browserHeld(t.ID) { // (a user in control: control's own 5 minutes bound it)
 			continue
 		}
-		idle, rule := e.browserIdleFor(t, &r, e.inTurn(t))
+		idle, rule := e.browserIdleFor(t, &r, e.inTurn(t) || e.runWorking(t))
 		since := time.UnixMilli(max(r.LastUsedAt, r.StartedAt))
 		if v, ok := e.devTurnEnded.Load(t.ID); ok && v.(time.Time).After(since) && rule == idleQuiet {
 			since = v.(time.Time) // (the quiet rule counts from the turn's end)

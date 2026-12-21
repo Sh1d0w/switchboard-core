@@ -118,6 +118,16 @@ type consultRecord struct {
 	Outcome   string `json:"outcome,omitempty"`
 	Why       string `json:"why,omitempty"`
 	Left      int    `json:"left,omitempty"` // processes its end had to kill after its runner (-1: not confirmed)
+	// a workflow's block (Initiator workflowInitiator: workflows.go)
+	Step   string `json:"step,omitempty"`
+	Block  string `json:"block,omitempty"`
+	Pass   int    `json:"pass,omitempty"`
+	Writer bool   `json:"writer,omitempty"`
+}
+
+// consultStart: the command that has the host's runner start the guest.
+func consultStart(id string, rec consultRecord) Command {
+	return Command{Type: "consult_start", Consult: id, Writer: rec.Writer, Block: rec.Block, Pass: rec.Pass}
 }
 
 // The caps on consults an agent asks for itself (request_consult): at most 3 a turn and 2 at a
@@ -506,7 +516,7 @@ func (rt *threadRT) consultTurnStarted() {
 
 // emitConsult tells the apps how a consult stands, in the chat that asked it (its card).
 func (e *Engine) emitConsult(asker, c *store.Thread, state string, extra map[string]any) {
-	if e.consultRec(c.ID).Initiator == advisorInitiator { // (its advice card is the asker's: advisorguest.go)
+	if i := e.consultRec(c.ID).Initiator; i == advisorInitiator || i == workflowInitiator { // (its advice card is the asker's: advisorguest.go; a block's run shows it: workflows.go)
 		return
 	}
 	p := map[string]any{"child": c.ID, "model": c.ModelID, "label": e.modelName(c.ModelID), "title": c.Title, "state": state}
@@ -651,7 +661,7 @@ func (e *Engine) launchConsult(id, summary, why string) bool {
 
 // consultTask is the consult's first message.
 func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary, why string) string {
-	if rec.Initiator == advisorInitiator { // (the advisor's frame and the plane's brief: advisorguest.go)
+	if rec.Initiator == advisorInitiator || rec.Initiator == workflowInitiator { // (the advisor's frame and the plane's brief: advisorguest.go; a block's prompt: workflows.go)
 		return rec.Task
 	}
 	var b strings.Builder
@@ -1043,8 +1053,8 @@ func (e *Engine) launchGuest(id string, host *store.Thread, rt *threadRT) bool {
 		return false
 	}
 	e.guestRuntime(id, host.ID, rt.machine)
-	e.updateConsult(id, func(r *consultRecord) { r.Launched = time.Now().UnixMilli() })
-	rt.push(Command{Type: "consult_start", Consult: id})
+	rec := e.updateConsult(id, func(r *consultRecord) { r.Launched = time.Now().UnixMilli() })
+	rt.push(consultStart(id, rec))
 	return true
 }
 
@@ -1244,6 +1254,10 @@ func (e *Engine) consultTurnEnded(c *store.Thread, stopReason string) {
 		e.advisorTurnEnded(c, stopReason)
 		return
 	}
+	if e.consultRec(c.ID).Initiator == workflowInitiator {
+		e.workflowTurnEnded(c, stopReason)
+		return
+	}
 	switch rec := e.consultRec(c.ID); {
 	case rec.Report != 0:
 		e.goBG(func() { e.endConsult(c.ID, outcomeFinished, "") })
@@ -1342,7 +1356,9 @@ func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone bool) {
 				e.Emit(asker.ProjectID, asker.ID, "artifact", map[string]any{"id": a.ID, "title": a.Title, "kind": a.Kind, "version": a.Version, "action": "moved", "by": id}, false)
 			}
 		}
-		if rec.Report == 0 && rec.Initiator != advisorInitiator { // (its report told the asker of its changes: consultReported; an advisor's answer or failure is its call's result)
+		if rec.Initiator == workflowInitiator { // (its run hears of it, not the run's host chat)
+			e.goBG(func() { e.workflowGuestEnded(rec, why) })
+		} else if rec.Report == 0 && rec.Initiator != advisorInitiator { // (its report told the asker of its changes: consultReported; an advisor's answer or failure is its call's result)
 			e.consultChangesEvent(asker, c, edited, ran)
 			if outcome != outcomeCancelled || !(e.userStopped(asker) || why == whyAskerDone) { // (the user's Stop or Done of the chat: nothing for it to act on)
 				e.tellAskerEnded(asker, c, outcome, why, edited, ran)
@@ -1786,7 +1802,7 @@ func (e *Engine) restoreConsults(threads []store.Thread) {
 				e.guestRuntime(t.ID, host.ID, hrt.machine)
 				_ = e.st.RequeueMail(t.ID)                               // (as for any chat: its runner never confirmed what it was being handed)
 				if !rec.Seen && !hrt.hasCommand("consult_start", t.ID) { // (asked to start just before the restart: the runner may never have taken it; it starts one runner per consult)
-					hrt.push(Command{Type: "consult_start", Consult: t.ID})
+					hrt.push(consultStart(t.ID, rec))
 				}
 			case hrt != nil:
 				e.goBG(func() { e.startGuest(t.ID) })

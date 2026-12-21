@@ -544,8 +544,8 @@ func (e *Engine) reconcileBootstrapApprovals() {
 	}
 	const interrupted = "[Approved by the user, but not saved] The server stopped before the image was built. Propose the script again if it's still needed."
 	for _, it := range items {
-		var a map[string]string
-		if json.Unmarshal([]byte(it.Body), &a) != nil {
+		a, err := approvalFields(it.Body)
+		if err != nil {
 			continue
 		}
 		if it.Answer != "approve" {

@@ -321,6 +321,11 @@ func automationChanges(a, b *store.Automation) []string {
 	return out
 }
 
+const notSaved = "[Approved by the user, but not saved] "
+
+// forUser: an outcome told to the agent, as the user's card shows it (the card says it wasn't saved).
+func forUser(msg string) string { return strings.TrimPrefix(msg, notSaved) }
+
 // resolveAutomationApproval saves exactly what the agent proposed, when the user approved it
 // and the automation is still at the revision the agent saw; the agent is told either way.
 func (e *Engine) resolveAutomationApproval(it *store.InboxItem, approved bool, a map[string]string) {
@@ -329,9 +334,9 @@ func (e *Engine) resolveAutomationApproval(it *store.InboxItem, approved bool, a
 		outcome, msg, autoID = e.applyProposal(it, a)
 	}
 	e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": approved, "action": "automation_save",
-		"automation_id": autoID, "outcome": outcome, "message": msg}, false)
+		"automation_id": autoID, "outcome": outcome, "message": forUser(msg)}, false)
 	if outcome == "failed" || outcome == "stale" {
-		e.Emit(it.ProjectID, it.ThreadID, "error", map[string]string{"message": "Not saved: " + strings.TrimPrefix(msg, "[Approved by the user, but not saved] ")}, false)
+		e.Emit(it.ProjectID, it.ThreadID, "error", map[string]string{"message": "Not saved: " + forUser(msg)}, false)
 	}
 	e.tellOutcome(it.ThreadID, msg, "", false)
 }
@@ -351,7 +356,7 @@ func (e *Engine) applyProposal(it *store.InboxItem, a map[string]string) (outcom
 		Enabled bool     `json:"enabled"`
 	}
 	failed := func(err error) (string, string, string) {
-		return "failed", "[Approved by the user, but not saved] " + err.Error(), a["automation_id"]
+		return "failed", notSaved + err.Error(), a["automation_id"]
 	}
 	if err := json.Unmarshal([]byte(a["payload"]), &def); err != nil {
 		return failed(err)
@@ -365,7 +370,7 @@ func (e *Engine) applyProposal(it *store.InboxItem, a map[string]string) (outcom
 		}
 		rev, _ := strconv.Atoi(a["rev"])
 		stale := func() (string, string, string) {
-			return "stale", fmt.Sprintf("[Approved by the user, but not saved] The automation %q changed after you proposed this (it is at revision %d, you saw %d). Read it again (automation_list) and propose again if your change is still needed.", cur.Name, cur.Rev, rev), cur.ID
+			return "stale", fmt.Sprintf(notSaved+"The automation %q changed after you proposed this (it is at revision %d, you saw %d). Read it again (automation_list) and propose again if your change is still needed.", cur.Name, cur.Rev, rev), cur.ID
 		}
 		if cur.Rev != rev {
 			return stale()
@@ -436,8 +441,8 @@ func (e *Engine) replaceProposal(inboxID string, x *store.Automation) {
 		return
 	}
 	it, err := e.st.AnswerInbox(inboxID, "deny", func(it *store.InboxItem, ans string) (string, error) {
-		var a map[string]string
-		if it.Kind != "approval" || json.Unmarshal([]byte(it.Body), &a) != nil || a["action"] != "automation_save" {
+		a, err := approvalFields(it.Body)
+		if it.Kind != "approval" || err != nil || a["action"] != "automation_save" {
 			return "", fmt.Errorf("not an automation proposal")
 		}
 		return ans, nil

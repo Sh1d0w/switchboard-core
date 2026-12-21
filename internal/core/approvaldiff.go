@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -32,8 +31,8 @@ func (e *Engine) ApprovalDiff(ctx context.Context, itemID string) (*RepoChanges,
 	if err != nil {
 		return nil, err
 	}
-	var a map[string]string
-	if it.Kind != "approval" || json.Unmarshal([]byte(it.Body), &a) != nil ||
+	a, err := approvalFields(it.Body)
+	if it.Kind != "approval" || err != nil ||
 		(a["action"] != "push_branch" && a["action"] != "open_pull_request") || a["key"] == "" {
 		return nil, errNotGitApproval
 	}

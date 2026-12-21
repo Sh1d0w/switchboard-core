@@ -151,6 +151,7 @@ type Engine struct {
 	consultRetrying  atomic.Bool                                                                                      // retryEnds under way
 	consultSeams     *consultSeams                                                                                    // tests: Docker and the config write stood in for (nil: the real ones)
 	adviseSeam       func(ctx context.Context, t *store.Thread, m *store.Model, system, brief string) (string, error) // tests: the advisor's guest stood in for (nil: the real one)
+	wfSeam           func(s *store.WorkflowStep, prompt string)                                                       // tests: a block's guest stood in for (nil: a real one)
 	queued           map[string][]Command                                                                             // control for a chat whose runtime is being made (contextactions.go; under mu)
 	emitMu           sync.Mutex                                                                                       // keeps event ids and publish order identical
 	masks            maskCache                                                                                        // what the masks mask (servermask.go)

@@ -112,7 +112,7 @@ Until the client is connected and has at least one provider and one project, the
 | Call | Answer |
 |---|---|
 | `GET /api/v1/health` | `{"ok": true, "mode": "local", "version": "<build>", "api": <n>, "api_min": <n>, "time": "<RFC 3339>"}` |
-| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network", "security"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, how it's reached (below), and its device auth state (`security`, below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log), `"operator": true` (Operator: [its contract](operator.md)), `"pull_preview": true` (a request's preview, media and merge: below, **Ready to merge**), `"update_one_confirm": true` (an update's uploads are staging and its `POST /server/update` is the one confirmed request: below, **Update server**); a server without the key hasn't the feature |
+| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network", "security"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, how it's reached (below), and its device auth state (`security`, below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log), `"operator": true` (Operator: [its contract](operator.md)), `"pull_preview": true` (a request's preview, media and merge: below, **Ready to merge**), `"workflows": true` (workflows, their runs and the Control Room: [their contract](workflows.md)), `"update_one_confirm": true` (an update's uploads are staging and its `POST /server/update` is the one confirmed request: below, **Update server**); a server without the key hasn't the feature |
 | `GET /api/v1/whoami` → `security` | `{"mode", "claimed", "grace_until", "grace_expired", "claim_available"[, "device"]}` (`device` — `{"id", "name", "scope", "caps"}`, the caller's own — only for a paired caller): the server's device auth mode (`none` — a server that doesn't check devices — `locked`, `optional`, `grace`, `enforced`), whether an Owner device exists, when the grace was planned to end (ms; 0: none) and whether it has — a banner's date: nothing is cut off at it, the Owner ends the grace — and whether a claim is possible (a server with no Owner yet: it can be claimed with the bootstrap secret). **`network` is trimmed for unpaired callers** (a server in `grace` or `optional` mode answers unpaired requests, but not with its network map): a client reads `security` to know what it is, and on a `401 {"error": "pair_required"}` (or `device_revoked`: drop the token first) to open its pairing screen |
 
 Every API response also carries `Switchboard-Api: <api_min>-<api>` (today `1-2`), the host
@@ -246,7 +246,8 @@ Getting a token, and what a client does with the answers:
   `POST /api/v1/auth/pair {"code", "name", "kind"}` → `{"device", "token"}`. The code says the
   device's scope (Device, or Owner) and its capabilities (a Device-scope phone may carry
   `approve`: answering the agents' approvals and grant-bearing questions,
-  `POST /api/v1/inbox/{id}/answer` — it confirms nothing); a device can't raise its own. An
+  `POST /api/v1/inbox/{id}/answer` — it confirms nothing; a workflow run's questions, gates
+  included, need no `approve` on either route); a device can't raise its own. An
   **Owner-scope code** creates a new confirmer, so it takes a **confirm credential** like the
   routes below (a stolen Owner token alone can't mint a second Owner); a Device-scope code is a
   plain Owner action, `approve` included — as is giving an existing device `approve` with
@@ -605,7 +606,7 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 | `pull_request` | yes | `repo`, `number`, `title`, `url`, `kind` (`pull_request`, `merge_request`), `base`, `branch`, `exists`, `draft`; in the coordinator's chat also `from` (the agent's chat) | A Git card "Opened pull request #N" or "Updated merge request #N" with the repository and title, the request's status chips, and in the coordinator's chat "by" and the agent's title; **Copy link** copies `url`, **Open** goes to it (section 4). |
 | `pulls` | no | `project` | Project-level: the project's list of requests changed. If it's the open project, reloads `GET /projects/{id}/pulls` (once for a burst). |
 | `pushed` | yes | `repo`, `branch`, `commit`, `url` | A Git card "Pushed branch to repo"; **Open** goes to `url`. |
-| `question` | yes | `id`, `text`, `ask`: `{kind, options, allow_other, network?}` (`network: {host}` on a network access request, NOTIF-006) | Reloads the inbox. A question card (section 4). In another chat: marks it unread. |
+| `question` | yes | `id`, `text`, `ask`: `{kind, options, allow_other, network?, workflow_question?}` (`network: {host}` on a network access request, NOTIF-006; `workflow_question` on a workflow run's question, [Workflows](workflows.md#events)) | Reloads the inbox. A question card (section 4). In another chat: marks it unread. |
 | `rate_limited` | yes | `provider`, `retry_after` (seconds) | A warning line "provider is limiting requests; retrying in N s". |
 | `relayed` | yes | `to` | Not emitted any more (older servers only). Show nothing. |
 | `schedule_ran` | yes | `schedule`, `child` | (Older transcripts.) In the main chat: "Scheduled run started: name"; tap opens the new chat. |
@@ -1085,6 +1086,7 @@ The steps, in order (`remote` false: no `sending`, `pulling` or `building`; on a
 | `push_branch` | The agent wants to push without the user's go-ahead | `repo`, `branch` (the target; empty for the chat's own), `chat_branch`, `commit`, `key`, and the unused `title`, `body`, `base` |
 | `open_pull_request` | The agent wants to open a PR/MR | the same, with `title` (required), `body` and `base` |
 | `tool` | A permission request: in a project with `permission: "ask"`, a command or file edit waits for the user (30 min at most) | `title`, `kind` (`edit` or `execute`), `detail` |
+| `workflow_save` | An agent proposes a new workflow or a change to one (`op` `create` or `edit`) | `op`, `name`, `project`, `project_id`, `workflow_id` (empty for a new one), `rev` (the one it read), `payload` (JSON `{name, description, graph}`), `changes` (a line each), `reason`, and `problems`, the one field that isn't a string: `[Problem]` (`[]`: it can run) |
 | `mcp_call` | An agent called a connected tool set to Ask (or any connected tool in an ask-mode project). At most 3 wait per chat; stopping the chat declines them. | All strings: `server_id`, `server_name`, `server` (slug), `tool`, `title`, `args` (the exact arguments as canonical JSON: parse it), `def_hash`, `destructive` (`"1"` or `""`) |
 
 An `mcp_auth` item has no chat (`thread_id` is empty) and its `body` is JSON `{action: "mcp_auth", server_id, server_name, reason}`. There is at most one per project and server, and the server closes it (with `inbox_resolved`) once the server is signed in again. Its **Sign in** opens Settings → Connections → Connected tools, or, when the server (from `GET /mcp/servers`) has a `project_id`, that project's settings on Network & tools.
@@ -1148,6 +1150,7 @@ What the app tells the user outside its window while it runs (feature NOTIF-005;
   - `skill_save` / `skill_import` / `skill_delete`: "<chat> wants to save / install / delete a skill", then the name.
   - `automation_save`: "<chat> wants to save an automation" ("…to change an automation" for `op` `edit`).
   - `bootstrap_save`: "<chat> wants to change the bootstrap script".
+  - `workflow_save`: "<chat> wants to save a workflow" ("…to change a workflow" for `op` `edit`), then the name.
   - Automation notices: "Automation couldn't start: <name>" (its `error`), or "Automations paused after a restore" (its `error`, the server's explanation).
   - `mcp_auth`: "<server_name> needs you to sign in again" (the reason).
   - Anything else: "<chat> needs your approval" (an approval) or "<chat> needs you". With no chat, "An agent".
@@ -1184,6 +1187,8 @@ A question's `ask` is `{kind, options, allow_other, network?}`:
 Unless `allow_other` is false (always true for `text`), **Something else…** opens a field to answer in your own words; for `multi`, the typed answer is sent after the ticked labels. A missing `ask` means `text`.
 
 `network`, when present, is `{host}`: the card is a **network access request** (NOTIF-006, the server's card asking you to let the chat reach one host the project's allowlist refused). Show the host as the card's anchor (a globe icon and the host name, above the question text); the options are the server's fixed three (Deny / Allow for this chat / Always allow) and the answer is one of those exact labels — the server sends `allow_other: false`, so "Something else…" is already hidden. A client that ignores `network` renders a plain choice card and still answers correctly; the host shown is the server's, from its own record of the refusal, and only that exact host is ever granted.
+
+`workflow_question`, when present, is the id of a workflow run's question (an approval gate, a loop at its cap, a block that needs the user): a plain choice card, answered with an option's label; the server closes it when the question is answered in the Control Room or goes out of date. The Control Room's **All chats** filter leaves these out, as its own questions list has them ([Workflows](workflows.md#events)).
 
 Behaviour to copy:
 
@@ -1763,6 +1768,12 @@ The assistant built into the server has a contract of its own: [Operator](operat
 - **Keys (desktop):** **Ctrl+O** opens Operator.
 
 <!-- source: internal/api/operator.go, docs/site/reference/operator.md -->
+
+### Workflows and the Control Room
+
+Workflows have a contract of their own: [Workflows](workflows.md) (gate, routes, objects, events, rendering). In short: show the **Control Room** and the composer's `$` picker only when `/whoami` says `"workflows": true`; the run's state comes as `workflow_run`, `workflow_step` and `workflow_question` events on `/stream`; a question is answered with one of its option ids; Android edits a block's fields, not the graph.
+
+<!-- source: internal/api/workflows.go, docs/site/reference/workflows.md -->
 
 ### Skills and the `/` picker
 

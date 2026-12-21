@@ -389,8 +389,7 @@ func (e *Engine) dropApprovals(t *store.Thread) {
 			if err != nil { // (answered meanwhile)
 				continue
 			}
-			var a map[string]string
-			if json.Unmarshal([]byte(it.Body), &a) == nil {
+			if a, err := approvalFields(it.Body); err == nil {
 				e.dropStage(it.ProjectID, a["repo"], a["key"])
 			}
 			e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": false, "action": action,

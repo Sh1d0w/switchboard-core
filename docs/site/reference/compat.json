@@ -13,6 +13,6 @@
   },
   "keys": {
     "health": ["api", "api_min", "mode", "ok", "time", "version"],
-    "whoami": ["api", "api_min", "arch", "feed", "log", "network", "operator", "pull_preview", "restartable", "security", "updatable", "update_one_confirm", "url", "version"]
+    "whoami": ["api", "api_min", "arch", "feed", "log", "network", "operator", "pull_preview", "restartable", "security", "updatable", "update_one_confirm", "url", "version", "workflows"]
   }
 }
