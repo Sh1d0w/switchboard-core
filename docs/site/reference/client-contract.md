@@ -246,7 +246,8 @@ Getting a token, and what a client does with the answers:
   `POST /api/v1/auth/pair {"code", "name", "kind"}` → `{"device", "token"}`. The code says the
   device's scope (Device, or Owner) and its capabilities (a Device-scope phone may carry
   `approve`: answering the agents' approvals and grant-bearing questions,
-  `POST /api/v1/inbox/{id}/answer` — it confirms nothing); a device can't raise its own. An
+  `POST /api/v1/inbox/{id}/answer` — it confirms nothing; a workflow run's questions, gates
+  included, need no `approve` on either route); a device can't raise its own. An
   **Owner-scope code** creates a new confirmer, so it takes a **confirm credential** like the
   routes below (a stolen Owner token alone can't mint a second Owner); a Device-scope code is a
   plain Owner action, `approve` included — as is giving an existing device `approve` with
