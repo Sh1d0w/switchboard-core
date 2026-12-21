@@ -181,6 +181,9 @@ script in project settings.
 - The coordinator hands the job to an agent, which loads the `bootstrap` skill.
 - The agent reads your repositories broadly: docs, CI files, containers, version pins,
   build files, tests.
+- When the project runs a runtime inside Docker (k3d/k3s, kind, minikube, Docker-in-Docker),
+  it points that runtime at the [image cache](docker-for-agents.md#the-image-cache) before its
+  first pull, e.g. `k3d cluster create --registry-config /sb/docker/registry/registries.yaml`.
 - It writes a **pinned, checksum-verified, idempotent** script for the base image.
 - It checks what it can without root: the script's syntax, each download and its checksum
   in a scratch folder, each tool's version, and Debian package names.

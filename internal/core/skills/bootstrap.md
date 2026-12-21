@@ -107,6 +107,24 @@ Search across all of them, for example
 For each tool, note the version wanted and the file that says so. When files disagree (README
 says Node 18, CI uses 20), trust CI and mention it.
 
+## 3a. Nested runtimes: mirror before the first inner pull
+
+Applies whenever a bootstrap (or the project it serves) runs Docker inside a container or VM
+and then another runtime inside that — k3d/k3s/containerd, kind, minikube, Docker-in-Docker.
+The inner runtime has its own image store: it does **not** inherit the host Docker VM's shared
+image cache, even though host `docker pull` and `docker build` use it.
+
+- **Configure the registry mirror before the first pull by the inner runtime**, not only
+  afterwards. Installing the mirror after cluster creation means the initial `rancher/k3s`
+  image and the k3s system images were already pulled from upstream.
+- Example: pass `--registry-config /sb/docker/registry/registries.yaml` on
+  `k3d cluster create` (mirror at `198.18.0.1:31998`). Keep any later merged write to the
+  node's `/etc/rancher/k3s/registries.yaml` only for extra config, e.g. gcr.io auth.
+- Related: each chat's Docker VM disk is fresh, even when the project image is reused. The
+  machine shared image cache is keyed by digest and tags are always re-checked, so a first-seen
+  or evicted digest still downloads once. `ContainerCreating` after a Tilt or similar restart
+  does not necessarily mean every layer was re-downloaded.
+
 ## 4. Write the script
 
 Rules:
