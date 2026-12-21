@@ -1657,6 +1657,7 @@ func (e *Engine) restore(again bool) {
 	}
 	e.removeStrayContainers()
 	threads, _ := e.st.Threads("")
+	defer e.restoreWorkflowRuns()    // (after the consults: a block whose chat ended waits on the user)
 	defer e.restoreConsults(threads) // (after their hosts: consult.go)
 	for _, t := range threads {
 		if isConsult(&t) {

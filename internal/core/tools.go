@@ -259,8 +259,16 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 	mcpOK := sync.OnceValue(func() bool { return e.mcpAllowed(t) }) // (both connected-tool tools ask; every server is read once)
 	agentWrote := e.agentInitiated(t)                               // (a consult an agent asked for itself: consult.go)
 	advisor := e.advisorGuest(t)                                    // (an advisor's guest reads, and answers: advisorguest.go)
+	block := e.workflowBlockOf(t)                                   // (a workflow block's guest: workflows.go)
 	for _, d := range allTools {
-		if isConsult(t) && consultOff[d.Name] || advisor && !advisorGuestTools[d.Name] {
+		if isConsult(t) && consultOff[d.Name] && !(block != nil && workflowOn[d.Name]) || advisor && !advisorGuestTools[d.Name] {
+			continue
+		}
+		if block != nil && len(block.Tools) > 0 && d.Name != "report" && !slices.Contains(block.Tools, d.Name) {
+			continue
+		}
+		if block != nil && d.Name == "report" {
+			out = append(out, wfReportTool)
 			continue
 		}
 		switch d.Name {
@@ -599,6 +607,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		parent, err := e.st.Thread(t.ParentID)
 		if err != nil {
 			return "", fmt.Errorf("no parent to report to")
+		}
+		if e.workflowGuest(t) { // (its report is checked and routed by its run: workflows.go)
+			return e.workflowReported(t, a)
 		}
 		if e.advisorGuest(t) { // its advice is the asker's call's result, not mail (advisorguest.go)
 			return e.advisorAnswered(t, s("result"))
