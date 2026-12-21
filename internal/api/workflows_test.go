@@ -52,6 +52,12 @@ func TestWorkflowsAPI(t *testing.T) {
 	id := out["id"].(string)
 	graph, _ := json.Marshal(out["graph"])
 
+	if code, out = do(t, h, "POST", "/api/v1/workflows", "", fmt.Sprintf(`{"project_id":%q,"name":"Сборка","graph":%s}`, p.ID, graph)); code != 400 {
+		t.Fatalf("a name without a-z or 0-9: %d %v", code, out)
+	}
+	if code, out = do(t, h, "PUT", "/api/v1/workflows/"+id, "", fmt.Sprintf(`{"name":"…","graph":%s,"rev":1}`, graph)); code != 400 {
+		t.Fatalf("renamed to a name without a-z or 0-9: %d %v", code, out)
+	}
 	code, out = do(t, h, "GET", "/api/v1/workflows?project="+p.ID, "", "")
 	if ws, _ := out["workflows"].([]any); code != 200 || len(ws) != 1 {
 		t.Fatalf("list: %d %v", code, out)

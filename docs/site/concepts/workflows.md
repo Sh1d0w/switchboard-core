@@ -77,7 +77,8 @@ data.
 ## Starting one
 
 - In the composer, type `$`, pick a workflow, then write the task and send: the run starts on
-  that text.
+  that text. `$` picks it by its name in lower case with dashes, so a name needs a letter a–z
+  or a digit, and no two of a project's workflows share one.
 - **Feature dev** is the starter: Planner → your approval → Implementer → Tester and Reviewer side
   by side → Verifier → a draft pull request. Tester and your approval can send the work back
   (each at most 3 times). Add it from the Control Room's **New workflow**.

@@ -48,10 +48,16 @@ func TestWorkflowSlugsAreUniqueInAProject(t *testing.T) {
 	if _, err := h.e.SaveWorkflow(&store.Workflow{ID: a.ID, Name: "Bug Fix", Graph: g}, a.Rev); err != nil {
 		t.Fatalf("its own slug refused: %v", err)
 	}
-	for range 2 {
-		if w, err := h.e.SaveWorkflow(&store.Workflow{ProjectID: h.p.ID, Name: "Сборка", Graph: g}, 0); err != nil || w.Slug != "" {
-			t.Fatalf("a name without a-z: %+v %v", w, err)
+	for _, name := range []string{"Сборка", "!!!"} {
+		if w, err := h.e.SaveWorkflow(&store.Workflow{ProjectID: h.p.ID, Name: name, Graph: g}, 0); !errors.Is(err, errNoSlug) {
+			t.Fatalf("a name without a-z or 0-9 (%q): %+v %v", name, w, err)
 		}
+	}
+	if _, err := h.e.SaveWorkflow(&store.Workflow{ID: b.ID, Name: "Сборка", Graph: g}, b.Rev); !errors.Is(err, errNoSlug) {
+		t.Fatalf("renamed to a name without a-z: %v", err)
+	}
+	if w, err := h.e.SaveWorkflow(&store.Workflow{ProjectID: h.p.ID, Name: "Сборка 2", Graph: g}, 0); err != nil || w.Slug != "2" {
+		t.Fatalf("a digit makes a slug: %+v %v", w, err)
 	}
 	// an older database's duplicate: the coordinator may propose an edit that keeps its name
 	db, err := sql.Open("sqlite", filepath.Join(h.e.cfg.DataDir, "db"))
@@ -72,6 +78,9 @@ func TestWorkflowSlugsAreUniqueInAProject(t *testing.T) {
 	}
 	if _, err := tool(t, h.e, main, "workflow_save", map[string]any{"id": b.ID, "rev": b.Rev, "name": "Bug fix", "reason": "r"}); err == nil || !strings.Contains(err.Error(), "already") {
 		t.Fatal("proposed a rename onto another workflow's slug")
+	}
+	if _, err := tool(t, h.e, main, "workflow_save", map[string]any{"name": "Сборка", "graph": json.RawMessage(g), "reason": "r"}); err == nil || !strings.Contains(err.Error(), "a letter a–z") {
+		t.Fatalf("proposed a name without a-z: %v", err)
 	}
 	for _, want := range []string{"Feature dev", "Feature dev 2"} {
 		if w, err := h.e.AddFeatureDevWorkflow(h.p.ID); err != nil || w.Name != want {

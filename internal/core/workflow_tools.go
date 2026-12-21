@@ -214,8 +214,11 @@ func (e *Engine) toolWorkflowSave(t *store.Thread, a map[string]any, reason stri
 		return "", errors.New("give the workflow its graph (nothing was proposed)")
 	}
 	slug := workflowSlug(x.Name)
+	if slug == "" {
+		return "", fmt.Errorf("%v (nothing was proposed)", errNoSlug)
+	}
 	for _, w := range e.mustWorkflows(t.ProjectID) {
-		if slug != "" && (cur == nil || slug != cur.Slug) && w.Slug == slug && (cur == nil || w.ID != cur.ID) {
+		if (cur == nil || slug != cur.Slug) && w.Slug == slug && (cur == nil || w.ID != cur.ID) {
 			return "", fmt.Errorf("the project has a workflow named %q already: pick another name, or change that one (nothing was proposed)", w.Name)
 		}
 	}

@@ -77,6 +77,9 @@ func (e *Engine) SaveWorkflow(w *store.Workflow, baseRev int) (*WorkflowView, er
 	}
 	w.Name = strings.TrimSpace(w.Name)
 	w.Slug = workflowSlug(w.Name)
+	if w.Slug == "" {
+		return nil, errNoSlug
+	}
 	if err := e.st.SaveWorkflow(w, baseRev); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return nil, wfConflict("the workflow changed since you opened it; reload it")
@@ -125,6 +128,8 @@ func (e *Engine) AddFeatureDevWorkflow(projectID string) (*WorkflowView, error) 
 		Graph: featureDevPreset(m, m, m)}
 	return e.SaveWorkflow(w, 0)
 }
+
+var errNoSlug = errors.New("give the workflow a name with a letter a–z or a digit, so $ can start it")
 
 // workflowSlug: the name as `$` picks it (lower case, dashes).
 func workflowSlug(name string) string {
