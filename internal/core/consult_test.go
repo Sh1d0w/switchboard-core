@@ -111,6 +111,13 @@ func TestConsultAskedInAnAgentChat(t *testing.T) {
 	if !strings.Contains(p, "Reviewing a change?") || !strings.Contains(p, "code-review` skill") { // (a review consult loads the skill and goes wide)
 		t.Errorf("its preamble lacks the review guidance")
 	}
+	const appMap = "## Questions about the Switchboard app itself"
+	if strings.Contains(p, appMap) || !strings.Contains(p, "\n## Who is speaking") || !strings.Contains(p, "\n## Skills\n") {
+		t.Errorf("a consult's preamble should drop only the app map")
+	}
+	if ap := e.renderPreamble(pr, agent, &store.Model{}); !strings.Contains(ap, appMap) {
+		t.Errorf("an agent's preamble lost the app map")
+	}
 
 	call := func(th *store.Thread, name, args string) (string, error) {
 		return e.callTool(context.Background(), nil, th, name, json.RawMessage(args))
