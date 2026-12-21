@@ -153,5 +153,11 @@ you hoped it shows: describe what the frames show.
 `switchboard_attach` the video (and any screenshots) with a caption of the steps it shows
 ("Menu → drawer slides in → Escape closes it → backdrop click closes it"). A picture or video you
 haven't looked at yet comes back to you first: look, then call attach again with the same path.
-Name the files in your report. A recording to be cut, captioned or zoomed for others (a demo, a
+Name the files in your report.
+
+**In a pull request too:** `switchboard_upload_media` the same files (images up to 10 MB; mp4,
+mov or webm videos, re-encoded to fit 10 MB when larger; not mkv), then `update_pull_request`.
+Paste an image's markdown as it comes back; a video's URL bare, on a line of its own with a blank
+line before and after (as `![](url)` GitHub shows a broken picture, inside a sentence a link). A
+`gh` upload doesn't count as showing it. A recording to be cut, captioned or zoomed for others (a demo, a
 tutorial) goes on to the `video-edit` skill.

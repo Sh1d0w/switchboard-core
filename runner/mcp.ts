@@ -2,6 +2,7 @@
 // Tool definitions and execution live in the server (swbctl serve); this only bridges them,
 // plus reads files for `attach` (the server cannot see inside the container).
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { ctl, ctlPutFile, saveFiles } from "./ctl.ts";
@@ -16,7 +17,7 @@ if (process.env.SB_GUEST) for (const k of ["XDG_DATA_HOME", "XDG_STATE_HOME", "O
 
 // Tools on the chat's own work in a repository (pull requests, pushes): see branch_repos below.
 const REPO_TOOLS = new Set([
-  "push_branch", "open_pull_request", "update_pull_request", "upload_image", "set_pull_request_state",
+  "push_branch", "open_pull_request", "update_pull_request", "upload_media", "set_pull_request_state",
   "read_pull_request", "list_pull_requests", "comment_pull_request", "merge_pull_request",
 ]);
 
@@ -26,9 +27,7 @@ const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\n");
 const reply = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result });
 const fail = (id: unknown, code: number, message: string) => send({ jsonrpc: "2.0", id, error: { code, message } });
 
-const MAX_IMAGE = 50 * 1024 * 1024; // (upload_image: base64 in the call; attach streams, and the server says its limit)
-
-function attachable(p: string, max = Infinity): string {
+function attachable(p: string): string {
   // (the agent's paths say /work; tests point the workspace elsewhere with SB_WORK_DIR)
   const root = fs.realpathSync(process.env.SB_WORK_DIR || "/work");
   const asked = path.resolve("/work", p);
@@ -36,7 +35,6 @@ function attachable(p: string, max = Infinity): string {
   if (real !== root && !real.startsWith(root + "/")) throw new Error("attach only works for files under /work");
   const st = fs.statSync(real);
   if (!st.isFile()) throw new Error(`${p} is not a file`);
-  if (st.size > max) throw new Error("file too large (max 50 MB)");
   return real;
 }
 
@@ -176,36 +174,61 @@ async function handle(msg: any) {
         // no repository named: the server takes the one the branch has commits in (prRepoTools)
         if (REPO_TOOLS.has(name) && !String(args.repo ?? "").trim()) args.branch_repos = await branchRepos().catch(() => []);
         if (name === "advise") args.workspace = await workspaceChanges().catch((e) => `(couldn't read: ${e?.message ?? e})`);
-        if (name === "attach" || name === "upload_image") {
+        if (name === "upload_media") {
+          delete args.sha, delete args.data_b64, delete args.upload_name; // (only the runner fills them in)
+          let shrunk = "";
+          try {
+            const real = attachable(String(args.path ?? ""));
+            const { mediaKind, shrinkVideo, MAX_MEDIA } = await import("./prmedia.ts");
+            const kind = mediaKind(real);
+            if (!kind) return refuse("only png, jpg, gif and webp images and mp4, mov and webm videos can be uploaded");
+            const size = fs.statSync(real).size;
+            if (kind === "image" && size > MAX_MEDIA) return refuse("image too large (max 10 MB): make it smaller (a smaller window, or crop it)");
+            // looked at before it goes, as attach does (record.ts): both count as proof
+            const { beforeAttach } = await import("./record.ts");
+            const look = await beforeAttach(real);
+            if (look) return withImage(id, { ...look, text: look.text.replace(/\battach\b/g, "upload_media") });
+            let file = real;
+            if (kind === "video" && size > MAX_MEDIA) {
+              const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sb-media-"));
+              shrunk = dir;
+              file = await shrinkVideo(real, dir);
+            }
+            args.upload_name = path.basename(file);
+            args.sha = (await ctlPutFile(file, path.basename(file))).sha; // (streamed: PUT /blob)
+            args.path = path.resolve("/work", String(args.path ?? ""));
+          } catch (e: any) {
+            return refuse(e.message);
+          } finally {
+            if (shrunk) fs.rmSync(shrunk, { recursive: true, force: true });
+          }
+        }
+        if (name === "attach") {
           delete args.preview_b64, delete args.preview_pages, delete args.sha, delete args.data_b64, delete args.poster_sha; // (only the runner fills them in)
           try {
-            const real = attachable(String(args.path ?? ""), name === "attach" ? Infinity : MAX_IMAGE);
-            // a picture or video is looked at before it's sent (into the chat or a pull request:
-            // both count as proof), and a broken one isn't sent (record.ts); a document into the
-            // chat the same, as a sheet of its pages (document.ts)
+            const real = attachable(String(args.path ?? ""));
+            // a picture or video is looked at before it's sent, and a broken one isn't sent
+            // (record.ts); a document the same, as a sheet of its pages (document.ts)
             const { beforeAttach } = await import("./record.ts");
-            const look = (await beforeAttach(real)) ?? (name === "attach" ? await (await import("./document.ts")).beforeAttachDocument(real) : null);
+            const look = (await beforeAttach(real)) ?? (await (await import("./document.ts")).beforeAttachDocument(real));
             if (look) return withImage(id, look);
-            if (name !== "attach") args.data_b64 = fs.readFileSync(real).toString("base64");
-            else {
-              args.sha = (await ctlPutFile(real, path.basename(real))).sha; // (streamed: PUT /blob, any size the server takes)
-              // where it is (absolute, the name as the agent gave it): the user's comments on a
-              // document's pages name it for the agent's sbdoc
-              args.path = path.resolve("/work", String(args.path ?? ""));
-              // a document's pages, as the look drew them (the apps show them: core/previews.go)
-              const pv = (await import("./document.ts")).previewFor(real);
-              if (pv?.pdf) args.preview_b64 = fs.readFileSync(pv.pdf).toString("base64");
-              if (pv) args.preview_pages = pv.pages;
-              // a video's poster: the apps show it in the player before it plays (never fatal)
-              if (/\.(mp4|webm|mov|mkv)$/i.test(real)) {
-                const tmp = path.join(process.env.SB_WORK_DIR || "/work", ".scratch", "recordings", ".look", path.basename(real) + ".poster.jpg");
-                try {
-                  const { posterFor } = await import("./record.ts");
-                  const jpg = posterFor(real, tmp);
-                  if (jpg) args.poster_sha = (await ctlPutFile(jpg, path.basename(real).replace(/\.[^.]+$/, "") + "-poster.jpg")).sha;
-                } catch {}
-                fs.rmSync(tmp, { force: true }); // (the server has it: nothing of it stays in the workspace)
-              }
+            args.sha = (await ctlPutFile(real, path.basename(real))).sha; // (streamed: PUT /blob, any size the server takes)
+            // where it is (absolute, the name as the agent gave it): the user's comments on a
+            // document's pages name it for the agent's sbdoc
+            args.path = path.resolve("/work", String(args.path ?? ""));
+            // a document's pages, as the look drew them (the apps show them: core/previews.go)
+            const pv = (await import("./document.ts")).previewFor(real);
+            if (pv?.pdf) args.preview_b64 = fs.readFileSync(pv.pdf).toString("base64");
+            if (pv) args.preview_pages = pv.pages;
+            // a video's poster: the apps show it in the player before it plays (never fatal)
+            if (/\.(mp4|webm|mov|mkv)$/i.test(real)) {
+              const tmp = path.join(process.env.SB_WORK_DIR || "/work", ".scratch", "recordings", ".look", path.basename(real) + ".poster.jpg");
+              try {
+                const { posterFor } = await import("./record.ts");
+                const jpg = posterFor(real, tmp);
+                if (jpg) args.poster_sha = (await ctlPutFile(jpg, path.basename(real).replace(/\.[^.]+$/, "") + "-poster.jpg")).sha;
+              } catch {}
+              fs.rmSync(tmp, { force: true }); // (the server has it: nothing of it stays in the workspace)
             }
           } catch (e: any) {
             return reply(id, { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true });
@@ -219,7 +242,7 @@ async function handle(msg: any) {
         // went is streamed again, once
         if (name === "attach" && args.sha && r.status === 200 && r.json?.is_error && /send it again/i.test(String(r.json?.text ?? ""))) {
           try {
-            args.sha = (await ctlPutFile(attachable(String(args.path), Infinity), path.basename(String(args.path)))).sha;
+            args.sha = (await ctlPutFile(attachable(String(args.path)), path.basename(String(args.path)))).sha;
             r = await ctl("POST", "/tool", { name, args });
           } catch (e: any) {
             return reply(id, { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true });

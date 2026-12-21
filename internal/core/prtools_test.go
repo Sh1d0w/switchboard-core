@@ -2,12 +2,12 @@ package core
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -52,20 +52,31 @@ func TestUpdatePRAndUploadGitHub(t *testing.T) {
 		t.Fatalf("patch body: %v", patched)
 	}
 
-	name, data, err := imageUpload("/work/.scratch/My Shot!.png", base64.StdEncoding.EncodeToString([]byte("PNG")))
+	name, data, err := mediaFile("/work/.scratch/My Shot!.png", []byte("PNG"))
 	if err != nil || !strings.HasSuffix(name, "-My-Shot.png") {
-		t.Fatalf("imageUpload: %v %q", err, name)
+		t.Fatalf("mediaFile: %v %q", err, name)
 	}
-	out, err = githubUploadImage(ctx, "me", "app", h, name, data)
+	out, err = githubUploadMedia(ctx, "me", "app", h, name, data)
 	if err != nil || !strings.Contains(out, "![") || !strings.Contains(out, "(https://github.com/user-attachments/assets/abc-123)") {
 		t.Fatalf("upload: %v %q", err, out)
 	}
 	if string(uploaded) != "PNG" || uploadAuth == "" || !strings.Contains(uploadQuery, "repository_id=4242") || !strings.Contains(uploadQuery, "content_type=image%2Fpng") {
 		t.Fatalf("upload request: %q %q %q", uploadQuery, uploadAuth, uploaded)
 	}
+	// a video: its type, and its bare URL on a paragraph of its own (GitHub plays nothing else)
+	for ext, ct := range map[string]string{".mp4": "video%2Fmp4", ".MOV": "video%2Fquicktime", ".webm": "video%2Fwebm"} {
+		vname, vdata, err := mediaFile("/work/.scratch/flow"+ext, []byte("VID"))
+		if err != nil {
+			t.Fatalf("%s: %v", ext, err)
+		}
+		out, err = githubUploadMedia(ctx, "me", "app", h, vname, vdata)
+		if err != nil || !strings.Contains(out, "\n\nhttps://github.com/user-attachments/assets/abc-123\n") || strings.Contains(out, "](https") || !strings.Contains(uploadQuery, "content_type="+ct) {
+			t.Fatalf("%s upload: %v %q (query %q)", ext, err, out, uploadQuery)
+		}
+	}
 	// refused (an app token, say): a clear error, nothing else tried
 	githubUploads = srv.URL + "/nope"
-	if _, err := githubUploadImage(ctx, "me", "app", h, name, data); err == nil || !strings.Contains(err.Error(), "refused") {
+	if _, err := githubUploadMedia(ctx, "me", "app", h, name, data); err == nil || !strings.Contains(err.Error(), "refused") {
 		t.Fatalf("refusal: %v", err)
 	}
 	// refused for good (404): later uploads to that repository fail at once, without a request;
@@ -151,22 +162,101 @@ func TestUpdateMRAndUploadGitLab(t *testing.T) {
 	if err != nil || putIn["title"] != "T" || putIn["description"] != "D" || putIn["state_event"] != nil {
 		t.Fatalf("update: %v %q %v", err, out, putIn)
 	}
-	out, err = gitlabUploadImage(ctx, base, h, "x.png", []byte("PNG"))
+	out, err = gitlabUploadMedia(ctx, base, h, "x.png", []byte("PNG"))
 	if err != nil || !strings.Contains(out, "/uploads/s3cr3t/x.png") || gotFile != "x.png:PNG" {
 		t.Fatalf("upload: %v %q %q", err, out, gotFile)
 	}
+	// a video goes the same way: GitLab's own markdown for it shows a player
+	name, data, err := mediaFile("/work/flow.webm", []byte("WEBM"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err = gitlabUploadMedia(ctx, base, h, name, data); err != nil || !strings.HasSuffix(gotFile, "-flow.webm:WEBM") || !strings.Contains(out, "![x](/uploads/") {
+		t.Fatalf("video upload: %v %q %q", err, out, gotFile)
+	}
 }
 
-func TestImageUploadValidation(t *testing.T) {
-	if _, _, err := imageUpload("/work/a.svg", base64.StdEncoding.EncodeToString([]byte("x"))); err == nil {
-		t.Fatal("svg accepted")
+func TestMediaFileValidation(t *testing.T) {
+	for _, p := range []string{"/work/a.png", "/work/a.JPG", "/work/a.jpeg", "/work/a.gif", "/work/a.webp", "/work/a.mp4", "/work/a.mov", "/work/a.webm"} {
+		if _, _, err := mediaFile(p, []byte("x")); err != nil {
+			t.Errorf("%s refused: %v", p, err)
+		}
 	}
-	if _, _, err := imageUpload("/work/a.png", ""); err == nil {
+	for _, p := range []string{"/work/a.svg", "/work/a.mkv", "/work/a.avi", "/work/a"} {
+		if _, _, err := mediaFile(p, []byte("x")); err == nil || !strings.Contains(err.Error(), "mp4, mov and webm") {
+			t.Errorf("%s accepted: %v", p, err)
+		}
+	}
+	if _, _, err := mediaFile("/work/a.png", nil); err == nil {
 		t.Fatal("empty accepted")
 	}
-	big := base64.StdEncoding.EncodeToString(make([]byte, maxPRImage+1))
-	if _, _, err := imageUpload("/work/a.png", big); err == nil {
-		t.Fatal("oversized accepted")
+	big := make([]byte, maxPRMedia+1)
+	if _, _, err := mediaFile("/work/a.png", big); err == nil || !strings.Contains(err.Error(), "image too large") {
+		t.Fatalf("oversized image: %v", err)
+	}
+	if _, _, err := mediaFile("/work/a.mp4", big); err == nil || !strings.Contains(err.Error(), "video too large (max 10 MB)") {
+		t.Fatalf("oversized video: %v", err)
+	}
+	if _, _, err := mediaFile("/work/a.mp4", big[:maxPRMedia]); err != nil {
+		t.Fatalf("10 MB exactly: %v", err)
+	}
+}
+
+// upload_media takes a file this chat's runner streamed out (PUT /blob): not another chat's,
+// not one over 10 MB, and not an old runner's call without it; the file's hold goes with the
+// call whatever its outcome, and the file with it when nothing else refers to it.
+func TestUploadMediaStreamed(t *testing.T) {
+	e := newTestEngine(t)
+	a, b := twoChats(t, e)
+	up := func(th *store.Thread, args map[string]any) string {
+		t.Helper()
+		out, isErr := ctlTool(t, e, th, "upload_media", args)
+		if !isErr {
+			t.Fatalf("%v: no error: %s", args, out)
+		}
+		return out
+	}
+	if got := up(a, map[string]any{"path": "/work/flow.mp4"}); !strings.Contains(got, "runner") {
+		t.Errorf("an old runner's call: %s", got)
+	}
+	vid := putBlob(t, e, a, "flow.mp4", fakeMP4(7, 100))
+	if got := up(b, map[string]any{"path": "/work/flow.mp4", "sha": vid}); !strings.Contains(got, "send it again") {
+		t.Errorf("another chat's file: %s", got)
+	}
+	if got := up(a, map[string]any{"path": "/work/flow.mkv", "sha": vid}); !strings.Contains(got, "mp4, mov and webm") {
+		t.Errorf("mkv: %s", got)
+	}
+	if e.st.HeldBy(a.ID, vid) {
+		t.Error("a refused upload left its hold")
+	}
+	if _, err := os.Stat(e.BlobPath(vid)); !os.IsNotExist(err) {
+		t.Error("a refused upload's file stayed")
+	}
+	// read and checked, then the repository (not connected here) refuses: the file goes all the same
+	vid = putBlob(t, e, a, "flow.mp4", fakeMP4(8, 100))
+	if got := up(a, map[string]any{"path": "/work/big.mov", "upload_name": "big.mp4", "sha": vid}); !strings.Contains(got, "repositor") {
+		t.Errorf("a good file: %s", got)
+	}
+	if e.st.HeldBy(a.ID, vid) {
+		t.Error("the upload left its hold")
+	}
+	big := putBlob(t, e, a, "big.mp4", fakeMP4(9, maxPRMedia))
+	if _, _, err := e.mediaUpload(a, "/work/big.mp4", big); err == nil || !strings.Contains(err.Error(), "video too large") {
+		t.Errorf("over 10 MB: %v", err)
+	}
+	// the same bytes attached in the chat stay when the upload lets go of them
+	shot := putBlob(t, e, a, "shot.png", testPNG)
+	if out, isErr := ctlTool(t, e, a, "attach", map[string]any{"sha": shot, "path": "/work/shot.png"}); isErr {
+		t.Fatal(out)
+	}
+	_ = putBlob(t, e, a, "shot.png", testPNG)
+	_, data, err := e.mediaUpload(a, "/work/shot.png", shot)
+	if err != nil || len(data) != len(testPNG) {
+		t.Fatalf("attached and uploaded: %v", err)
+	}
+	e.dropUploadHold(a, shot)
+	if _, err := os.Stat(e.BlobPath(shot)); err != nil {
+		t.Error("an attached file went with the upload's hold")
 	}
 }
 

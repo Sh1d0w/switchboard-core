@@ -122,7 +122,7 @@ func (e *Engine) readyGate(t *store.Thread, a map[string]any) error {
 	}
 	if ui, web, _ := e.showable(t, uiChanges(a)); len(ui) > 0 && !e.shownSince(t, max(led.Since, led.UIChangeID)).any() {
 		return fmt.Errorf("not yet: your change touches the user interface (%s) and you haven't shown it as it is now. %s "+
-			"Put pictures in the description too (upload_image, then update_pull_request), then mark it ready.%s", fileList(ui), showHow(web), stay)
+			"Put the screenshots or video in the description too (upload_media, then update_pull_request), then mark it ready.%s", fileList(ui), showHow(web), stay)
 	}
 	return nil
 }

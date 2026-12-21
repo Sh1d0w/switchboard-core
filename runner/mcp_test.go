@@ -339,3 +339,157 @@ func TestMCPAttachVideoPoster(t *testing.T) {
 		t.Fatal("a file outside the workspace reached the server")
 	}
 }
+
+// upload_media streams the file to the server (PUT /blob) and names it with the call: an image
+// as it is, a video over 10 MB re-encoded to an H.264 MP4 under it (upload_name says so); an mkv
+// never leaves, and without ffmpeg a video over 10 MB is refused loudly, nothing uploaded.
+func TestMCPUploadMedia(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	for _, tool := range []string{"ffmpeg", "ffprobe"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed (it is in the chat image)", tool)
+		}
+	}
+	dir := t.TempDir()
+	sock, work := filepath.Join(dir, "sock"), filepath.Join(dir, "work")
+	scratch := filepath.Join(work, ".scratch")
+	for _, d := range []string{sock, scratch} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ff := func(args ...string) {
+		t.Helper()
+		if b, err := exec.Command("ffmpeg", append([]string{"-hide_banner", "-loglevel", "error", "-y"}, args...)...).CombinedOutput(); err != nil {
+			t.Fatalf("ffmpeg: %v %s", err, b)
+		}
+	}
+	ff("-f", "lavfi", "-i", "testsrc=s=320x240", "-frames:v", "1", filepath.Join(scratch, "shot.png"))
+	// noise makes it big: about 20 MB in 4 s
+	ff("-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=4,noise=alls=30:allf=t", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "18",
+		"-pix_fmt", "yuv420p", filepath.Join(scratch, "big.mov"))
+	if st, _ := os.Stat(filepath.Join(scratch, "big.mov")); st == nil || st.Size() <= 10<<20 {
+		t.Fatalf("the test video isn't over 10 MB: %v", st)
+	}
+	ff("-f", "lavfi", "-i", "testsrc=s=320x240:r=25:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", filepath.Join(scratch, "flow.mkv"))
+
+	var mu sync.Mutex
+	blobs := map[string][]byte{}
+	got := make(chan map[string]any, 8)
+	ln, err := net.Listen("unix", filepath.Join(sock, "ctl.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "PUT" && strings.HasSuffix(r.URL.Path, "/blob"):
+			b, _ := io.ReadAll(r.Body)
+			sum := sha256.Sum256(b)
+			sha := hex.EncodeToString(sum[:])
+			mu.Lock()
+			blobs[sha] = b
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha, "size": len(b), "name": r.URL.Query().Get("name")})
+		case r.URL.Path == "/tool":
+			var body map[string]any
+			b, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(b, &body)
+			got <- body
+			_, _ = w.Write([]byte(`{"text":"Uploaded. Paste this"}`))
+		default:
+			_, _ = w.Write([]byte(`{}`))
+		}
+	})}
+	go func() { _ = srv.Serve(ln) }()
+	defer srv.Close()
+
+	// PATH: a directory without ffmpeg, for the runner that must refuse
+	noFF := filepath.Join(dir, "bin")
+	_ = os.MkdirAll(noFF, 0o755)
+	for _, tool := range []string{"nice", "ffprobe", "git"} {
+		if p, err := exec.LookPath(tool); err == nil {
+			_ = os.Symlink(p, filepath.Join(noFF, tool))
+		}
+	}
+	start := func(env ...string) (func(args map[string]any) (string, map[string]any), func()) {
+		cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "mcp.ts")
+		cmd.Env = append(append(os.Environ(), "SB_SOCK_DIR="+sock, "SB_WORK_DIR="+work), env...)
+		in, _ := cmd.StdinPipe()
+		out, _ := cmd.StdoutPipe()
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		lines := bufio.NewScanner(out)
+		lines.Buffer(make([]byte, 1<<20), 64<<20)
+		id := 0
+		// the call's answer, and the args the server got (nil: it got none)
+		call := func(args map[string]any) (string, map[string]any) {
+			t.Helper()
+			for try := 0; try < 3; try++ {
+				id++
+				b, _ := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": map[string]any{"name": "upload_media", "arguments": args}})
+				_, _ = in.Write(append(b, '\n'))
+				done := make(chan bool, 1)
+				go func() { done <- lines.Scan() }()
+				select {
+				case ok := <-done:
+					if !ok {
+						t.Fatalf("upload_media %v: no answer", args)
+					}
+				case <-time.After(200 * time.Second):
+					t.Fatalf("upload_media %v: no answer in 200 s", args)
+				}
+				select {
+				case body := <-got:
+					a, _ := body["args"].(map[string]any)
+					return lines.Text(), a
+				default:
+					if !strings.Contains(lines.Text(), "upload_media again") {
+						return lines.Text(), nil
+					}
+				}
+			}
+			t.Fatalf("upload_media %v never reached the server", args)
+			return "", nil
+		}
+		return call, func() { _ = in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }
+	}
+
+	call, stop := start()
+	defer stop()
+	_, a := call(map[string]any{"path": "/work/.scratch/shot.png", "sha": strings.Repeat("f", 64)})
+	mu.Lock()
+	shot := blobs[a["sha"].(string)]
+	mu.Unlock()
+	if a["upload_name"] != "shot.png" || a["path"] != "/work/.scratch/shot.png" || http.DetectContentType(shot) != "image/png" || a["data_b64"] != nil {
+		t.Fatalf("the picture went as %v", a)
+	}
+	if out, a := call(map[string]any{"path": "/work/.scratch/flow.mkv"}); a != nil || !strings.Contains(out, "mp4, mov and webm") {
+		t.Fatalf("an mkv: %s %v", out, a)
+	}
+	_, a = call(map[string]any{"path": "/work/.scratch/big.mov"})
+	mu.Lock()
+	vid := blobs[a["sha"].(string)]
+	mu.Unlock()
+	if a["upload_name"] != "big.mp4" || len(vid) == 0 || len(vid) > 10<<20 {
+		t.Fatalf("the video went as %v, %d bytes", a, len(vid))
+	}
+	re := filepath.Join(dir, "re.mp4")
+	_ = os.WriteFile(re, vid, 0o644)
+	if b, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0", re).Output(); err != nil || strings.TrimSpace(string(b)) != "h264,yuv420p" {
+		t.Fatalf("the re-encoded video: %v %q", err, b)
+	}
+	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "sb-media-*", "big.mp4")); len(left) > 0 {
+		t.Errorf("the re-encoded copy stayed: %v", left)
+	}
+
+	call, stop2 := start("PATH=" + noFF)
+	defer stop2()
+	if out, a := call(map[string]any{"path": "/work/.scratch/big.mov"}); a != nil || !strings.Contains(out, "no ffmpeg") {
+		t.Fatalf("without ffmpeg: %s %v", out, a)
+	}
+}
