@@ -399,6 +399,9 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 	common = strings.Replace(common, "{{ANDROID}}\n", e.androidPreamble(p, t), 1)
 	common = strings.Replace(common, "{{BROWSER}}\n", e.browserPreamble(p, t), 1)
 	common = toolBullets(common, have)
+	if e.agentInitiated(t) { // (it answers the agent that asked it, not the user's questions about the app)
+		common = dropSection(common, appMapHeading)
+	}
 	out := r.Replace(common + "\n" + prompt(kind))
 	if e.CanSpawn(t) { // an agent that can start helpers knows what it can give them
 		out = strings.TrimRight(out, "\n") + e.helperModelsSection(t) + "\n"
@@ -456,6 +459,21 @@ func toolBullets(common string, have map[string]bool) string {
 	flush()
 	out.WriteString(common[end:])
 	return out.String()
+}
+
+const appMapHeading = "## Questions about the Switchboard app itself"
+
+// dropSection removes a "## " section of common.md, heading to the next one.
+func dropSection(common, heading string) string {
+	start := strings.Index(common, "\n"+heading+"\n")
+	if start < 0 {
+		return common
+	}
+	end := strings.Index(common[start+1:], "\n## ")
+	if end < 0 {
+		return common[:start]
+	}
+	return common[:start] + common[start+1+end:]
 }
 
 // keepToolBullet: whether a bullet stays for a chat with these tools (a block that isn't a

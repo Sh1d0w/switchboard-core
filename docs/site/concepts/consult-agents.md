@@ -31,7 +31,8 @@ chat), `@` still names the model for an agent it starts
    - That record holds your words, the branch, the open todos, the artifacts, the latest steps
      and the recent conversation.
 3. **The consult works** in the same container, on the same `/work` and branch, with the same
-   tools, memory, skills and network. Its first message holds your words, the handover and the
+   tools, memory, skills and network (one an agent asked for itself goes without the app map
+   in its instructions: it answers that agent, not your questions about the app). Its first message holds your words, the handover and the
    record. You can open its chat, watch it, write to it, and answer its questions and approvals,
    as in any agent's chat.
 4. **It reports** to the chat that asked it (`switchboard_report`). Switchboard adds the files it

@@ -893,9 +893,8 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 		gate = "\n\n**Review of finished work.** Before you hand over code you changed — before you consider the task done and report it (your parent, or the user) — " +
 			"the advisor model must have code-reviewed it: start a reviewer yourself with `switchboard_request_consult`, on the advisor named above " +
 			"(model id `" + m.ID + "`, or no model: the chain picks it), giving it the code-review skill's task over the full codebase, " +
-			"not just your diff (bugs, tech debt, security, performance, affected consumers, other repositories). `switchboard_advise` can't run it " +
-			"(it answers one question, read-only, in a few minutes); a consult reviewer can: it works in your container and workspace in place, reading your working tree " +
-			"as it stands — uncommitted changes included — runs your checks, and reports back to you. Act on its report: fix everything the review finds " +
+			"not just your diff (bugs, tech debt, security, performance, affected consumers, other repositories). Not `switchboard_advise`, which only answers a question: " +
+			"the reviewer works in your workspace on your working tree, uncommitted changes included, runs your checks and reports back to you. Act on its report: fix everything the review finds " +
 			"(a finding you don't fix gets its reason in the report), re-run your checks, and report with what it found and what you fixed — " +
 			"one review pass: the fixes go in that report, not through a second review, unless they substantially changed the work. " +
 			hold

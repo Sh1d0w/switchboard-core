@@ -111,6 +111,9 @@ func TestConsultAskedInAnAgentChat(t *testing.T) {
 	if !strings.Contains(p, "Reviewing a change?") || !strings.Contains(p, "code-review` skill") { // (a review consult loads the skill and goes wide)
 		t.Errorf("its preamble lacks the review guidance")
 	}
+	if !strings.Contains(p, appMapHeading) { // (the user asked it: it may answer their questions about the app)
+		t.Errorf("a consult the user asked lost the app map")
+	}
 
 	call := func(th *store.Thread, name, args string) (string, error) {
 		return e.callTool(context.Background(), nil, th, name, json.RawMessage(args))
