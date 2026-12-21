@@ -172,7 +172,7 @@ activation in the hook), see the Unity recipe in `docs/recipes/unity.md`.
 
 > The `bootstrap` skill ships with Switchboard. See [Skills](../concepts/skills.md).
 
-<!-- source: internal/core/skills/bootstrap.md; internal/core/bootstrap_tools.go; Sh1d0w/switchboard:src/ProjectDialog.qml, Sh1d0w/switchboard:src/BootstrapApproval.qml; docs/STATUS.md "Skills" -->
+<!-- source: internal/core/skills/bootstrap.md; internal/core/bootstrap_tools.go; internal/chatvm/registryconfig.go, internal/chatvm/guestmirror.go; Sh1d0w/switchboard:src/ProjectDialog.qml, Sh1d0w/switchboard:src/BootstrapApproval.qml; docs/STATUS.md "Skills" -->
 
 Send `/bootstrap` in the project's chat, optionally with notes (`/bootstrap only the api repo`
 or `/bootstrap tests need Postgres 16`), or press **Ask the agent** next to the bootstrap
@@ -181,9 +181,9 @@ script in project settings.
 - The coordinator hands the job to an agent, which loads the `bootstrap` skill.
 - The agent reads your repositories broadly: docs, CI files, containers, version pins,
   build files, tests.
-- When the project runs a runtime inside Docker (k3d/k3s, kind, minikube, Docker-in-Docker),
-  it points that runtime at the [image cache](docker-for-agents.md#the-image-cache) before its
-  first pull, e.g. `k3d cluster create --registry-config /sb/docker/registry/registries.yaml`.
+- When the project runs a runtime inside Docker (k3d/k3s, kind, BuildKit), it notes that the
+  runtime must use the [image cache](docker-for-agents.md#the-image-cache) from its first pull,
+  e.g. `k3d cluster create --registry-config /sb/docker/registry/registries.yaml`.
 - It writes a **pinned, checksum-verified, idempotent** script for the base image.
 - It checks what it can without root: the script's syntax, each download and its checksum
   in a scratch folder, each tool's version, and Debian package names.

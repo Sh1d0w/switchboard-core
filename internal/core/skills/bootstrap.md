@@ -110,20 +110,25 @@ says Node 18, CI uses 20), trust CI and mention it.
 ## 3a. Nested runtimes: mirror before the first inner pull
 
 Applies whenever a bootstrap (or the project it serves) runs Docker inside a container or VM
-and then another runtime inside that — k3d/k3s/containerd, kind, minikube, Docker-in-Docker.
-The inner runtime has its own image store: it does **not** inherit the host Docker VM's shared
-image cache, even though host `docker pull` and `docker build` use it.
+and then another runtime inside that. The inner runtime has its own image store: it does
+**not** inherit the host Docker VM's shared image cache, even though host `docker pull` and
+`docker build` use it. The cache serves k3d/k3s, kind and BuildKit (their configs are in
+`/sb/docker/registry`). Docker-in-Docker, minikube and other inner dockerds can't use it: the
+cache needs the registry's name in each request, which dockerd doesn't send.
 
 - **Configure the registry mirror before the first pull by the inner runtime**, not only
-  afterwards. Installing the mirror after cluster creation means the initial `rancher/k3s`
-  image and the k3s system images were already pulled from upstream.
+  afterwards. k3d pulls the `rancher/k3s` node image through the host Docker, which already
+  uses the cache; `--registry-config` covers what k3s's containerd pulls inside the node.
+  Installing the mirror after cluster creation means the k3s system images were already pulled
+  from upstream.
 - Example: pass `--registry-config /sb/docker/registry/registries.yaml` on
   `k3d cluster create` (mirror at `198.18.0.1:31998`). Keep any later merged write to the
-  node's `/etc/rancher/k3s/registries.yaml` only for extra config, e.g. gcr.io auth.
+  node's `/etc/rancher/k3s/registries.yaml` only for extra config, e.g. gcr.io auth; k3s reads
+  that file only at start, so restart the node after writing it.
 - Related: each chat's Docker VM disk is fresh, even when the project image is reused. The
-  machine shared image cache is keyed by digest and tags are always re-checked, so a first-seen
-  or evicted digest still downloads once. `ContainerCreating` after a Tilt or similar restart
-  does not necessarily mean every layer was re-downloaded.
+  machine's shared image cache is keyed by digest and tags are always re-checked, so a
+  first-seen or evicted digest still downloads once. `ContainerCreating` after a Tilt or
+  similar restart does not necessarily mean every layer was re-downloaded.
 
 ## 4. Write the script
 
