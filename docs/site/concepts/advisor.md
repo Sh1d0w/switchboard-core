@@ -108,7 +108,7 @@ agent's own account of things, because a stuck agent tends to misread its situat
    advisor can tell what the agent had already done.
 9. **What it works with**: an agent's rules as its prompt states them, and its Switchboard
    tools, one line each, so the advice fits what it can and may do (for instance, a screenshot
-   goes in a pull request with `upload_image`, never committed).
+   goes in a pull request with `upload_media`, never committed).
 10. **The agent's question, situation, plan** and any excerpts it quoted, last.
 
 Each part has a size budget. Long parts keep their beginning and their end.

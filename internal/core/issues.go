@@ -744,13 +744,13 @@ func githubIssuesHint(c *store.Connection) string {
 
 // prRepoTools work on the chat's own work in one repository; when the agent names none, the
 // runner says which repositories its branch has commits in (branch_repos: runner/mcp.ts).
-var prRepoTools = map[string]bool{"push_branch": true, "open_pull_request": true, "update_pull_request": true, "upload_image": true,
+var prRepoTools = map[string]bool{"push_branch": true, "open_pull_request": true, "update_pull_request": true, "upload_media": true,
 	"set_pull_request_state": true, "read_pull_request": true, "list_pull_requests": true, "comment_pull_request": true, "merge_pull_request": true}
 
 // prBranchTools work on the chat's own branch: without repo, the one its branch has commits in
 // (defaultRepo). The others name a request by its number (or list them), which says nothing
 // of the repository: in a chat on several, they need repo (prNumberRepo).
-var prBranchTools = map[string]bool{"push_branch": true, "open_pull_request": true, "update_pull_request": true, "upload_image": true}
+var prBranchTools = map[string]bool{"push_branch": true, "open_pull_request": true, "update_pull_request": true, "upload_media": true}
 
 // chatRepos are the repositories a chat works on (nil: the project can't be read).
 func (e *Engine) chatRepos(t *store.Thread) []string {

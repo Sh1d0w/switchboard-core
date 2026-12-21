@@ -178,7 +178,7 @@ var (
 )
 
 // proofGate refuses a helper's report on a change to the user interface that it never showed:
-// no picture or video attached (switchboard_attach) or put in a pull request (upload_image)
+// no picture or video attached (switchboard_attach) or put in a pull request (upload_media)
 // since its last change to the user interface, and no reason why not. The rules ask for one and
 // small models skip it; the reason, when it can't, goes to its parent with the report
 // (proofNote). The runner lists the branch's changed files. A task about behaviour (opening,
@@ -221,7 +221,7 @@ func (e *Engine) proofGate(t *store.Thread, led runLedger, a map[string]any) err
 		stale = "What you showed is from before your last change to it: show it as it is now. "
 	}
 	return fmt.Errorf("%sYour change touches the user interface (%s), and you haven't shown it. %s "+
-		"Put it in your pull request too when upload_image works for the repository (then update_pull_request). Then report again. "+
+		"Put it in your pull request too when upload_media works for the repository (then update_pull_request). Then report again. "+
 		"If you really can't, call report again with not_shown saying exactly why (the error output, the missing tool): your "+
 		"coordinator gets that with your report", stale, fileList(ui), showHow(web))
 }
@@ -418,7 +418,7 @@ func fileList(files []string) string {
 	return strings.Join(files, ", ")
 }
 
-// shown: what a chat showed the user: pictures and videos attached, pictures put in a pull request.
+// shown: what a chat showed the user: pictures and videos attached, or put in a pull request.
 type shown struct{ pictures, videos int }
 
 func (s shown) any() bool { return s.pictures+s.videos > 0 }
@@ -449,13 +449,23 @@ func (e *Engine) shownSince(t *store.Thread, since int64) shown {
 		return sh
 	}
 	for _, ev := range evs {
-		var p struct{ Title, Status string }
-		if ev.ID > since && json.Unmarshal(ev.Payload, &p) == nil && p.Status == "completed" && p.Title == "switchboard_upload_image" {
+		var p struct{ Title, Status, Input, Output string }
+		if ev.ID <= since || json.Unmarshal(ev.Payload, &p) != nil || p.Status != "completed" || p.Title != "switchboard_upload_media" || !uploaded(p.Output) {
+			continue
+		}
+		var in struct{ Path string }
+		if json.Unmarshal([]byte(p.Input), &in) == nil && isVideoName(in.Path) {
+			sh.videos++
+		} else {
 			sh.pictures++
 		}
 	}
 	return sh
 }
+
+// uploaded: an upload_media call's output says it went; a refusal or the runner's look before
+// sending may still read "completed".
+func uploaded(out string) bool { return strings.Contains(out, uploadedText) }
 
 // proofNote is what the parent reads with a report that couldn't show its change.
 func proofNote(a map[string]any) string {

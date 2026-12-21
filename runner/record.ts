@@ -258,6 +258,10 @@ function drawnShare(f: Uint8Array): number {
 
 // problems: what's wrong with it for the user (blank, tiny, too short, a codec the apps may not
 // play); hard: unreadable, nothing to send at all.
+// playsAsIs: a video in a codec browsers (the apps, GitHub's player) play.
+export const playsAsIs = (p: Probe) => /^(h264|vp8|vp9|av1)$/.test(p.codec) && (p.codec !== "h264" || p.pix === "yuv420p");
+const NOT_PLAYED = /which the Switchboard apps may not play/;
+
 export type Look = { ok: boolean; hard?: boolean; problems: string[]; notes: string[]; facts: string; image?: string; probe?: Probe };
 
 // lookAt checks a picture or video the user will see and makes what the model looks at: the
@@ -280,7 +284,7 @@ export async function lookAt(file: string, tmpDir: string, known?: Frame[]): Pro
   }
   const facts = `${p.duration.toFixed(1)} s, ${p.width}×${p.height}, ${Math.round(p.fps)} fps, ${p.codec}, ${mb(st.size)}`;
   if (p.duration < 0.5) problems.push(`it's only ${p.duration.toFixed(2)} s long`);
-  if (!/^(h264|vp8|vp9|av1)$/.test(p.codec) || (p.codec === "h264" && p.pix !== "yuv420p"))
+  if (!playsAsIs(p))
     problems.push(`it's ${p.codec} ${p.pix}, which the Switchboard apps may not play: make it H.264 yuv420p (switchboard_record does), e.g. ffmpeg -i in -c:v libx264 -pix_fmt yuv420p -movflags +faststart out.mp4`);
   const frames = known ?? (await activity(file, p.fps)); // (record's own pass, when it has one: no second decode)
   const changed = frames.filter((f) => f.changed >= CHANGED).map((f) => f.t);
@@ -1152,8 +1156,9 @@ export function modelSees(): boolean {
 }
 
 // beforeAttach: null to send the file; otherwise the answer instead of sending (a refusal for a
-// broken picture or video, or the look at one the agent hasn't seen yet).
-export async function beforeAttach(real: string, sees = modelSees()): Promise<Result | null> {
+// broken picture or video, or the look at one the agent hasn't seen yet). reencoded: the caller
+// makes a video in a codec browsers don't play into one they do (upload_media), so that's no problem.
+export async function beforeAttach(real: string, sees = modelSees(), reencoded = false): Promise<Result | null> {
   if (!MEDIA.test(real)) return null;
   const id = sha(real);
   if (seen.has(id)) return null;
@@ -1162,6 +1167,10 @@ export async function beforeAttach(real: string, sees = modelSees()): Promise<Re
     look = await lookAt(real, path.join(WORK(), ".scratch", "recordings", ".look"));
   } catch {
     return null; // (no ffmpeg in this image, say: the file goes as it is)
+  }
+  if (reencoded && !look.hard) {
+    look.problems = look.problems.filter((p) => !NOT_PLAYED.test(p));
+    look.ok = look.problems.length === 0;
   }
   if (!look.probe && !run("ffprobe", ["-version"]).out) return null; // (the same, found by the probe)
   const isVideo = look.probe?.kind === "video";

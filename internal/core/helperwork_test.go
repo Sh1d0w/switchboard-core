@@ -236,9 +236,23 @@ func TestReportProofGate(t *testing.T) {
 		t.Errorf("shown, yet refused: %v", err)
 	}
 	h = helper() // put one in its pull request
-	e.Emit(p.ID, h.ID, "tool_call", map[string]any{"title": "switchboard_upload_image", "status": "completed"}, false)
+	e.Emit(p.ID, h.ID, "tool_call", map[string]any{"title": "gh pr comment 7 --body-file x.md # upload_media", "status": "completed",
+		"input": `{"path":"/work/.scratch/flow.mp4"}`, "output": "Uploaded. Paste this URL"}, false)
+	e.Emit(p.ID, h.ID, "tool_call", map[string]any{"title": "switchboard_upload_media", "status": "completed",
+		"input": `{"path":"/work/.scratch/shot.png"}`, "output": "Error: GitHub refused the upload (HTTP 404)"}, false)
+	if err := report(h, `{"result":"fixed, screenshot in the PR",`+ui+`}`); err == nil {
+		t.Error("a gh command or a refused upload counted as proof")
+	}
+	e.Emit(p.ID, h.ID, "tool_call", map[string]any{"title": "switchboard_upload_media", "status": "completed",
+		"input": `{"path":"/work/.scratch/shot.png"}`, "output": "Uploaded. Paste this markdown into the pull request description or a comment:\n\n![x](u)"}, false)
 	if err := report(h, `{"result":"fixed, screenshot in the PR",`+ui+`}`); err != nil {
 		t.Errorf("uploaded, yet refused: %v", err)
+	}
+	h = helper() // a video put in its pull request counts as a video
+	e.Emit(p.ID, h.ID, "tool_call", map[string]any{"title": "switchboard_upload_media", "status": "completed",
+		"input": `{"path":"/work/.scratch/flow.webm"}`, "output": "Uploaded. Paste this URL into the pull request description"}, false)
+	if sh := e.shownSince(h, 0); sh.videos != 1 || sh.pictures != 0 {
+		t.Errorf("a video upload counted as %+v", sh)
 	}
 	h = helper() // a picture from before its current task doesn't count
 	e.Emit(p.ID, h.ID, "media", map[string]any{"name": "old.png", "mime": "image/png"}, false)

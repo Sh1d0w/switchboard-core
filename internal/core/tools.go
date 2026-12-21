@@ -353,6 +353,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 	}
 	s := func(k string) string { v, _ := a[k].(string); return strings.TrimSpace(v) }
 	n := func(k string) int { v, _ := a[k].(float64); return int(v) }
+	if name == "upload_media" {
+		defer e.dropUploadHold(t, s("sha")) // (the file the runner streamed for it: uploaded or refused, nothing refers to it after)
+	}
 	allowed := false
 	for _, d := range e.toolsFor(t) {
 		if d.Name == name {
@@ -902,7 +905,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 	case "read_issue", "list_issues", "create_issue", "comment_issue", "set_issue_state", "set_issue_labels",
 		"read_pull_request", "list_pull_requests", "comment_pull_request", "merge_pull_request":
 		return e.issueTool(ctx, t, name, a)
-	case "update_pull_request", "upload_image": // (prtools.go)
+	case "update_pull_request", "upload_media": // (prtools.go)
 		return e.prTool(ctx, t, name, a)
 	case "set_pull_request_state": // (prstate.go)
 		return e.setPRState(ctx, t, a)
