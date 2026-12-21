@@ -14,6 +14,18 @@ import (
 // The preview's reads from GitHub and GitLab (prpreview.go): the request first (its head and
 // update time key the cache), then the rest at once.
 
+// githubBodyHTML: just a request's rendered description (repo: owner/name), for its media's
+// fresh signatures.
+func githubBodyHTML(ctx context.Context, repo, token string, n int) (string, error) {
+	h := ghHeaders(token, "token")
+	h["Accept"] = "application/vnd.github.html+json"
+	var pr struct {
+		BodyHTML string `json:"body_html"`
+	}
+	err := httpJSON(ctx, "GET", fmt.Sprintf("%s/repos/%s/pulls/%d", githubAPI, repo, n), h, nil, &pr)
+	return pr.BodyHTML, err
+}
+
 func githubPreview(ctx context.Context, cloneURL, token string, n int, cached func(string) *PullPreview, media func(string) string) (*PullPreview, error) {
 	owner, repo, ok := githubOwnerRepo(cloneURL)
 	if !ok {

@@ -188,7 +188,7 @@ func openTag(name string, attrs []hostAttr, allowed []string, base *url.URL, med
 	case "a":
 		if h := get("href"); strings.HasPrefix(h, "#") {
 			put("href", "#"+userContentID(h[1:]))
-		} else if abs := resolveURL(base, h); abs != "" {
+		} else if abs := resolveURL(base, h); abs != "" && !signedMediaLink(abs) {
 			put("href", abs)
 		}
 	case "input": // (a task list's box, read-only)

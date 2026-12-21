@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -94,6 +96,50 @@ type previewHost struct {
 	fail                            string // a path that answers 500
 	mergeStatus                     int    // the host's answer to the merge (0: 200)
 	commitReads                     int
+	signed                          *signedHost // body_html also carries a signed image (a new jwt each read)
+}
+
+// signedHost: GitHub's signed media, a new jwt on every description read; the image host
+// takes the jwts numbered minValid and up.
+type signedHost struct {
+	mu               sync.Mutex
+	issued, minValid int
+	bodyReads        int
+	fetched          []string
+}
+
+func (h *signedHost) next() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.issued++
+	h.bodyReads++
+	pay, _ := json.Marshal(map[string]any{"exp": time.Now().Add(5 * time.Minute).Unix(), "n": h.issued})
+	return "e30." + base64.RawURLEncoding.EncodeToString(pay) + ".sig"
+}
+
+func (h *signedHost) RoundTrip(r *http.Request) (*http.Response, error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.fetched = append(h.fetched, r.URL.String())
+	status, n := 404, 0
+	if r.URL.Host == "private-user-images.githubusercontent.com" && r.URL.Path == "/1/a.png" {
+		status = 403
+		if parts := strings.Split(r.URL.Query().Get("jwt"), "."); len(parts) == 3 {
+			raw, _ := base64.RawURLEncoding.DecodeString(parts[1])
+			var c struct{ N int }
+			_ = json.Unmarshal(raw, &c)
+			if n = c.N; n >= h.minValid && n > 0 {
+				status = 200
+			}
+		}
+	}
+	return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(fmt.Sprintf("png %d", n))), Request: r}, nil
+}
+
+func (h *signedHost) reads() (int, int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.bodyReads, h.issued
 }
 
 func (f *previewHost) handler(t *testing.T) http.Handler {
@@ -108,7 +154,12 @@ func (f *previewHost) handler(t *testing.T) http.Handler {
 			// the html Accept gets body_html, so the description checks prove the preview asks for it)
 			body := `"body":"Adds **archive**",`
 			if r.Header.Get("Accept") == "application/vnd.github.html+json" {
-				body = `"body_html":"<p>Adds <b>archive</b></p><img src=\"https://github.com/user-attachments/assets/abc\"><script>x()</script>",`
+				img := ""
+				if f.signed != nil {
+					u := "https://private-user-images.githubusercontent.com/1/a.png?jwt=" + f.signed.next()
+					img = `<a href=\"` + u + `\"><img src=\"` + u + `\"></a>` // (as GitHub wraps it)
+				}
+				body = `"body_html":"<p>Adds <b>archive</b></p><img src=\"https://github.com/user-attachments/assets/abc\">` + img + `<script>x()</script>",`
 			}
 			_, _ = w.Write([]byte(`{"number":9,"html_url":"https://github.com/me/app/pull/9","title":"Archive chats","state":"open","draft":false,
 				` + body + `
@@ -428,5 +479,69 @@ func TestAdvisorReviewStale(t *testing.T) {
 	}
 	if got := a.e.advisorReview(a.helper, time.Now().Add(time.Hour)); got != "stale" {
 		t.Errorf("review before the head: %s", got)
+	}
+}
+
+// GitHub signs a description's media anew on every read: the description stays the same, and
+// the media go on loading with the newest signature, read again (once) before it expires.
+func TestPullMediaSignedStable(t *testing.T) {
+	h := &signedHost{}
+	f := &previewHost{head: "abc123", checks: "passing", mergeable: "clean", review: "APPROVED", signed: h}
+	e, p := previewFixture(t, f)
+	e.mediaRT = h
+	ctx := context.Background()
+	a, err := e.PullPreview(ctx, p.ID, "app", 9, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := e.PullPreview(ctx, p.ID, "app", 9, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stable := "https://private-user-images.githubusercontent.com/1/a.png"
+	if a.Description != b.Description || strings.Contains(a.Description, "jwt") || !strings.Contains(a.Description, url.QueryEscape(stable)) {
+		t.Fatalf("description changed or kept its jwt:\n%s\n%s", a.Description, b.Description)
+	}
+	fetch := func() string {
+		resp, err := e.PullMedia(ctx, p.ID, "app", 9, stable, "")
+		if err != nil {
+			return err.Error()
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return string(body)
+	}
+	if got := fetch(); got != "png 2" {
+		t.Fatalf("not the newest signature: %q", got)
+	}
+	reads, _ := h.reads()
+
+	key := fmt.Sprintf("%s/app/9", p.ID)
+	v, _ := prSigned.Load(key)
+	prSigned.Store(key, prSignedSet{urls: v.(prSignedSet).urls, until: time.Now().Add(-time.Second)})
+	var wg sync.WaitGroup
+	got := make([]string, 8)
+	for i := range got {
+		wg.Add(1)
+		go func() { defer wg.Done(); got[i] = fetch() }()
+	}
+	wg.Wait()
+	if r, _ := h.reads(); r != reads+1 || got[0] != "png 3" || got[7] != "png 3" {
+		t.Fatalf("expired: %d reads (want %d), %v", r, reads+1, got)
+	}
+
+	h.mu.Lock()
+	h.minValid = h.issued + 1 // (GitHub stopped taking the one kept)
+	h.mu.Unlock()
+	if got := fetch(); got != "png 4" {
+		t.Fatalf("refused signature not renewed: %q", got)
+	}
+	if _, err := e.PullMedia(ctx, p.ID, "app", 9, "https://private-user-images.githubusercontent.com/1/gone.png", ""); HostStatus(err) != 404 {
+		t.Fatalf("media no longer in the description: %v", err)
+	}
+	for _, u := range h.fetched {
+		if strings.Contains(u, "gone.png") && strings.Contains(u, "jwt") {
+			t.Fatalf("another image's signature used: %s", u)
+		}
 	}
 }

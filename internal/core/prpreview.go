@@ -2,6 +2,8 @@ package core
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -210,25 +212,14 @@ func (e *Engine) PullPreview(ctx context.Context, projectID, repo string, n int,
 	}
 	key := fmt.Sprintf("%s/%s/%d", projectID, repo, n)
 	cached := func(updated string) *PullPreview { return cachedPreview(key, updated, fresh) }
-	proxied := prMediaPath(projectID, repo, n)
-	media := func(kind, scope string) func(string) string {
-		return func(abs string) string {
-			u, err := url.Parse(abs)
-			if err != nil {
-				return ""
-			}
-			if _, ok := mediaOrigin(kind, scope, u); !ok {
-				return ""
-			}
-			return proxied(abs)
-		}
-	}
+	signed := &signedRecorder{urls: map[string]string{}}
+	media := mediaRef(c.Kind, mediaScope(c, r), prMediaPath(projectID, repo, n), signed)
 	var out *PullPreview
 	switch c.Kind {
 	case "github":
-		out, err = githubPreview(ctx, r.URL, token, n, cached, media("github", mediaScope(c, r)))
+		out, err = githubPreview(ctx, r.URL, token, n, cached, media)
 	case "gitlab":
-		out, err = gitlabPreview(ctx, c.BaseURL, r.URL, token, n, cached, media("gitlab", mediaScope(c, r)))
+		out, err = gitlabPreview(ctx, c.BaseURL, r.URL, token, n, cached, media)
 	default:
 		err = fmt.Errorf("unsupported connection %q", c.Kind)
 	}
@@ -237,6 +228,7 @@ func (e *Engine) PullPreview(ctx context.Context, projectID, repo string, n int,
 	}
 	if v, ok := prPreviews.Load(key); !ok || v.(prPreviewEntry).p != out { // (a hit keeps its age)
 		prPreviews.Store(key, prPreviewEntry{p: out, at: time.Now(), key: out.updatedKey})
+		prSigned.Store(key, signed.set())
 	}
 	res := *out // (the chat's side and the gates are read each time: they change here, not on the host)
 	e.previewLocal(&res, pr, p, projectID)
@@ -545,12 +537,29 @@ func (e *Engine) PullMedia(ctx context.Context, projectID, repo string, n int, r
 		if rng != "" {
 			req.Header.Set("Range", rng)
 		}
-		return mediaClient(m.kind, m.scope).Do(req)
+		return mediaClient(m.kind, m.scope, e.mediaRT).Do(req)
 	}
 	var resp *http.Response
 	if api := gitlabUploadAPI(m, u); api != nil { // (the web route wants a session on a private project; older instances lack the API's)
 		if resp, err = get(api); err == nil && resp.StatusCode == 404 {
 			resp.Body.Close()
+			resp = nil
+		}
+	}
+	if stable, ok := stableMediaURL(u); ok && m.kind == "github" && stable == u.String() {
+		key := fmt.Sprintf("%s/%s/%d", projectID, repo, n)
+		for again := false; ; again = true {
+			s, err := e.signedMedia(ctx, key, n, m, stable, again)
+			if err != nil || s == nil {
+				break // (not in the description any more: the host's own answer, below)
+			}
+			if resp, err = get(s); err != nil {
+				return nil, err
+			}
+			if again || (resp.StatusCode != 403 && resp.StatusCode != 404) {
+				break
+			}
+			resp.Body.Close() // (signed a moment too early, or rotated: sign it again once)
 			resp = nil
 		}
 	}
@@ -678,9 +687,10 @@ func mediaOrigin(kind, scope string, u *url.URL) (bool, bool) {
 
 // mediaClient follows redirects only to another allowed media origin, and sends the token on
 // none of them (Go drops Authorization off the first host; a GitLab token header is dropped here).
-func mediaClient(kind, scope string) *http.Client {
+func mediaClient(kind, scope string, rt http.RoundTripper) *http.Client {
 	return &http.Client{
-		Timeout: 60 * time.Second,
+		Transport: rt,
+		Timeout:   60 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 3 {
 				return errors.New("too many redirects")
@@ -720,6 +730,149 @@ func prMediaPath(projectID, repo string, n int) func(string) string {
 	return func(abs string) string {
 		return fmt.Sprintf("/api/v1/projects/%s/pulls/%s/%d/media?u=%s", url.PathEscape(projectID), url.PathEscape(repo), n, url.QueryEscape(abs))
 	}
+}
+
+// mediaRef turns a description's media URL into the proxy's ("" drops it). A signed URL goes
+// in without its signature, so the description stays the same from one read to the next;
+// rec keeps the signed one for PullMedia.
+func mediaRef(kind, scope string, proxied func(string) string, rec *signedRecorder) func(string) string {
+	return func(abs string) string {
+		u, err := url.Parse(abs)
+		if err != nil {
+			return ""
+		}
+		if _, ok := mediaOrigin(kind, scope, u); !ok {
+			return ""
+		}
+		if stable, ok := stableMediaURL(u); ok && kind == "github" {
+			rec.add(stable, abs)
+			return proxied(stable)
+		}
+		return proxied(abs)
+	}
+}
+
+// stableMediaURL: a GitHub signed media URL without its jwt (new on every read, valid 5 minutes).
+func stableMediaURL(u *url.URL) (string, bool) {
+	if !strings.EqualFold(u.Hostname(), "private-user-images.githubusercontent.com") {
+		return "", false
+	}
+	q := u.Query()
+	q.Del("jwt")
+	s := *u
+	s.RawQuery = q.Encode()
+	return s.String(), true
+}
+
+// signedMediaLink: GitHub's link around a signed image (to the same signed URL: dead in 5
+// minutes, and new on every read), which the description drops.
+func signedMediaLink(abs string) bool {
+	u, err := url.Parse(abs)
+	if err != nil {
+		return false
+	}
+	_, ok := stableMediaURL(u)
+	return ok
+}
+
+type signedRecorder struct {
+	mu   sync.Mutex
+	urls map[string]string
+}
+
+func (r *signedRecorder) add(stable, signed string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.urls[stable] = signed
+}
+
+// set: the signed URLs, good until the first of them expires (a minute early).
+func (r *signedRecorder) set() prSignedSet {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	until := time.Now().Add(4 * time.Minute)
+	for _, s := range r.urls {
+		if exp := jwtExpiry(s); !exp.IsZero() && exp.Add(-time.Minute).Before(until) {
+			until = exp.Add(-time.Minute)
+		}
+	}
+	return prSignedSet{urls: r.urls, until: until}
+}
+
+type prSignedSet struct {
+	urls  map[string]string
+	until time.Time
+}
+
+var (
+	prSigned      sync.Map // projectID/repo/n → prSignedSet
+	prSignedLocks sync.Map // projectID/repo/n → *sync.Mutex (one re-read at a time)
+)
+
+// signedMedia: the newest signed URL for a request's stable one (nil: its description has no
+// such media), read again from the host when it's about to expire or force.
+func (e *Engine) signedMedia(ctx context.Context, key string, n int, m prMediaAuth, stable string, force bool) (*url.URL, error) {
+	lookup := func() (*url.URL, bool) {
+		v, ok := prSigned.Load(key)
+		if !ok || time.Now().After(v.(prSignedSet).until) {
+			return nil, false
+		}
+		s, ok := v.(prSignedSet).urls[stable]
+		if !ok {
+			return nil, true
+		}
+		u, err := url.Parse(s)
+		return u, err == nil
+	}
+	var seen prSignedSet
+	if v, ok := prSigned.Load(key); ok {
+		seen = v.(prSignedSet)
+	}
+	if !force {
+		if u, ok := lookup(); ok {
+			return u, nil
+		}
+	}
+	l, _ := prSignedLocks.LoadOrStore(key, &sync.Mutex{})
+	l.(*sync.Mutex).Lock()
+	defer l.(*sync.Mutex).Unlock()
+	if v, ok := prSigned.Load(key); ok && v.(prSignedSet).until != seen.until { // (another request read it meanwhile)
+		if u, ok := lookup(); ok {
+			return u, nil
+		}
+	}
+	body, err := githubBodyHTML(ctx, m.scope, m.token, n)
+	if err != nil {
+		return nil, err
+	}
+	rec := &signedRecorder{urls: map[string]string{}}
+	sanitizeHostHTML(body, nil, mediaRef(m.kind, m.scope, func(string) string { return "x" }, rec))
+	prSigned.Store(key, rec.set())
+	u, _ := lookup()
+	return u, nil
+}
+
+// jwtExpiry: a signed URL's jwt's exp (zero when it has none it can read; nothing is verified).
+func jwtExpiry(signed string) time.Time {
+	u, err := url.Parse(signed)
+	if err != nil {
+		return time.Time{}
+	}
+	parts := strings.Split(u.Query().Get("jwt"), ".")
+	if len(parts) != 3 {
+		return time.Time{}
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return time.Time{}
+	}
+	var c struct {
+		Exp int64 `json:"exp"`
+	}
+	if json.Unmarshal(raw, &c) != nil || c.Exp == 0 {
+		return time.Time{}
+	}
+	return time.Unix(c.Exp, 0)
 }
 
 // HostStatus is the HTTP status a host answered an API call with (0 if it isn't a host's answer).
