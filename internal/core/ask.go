@@ -36,6 +36,9 @@ type Ask struct {
 	// allowlist refused. The server builds the card from its own block record and applies the
 	// answer itself (netask.go); the agent's question text and options never reach the card.
 	Network *AskNetwork `json:"network,omitempty"`
+	// WorkflowQuestion: a workflow run's question (wq_…), put by the server; its answer goes to
+	// the run (workflows.go), not to an agent.
+	WorkflowQuestion string `json:"workflow_question,omitempty"`
 }
 
 // AskNetwork is a network request's subject: the exact host the chat's proxy refused.

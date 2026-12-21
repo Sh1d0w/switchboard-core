@@ -518,3 +518,30 @@ func (s *Store) WorkflowActionDone(runID, key string) bool {
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM workflow_events WHERE run_id=? AND action_key=?`, runID, key).Scan(&n)
 	return n > 0
 }
+
+// SettleRunQuestion closes the inbox cards of a run's question (ask.workflow_question), with
+// the answer's label, or none when it went out of date; it returns the cards it closed.
+func (s *Store) SettleRunQuestion(qid, answer string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rows, err := s.db.Query(`SELECT id FROM inbox WHERE kind='question' AND answered=0 AND CASE WHEN json_valid(ask) THEN json_extract(ask,'$.workflow_question') END=?`, qid)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	for _, id := range ids {
+		if _, err := s.db.Exec(`UPDATE inbox SET answer=?, answered=? WHERE id=? AND answered=0`, answer, now(), id); err != nil {
+			return nil, err
+		}
+	}
+	return ids, nil
+}

@@ -1523,6 +1523,11 @@ func (e *Engine) AnswerInbox(id, answer string) error {
 // AnswerInboxAlways is AnswerInbox; always, with an approved connected-tool call, also sets
 // that tool to Allow in the project.
 func (e *Engine) AnswerInboxAlways(id, answer string, always bool) error {
+	if it, err := e.st.InboxItem(id); err == nil && it.Answered == 0 {
+		if qid := runQuestion(it); qid != "" { // a workflow run's question: the run takes the answer
+			return e.answerRunCard(it, qid, answer)
+		}
+	}
 	var asked Ask
 	it, err := e.st.AnswerInbox(id, answer, func(it *store.InboxItem, answer string) (string, error) {
 		var ask Ask

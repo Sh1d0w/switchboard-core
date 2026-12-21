@@ -94,6 +94,15 @@ On `/stream`, with the project's id (see [Events](events.md)):
 | `workflow_step` | the run's | the `Step` | Update the step on the open run's graph. |
 | `workflow_question` | the run's | the `Question` | Reload the Control Room's questions and the badge. |
 
+Each question is also an inbox question on the run's chat (`GET /inbox`, a `question` event),
+so it notifies and waits under "Needs you" like an agent's: `ask` is `{kind: "choice", options:
+[{label}], allow_other: false, workflow_question: "wq_…"}`, its `body` the question's `prompt`.
+Its answer (`POST /inbox/{id}/answer`) is an option's label, which the server turns into the
+option's id and gives the run, without a note (`400` for another label, `409` as above; a `409`
+closes the card too). The run closes the card itself: with the label (an `answer` event) when the
+question is answered either way, with no answer (`inbox_resolved`) when it goes out of date or
+the run stops. No agent waits on it: `close_question` refuses it.
+
 ## Rendering
 
 - **Control Room**: an Operator tab and a sidebar entry under Operator (desktop), a screen of its
@@ -101,7 +110,8 @@ On `/stream`, with the project's id (see [Events](events.md)):
   latest step colours it (running, done, needs you, failed, outdated greyed), a back edge taken
   shows `n/max`. A step opens its chat (`thread_id`).
 - **Questions inbox**: `questions`, newest first, with the run and block; the options as buttons
-  and a note field. A filter **All chats** also lists the chats' own questions (`GET /inbox`).
+  and a note field. A filter **All chats** also lists the chats' own questions (`GET /inbox`),
+  without the cards that stand for run questions (`ask.workflow_question` set): those are here once.
 - **`$` picker**: in the composer, `$` lists the project's workflows that have no `problems`;
   choosing one and sending starts a run with the message as its `task` (`POST
   /workflows/{id}/runs`), the message is not sent to the chat.

@@ -366,7 +366,51 @@ func (e *Engine) ask(x *wfRun, st *store.WorkflowStep, kind, prompt string, opts
 		x.st.Asks[q.ID] = what
 	}
 	e.Emit(x.run.ProjectID, x.run.HostThread, "workflow_question", q, false)
+	ask := Ask{Kind: "choice", WorkflowQuestion: q.ID}
+	for _, o := range opts {
+		ask.Options = append(ask.Options, AskOption{Label: o.Label})
+	}
+	ab, _ := json.Marshal(ask)
+	it := &store.InboxItem{ProjectID: x.run.ProjectID, ThreadID: x.run.HostThread, Kind: "question", Body: prompt, Ask: ab}
+	if err := e.st.PutInbox(it); err != nil {
+		return err
+	}
+	e.Emit(x.run.ProjectID, x.run.HostThread, "question", map[string]any{"id": it.ID, "text": it.Body, "ask": ask}, false)
 	return nil
+}
+
+// settleCards closes a run question's inbox cards: with the answer's label, or none (outdated).
+func (e *Engine) settleCards(x *wfRun, q *store.WorkflowQuestion, label string) {
+	ids, _ := e.st.SettleRunQuestion(q.ID, label)
+	for _, id := range ids {
+		if label == "" {
+			e.Emit("", "", "inbox_resolved", map[string]string{"id": id}, true)
+		} else {
+			e.Emit(x.run.ProjectID, x.run.HostThread, "answer", map[string]string{"id": id, "question": q.Prompt, "text": label}, false)
+		}
+	}
+}
+
+// answerRunCard: the user answered a run question's inbox card (its option's label).
+func (e *Engine) answerRunCard(it *store.InboxItem, qid, label string) error {
+	q, err := e.st.WorkflowQuestion(qid)
+	if err != nil {
+		return err
+	}
+	var opts []wfOption
+	_ = json.Unmarshal(q.Options, &opts)
+	i := slices.IndexFunc(opts, func(o wfOption) bool { return o.Label == strings.TrimSpace(label) })
+	if i < 0 {
+		return fmt.Errorf("answer one of: %s", strings.Join(optionLabels(opts), ", "))
+	}
+	err = e.AnswerWorkflowQuestion(qid, opts[i].ID, "", "user")
+	var c wfConflict
+	if errors.As(err, &c) { // answered in the Control Room, or out of date: the card closes too
+		if _, cerr := e.st.CloseQuestion(it.ID); cerr == nil {
+			e.Emit("", "", "inbox_resolved", map[string]string{"id": it.ID}, true)
+		}
+	}
+	return err
 }
 
 // needsYou: a block can't go on without the user: its step waits on a question.
@@ -460,6 +504,7 @@ func (e *Engine) outdate(x *wfRun, q *store.WorkflowQuestion) {
 		delete(x.st.Asks, q.ID)
 		e.Emit(x.run.ProjectID, x.run.HostThread, "workflow_question", q, false)
 	}
+	e.settleCards(x, q, "")
 	if s := x.step(q.StepID); s != nil && s.Status == "needs_you" {
 		s.Status = "cancelled"
 		_ = x.putStep(e, s)
@@ -973,6 +1018,11 @@ func (e *Engine) AnswerWorkflowQuestion(qid, answer, note, by string) error {
 		if nq, err := e.st.WorkflowQuestion(qid); err == nil {
 			e.Emit(x.run.ProjectID, x.run.HostThread, "workflow_question", nq, false)
 		}
+		for _, o := range opts {
+			if o.ID == answer {
+				e.settleCards(x, q, o.Label)
+			}
+		}
 		what := x.st.Asks[qid]
 		delete(x.st.Asks, qid)
 		s := x.step(q.StepID)
@@ -1029,6 +1079,14 @@ func (e *Engine) AnswerWorkflowQuestion(qid, answer, note, by string) error {
 		}
 		return nil
 	})
+}
+
+func optionLabels(opts []wfOption) []string {
+	ls := make([]string, len(opts))
+	for i, o := range opts {
+		ls[i] = o.Label
+	}
+	return ls
 }
 
 func optionIDs(opts []wfOption) []string {

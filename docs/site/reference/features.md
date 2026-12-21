@@ -2731,9 +2731,9 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 
 ### WF-004 · Control Room and its questions
 
-- **Behaviour:** Every project's live runs (waiting on you first) with their graphs coloured by their steps, loop counts, and the runs that ended in the last day; a step opens its chat. The Questions inbox lists gates, loop caps and refused passes with their options and a note; **All chats** adds the chats' own questions.
-- **Acceptance:** answers outside the options are refused (400); a second answer, an outdated question or an ended run's is 409; the view updates from `workflow_*` events.
-- **API / events / tools:** API: `GET /control-room`, `POST /workflow-questions/{id}/answer`, `GET /inbox` (All chats); events: `workflow_run`, `workflow_step`, `workflow_question`.
+- **Behaviour:** Every project's live runs (waiting on you first) with their graphs coloured by their steps, loop counts, and the runs that ended in the last day; a step opens its chat. The Questions inbox lists gates, loop caps and refused passes with their options and a note; **All chats** adds the chats' own questions. Each run question is also a choice card in the inbox on the run's chat, so it notifies like any question; answering either one settles both, and the run closes the card when the question goes out of date or the run stops.
+- **Acceptance:** answers outside the options are refused (400); a second answer, an outdated question or an ended run's is 409; the view updates from `workflow_*` events; covered by `internal/core/workflow_inbox_test.go` (the card's options, answered from the inbox or the Control Room, closed on stop, refused to `close_question`).
+- **API / events / tools:** API: `GET /control-room`, `POST /workflow-questions/{id}/answer`, `GET /inbox` (All chats; a run question's card, `ask.workflow_question`), `POST /inbox/{id}/answer`; events: `workflow_run`, `workflow_step`, `workflow_question`, `question`, `answer`, `inbox_resolved`.
 - **Desktop:** Operator → Control Room tab; the sidebar entry under Operator.
 - **Android:** the Control Room screen.
 - **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
