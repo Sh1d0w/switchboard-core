@@ -927,11 +927,11 @@ const cleaned = cleanStale();
 const kept = fs.readdirSync(process.env.HOME + "/.sbg").join(",");
 // a consult's git guard: written before its runner starts, and named in its environment
 const gd = fs.mkdtempSync(process.env.HOME + "/g-");
-const ge = gitGuard(gd, { ...process.env, SB_GUEST: "tg", SB_WORK_DIR: gd + "/work", GIT_CONFIG_NOSYSTEM: "1" });
+const ge = gitGuard(gd, { ...process.env, GIT_CONFIG_COUNT: undefined, SB_GUEST: "tg", SB_WORK_DIR: gd + "/work", GIT_CONFIG_NOSYSTEM: "1" });
 const guard = ge.GIT_CONFIG_SYSTEM === gd + "/git/system.gitconfig" && ge.SB_GIT_GUARD === gd + "/git" && !("GIT_CONFIG_NOSYSTEM" in ge) &&
   fs.readFileSync(ge.GIT_CONFIG_SYSTEM, "utf8").includes("gitdir:" + gd + "/work/") && fs.statSync(gd + "/git/hooks/reference-transaction").mode & 0o100 &&
   ge.GIT_CONFIG_COUNT === "1" && ge.GIT_CONFIG_KEY_0 === "includeIf.gitdir:" + gd + "/work/.path" && ge.GIT_CONFIG_VALUE_0 === gd + "/git/work.gitconfig";
-const res = { guard: !!guard, gib: room / 1024 ** 3, refuse: room < MIN_HEADROOM, n, tagged: alive(tagged), other: alive(other), path: agentPath("/usr/bin").endsWith("/bin:/usr/bin"), cleaned, kept, n2, untagged, self: alive(process.pid) };
+const res = { guard: !!guard, gib: room / 1024 ** 3, refuse: room < MIN_HEADROOM, n, tagged: alive(tagged), other: alive(other), path: agentPath("/usr/bin", false, false).endsWith("/bin:/usr/bin"), cleaned, kept, n2, untagged, self: alive(process.pid) };
 other.kill("SIGKILL");
 console.log(JSON.stringify(res));
 process.exit(0);

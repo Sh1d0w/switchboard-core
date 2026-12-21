@@ -25,7 +25,7 @@ func TestOffBranch(t *testing.T) {
 		c.Dir = repo
 		bot := "1+sb-app[bot]@users.noreply.github.com"
 		c.Env = append(os.Environ(), "GIT_AUTHOR_NAME=sb-app[bot]", "GIT_AUTHOR_EMAIL="+bot, "GIT_COMMITTER_NAME=sb-app[bot]", "GIT_COMMITTER_EMAIL="+bot,
-			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
+			"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_COUNT=0") // (a chat's own hooksPath, set this way, would trailer the commits)
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("%s: %v: %s", script, err, out)
 		}

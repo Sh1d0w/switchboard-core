@@ -554,6 +554,8 @@ function noBrowser(cause: string): string {
 
 /** A connection to the chat's browser (its first debugging request starts it, which can take a few seconds). */
 export async function attachBrowser(): Promise<CDP> {
+  // (127.0.0.1:9222 is the relay of cdp.sock, cdprelay.ts: without either, whatever answers there isn't the chat's)
+  if (!process.env.SB_BROWSER_CDP && !fs.existsSync(path.join(SOCK_DIR, "cdp.sock"))) throw new Error(noBrowser("no cdp.sock"));
   let r: Response;
   try {
     r = await fetch(cdpEndpoint() + "/json/version", { signal: AbortSignal.timeout(45_000) });
