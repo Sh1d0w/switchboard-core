@@ -367,11 +367,11 @@ func (e *Engine) ask(x *wfRun, st *store.WorkflowStep, kind, prompt string, opts
 	}
 	e.Emit(x.run.ProjectID, x.run.HostThread, "workflow_question", q, false)
 	ask := Ask{Kind: "choice", WorkflowQuestion: q.ID}
-	for _, o := range opts {
-		ask.Options = append(ask.Options, AskOption{Label: o.Label})
+	for _, l := range optionLabels(opts) {
+		ask.Options = append(ask.Options, AskOption{Label: l})
 	}
 	ab, _ := json.Marshal(ask)
-	it := &store.InboxItem{ProjectID: x.run.ProjectID, ThreadID: x.run.HostThread, Kind: "question", Body: prompt, Ask: ab}
+	it := &store.InboxItem{ProjectID: x.run.ProjectID, ThreadID: x.run.HostThread, Kind: "question", Body: cmp.Or(prompt, x.g.block(st.BlockID).Title), Ask: ab}
 	if err := e.st.PutInbox(it); err != nil {
 		return err
 	}
@@ -399,9 +399,10 @@ func (e *Engine) answerRunCard(it *store.InboxItem, qid, label string) error {
 	}
 	var opts []wfOption
 	_ = json.Unmarshal(q.Options, &opts)
-	i := slices.IndexFunc(opts, func(o wfOption) bool { return o.Label == strings.TrimSpace(label) })
+	labels := optionLabels(opts)
+	i := slices.Index(labels, strings.TrimSpace(label))
 	if i < 0 {
-		return fmt.Errorf("answer one of: %s", strings.Join(optionLabels(opts), ", "))
+		return fmt.Errorf("answer one of: %s", strings.Join(labels, ", "))
 	}
 	err = e.AnswerWorkflowQuestion(qid, opts[i].ID, "", "user")
 	var c wfConflict
@@ -1018,10 +1019,8 @@ func (e *Engine) AnswerWorkflowQuestion(qid, answer, note, by string) error {
 		if nq, err := e.st.WorkflowQuestion(qid); err == nil {
 			e.Emit(x.run.ProjectID, x.run.HostThread, "workflow_question", nq, false)
 		}
-		for _, o := range opts {
-			if o.ID == answer {
-				e.settleCards(x, q, o.Label)
-			}
+		if i := slices.IndexFunc(opts, func(o wfOption) bool { return o.ID == answer }); i >= 0 {
+			e.settleCards(x, q, optionLabels(opts)[i])
 		}
 		what := x.st.Asks[qid]
 		delete(x.st.Asks, qid)
@@ -1081,10 +1080,18 @@ func (e *Engine) AnswerWorkflowQuestion(qid, answer, note, by string) error {
 	})
 }
 
+// optionLabels: the options as an inbox card shows them; a label two options share gets its id.
 func optionLabels(opts []wfOption) []string {
+	n := map[string]int{}
+	for _, o := range opts {
+		n[o.Label]++
+	}
 	ls := make([]string, len(opts))
 	for i, o := range opts {
 		ls[i] = o.Label
+		if n[o.Label] > 1 {
+			ls[i] += " (" + o.ID + ")"
+		}
 	}
 	return ls
 }

@@ -121,3 +121,10 @@ func TestWorkflowLoopCapCard(t *testing.T) {
 	h.launched("implementer", 5)
 	h.waitStatus(r.ID, "running")
 }
+
+func TestOptionLabelsShared(t *testing.T) {
+	got := optionLabels([]wfOption{{ID: "a", Label: "Go"}, {ID: "b", Label: "Go"}, {ID: "c", Label: "Stop"}})
+	if strings.Join(got, "|") != "Go (a)|Go (b)|Stop" {
+		t.Fatalf("labels: %v", got)
+	}
+}
