@@ -126,6 +126,14 @@ A new app gets both from the start.
   Each row shows the request's title, repository, number and branch, the same chips, and when
   Switchboard last checked it. Click a row to open the request in your browser, or its chat
   button to open the agent's chat.
+- **Ready to merge.** Click a request to preview it in the app: its description with its
+  screenshots and videos, commits, files, checks (a failing one with its annotations, or on
+  GitLab the end of its log), reviews and threads, the chat that opened it, and its sibling
+  requests in the order to merge them. The gate strip says what a merge needs: checks
+  passing, no conflicts, out of draft, the advisor's review when the project has an advisor,
+  no changes requested and every thread resolved. **Merge** works only when all hold, and
+  only at the commit you saw: when the agent pushes again, the app asks you to review the new
+  commit first. Nothing merges without your click.
 - **Over the API.** `GET /api/v1/projects/{id}/pulls` lists a project's open requests and
   the 20 closed or merged ones that changed last within a week, and how they stand; `?chat=`
   lists every one of a chat's. The `pulls` event says the list changed, and
