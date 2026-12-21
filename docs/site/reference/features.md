@@ -1510,6 +1510,15 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Desktop:** Project settings → General → Repositories: the **Branch** field on each repository's row.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ✅
 
+### GIT-016 · Ready to merge: preview and merge in the app
+
+- **Behaviour:** A request in the Pull requests view opens its preview in the app: its description as the host renders it (sanitised: no scripts, styles, frames or handlers; images and videos come through the server, so the host's token never reaches the app), its commits, files with lines added and removed, checks with the failing ones' annotations (GitLab: the last 200 lines of a failed job's log), reviews and review threads (read-only), the chat that opened it with its advisor review, and its sibling requests in merge order (the project's repository order). A gate strip says what a merge needs: open, checks passing (unknown is not passing, with why), no conflicts, ready for review, the advisor's review (when the project has an advisor), no changes requested, every thread resolved. **Merge** is enabled only when every gate holds, and merges only at the head commit the user saw; when the branch moves, the app says so and offers **Review new commit** first.
+- **Acceptance:** a failing check, a draft, a conflict, changes requested, an unresolved thread or a missing advisor review each disable Merge with that reason; a merge at a head other than the request's now answers 409 with the gates and merges nothing; a merge goes to the host pinned to `sha`, and the request shows Merged after the watcher's next read; an image from github.com/user-attachments or a GitLab upload shows in the description; an image from any other host shows as its alt text; a redirect off the host's media origins is refused.
+- **API / events / tools:** API: `GET /projects/{id}/pulls/{repo}/{n}/preview` (`?refresh=1` skips the minute's cache), `GET /projects/{id}/pulls/{repo}/{n}/media?u=`, `POST /projects/{id}/pulls/{repo}/{n}/merge` `{sha, method}`; events: `pulls`, `pr_status`. Clients without the routes (404) keep the list only.
+- **Desktop:** the Pull requests view: a row opens the preview beside the list, one scroll with a jump bar, the gate strip and a merge bar.
+- **Android:** the Pull requests screen: a request opens its detail with tabs, the gate chips, and a merge bar with a confirm sheet.
+- **Parity:** Desktop ◐ · Android ◐ · swbctl n/a
+
 ---
 
 ## MACH: machines

@@ -1,0 +1,259 @@
+package core
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"testing"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+// The description keeps its text, formatting and links; scripts, handlers, styles, frames and
+// off-host media go; the host's media point at the server's proxy.
+func TestSanitizeHostHTML(t *testing.T) {
+	media := func(abs string) string {
+		u, _ := url.Parse(abs)
+		if _, ok := mediaOrigin("github", "", u); !ok {
+			return ""
+		}
+		return "/proxy?u=" + url.QueryEscape(abs)
+	}
+	in := `<h2 id="x" onclick="evil()">Summary</h2><p align="center" style="color:red">Hi <b>there</b> &amp; <a href="javascript:alert(1)">bad</a> <a href="https://example.com/x" target="_blank">ok</a></p>` +
+		`<script>alert(1)</script><style>p{}</style><iframe src="https://evil"></iframe><svg><svg></svg><script>x</script></svg>` +
+		`<img src="https://evil.example/t.png" alt="tracker"><img src="https://private-user-images.githubusercontent.com/1/a.png?jwt=x" alt="shot">` +
+		`<video src="https://github.com/user-attachments/assets/abc"><source src="x"></video>` +
+		`<input type="checkbox" checked onfocus="x"> done <a href="jav&#x61;script:alert(1)">enc</a><!-- c --> 1 < 2 <img/src=x onerror=alert(1)>` +
+		`<p>after</p>`
+	out := sanitizeHostHTML(in, nil, media)
+	for _, bad := range []string{"onclick", "evil()", "style", "<script", "alert(1)", "iframe", "svg", "evil.example", "javascript", "onfocus", "target", "onerror", "<!--"} {
+		if strings.Contains(strings.ToLower(out), bad) {
+			t.Errorf("kept %q: %s", bad, out)
+		}
+	}
+	for _, good := range []string{`<h2 id="x">Summary</h2>`, `<p align="center">`, `<b>there</b> &amp;`, `<a href="https://example.com/x">ok</a>`,
+		`[tracker]`, `src="/proxy?u=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2F1%2Fa.png%3Fjwt%3Dx"`,
+		`<video src="/proxy?u=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fabc" controls="" preload="metadata">`,
+		`<input type="checkbox" disabled="" checked="" />`, `1 &lt; 2`, `<p>after</p>`} {
+		if !strings.Contains(out, good) {
+			t.Errorf("missing %q in %s", good, out)
+		}
+	}
+	// GitLab: lazily loaded images and relative links, against the project's page
+	base, _ := url.Parse("https://gl.example/g/app/")
+	gl := sanitizeHostHTML(`<a href="/g/app/-/issues/1">#1</a><img class="lazy" src="data:image/gif;base64,R0" data-src="/g/app/uploads/ab/s.png">`, base,
+		func(abs string) string { return "/m?u=" + url.QueryEscape(abs) })
+	if !strings.Contains(gl, `href="https://gl.example/g/app/-/issues/1"`) || !strings.Contains(gl, `src="/m?u=https%3A%2F%2Fgl.example%2Fg%2Fapp%2Fuploads%2Fab%2Fs.png"`) {
+		t.Errorf("GitLab: %s", gl)
+	}
+}
+
+// Media come only from the host's attachment origins, with the token only where it's needed.
+func TestMediaOrigin(t *testing.T) {
+	for _, c := range []struct {
+		kind, base, u string
+		auth, ok      bool
+	}{
+		{"github", "", "https://github.com/user-attachments/assets/abc", true, true},
+		{"github", "", "https://private-user-images.githubusercontent.com/1/a.png?jwt=x", false, true},
+		{"github", "", "https://camo.githubusercontent.com/abc", false, true},
+		{"github", "", "https://github.com/me/app/settings", false, false},
+		{"github", "", "http://github.com/user-attachments/assets/abc", false, false},
+		{"github", "", "https://github.com.evil.example/user-attachments/a", false, false},
+		{"github", "", "https://user@github.com/user-attachments/assets/abc", false, false},
+		{"gitlab", "https://gl.example", "https://gl.example/g/app/uploads/ab/s.png", true, true},
+		{"gitlab", "https://gl.example", "https://gl.example/g/app/-/settings", false, false},
+		{"gitlab", "https://gl.example", "https://other.example/g/app/uploads/ab/s.png", false, false},
+	} {
+		u, _ := url.Parse(c.u)
+		auth, ok := mediaOrigin(c.kind, c.base, u)
+		if auth != c.auth || ok != c.ok {
+			t.Errorf("%s: auth %v ok %v, want %v %v", c.u, auth, ok, c.auth, c.ok)
+		}
+	}
+	if MediaType([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")) != "image/png" || MediaType([]byte("<html><script>")) != "" ||
+		MediaType([]byte("\x00\x00\x00\x18ftypmp42")) != "video/mp4" {
+		t.Error("media types")
+	}
+}
+
+type previewHost struct {
+	head, checks, mergeable, review string
+	unresolved                      bool
+	merged                          map[string]any
+}
+
+func (f *previewHost) handler(t *testing.T) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/repos/me/app/pulls/9" && r.Method == "GET":
+			if r.Header.Get("Accept") != "application/vnd.github.html+json" {
+				t.Errorf("Accept: %q", r.Header.Get("Accept"))
+			}
+			_, _ = w.Write([]byte(`{"number":9,"html_url":"https://github.com/me/app/pull/9","title":"Archive chats","state":"open","draft":false,
+				"body_html":"<p>Adds <b>archive</b></p><img src=\"https://github.com/user-attachments/assets/abc\"><script>x()</script>",
+				"updated_at":"2026-12-20T10:00:00Z","mergeable":true,"mergeable_state":"` + f.mergeable + `","additions":12,"deletions":3,"changed_files":2,
+				"user":{"login":"sb-bot"},"head":{"sha":"` + f.head + `"}}`))
+		case r.URL.Path == "/repos/me/app/pulls/9/commits":
+			_, _ = w.Write([]byte(`[{"sha":"a41f9c2","commit":{"message":"feat: archive\n\nbody","author":{"name":"Bot","date":"2026-12-20T09:00:00Z"}},"author":{"login":"sb-bot"}}]`))
+		case r.URL.Path == "/repos/me/app/pulls/9/files":
+			_, _ = w.Write([]byte(`[{"filename":"a.go","status":"modified","additions":10,"deletions":3},{"filename":"b_test.go","status":"added","additions":2,"deletions":0}]`))
+		case strings.HasSuffix(r.URL.Path, "/check-runs"):
+			if f.checks == "failing" {
+				_, _ = w.Write([]byte(`{"total_count":2,"check_runs":[{"id":7,"name":"ui-tests","status":"completed","conclusion":"failure","started_at":"2026-12-20T09:00:00Z","completed_at":"2026-12-20T09:01:30Z","output":{"annotations_count":1}},{"id":8,"name":"lint","status":"completed","conclusion":"success"}]}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"total_count":1,"check_runs":[{"id":8,"name":"test","status":"completed","conclusion":"success"}]}`))
+		case strings.HasSuffix(r.URL.Path, "/status"):
+			_, _ = w.Write([]byte(`{"total_count":0,"statuses":[]}`))
+		case r.URL.Path == "/repos/me/app/check-runs/7/annotations":
+			_, _ = w.Write([]byte(`[{"path":"tst_pulls.qml","start_line":42,"annotation_level":"failure","message":"expected 3 rows"}]`))
+		case r.URL.Path == "/repos/me/app/pulls/9/reviews":
+			_, _ = w.Write([]byte(`[{"state":"` + f.review + `","body":"","user":{"login":"ann"},"submitted_at":"2026-12-20T09:30:00Z"}]`))
+		case r.URL.Path == "/graphql":
+			resolved := "true"
+			if f.unresolved {
+				resolved = "false"
+			}
+			_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":` + resolved + `,"path":"a.go","line":3,"comments":{"nodes":[{"author":{"login":"ann"},"body":"nil check","createdAt":"2026-12-20T09:31:00Z"}]}}]}}}}}`))
+		case r.URL.Path == "/repos/me/app/pulls/9/merge" && r.Method == "PUT":
+			b, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(b, &f.merged)
+			_, _ = w.Write([]byte(`{"merged":true,"message":"Merged"}`))
+		default:
+			w.WriteHeader(404)
+		}
+	})
+}
+
+func previewFixture(t *testing.T, f *previewHost) (*Engine, *store.Project) {
+	t.Helper()
+	e := newTestEngine(t)
+	srv := httptest.NewServer(f.handler(t))
+	t.Cleanup(srv.Close)
+	old := githubAPI
+	githubAPI = srv.URL
+	t.Cleanup(func() { githubAPI = old })
+	conn := &store.Connection{Kind: "github", Name: "GitHub", BaseURL: "https://github.com", Account: "me", Secret: json.RawMessage(`{"auth":"pat","token":"ghp_test"}`)}
+	if err := e.st.PutConnection(conn); err != nil {
+		t.Fatal(err)
+	}
+	p := &store.Project{Name: "demo", Advisor: advisorOff, Repos: []store.Repo{{Name: "api", URL: "https://github.com/me/api", Conn: conn.ID}, {Name: "app", URL: "https://github.com/me/app", Conn: conn.ID}}}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &store.Thread{ProjectID: p.ID, Kind: "sub", Title: "Archive chats", Branch: "sb/a"}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	for _, pr := range []*store.PullRequest{
+		{ThreadID: th.ID, Repo: "app", ProjectID: p.ID, Kind: "pull_request", Number: 9, Title: "Archive chats", Branch: "sb/a", Base: "main"},
+		{ThreadID: th.ID, Repo: "api", ProjectID: p.ID, Kind: "pull_request", Number: 84, Title: "Archive API", Branch: "sb/a", Base: "main"},
+	} {
+		if err := e.st.PutPullRequest(pr); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return e, p
+}
+
+// The preview gathers the host's parts, and a merge goes through only at the head the user
+// saw and with every gate green.
+func TestPullPreviewAndMerge(t *testing.T) {
+	f := &previewHost{head: "abc123", checks: "failing", mergeable: "clean", review: "APPROVED"}
+	e, p := previewFixture(t, f)
+	ctx := context.Background()
+	pv, err := e.PullPreview(ctx, p.ID, "app", 9, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv.Repo != "app" || pv.Title != "Archive chats" || pv.HeadSHA != "abc123" || len(pv.Commits) != 1 || pv.Commits[0].Title != "feat: archive" ||
+		len(pv.Files) != 2 || pv.Additions != 12 || pv.Checks.State != "failing" || len(pv.Checks.Runs) != 2 ||
+		pv.Checks.Runs[0].Seconds != 90 || len(pv.Checks.Runs[0].Annotations) != 1 || pv.Checks.Runs[0].Annotations[0].Line != 42 ||
+		len(pv.Threads) != 1 || pv.Unresolved != 0 || pv.Agent.Advisor != "none" {
+		t.Fatalf("preview: %+v", pv)
+	}
+	if strings.Contains(pv.Description, "script") || !strings.Contains(pv.Description, "/api/v1/projects/"+p.ID+"/pulls/app/9/media?u=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fabc") {
+		t.Errorf("description: %s", pv.Description)
+	}
+	if len(pv.Related) != 2 || pv.Related[0].Repo != "api" || !pv.Related[1].Current {
+		t.Errorf("related: %+v", pv.Related)
+	}
+	if pv.Mergeable || !strings.Contains(pv.Blocked, "ui-tests") {
+		t.Errorf("gates with a failing check: %v %q", pv.Mergeable, pv.Blocked)
+	}
+	var ref *MergeRefusal
+	if _, err := e.MergePull(ctx, p.ID, "app", 9, "abc123", "squash"); !errors.As(err, &ref) || f.merged != nil {
+		t.Fatalf("merged with a failing check: %v", err)
+	}
+
+	f.checks, f.unresolved = "passing", true
+	if _, err := e.MergePull(ctx, p.ID, "app", 9, "abc123", "squash"); !errors.As(err, &ref) || !strings.Contains(ref.Reason, "1 unresolved") {
+		t.Fatalf("merged with an unresolved thread: %v", err)
+	}
+	f.unresolved, f.review = false, "CHANGES_REQUESTED"
+	if _, err := e.MergePull(ctx, p.ID, "app", 9, "abc123", "squash"); !errors.As(err, &ref) || !strings.Contains(ref.Reason, "changes") {
+		t.Fatalf("merged with changes requested: %v", err)
+	}
+	f.review = "APPROVED"
+	if _, err := e.MergePull(ctx, p.ID, "app", 9, "old999", "squash"); !errors.As(err, &ref) || !strings.Contains(ref.Reason, "moved") {
+		t.Fatalf("merged at a head the user didn't see: %v", err)
+	}
+	pv, err = e.MergePull(ctx, p.ID, "app", 9, "abc123", "squash")
+	if err != nil || pv.State != "merged" || f.merged["sha"] != "abc123" || f.merged["merge_method"] != "squash" {
+		t.Fatalf("merge: %v %+v", err, f.merged)
+	}
+	if _, err := e.PullPreview(ctx, p.ID, "app", 10, false); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("a request no chat opened: %v", err)
+	}
+}
+
+// GitLab: the MR's rendered description, pipeline jobs with a failed job's log tail,
+// approvals and resolvable discussions.
+func TestGitLabPreview(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p := r.URL.EscapedPath()
+		switch {
+		case strings.HasSuffix(p, "/merge_requests/4") && r.URL.Query().Get("render_html") == "true":
+			_, _ = w.Write([]byte(`{"iid":4,"web_url":"https://gl/g/app/-/merge_requests/4","title":"T","state":"opened","sha":"def","updated_at":"u",
+				"description_html":"<p>Hi<img data-src=\"/g/app/uploads/a/s.png\" src=\"data:x\"></p>","author":{"username":"bot"},"head_pipeline":{"id":5,"status":"failed"}}`))
+		case strings.HasSuffix(p, "/merge_requests/4/commits"):
+			_, _ = w.Write([]byte(`[{"id":"c2","title":"second"},{"id":"c1","title":"first"}]`))
+		case strings.HasSuffix(p, "/merge_requests/4/diffs"):
+			_, _ = w.Write([]byte(`[{"new_path":"a.go","diff":"@@ -1 +1,2 @@\n-x\n+y\n+z\n"}]`))
+		case strings.HasSuffix(p, "/pipelines/5/jobs"):
+			_, _ = w.Write([]byte(`[{"id":11,"name":"test","status":"failed","duration":12.5},{"id":12,"name":"lint","status":"success"}]`))
+		case strings.HasSuffix(p, "/jobs/11/trace"):
+			_, _ = w.Write([]byte(strings.Repeat("ok\n", 300) + "\x1b[31mFAIL TestX\x1b[0m\n"))
+		case strings.HasSuffix(p, "/approvals"):
+			_, _ = w.Write([]byte(`{"approved_by":[{"user":{"username":"ann"}}]}`))
+		case strings.HasSuffix(p, "/discussions"):
+			_, _ = w.Write([]byte(`[{"notes":[{"body":"fix","resolvable":true,"resolved":false,"author":{"username":"ann"},"position":{"new_path":"a.go","new_line":2}}]},{"notes":[{"body":"assigned","system":true}]}]`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+	pv, err := gitlabPreview(context.Background(), srv.URL, srv.URL+"/g/app.git", "glpat", 4, func(string) *PullPreview { return nil },
+		func(abs string) string { return "/m?u=" + url.QueryEscape(abs) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pv.State != "open" || len(pv.Commits) != 2 || pv.Commits[0].SHA != "c1" || len(pv.Files) != 1 || pv.Additions != 2 || pv.Deletions != 1 ||
+		pv.Checks.State != "failing" || len(pv.Checks.Runs) != 2 || pv.Checks.Runs[0].Seconds != 12 ||
+		len(pv.Reviews) != 1 || pv.Unresolved != 1 || len(pv.Threads) != 1 || pv.Threads[0].Line != 2 {
+		t.Fatalf("preview: %+v", pv)
+	}
+	tail := pv.Checks.Runs[0].LogTail
+	if strings.Count(tail, "\n") != prLogTailLines-1 || !strings.HasSuffix(tail, "FAIL TestX") || strings.Contains(tail, "\x1b") {
+		t.Errorf("log tail: %d lines, ends %q", strings.Count(tail, "\n")+1, tail[len(tail)-20:])
+	}
+	if !strings.Contains(pv.Description, "/m?u="+url.QueryEscape(srv.URL+"/g/app/uploads/a/s.png")) {
+		t.Errorf("description: %s", pv.Description)
+	}
+}

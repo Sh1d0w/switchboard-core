@@ -77,6 +77,7 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/operator", "/api/v1/operator/conversations/{id}/events", "/api/v1/operator/proposals",
 			"/api/v1/operator/stream", "/api/v1/projects/{id}/mcp", "/api/v1/projects/{id}/memory-tidy",
 			"/api/v1/projects/{id}/pulls", "/api/v1/projects/{id}/registry-logins",
+			"/api/v1/projects/{id}/pulls/{repo}/{n}/preview", "/api/v1/projects/{id}/pulls/{repo}/{n}/media",
 			// GET /api/v1/providers is NOT here: every paired device reads it (metadata
 			// only — the key is json:"-"); both apps' main UI needs it for model labels,
 			// and a Device-scope phone that can't read it dead-ends at the model gate
@@ -103,6 +104,8 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/operator/conversations/{id}/stop", "/api/v1/operator/proposals/{id}/answer",
 			"/api/v1/projects", "/api/v1/projects/{id}/archive/delete", "/api/v1/projects/{id}/artifacts/delete",
 			"/api/v1/projects/{id}/memory-tidy", "/api/v1/projects/{id}/memory/revert",
+			// a merge from the Ready to merge lane: the user's click, gated (core/prpreview.go)
+			"/api/v1/projects/{id}/pulls/{repo}/{n}/merge",
 			"/api/v1/projects/{id}/schedules", "/api/v1/projects/{id}/skill-imports",
 			"/api/v1/projects/{id}/skill-imports/{iid}/install",
 			"/api/v1/providers/{id}/refresh", "/api/v1/resources/setup", "/api/v1/schedules/{id}/run",
