@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -19,12 +21,12 @@ import (
 func TestSanitizeHostHTML(t *testing.T) {
 	media := func(abs string) string {
 		u, _ := url.Parse(abs)
-		if _, ok := mediaOrigin("github", "", u); !ok {
+		if _, ok := mediaOrigin("github", "me/app", u); !ok {
 			return ""
 		}
 		return "/proxy?u=" + url.QueryEscape(abs)
 	}
-	in := `<h2 id="x" onclick="evil()">Summary</h2><p align="center" style="color:red">Hi <b>there</b> &amp; <a href="javascript:alert(1)">bad</a> <a href="https://example.com/x" target="_blank">ok</a></p>` +
+	in := `<h2 id="x" onclick="evil()">Summary</h2><a href="#x">top</a><p align="center" style="color:red">Hi <b>there</b> &amp; <a href="javascript:alert(1)">bad</a> <a href="https://example.com/x" target="_blank">ok</a></p>` +
 		`<script>alert(1)</script><style>p{}</style><iframe src="https://evil"></iframe><svg><svg></svg><script>x</script></svg>` +
 		`<img src="https://evil.example/t.png" alt="tracker"><img src="https://private-user-images.githubusercontent.com/1/a.png?jwt=x" alt="shot">` +
 		`<video src="https://github.com/user-attachments/assets/abc"><source src="x"></video>` +
@@ -36,7 +38,7 @@ func TestSanitizeHostHTML(t *testing.T) {
 			t.Errorf("kept %q: %s", bad, out)
 		}
 	}
-	for _, good := range []string{`<h2 id="x">Summary</h2>`, `<p align="center">`, `<b>there</b> &amp;`, `<a href="https://example.com/x">ok</a>`,
+	for _, good := range []string{`<h2 id="user-content-x">Summary</h2>`, `<a href="#user-content-x">top</a>`, `<p align="center">`, `<b>there</b> &amp;`, `<a href="https://example.com/x">ok</a>`,
 		`[tracker]`, `src="/proxy?u=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2F1%2Fa.png%3Fjwt%3Dx"`,
 		`<video src="/proxy?u=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fabc" controls="" preload="metadata">`,
 		`<input type="checkbox" disabled="" checked="" />`, `1 &lt; 2`, `<p>after</p>`} {
@@ -59,13 +61,16 @@ func TestMediaOrigin(t *testing.T) {
 		kind, base, u string
 		auth, ok      bool
 	}{
-		{"github", "", "https://github.com/user-attachments/assets/abc", true, true},
-		{"github", "", "https://private-user-images.githubusercontent.com/1/a.png?jwt=x", false, true},
-		{"github", "", "https://camo.githubusercontent.com/abc", false, true},
-		{"github", "", "https://github.com/me/app/settings", false, false},
-		{"github", "", "http://github.com/user-attachments/assets/abc", false, false},
-		{"github", "", "https://github.com.evil.example/user-attachments/a", false, false},
-		{"github", "", "https://user@github.com/user-attachments/assets/abc", false, false},
+		{"github", "me/app", "https://github.com/user-attachments/assets/abc", true, true},
+		{"github", "me/app", "https://github.com/me/app/assets/12/abc", true, true},
+		{"github", "me/app", "https://github.com/other/repo/assets/12/abc", false, false},
+		{"github", "me/app", "https://github.com/user-attachments/files/1/x.zip", false, false},
+		{"github", "me/app", "https://private-user-images.githubusercontent.com/1/a.png?jwt=x", false, true},
+		{"github", "me/app", "https://camo.githubusercontent.com/abc", false, true},
+		{"github", "me/app", "https://github.com/me/app/settings", false, false},
+		{"github", "me/app", "http://github.com/user-attachments/assets/abc", false, false},
+		{"github", "me/app", "https://github.com.evil.example/user-attachments/a", false, false},
+		{"github", "me/app", "https://user@github.com/user-attachments/assets/abc", false, false},
 		{"gitlab", "https://gl.example", "https://gl.example/g/app/uploads/ab/s.png", true, true},
 		{"gitlab", "https://gl.example", "https://gl.example/g/app/-/settings", false, false},
 		{"gitlab", "https://gl.example", "https://other.example/g/app/uploads/ab/s.png", false, false},
@@ -86,10 +91,17 @@ type previewHost struct {
 	head, checks, mergeable, review string
 	unresolved                      bool
 	merged                          map[string]any
+	fail                            string // a path that answers 500
+	mergeStatus                     int    // the host's answer to the merge (0: 200)
+	commitReads                     int
 }
 
 func (f *previewHost) handler(t *testing.T) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if f.fail != "" && r.URL.Path == f.fail {
+			w.WriteHeader(500)
+			return
+		}
 		switch {
 		case r.URL.Path == "/repos/me/app/pulls/9" && r.Method == "GET":
 			if r.Header.Get("Accept") != "application/vnd.github.html+json" {
@@ -100,6 +112,7 @@ func (f *previewHost) handler(t *testing.T) http.Handler {
 				"updated_at":"2026-12-20T10:00:00Z","mergeable":true,"mergeable_state":"` + f.mergeable + `","additions":12,"deletions":3,"changed_files":2,
 				"user":{"login":"sb-bot"},"head":{"sha":"` + f.head + `"}}`))
 		case r.URL.Path == "/repos/me/app/pulls/9/commits":
+			f.commitReads++
 			_, _ = w.Write([]byte(`[{"sha":"a41f9c2","commit":{"message":"feat: archive\n\nbody","author":{"name":"Bot","date":"2026-12-20T09:00:00Z"}},"author":{"login":"sb-bot"}}]`))
 		case r.URL.Path == "/repos/me/app/pulls/9/files":
 			_, _ = w.Write([]byte(`[{"filename":"a.go","status":"modified","additions":10,"deletions":3},{"filename":"b_test.go","status":"added","additions":2,"deletions":0}]`))
@@ -123,6 +136,11 @@ func (f *previewHost) handler(t *testing.T) http.Handler {
 			_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[{"isResolved":` + resolved + `,"path":"a.go","line":3,"comments":{"nodes":[{"author":{"login":"ann"},"body":"nil check","createdAt":"2026-12-20T09:31:00Z"}]}}]}}}}}`))
 		case r.URL.Path == "/repos/me/app/pulls/9/merge" && r.Method == "PUT":
 			b, _ := io.ReadAll(r.Body)
+			if f.mergeStatus != 0 {
+				w.WriteHeader(f.mergeStatus)
+				_, _ = w.Write([]byte(`{"message":"Required status check \"build\" is expected."}`))
+				return
+			}
 			_ = json.Unmarshal(b, &f.merged)
 			_, _ = w.Write([]byte(`{"merged":true,"message":"Merged"}`))
 		default:
@@ -260,5 +278,151 @@ func TestGitLabPreview(t *testing.T) {
 	}
 	if !strings.Contains(pv.Description, "/m?u="+url.QueryEscape(srv.URL+"/g/app/uploads/a/s.png")) {
 		t.Errorf("description: %s", pv.Description)
+	}
+}
+
+// A read that fails fails its gate (never a green from what couldn't be read), and what the
+// host blocks on is a gate of its own.
+func TestPullPreviewUnreadable(t *testing.T) {
+	ctx := context.Background()
+	gate := func(pv *PullPreview, key string) PRGate {
+		for _, g := range pv.Gates {
+			if g.Key == key {
+				return g
+			}
+		}
+		return PRGate{Key: key, OK: true}
+	}
+	for _, c := range []struct{ fail, gate, detail string }{
+		{"/repos/me/app/pulls/9/reviews", "changes", "reviews couldn't be read"},
+		{"/graphql", "threads", "review threads couldn't be read"},
+	} {
+		f := &previewHost{head: "abc123", checks: "passing", mergeable: "clean", review: "APPROVED", fail: c.fail}
+		e, p := previewFixture(t, f)
+		pv, err := e.PullPreview(ctx, p.ID, "app", 9, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if g := gate(pv, c.gate); g.OK || g.Detail != c.detail || pv.Mergeable {
+			t.Errorf("%s failing: gate %+v, mergeable %v", c.fail, g, pv.Mergeable)
+		}
+	}
+	f := &previewHost{head: "abc123", checks: "passing", mergeable: "blocked", review: "APPROVED"}
+	e, p := previewFixture(t, f)
+	pv, err := e.PullPreview(ctx, p.ID, "app", 9, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := gate(pv, "host"); g.OK || g.Label != "GitHub allows it" || pv.Mergeable {
+		t.Errorf("branch rules: %+v", g)
+	}
+}
+
+// The host's own no to a merge is a refusal with the fresh preview, like the gates'.
+func TestMergeHostRefusal(t *testing.T) {
+	f := &previewHost{head: "abc123", checks: "passing", mergeable: "clean", review: "APPROVED", mergeStatus: 405}
+	e, p := previewFixture(t, f)
+	var ref *MergeRefusal
+	if _, err := e.MergePull(context.Background(), p.ID, "app", 9, "abc123", "merge"); !errors.As(err, &ref) || ref.Preview == nil || !strings.Contains(ref.Reason, "host refused") {
+		t.Fatalf("host refusal: %v", err)
+	}
+}
+
+// A cache hit keeps the entry's age: the minute runs from the host's read, not the last look.
+func TestPullPreviewCacheAge(t *testing.T) {
+	f := &previewHost{head: "abc123", checks: "passing", mergeable: "clean", review: "APPROVED"}
+	e, p := previewFixture(t, f)
+	ctx := context.Background()
+	if _, err := e.PullPreview(ctx, p.ID, "app", 9, false); err != nil {
+		t.Fatal(err)
+	}
+	key := p.ID + "/app/9"
+	v, _ := prPreviews.Load(key)
+	ent := v.(prPreviewEntry)
+	ent.at = ent.at.Add(-prPreviewTTL / 2)
+	prPreviews.Store(key, ent)
+	if _, err := e.PullPreview(ctx, p.ID, "app", 9, false); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := prPreviews.Load(key); !v.(prPreviewEntry).at.Equal(ent.at) || f.commitReads != 1 {
+		t.Fatalf("hit: age reset or host read again (%d reads)", f.commitReads)
+	}
+	ent.at = ent.at.Add(-prPreviewTTL)
+	prPreviews.Store(key, ent)
+	if _, err := e.PullPreview(ctx, p.ID, "app", 9, false); err != nil || f.commitReads != 2 {
+		t.Fatalf("expired: %v, %d reads", err, f.commitReads)
+	}
+}
+
+// GitLab has no rebase merge: refused before the host is asked.
+func TestGitLabMergeNoRebase(t *testing.T) {
+	e := newTestEngine(t)
+	conn := &store.Connection{Kind: "gitlab", Name: "GitLab", BaseURL: "https://gl.invalid", Account: "me", Secret: json.RawMessage(`{"auth":"pat","token":"glpat"}`)}
+	if err := e.st.PutConnection(conn); err != nil {
+		t.Fatal(err)
+	}
+	p := &store.Project{Name: "demo", Advisor: advisorOff, Repos: []store.Repo{{Name: "app", URL: "https://gl.invalid/g/app", Conn: conn.ID}}}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &store.Thread{ProjectID: p.ID, Kind: "sub", Title: "x"}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.PutPullRequest(&store.PullRequest{ThreadID: th.ID, Repo: "app", ProjectID: p.ID, Kind: "merge_request", Number: 4}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.MergePull(context.Background(), p.ID, "app", 4, "abc", "rebase"); err == nil || !strings.Contains(err.Error(), "GitLab") {
+		t.Fatalf("rebase on GitLab: %v", err)
+	}
+}
+
+// A long log keeps its end, however it's sent.
+func TestHTTPTextKeepsTail(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		for i := 0; i < 2000; i++ {
+			_, _ = fmt.Fprintf(w, "line %04d\n", i)
+			w.(http.Flusher).Flush() // (chunked: no Content-Length)
+		}
+	}))
+	defer srv.Close()
+	got, err := httpText(context.Background(), srv.URL, nil, 100)
+	if err != nil || len(got) != 100 || !strings.HasSuffix(got, "line 1999\n") {
+		t.Fatalf("tail: %v %d %q", err, len(got), got)
+	}
+}
+
+// GitLab upload links go through the API's route, which takes the token.
+func TestGitLabUploadAPI(t *testing.T) {
+	m := prMediaAuth{kind: "gitlab", scope: "https://gl.example/gitlab", project: "g/app"}
+	for in, want := range map[string]string{
+		"https://gl.example/gitlab/g/app/uploads/0123456789abcdef0123456789abcdef/s%201.png":    "https://gl.example/gitlab/api/v4/projects/g%2Fapp/uploads/0123456789abcdef0123456789abcdef/s%201.png",
+		"https://gl.example/gitlab/-/project/42/uploads/0123456789abcdef0123456789abcdef/a.png": "https://gl.example/gitlab/api/v4/projects/42/uploads/0123456789abcdef0123456789abcdef/a.png",
+		"https://gl.example/gitlab/other/proj/uploads/0123456789abcdef0123456789abcdef/a.png":   "",
+	} {
+		u, _ := url.Parse(in)
+		got := ""
+		if a := gitlabUploadAPI(m, u); a != nil {
+			got = a.String()
+		}
+		if got != want {
+			t.Errorf("%s: %q, want %q", in, got, want)
+		}
+	}
+}
+
+// An advisor review that ended before the head's commit doesn't count.
+func TestAdvisorReviewStale(t *testing.T) {
+	a := newAdvisorSetup(t)
+	a.setProject(t, a.advisor)
+	c := &store.Thread{ProjectID: a.p.ID, Kind: "sub", ParentID: a.helper.ID, ModelID: a.advisor, Consult: consultEnded, Status: "done"}
+	if err := a.e.st.CreateThread(c); err != nil {
+		t.Fatal(err)
+	}
+	if got := a.e.advisorReview(a.helper, time.Now().Add(-time.Hour)); got != "reviewed" {
+		t.Errorf("review after the head: %s", got)
+	}
+	if got := a.e.advisorReview(a.helper, time.Now().Add(time.Hour)); got != "stale" {
+		t.Errorf("review before the head: %s", got)
 	}
 }

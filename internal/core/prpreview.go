@@ -41,6 +41,7 @@ type PullPreview struct {
 	FilesMore    bool        `json:"files_truncated"`
 	Checks       PRChecks    `json:"checks"`
 	Reviews      []PRReview  `json:"reviews"`
+	ReviewsNote  string      `json:"reviews_note,omitempty"`
 	Threads      []PRThread  `json:"threads"`
 	Unresolved   int         `json:"unresolved"`
 	ThreadsNote  string      `json:"threads_note,omitempty"`
@@ -52,6 +53,7 @@ type PullPreview struct {
 	Fetched      int64       `json:"fetched"`
 	updatedKey   string
 	conflicting  bool
+	hostBlock    string // what the host says blocks a merge beyond the other gates
 }
 
 type PRCommit struct {
@@ -59,6 +61,8 @@ type PRCommit struct {
 	Title  string `json:"title"`
 	Author string `json:"author"`
 	At     string `json:"at"`
+
+	committed time.Time
 }
 
 type PRFile struct {
@@ -116,7 +120,7 @@ type PRAgent struct {
 	Status   string `json:"status"`
 	Role     string `json:"role"`
 	ModelID  string `json:"model_id"`
-	Advisor  string `json:"advisor"` // reviewed | running | missing | none (the project has no advisor)
+	Advisor  string `json:"advisor"` // reviewed | running | stale (before the head commit) | missing | none (the project has no advisor)
 }
 
 type PRRelated struct {
@@ -133,7 +137,7 @@ type PRRelated struct {
 
 // PRGate is one condition a merge from the apps needs.
 type PRGate struct {
-	Key    string `json:"key"` // open | checks | conflict | draft | advisor | changes | threads
+	Key    string `json:"key"` // open | checks | conflict | draft | advisor | changes | threads | host
 	OK     bool   `json:"ok"`
 	Label  string `json:"label"`
 	Detail string `json:"detail,omitempty"`
@@ -207,13 +211,13 @@ func (e *Engine) PullPreview(ctx context.Context, projectID, repo string, n int,
 	key := fmt.Sprintf("%s/%s/%d", projectID, repo, n)
 	cached := func(updated string) *PullPreview { return cachedPreview(key, updated, fresh) }
 	proxied := prMediaPath(projectID, repo, n)
-	media := func(kind, base string) func(string) string {
+	media := func(kind, scope string) func(string) string {
 		return func(abs string) string {
 			u, err := url.Parse(abs)
 			if err != nil {
 				return ""
 			}
-			if _, ok := mediaOrigin(kind, base, u); !ok {
+			if _, ok := mediaOrigin(kind, scope, u); !ok {
 				return ""
 			}
 			return proxied(abs)
@@ -222,16 +226,18 @@ func (e *Engine) PullPreview(ctx context.Context, projectID, repo string, n int,
 	var out *PullPreview
 	switch c.Kind {
 	case "github":
-		out, err = githubPreview(ctx, r.URL, token, n, cached, media("github", ""))
+		out, err = githubPreview(ctx, r.URL, token, n, cached, media("github", mediaScope(c, r)))
 	case "gitlab":
-		out, err = gitlabPreview(ctx, c.BaseURL, r.URL, token, n, cached, media("gitlab", c.BaseURL))
+		out, err = gitlabPreview(ctx, c.BaseURL, r.URL, token, n, cached, media("gitlab", mediaScope(c, r)))
 	default:
 		err = fmt.Errorf("unsupported connection %q", c.Kind)
 	}
 	if err != nil {
 		return nil, err
 	}
-	prPreviews.Store(key, prPreviewEntry{p: out, at: time.Now(), key: out.updatedKey})
+	if v, ok := prPreviews.Load(key); !ok || v.(prPreviewEntry).p != out { // (a hit keeps its age)
+		prPreviews.Store(key, prPreviewEntry{p: out, at: time.Now(), key: out.updatedKey})
+	}
 	res := *out // (the chat's side and the gates are read each time: they change here, not on the host)
 	e.previewLocal(&res, pr, p, projectID)
 	return &res, nil
@@ -257,7 +263,7 @@ func (e *Engine) previewLocal(out *PullPreview, pr *store.PullRequest, p *store.
 	out.Agent = PRAgent{ThreadID: pr.ThreadID, Advisor: "none"}
 	if t, err := e.st.Thread(pr.ThreadID); err == nil {
 		out.Agent.Title, out.Agent.Status, out.Agent.Role, out.Agent.ModelID = t.Title, t.Status, t.Role, t.ModelID
-		out.Agent.Advisor = e.advisorReview(t)
+		out.Agent.Advisor = e.advisorReview(t, out.headCommitted())
 	}
 	order := map[string]int{}
 	for i, r := range ProjectRepos(p) {
@@ -280,9 +286,21 @@ func (e *Engine) previewLocal(out *PullPreview, pr *store.PullRequest, p *store.
 	out.Gates, out.Mergeable, out.Blocked = prGates(out)
 }
 
+// headCommitted: when the newest commit was made (zero when unknown).
+func (p *PullPreview) headCommitted() time.Time {
+	var at time.Time
+	for _, c := range p.Commits {
+		if c.committed.After(at) {
+			at = c.committed
+		}
+	}
+	return at
+}
+
 // advisorReview: whether a consult on the project's advisor model reviewed the chat's work
-// (the advisor code-review gate's consult; none when the project has no advisor).
-func (e *Engine) advisorReview(t *store.Thread) string {
+// (the advisor code-review gate's consult; none when the project has no advisor); stale when
+// every review ended before the head's commit was made.
+func (e *Engine) advisorReview(t *store.Thread, head time.Time) string {
 	m, _, ok := e.advisorFor(t)
 	if !ok {
 		return "none"
@@ -295,6 +313,12 @@ func (e *Engine) advisorReview(t *store.Thread) string {
 		}
 		if k.Status == "running" || k.Status == "starting" {
 			state = "running"
+			continue
+		}
+		if !head.IsZero() && time.UnixMilli(k.Updated).Before(head) {
+			if state == "missing" {
+				state = "stale"
+			}
 			continue
 		}
 		return "reviewed"
@@ -314,8 +338,15 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 		{Key: "conflict", OK: !p.conflict(), Label: "No conflicts"},
 		{Key: "draft", OK: !p.Draft, Label: "Ready for review"},
 		{Key: "advisor", OK: p.Agent.Advisor == "reviewed" || p.Agent.Advisor == "none", Label: advisor},
-		{Key: "changes", OK: !p.changesRequested(), Label: "No changes requested"},
-		{Key: "threads", OK: p.Unresolved == 0, Label: "Threads resolved"},
+		{Key: "changes", OK: !p.changesRequested() && p.ReviewsNote == "", Label: "No changes requested"},
+		{Key: "threads", OK: p.Unresolved == 0 && p.ThreadsNote == "", Label: "Threads resolved"},
+	}
+	if p.hostBlock != "" {
+		host := "GitHub"
+		if p.Kind == "merge_request" {
+			host = "GitLab"
+		}
+		g = append(g, PRGate{Key: "host", OK: false, Label: host + " allows it", Detail: p.hostBlock})
 	}
 	for i := range g {
 		if g[i].OK {
@@ -335,7 +366,7 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 			case "pending":
 				g[i].Detail = "still running"
 			case "none":
-				g[i].Detail = "no checks ran on this commit"
+				g[i].Detail = "no checks ran on this commit (none set up for the repository?)"
 			default:
 				g[i].Detail = "unknown"
 				if p.Checks.Note != "" {
@@ -347,11 +378,17 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 		case "draft":
 			g[i].Detail = "still a draft"
 		case "advisor":
-			g[i].Detail = map[string]string{"running": "the review is still running", "missing": "the advisor hasn't reviewed it"}[p.Agent.Advisor]
+			g[i].Detail = map[string]string{"running": "the review is still running", "missing": "the advisor hasn't reviewed it", "stale": "reviewed before the latest commit"}[p.Agent.Advisor]
 		case "changes":
 			g[i].Detail = "a reviewer asked for changes"
+			if p.ReviewsNote != "" {
+				g[i].Detail = p.ReviewsNote
+			}
 		case "threads":
 			g[i].Detail = fmt.Sprintf("%d unresolved", p.Unresolved)
+			if p.ThreadsNote != "" {
+				g[i].Detail = p.ThreadsNote
+			}
 		}
 	}
 	for _, x := range g {
@@ -395,6 +432,11 @@ func (e *Engine) MergePull(ctx context.Context, projectID, repo string, n int, s
 	if sha == "" {
 		return nil, fmt.Errorf("sha is required: the head commit you reviewed")
 	}
+	if _, _, r, err := e.trackedPull(projectID, repo, n); err == nil && method == "rebase" {
+		if c, err := e.st.Connection(r.Conn); err == nil && c.Kind == "gitlab" {
+			return nil, fmt.Errorf("method must be merge or squash on GitLab")
+		}
+	}
 	pv, err := e.PullPreview(ctx, projectID, repo, n, true)
 	if err != nil {
 		return nil, err
@@ -422,7 +464,7 @@ func (e *Engine) MergePull(ctx context.Context, projectID, repo string, n int, s
 		}
 		if err := httpJSON(ctx, "PUT", fmt.Sprintf("%s/repos/%s/%s/pulls/%d/merge", githubAPI, owner, name, n), ghHeaders(token, "token"),
 			map[string]any{"merge_method": method, "sha": sha}, &m); err != nil {
-			return nil, err
+			return nil, e.hostRefusal(ctx, projectID, repo, n, err)
 		}
 		if !m.Merged {
 			return nil, fmt.Errorf("GitHub did not merge PR #%d: %s", n, m.Message)
@@ -432,13 +474,10 @@ func (e *Engine) MergePull(ctx context.Context, projectID, repo string, n int, s
 		if err != nil {
 			return nil, err
 		}
-		in := map[string]any{"sha": sha}
-		if method == "squash" {
-			in["squash"] = true
-		}
+		in := map[string]any{"sha": sha, "squash": method == "squash"}
 		u := strings.TrimRight(c.BaseURL, "/") + "/api/v4/projects/" + url.PathEscape(path) + fmt.Sprintf("/merge_requests/%d/merge", n)
 		if err := httpJSON(ctx, "PUT", u, map[string]string{"PRIVATE-TOKEN": token}, in, nil); err != nil {
-			return nil, err
+			return nil, e.hostRefusal(ctx, projectID, repo, n, err)
 		}
 	}
 	prPreviews.Delete(fmt.Sprintf("%s/%s/%d", projectID, repo, n))
@@ -450,6 +489,20 @@ func (e *Engine) MergePull(ctx context.Context, projectID, repo string, n int, s
 	}()
 	pv.State, pv.Mergeable = "merged", false
 	return pv, nil
+}
+
+// hostRefusal: the host's no to a merge the gates allowed (a rule it checks that no gate
+// knew, a push that raced the merge) is a refusal with the fresh preview, as the gates' is.
+func (e *Engine) hostRefusal(ctx context.Context, projectID, repo string, n int, err error) error {
+	switch statusOf(err) {
+	case 405, 406, 409, 422:
+		pv, perr := e.PullPreview(ctx, projectID, repo, n, true)
+		if perr != nil {
+			return err
+		}
+		return &MergeRefusal{Reason: "the host refused the merge: " + err.Error(), Preview: pv}
+	}
+	return err
 }
 
 func short(sha string) string {
@@ -465,11 +518,7 @@ func short(sha string) string {
 // the host's own attachment origins, with the connection's token where the host needs it
 // (it never reaches the apps), and only bytes that are an image or a video.
 func (e *Engine) PullMedia(ctx context.Context, projectID, repo string, n int, raw, rng string) (*http.Response, error) {
-	_, _, r, err := e.trackedPull(projectID, repo, n)
-	if err != nil {
-		return nil, err
-	}
-	c, token, err := e.hostToken(ctx, r)
+	m, err := e.mediaAuth(ctx, projectID, repo, n)
 	if err != nil {
 		return nil, err
 	}
@@ -477,31 +526,38 @@ func (e *Engine) PullMedia(ctx context.Context, projectID, repo string, n int, r
 	if err != nil {
 		return nil, fmt.Errorf("bad media URL")
 	}
-	base := ""
-	if c.Kind == "gitlab" {
-		base = c.BaseURL
-	}
-	auth, ok := mediaOrigin(c.Kind, base, u)
+	auth, ok := mediaOrigin(m.kind, m.scope, u)
 	if !ok {
 		return nil, fmt.Errorf("%w: not one of the host's attachment URLs", errMediaOrigin)
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
-	if err != nil {
-		return nil, err
+	get := func(u *url.URL) (*http.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, "GET", u.String(), nil)
+		if err != nil {
+			return nil, err
+		}
+		if auth {
+			if m.kind == "github" {
+				req.Header.Set("Authorization", "token "+m.token)
+			} else {
+				req.Header.Set("PRIVATE-TOKEN", m.token)
+			}
+		}
+		if rng != "" {
+			req.Header.Set("Range", rng)
+		}
+		return mediaClient(m.kind, m.scope).Do(req)
 	}
-	if auth {
-		if c.Kind == "github" {
-			req.Header.Set("Authorization", "token "+token)
-		} else {
-			req.Header.Set("PRIVATE-TOKEN", token)
+	var resp *http.Response
+	if api := gitlabUploadAPI(m, u); api != nil { // (the web route wants a session on a private project; older instances lack the API's)
+		if resp, err = get(api); err == nil && resp.StatusCode == 404 {
+			resp.Body.Close()
+			resp = nil
 		}
 	}
-	if rng != "" {
-		req.Header.Set("Range", rng)
-	}
-	resp, err := mediaClient(c.Kind, base).Do(req)
-	if err != nil {
-		return nil, err
+	if resp == nil {
+		if resp, err = get(u); err != nil {
+			return nil, err
+		}
 	}
 	if resp.StatusCode != 200 && resp.StatusCode != 206 {
 		resp.Body.Close()
@@ -514,15 +570,87 @@ func (e *Engine) PullMedia(ctx context.Context, projectID, repo string, n int, r
 	return resp, nil
 }
 
+type prMediaAuth struct {
+	kind, scope, project, token string
+	at                          time.Time
+}
+
+var prMediaAuths sync.Map // projectID/repo/n → prMediaAuth
+
+// mediaAuth: the request's host and token for its media, kept a few minutes (a description's
+// images come in a burst).
+func (e *Engine) mediaAuth(ctx context.Context, projectID, repo string, n int) (prMediaAuth, error) {
+	key := fmt.Sprintf("%s/%s/%d", projectID, repo, n)
+	if v, ok := prMediaAuths.Load(key); ok && time.Since(v.(prMediaAuth).at) < 5*time.Minute {
+		return v.(prMediaAuth), nil
+	}
+	_, _, r, err := e.trackedPull(projectID, repo, n)
+	if err != nil {
+		return prMediaAuth{}, err
+	}
+	c, token, err := e.hostToken(ctx, r)
+	if err != nil {
+		return prMediaAuth{}, err
+	}
+	m := prMediaAuth{kind: c.Kind, scope: mediaScope(c, r), token: token, at: time.Now()}
+	if c.Kind == "gitlab" {
+		m.project, _ = gitlabProjectPath(c.BaseURL, r.URL)
+	}
+	prMediaAuths.Store(key, m)
+	return m, nil
+}
+
+// mediaScope: what mediaOrigin checks against: the GitHub repository (owner/name) or the
+// GitLab instance's base URL.
+func mediaScope(c *store.Connection, r store.Repo) string {
+	if c.Kind == "gitlab" {
+		return c.BaseURL
+	}
+	owner, name, _ := githubOwnerRepo(r.URL)
+	return owner + "/" + name
+}
+
+var gitlabUploadPath = lazyRegexp(`^(?:/-/project/(\d+)|/(.+))/uploads/([0-9a-f]{16,64})/([^/]+)$`)
+
+// gitlabUploadAPI: the API's route for a GitLab upload link (/-/project/<id>/uploads/… or
+// /<project path>/uploads/…), which takes the token; nil for anything else.
+func gitlabUploadAPI(m prMediaAuth, u *url.URL) *url.URL {
+	if m.kind != "gitlab" {
+		return nil
+	}
+	b, err := url.Parse(m.scope)
+	if err != nil {
+		return nil
+	}
+	prefix := strings.TrimRight(b.Path, "/")
+	g := gitlabUploadPath.FindStringSubmatch(strings.TrimPrefix(u.Path, prefix))
+	if g == nil {
+		return nil
+	}
+	id := g[1]
+	if id == "" {
+		if !strings.EqualFold(g[2], m.project) {
+			return nil
+		}
+		id = m.project
+	}
+	api := *u
+	api.RawQuery = ""
+	api.Path = prefix + "/api/v4/projects/" + id + "/uploads/" + g[3] + "/" + g[4]
+	api.RawPath = prefix + "/api/v4/projects/" + url.PathEscape(id) + "/uploads/" + g[3] + "/" + url.PathEscape(g[4])
+	return &api
+}
+
 var errMediaOrigin = errors.New("media refused")
 
 // ErrMediaOrigin: PullMedia refused a URL outside the host's attachment origins.
 var ErrMediaOrigin = errMediaOrigin
 
 // mediaOrigin: a URL a request's media may come from, and whether it needs the token there.
-// GitHub: its attachments (github.com/user-attachments, and a repository's assets), and the
-// signed and proxied image hosts (signed URLs: no token); GitLab: the instance's uploads.
-func mediaOrigin(kind, gitlabBase string, u *url.URL) (bool, bool) {
+// GitHub (scope: owner/name): its attachments (github.com/user-attachments, and the
+// repository's own assets), and the signed and proxied image hosts (signed URLs: no token);
+// GitLab (scope: the instance's base URL): the instance's uploads.
+func mediaOrigin(kind, scope string, u *url.URL) (bool, bool) {
 	if u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
 		return false, false
 	}
@@ -531,13 +659,14 @@ func mediaOrigin(kind, gitlabBase string, u *url.URL) (bool, bool) {
 	case "github":
 		switch h {
 		case "github.com":
-			ok := strings.HasPrefix(u.Path, "/user-attachments/") || (strings.Contains(u.Path, "/assets/") && strings.Count(u.Path, "/") >= 4)
+			ok := strings.HasPrefix(u.Path, "/user-attachments/assets/") ||
+				(scope != "/" && strings.HasPrefix(strings.ToLower(u.Path), "/"+strings.ToLower(scope)+"/assets/"))
 			return ok, ok
 		case "private-user-images.githubusercontent.com", "user-images.githubusercontent.com", "camo.githubusercontent.com":
 			return false, true
 		}
 	case "gitlab":
-		b, err := url.Parse(gitlabBase)
+		b, err := url.Parse(scope)
 		if err != nil || !strings.EqualFold(b.Hostname(), h) || u.Port() != b.Port() {
 			return false, false
 		}
@@ -549,14 +678,14 @@ func mediaOrigin(kind, gitlabBase string, u *url.URL) (bool, bool) {
 
 // mediaClient follows redirects only to another allowed media origin, and sends the token on
 // none of them (Go drops Authorization off the first host; a GitLab token header is dropped here).
-func mediaClient(kind, gitlabBase string) *http.Client {
+func mediaClient(kind, scope string) *http.Client {
 	return &http.Client{
 		Timeout: 60 * time.Second,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 3 {
 				return errors.New("too many redirects")
 			}
-			if _, ok := mediaOrigin(kind, gitlabBase, req.URL); !ok {
+			if _, ok := mediaOrigin(kind, scope, req.URL); !ok {
 				return errors.New("refusing a redirect off the host's media origins")
 			}
 			if req.URL.Host != via[0].URL.Host {

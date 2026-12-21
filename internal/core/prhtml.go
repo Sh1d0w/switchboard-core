@@ -187,7 +187,7 @@ func openTag(name string, attrs []hostAttr, allowed []string, base *url.URL, med
 		}
 	case "a":
 		if h := get("href"); strings.HasPrefix(h, "#") {
-			put("href", h)
+			put("href", "#"+userContentID(h[1:]))
 		} else if abs := resolveURL(base, h); abs != "" {
 			put("href", abs)
 		}
@@ -203,6 +203,9 @@ func openTag(name string, attrs []hostAttr, allowed []string, base *url.URL, med
 	}
 	for _, k := range allowed {
 		if v := get(k); v != "" || (k == "open" && hasAttr(attrs, k)) {
+			if k == "id" { // (the page's own ids can't be shadowed)
+				v = userContentID(v)
+			}
 			put(k, v)
 		}
 	}
@@ -237,6 +240,13 @@ func resolveURL(base *url.URL, raw string) string {
 		return u.String()
 	}
 	return ""
+}
+
+func userContentID(id string) string {
+	if strings.HasPrefix(id, "user-content-") {
+		return id
+	}
+	return "user-content-" + id
 }
 
 func hasAttr(attrs []hostAttr, k string) bool {
