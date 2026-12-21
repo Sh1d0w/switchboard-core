@@ -37,7 +37,7 @@ var workflowTools = []ToolDef{
 		obj(map[string]any{
 			"id":          str("To change a workflow: its id. Leave out to create one"),
 			"rev":         map[string]any{"type": "integer", "description": "The revision you read (workflow_read): the change is saved only if it's still the current one"},
-			"name":        str("Its name; `$` picks it by this"),
+			"name":        str("Its name, with a letter a–z or a digit; `$` picks it by this"),
 			"description": str("One line: what it's for"),
 			"graph":       map[string]any{"type": "object", "description": "The whole graph (blocks and edges); leave out to keep it"},
 			"reason":      str("One line: what the user asked for"),
@@ -109,7 +109,7 @@ func (e *Engine) workflowByRef(projectID, ref string) (*store.Workflow, error) {
 		return nil, err
 	}
 	for i := range ws {
-		if ws[i].Slug == workflowSlug(ref) {
+		if slug := workflowSlug(ref); slug != "" && ws[i].Slug == slug {
 			return &ws[i], nil
 		}
 	}

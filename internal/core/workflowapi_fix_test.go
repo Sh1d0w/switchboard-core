@@ -68,6 +68,14 @@ func TestWorkflowSlugsAreUniqueInAProject(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO workflows(id,project_id,name,slug,description,rev,graph,created_by,created,updated) VALUES('wf_dup',?,'Bug fix','bug-fix','',1,?,'user',1,1)`, h.p.ID, string(g)); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(`INSERT INTO workflows(id,project_id,name,slug,description,rev,graph,created_by,created,updated) VALUES('wf_noslug',?,'Деплой','','',1,?,'user',1,1)`, h.p.ID, string(g)); err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"!!!", "Деплой", "$"} {
+		if w, err := h.e.workflowByRef(h.p.ID, ref); err == nil {
+			t.Fatalf("%q found %s by its empty slug", ref, w.ID)
+		}
+	}
 	main, err := h.e.MainThread(h.p.ID)
 	if err != nil {
 		t.Fatal(err)

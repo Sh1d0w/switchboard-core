@@ -1333,7 +1333,7 @@ Proposes a new workflow, or a change to one. Nothing is saved until you approve.
 |---|---|---|---|
 | `id` | string | no | The workflow to change (id or `$` name); leave out to create one. |
 | `rev` | integer | with `id` | The revision the agent read; another one is refused before you're asked. |
-| `name` | string | for a new one | Its name; `$` picks it by this. Another workflow's name is refused. |
+| `name` | string | for a new one | Its name; `$` picks it by this. A name with no a–z or 0–9, or another workflow's, is refused. |
 | `description` | string | no | One line. |
 | `graph` | object | for a new one | The whole graph (blocks and edges, as in [the workflows contract](workflows.md)). |
 | `reason` | string | yes | What you asked for. |
