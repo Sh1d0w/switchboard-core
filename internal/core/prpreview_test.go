@@ -73,6 +73,7 @@ func TestMediaOrigin(t *testing.T) {
 		{"github", "me/app", "http://github.com/user-attachments/assets/abc", false, false},
 		{"github", "me/app", "https://github.com.evil.example/user-attachments/a", false, false},
 		{"github", "me/app", "https://user@github.com/user-attachments/assets/abc", false, false},
+		{"github", "me/app", "https://github-production-user-asset-6210df.s3.amazonaws.com/1/a.png", false, false},
 		{"gitlab", "https://gl.example", "https://gl.example/g/app/uploads/ab/s.png", true, true},
 		{"gitlab", "https://gl.example", "https://gl.example/g/app/-/settings", false, false},
 		{"gitlab", "https://gl.example", "https://other.example/g/app/uploads/ab/s.png", false, false},
@@ -81,6 +82,17 @@ func TestMediaOrigin(t *testing.T) {
 		auth, ok := mediaOrigin(c.kind, c.base, u)
 		if auth != c.auth || ok != c.ok {
 			t.Errorf("%s: auth %v ok %v, want %v %v", c.u, auth, ok, c.auth, c.ok)
+		}
+	}
+	for u, want := range map[string]bool{
+		"https://github-production-user-asset-6210df.s3.amazonaws.com/1/a.png?X-Amz-Signature=s": true,
+		"http://github-production-user-asset-6210df.s3.amazonaws.com/1/a.png":                    false,
+		"https://github-production-user-asset-6210df.s3.amazonaws.com.evil.example/1/a.png":      false,
+		"https://other-bucket.s3.amazonaws.com/1/a.png":                                          false,
+	} {
+		v, _ := url.Parse(u)
+		if githubAssetStore("github", v) != want || githubAssetStore("gitlab", v) {
+			t.Errorf("asset store %s: want %v", u, want)
 		}
 	}
 	if MediaType([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")) != "image/png" || MediaType([]byte("<html><script>")) != "" ||
@@ -154,12 +166,12 @@ func (f *previewHost) handler(t *testing.T) http.Handler {
 			// the html Accept gets body_html, so the description checks prove the preview asks for it)
 			body := `"body":"Adds **archive**",`
 			if r.Header.Get("Accept") == "application/vnd.github.html+json" {
-				img := ""
-				if f.signed != nil {
+				img := `<img src=\"https://github.com/user-attachments/assets/abc\">`
+				if f.signed != nil { // (an authenticated read: GitHub signs its attachments)
 					u := "https://private-user-images.githubusercontent.com/1/a.png?jwt=" + f.signed.next()
 					img = `<a href=\"` + u + `\"><img src=\"` + u + `\"></a>` // (as GitHub wraps it)
 				}
-				body = `"body_html":"<p>Adds <b>archive</b></p><img src=\"https://github.com/user-attachments/assets/abc\">` + img + `<script>x()</script>",`
+				body = `"body_html":"<p>Adds <b>archive</b></p>` + img + `<script>x()</script>",`
 			}
 			_, _ = w.Write([]byte(`{"number":9,"html_url":"https://github.com/me/app/pull/9","title":"Archive chats","state":"open","draft":false,
 				` + body + `
@@ -575,5 +587,57 @@ func TestPullMediaSignedStable(t *testing.T) {
 		if strings.Contains(u, "gone.png") && strings.Contains(u, "jwt") {
 			t.Fatalf("another image's signature used: %s", u)
 		}
+	}
+}
+
+// The media client: github.com/user-attachments redirects to GitHub's S3 store, which loads
+// without the token; a redirect anywhere else is refused; Range goes through.
+func TestPullMediaRedirects(t *testing.T) {
+	e, p := previewFixture(t, &previewHost{head: "abc123", checks: "passing", mergeable: "clean", review: "APPROVED"})
+	const s3 = "https://github-production-user-asset-6210df.s3.amazonaws.com/2/abc.png?X-Amz-Signature=s"
+	var mu sync.Mutex
+	seen := map[string]http.Header{}
+	e.mediaRT = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		mu.Lock()
+		seen[r.URL.Host+r.URL.Path] = r.Header.Clone()
+		mu.Unlock()
+		resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("\x89PNG\r\n\x1a\n")), Request: r}
+		switch r.URL.Path {
+		case "/user-attachments/assets/abc":
+			resp.StatusCode, resp.Header["Location"] = 302, []string{s3}
+		case "/user-attachments/assets/off":
+			resp.StatusCode, resp.Header["Location"] = 302, []string{"https://evil.example/x.png"}
+		case "/user-attachments/assets/bucket":
+			resp.StatusCode, resp.Header["Location"] = 302, []string{"https://other-bucket.s3.amazonaws.com/x.png"}
+		case "/user-attachments/assets/ranged":
+			resp.StatusCode, resp.Header["Content-Range"] = 206, []string{"bytes 0-7/100"}
+		}
+		return resp, nil
+	})
+	ctx := context.Background()
+	resp, err := e.PullMedia(ctx, p.ID, "app", 9, "https://github.com/user-attachments/assets/abc", "")
+	if err != nil {
+		t.Fatalf("through the S3 redirect: %v", err)
+	}
+	resp.Body.Close()
+	gh, st := seen["github.com/user-attachments/assets/abc"], seen["github-production-user-asset-6210df.s3.amazonaws.com/2/abc.png"]
+	if gh.Get("Authorization") != "token ghp_test" || st == nil || st.Get("Authorization") != "" {
+		t.Fatalf("token: github.com %q, S3 %v", gh.Get("Authorization"), st)
+	}
+	for _, path := range []string{"off", "bucket"} {
+		if _, err := e.PullMedia(ctx, p.ID, "app", 9, "https://github.com/user-attachments/assets/"+path, ""); err == nil || !strings.Contains(err.Error(), "refusing a redirect") {
+			t.Fatalf("redirect %s: %v", path, err)
+		}
+	}
+	if len(seen) != 4 {
+		t.Fatalf("a refused redirect was followed: %v", seen)
+	}
+	resp, err = e.PullMedia(ctx, p.ID, "app", 9, "https://github.com/user-attachments/assets/ranged", "bytes=0-7")
+	if err != nil || resp.StatusCode != 206 || seen["github.com/user-attachments/assets/ranged"].Get("Range") != "bytes=0-7" {
+		t.Fatalf("range: %v %v", resp, err)
+	}
+	resp.Body.Close()
+	if _, err := e.PullMedia(ctx, p.ID, "app", 9, "https://evil.example/x.png", ""); !errors.Is(err, ErrMediaOrigin) {
+		t.Fatalf("another origin: %v", err)
 	}
 }

@@ -713,6 +713,16 @@ func mediaOrigin(kind, scope string, u *url.URL) (bool, bool) {
 	return false, false
 }
 
+// UseMediaTransportForTests: where a request's media fetches go (tests in other packages).
+func (e *Engine) UseMediaTransportForTests(rt http.RoundTripper) { e.mediaRT = rt }
+
+// githubAssetStore: where github.com/user-attachments/assets/… redirects to (a signed S3 URL:
+// a redirect target only, never sent the token).
+func githubAssetStore(kind string, u *url.URL) bool {
+	return kind == "github" && u.Scheme == "https" && u.User == nil && (u.Port() == "" || u.Port() == "443") &&
+		strings.EqualFold(u.Hostname(), "github-production-user-asset-6210df.s3.amazonaws.com")
+}
+
 // mediaClient follows redirects only to another allowed media origin, and sends the token on
 // none of them (Go drops Authorization off the first host; a GitLab token header is dropped here).
 func mediaClient(kind, scope string, rt http.RoundTripper) *http.Client {
@@ -723,7 +733,7 @@ func mediaClient(kind, scope string, rt http.RoundTripper) *http.Client {
 			if len(via) > 3 {
 				return errors.New("too many redirects")
 			}
-			if _, ok := mediaOrigin(kind, scope, req.URL); !ok {
+			if _, ok := mediaOrigin(kind, scope, req.URL); !ok && !githubAssetStore(kind, req.URL) {
 				return errors.New("refusing a redirect off the host's media origins")
 			}
 			if req.URL.Host != via[0].URL.Host {
