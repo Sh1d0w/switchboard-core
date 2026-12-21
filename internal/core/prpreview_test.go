@@ -74,9 +74,19 @@ func TestMediaOrigin(t *testing.T) {
 		{"github", "me/app", "https://github.com.evil.example/user-attachments/a", false, false},
 		{"github", "me/app", "https://user@github.com/user-attachments/assets/abc", false, false},
 		{"github", "me/app", "https://github-production-user-asset-6210df.s3.amazonaws.com/1/a.png", false, false},
-		{"gitlab", "https://gl.example", "https://gl.example/g/app/uploads/ab/s.png", true, true},
+		{"gitlab", "https://gl.example", "https://gl.example/g/app/uploads/0123456789abcdef0123456789abcdef/s.png", true, true},
 		{"gitlab", "https://gl.example", "https://gl.example/g/app/-/settings", false, false},
 		{"gitlab", "https://gl.example", "https://other.example/g/app/uploads/ab/s.png", false, false},
+		{"github", "me/app", "https://github.com/user-attachments/assets/../../other/private/raw/main/x.png", false, false},
+		{"github", "me/app", "https://github.com:8443/user-attachments/assets/abc", false, false},
+		{"gitlab", "https://gl.example", "https://gl.example/g/app/uploads/0123456789abcdef/s.png", true, true},
+		{"gitlab", "https://gl.example", "https://gl.example/-/project/5/uploads/0123456789abcdef/s.png", true, true},
+		{"gitlab", "https://gl.example", "https://gl.example/api/v4/projects/5/repository/files/uploads%2Fsecret.png/raw", false, false},
+		{"gitlab", "https://gl.example", "https://gl.example/other/private/-/raw/main/uploads/x.png", false, false},
+		{"gitlab", "https://gl.example", "https://gl.example/g/app/uploads/0123456789abcdef/../../../x.png", false, false},
+		{"gitlab", "https://gl.example:8443", "https://gl.example:8443/g/app/uploads/0123456789abcdef/s.png", true, true},
+		{"gitlab", "https://gl.example:8443", "https://gl.example/g/app/uploads/0123456789abcdef/s.png", false, false},
+		{"gitlab", "https://gl.example/gitlab", "https://gl.example/gitlab/g/app/uploads/0123456789abcdef/s.png", true, true},
 	} {
 		u, _ := url.Parse(c.u)
 		auth, ok := mediaOrigin(c.kind, c.base, u)
@@ -96,13 +106,16 @@ func TestMediaOrigin(t *testing.T) {
 		}
 	}
 	if MediaType([]byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")) != "image/png" || MediaType([]byte("<html><script>")) != "" ||
-		MediaType([]byte("\x00\x00\x00\x18ftypmp42")) != "video/mp4" {
+		MediaType([]byte("\x00\x00\x00\x18ftypmp42")) != "video/mp4" || MediaType([]byte("\x00\x00\x00\x1cftypavif")) != "image/avif" ||
+		MediaType([]byte("\x00\x00\x00\x18ftypheic")) != "image/heic" {
 		t.Error("media types")
 	}
 }
 
 type previewHost struct {
 	head, checks, mergeable, review string
+	conclusion                      string // the passing run's conclusion ("": success)
+	closedMerged                    bool   // the request was merged on the host
 	unresolved                      bool
 	merged                          map[string]any
 	fail                            string // a path that answers 500
@@ -173,7 +186,11 @@ func (f *previewHost) handler(t *testing.T) http.Handler {
 				}
 				body = `"body_html":"<p>Adds <b>archive</b></p>` + img + `<script>x()</script>",`
 			}
-			_, _ = w.Write([]byte(`{"number":9,"html_url":"https://github.com/me/app/pull/9","title":"Archive chats","state":"open","draft":false,
+			state := `"state":"open"`
+			if f.closedMerged {
+				state = `"state":"closed","merged":true`
+			}
+			_, _ = w.Write([]byte(`{"number":9,"html_url":"https://github.com/me/app/pull/9","title":"Archive chats",` + state + `,"draft":false,
 				` + body + `
 				"updated_at":"2026-12-20T10:00:00Z","mergeable":true,"mergeable_state":"` + f.mergeable + `","additions":12,"deletions":3,"changed_files":2,
 				"user":{"login":"sb-bot"},"head":{"sha":"` + f.head + `"}}`))
@@ -187,7 +204,11 @@ func (f *previewHost) handler(t *testing.T) http.Handler {
 				_, _ = w.Write([]byte(`{"total_count":2,"check_runs":[{"id":7,"name":"ui-tests","status":"completed","conclusion":"failure","started_at":"2026-12-20T09:00:00Z","completed_at":"2026-12-20T09:01:30Z","output":{"annotations_count":1}},{"id":8,"name":"lint","status":"completed","conclusion":"success"}]}`))
 				return
 			}
-			_, _ = w.Write([]byte(`{"total_count":1,"check_runs":[{"id":8,"name":"test","status":"completed","conclusion":"success"}]}`))
+			conclusion := f.conclusion
+			if conclusion == "" {
+				conclusion = "success"
+			}
+			_, _ = w.Write([]byte(`{"total_count":1,"check_runs":[{"id":8,"name":"test","status":"completed","conclusion":"` + conclusion + `"}]}`))
 		case strings.HasSuffix(r.URL.Path, "/status"):
 			_, _ = w.Write([]byte(`{"total_count":0,"statuses":[]}`))
 		case r.URL.Path == "/repos/me/app/check-runs/7/annotations":
@@ -418,6 +439,86 @@ func TestPullPreviewCacheAge(t *testing.T) {
 	prPreviews.Store(key, ent)
 	if _, err := e.PullPreview(ctx, p.ID, "app", 9, false); err != nil || f.commitReads != 2 {
 		t.Fatalf("expired: %v, %d reads", err, f.commitReads)
+	}
+}
+
+// While GitHub is still working out an open request, nothing is cached: its next answer
+// shows at once. A merged request always says "unknown": no host gate, and it caches.
+func TestPullPreviewUnknownMergeable(t *testing.T) {
+	f := &previewHost{head: "abc123", checks: "passing", mergeable: "unknown", review: "APPROVED"}
+	e, p := previewFixture(t, f)
+	ctx := context.Background()
+	hostGate := func(pv *PullPreview) bool {
+		for _, g := range pv.Gates {
+			if g.Key == "host" {
+				return true
+			}
+		}
+		return false
+	}
+	pv, err := e.PullPreview(ctx, p.ID, "app", 9, false)
+	if err != nil || !hostGate(pv) || pv.Mergeable {
+		t.Fatalf("unknown: %v %+v", err, pv)
+	}
+	if _, ok := prPreviews.Load(p.ID + "/app/9"); ok {
+		t.Fatal("an unsettled preview was cached")
+	}
+	f.mergeable = "clean"
+	if pv, err = e.PullPreview(ctx, p.ID, "app", 9, false); err != nil || hostGate(pv) || !pv.Mergeable || f.commitReads != 2 {
+		t.Fatalf("clean: %v, %d reads, %+v", err, f.commitReads, pv)
+	}
+	f.mergeable, f.closedMerged = "unknown", true
+	prPreviews.Delete(p.ID + "/app/9")
+	for i := 0; i < 2; i++ {
+		if pv, err = e.PullPreview(ctx, p.ID, "app", 9, false); err != nil || pv.State != "merged" || hostGate(pv) {
+			t.Fatalf("merged: %v %+v", err, pv)
+		}
+	}
+	if f.commitReads != 3 {
+		t.Fatalf("merged: %d reads, want the second from the cache", f.commitReads)
+	}
+}
+
+// Only success passes: a conclusion GitHub adds later (stale, startup_failure) fails.
+func TestCheckConclusions(t *testing.T) {
+	for conclusion, want := range map[string]string{"success": "passing", "neutral": "passing", "skipped": "passing", "stale": "failing", "startup_failure": "failing"} {
+		f := &previewHost{head: "abc123", checks: "passing", mergeable: "clean", review: "APPROVED", conclusion: conclusion}
+		e, p := previewFixture(t, f)
+		pv, err := e.PullPreview(context.Background(), p.ID, "app", 9, true)
+		if err != nil || pv.Checks.State != want {
+			t.Errorf("%s: %v, state %q, want %q", conclusion, err, pv.Checks.State, want)
+		}
+	}
+}
+
+// GitLab's head pipeline right after a push is still the last commit's: pending, not its
+// green; a merged-results pipeline runs on a merge commit, and counts.
+func TestGitLabPipelineOfTheHead(t *testing.T) {
+	for _, c := range []struct{ sha, ref, want string }{
+		{"def", "sb/a", "passing"},
+		{"old", "sb/a", "pending"},
+		{"merge1", "refs/merge-requests/4/merge", "passing"},
+		{"", "sb/a", "passing"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.EscapedPath()
+			switch {
+			case strings.HasSuffix(p, "/merge_requests/4"):
+				_, _ = w.Write([]byte(`{"iid":4,"title":"T","state":"opened","sha":"def","updated_at":"u","changes_count":"420",
+					"head_pipeline":{"id":5,"status":"success","sha":"` + c.sha + `","ref":"` + c.ref + `"}}`))
+			case strings.HasSuffix(p, "/pipelines/5/jobs"):
+				_, _ = w.Write([]byte(`[{"id":12,"name":"lint","status":"success"}]`))
+			case strings.HasSuffix(p, "/diffs"), strings.HasSuffix(p, "/commits"), strings.HasSuffix(p, "/discussions"):
+				_, _ = w.Write([]byte(`[]`))
+			default:
+				_, _ = w.Write([]byte(`{}`))
+			}
+		}))
+		pv, err := gitlabPreview(context.Background(), srv.URL, srv.URL+"/g/app.git", "glpat", 4, func(string) *PullPreview { return nil }, func(string) string { return "" })
+		srv.Close()
+		if err != nil || pv.Checks.State != c.want || pv.ChangedFiles != 420 {
+			t.Errorf("pipeline of %q (%s): %v, state %q, files %d; want %q", c.sha, c.ref, err, pv.Checks.State, pv.ChangedFiles, c.want)
+		}
 	}
 }
 

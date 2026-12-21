@@ -1517,7 +1517,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **API / events / tools:** API: `GET /projects/{id}/pulls/{repo}/{n}/preview` (`?refresh=1` skips the minute's cache), `GET /projects/{id}/pulls/{repo}/{n}/media?u=`, `POST /projects/{id}/pulls/{repo}/{n}/merge` `{sha, method}`; events: `pulls`, `pr_status`. Gated on `/whoami` `pull_preview`: without it, a row opens the request on the host.
 - **Desktop:** the Pull requests view: a row opens the preview beside the list, one scroll with a jump bar, the gate strip, and a merge bar with a confirm step that picks the method.
 - **Android:** the Pull requests screen: a request opens its detail with tabs, the gate chips, and a merge bar with a confirm sheet.
-- **Parity:** Desktop ◐ · Android ◐ (both: no inline video player, no "Merge N in order" for a chat's sibling requests, no proof section yet) · swbctl n/a
+- **Parity:** Desktop ◐ · Android ◐ (both: no "Merge N in order" for a chat's sibling requests, no proof section yet) · swbctl n/a
 
 ---
 

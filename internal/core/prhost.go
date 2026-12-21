@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -63,22 +64,24 @@ func githubPreview(ctx context.Context, cloneURL, token string, n int, cached fu
 		return nil, err
 	}
 	key := pr.Head.SHA + "@" + pr.UpdatedAt
-	if c := cached(key); c != nil && pr.MergeableState != "unknown" {
+	unsettled := pr.State == "open" && !pr.Merged && pr.MergeableState == "unknown" // (GitHub says "unknown" for every merged request too)
+	if c := cached(key); c != nil && !unsettled {
 		return c, nil
 	}
 	out := &PullPreview{Number: n, URL: pr.HTMLURL, Title: pr.Title, State: pr.State, Draft: pr.Draft, HeadSHA: pr.Head.SHA,
 		Author: pr.User.Login, Updated: pr.UpdatedAt, Additions: pr.Additions, Deletions: pr.Deletions, ChangedFiles: pr.ChangedFiles,
-		updatedKey: key, Fetched: time.Now().UnixMilli()}
+		updatedKey: key, Fetched: time.Now().UnixMilli(), uncacheable: unsettled}
 	if pr.Merged {
 		out.State = "merged"
 	}
 	out.conflicting = pr.MergeableState == "dirty" || (pr.Mergeable != nil && !*pr.Mergeable && pr.MergeableState != "unknown")
-	switch pr.MergeableState {
-	case "blocked":
+	switch {
+	case out.State != "open":
+	case pr.MergeableState == "blocked":
 		out.hostBlock = "the branch's rules block it (a required review or check)"
-	case "behind":
+	case pr.MergeableState == "behind":
 		out.hostBlock = "it is behind its base: update the branch"
-	case "unknown":
+	case pr.MergeableState == "unknown":
 		out.hostBlock = "GitHub is still working out whether it can merge"
 	}
 	out.Description = sanitizeHostHTML(pr.BodyHTML, nil, media)
@@ -209,7 +212,11 @@ func githubChecks(ctx context.Context, base string, h map[string]string, sha str
 		switch {
 		case r.Status != "completed":
 			c.Status, pending = "pending", true
-		case r.Conclusion == "failure" || r.Conclusion == "timed_out" || r.Conclusion == "cancelled" || r.Conclusion == "action_required":
+		case r.Conclusion == "success":
+			c.Status = "passing"
+		case r.Conclusion == "skipped" || r.Conclusion == "neutral":
+			c.Status = "skipped"
+		default: // failure, timed_out, cancelled, action_required, stale, startup_failure…
 			c.Status, failing = "failing", true
 			if r.Output.Annotations > 0 {
 				i, id := len(out.Runs), r.ID
@@ -226,10 +233,6 @@ func githubChecks(ctx context.Context, base string, h map[string]string, sha str
 					}
 				})
 			}
-		case r.Conclusion == "skipped" || r.Conclusion == "neutral":
-			c.Status = "skipped"
-		default:
-			c.Status = "passing"
 		}
 		out.Runs = append(out.Runs, c)
 	}
@@ -239,10 +242,10 @@ func githubChecks(ctx context.Context, base string, h map[string]string, sha str
 		switch s.State {
 		case "pending":
 			c.Status, pending = "pending", true
-		case "failure", "error":
-			c.Status, failing = "failing", true
-		default:
+		case "success":
 			c.Status = "passing"
+		default:
+			c.Status, failing = "failing", true
 		}
 		out.Runs = append(out.Runs, c)
 	}
@@ -361,10 +364,7 @@ func gitlabPreview(ctx context.Context, baseURL, cloneURL, token string, iid int
 		Author          struct {
 			Username string `json:"username"`
 		} `json:"author"`
-		HeadPipeline *struct {
-			ID     int64  `json:"id"`
-			Status string `json:"status"`
-		} `json:"head_pipeline"`
+		HeadPipeline *gitlabPipeline `json:"head_pipeline"`
 	}
 	if err := httpJSON(ctx, "GET", api+"?render_html=true", h, nil, &mr); err != nil {
 		return nil, err
@@ -434,9 +434,12 @@ func gitlabPreview(ctx context.Context, baseURL, cloneURL, token string, iid int
 			out.Files = append(out.Files, f)
 		}
 		out.ChangedFiles = len(out.Files)
+		if n, err := strconv.Atoi(strings.TrimSuffix(mr.ChangesCount, "+")); err == nil && n > out.ChangedFiles { // (the diffs list stops at 300)
+			out.ChangedFiles = n
+		}
 		out.FilesMore = more || strings.HasSuffix(mr.ChangesCount, "+")
 	})
-	run(func() { out.Checks = gitlabChecks(ctx, proj, h, mr.HeadPipeline) })
+	run(func() { out.Checks = gitlabChecks(ctx, proj, h, mr.HeadPipeline, mr.SHA) })
 	run(func() {
 		var ap struct {
 			ApprovedBy []struct {
@@ -495,12 +498,24 @@ func gitlabPreview(ctx context.Context, baseURL, cloneURL, token string, iid int
 }
 
 // gitlabChecks: the head pipeline's jobs, with the end of each failed job's log.
-func gitlabChecks(ctx context.Context, proj string, h map[string]string, pl *struct {
+type gitlabPipeline struct {
 	ID     int64  `json:"id"`
 	Status string `json:"status"`
-}) PRChecks {
+	SHA    string `json:"sha"`
+	Ref    string `json:"ref"`
+}
+
+var gitlabMergedResultRef = lazyRegexp(`^refs/merge-requests/\d+/(merge|train)$`)
+
+func gitlabChecks(ctx context.Context, proj string, h map[string]string, pl *gitlabPipeline, head string) PRChecks {
 	out := PRChecks{State: "none", Runs: []PRCheck{}}
 	if pl == nil {
+		return out
+	}
+	// a merged-results pipeline runs on a merge commit, not the head; any other one of
+	// another commit is the last push's (this one's hasn't started)
+	if pl.SHA != "" && pl.SHA != head && !gitlabMergedResultRef.MatchString(pl.Ref) {
+		out.State, out.Note = "pending", "no pipeline has started on the head commit yet"
 		return out
 	}
 	switch pl.Status {

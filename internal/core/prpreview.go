@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -54,6 +55,7 @@ type PullPreview struct {
 	Blocked      string      `json:"blocked,omitempty"`
 	Fetched      int64       `json:"fetched"`
 	updatedKey   string
+	uncacheable  bool // built while the host was still working the request out
 	conflicting  bool
 	hostBlock    string // what the host says blocks a merge beyond the other gates
 }
@@ -226,13 +228,28 @@ func (e *Engine) PullPreview(ctx context.Context, projectID, repo string, n int,
 	if err != nil {
 		return nil, err
 	}
-	if v, ok := prPreviews.Load(key); !ok || v.(prPreviewEntry).p != out { // (a hit keeps its age)
+	if out.uncacheable {
+		prPreviews.Delete(key)
+	} else if v, ok := prPreviews.Load(key); !ok || v.(prPreviewEntry).p != out { // (a hit keeps its age)
 		prPreviews.Store(key, prPreviewEntry{p: out, at: time.Now(), key: out.updatedKey})
 		prSigned.Store(key, signed.set())
+		prunePreviews()
 	}
 	res := *out // (the chat's side and the gates are read each time: they change here, not on the host)
 	e.previewLocal(&res, pr, p, projectID)
 	return &res, nil
+}
+
+// prunePreviews drops the requests no one has read for a while (closed, or no longer open in an app).
+func prunePreviews() {
+	prPreviews.Range(func(k, v any) bool {
+		if time.Since(v.(prPreviewEntry).at) > 10*time.Minute {
+			prPreviews.Delete(k)
+			prSigned.Delete(k)
+			prSignedLocks.Delete(k)
+		}
+		return true
+	})
 }
 
 func cachedPreview(key, updated string, fresh bool) *PullPreview {
@@ -452,10 +469,16 @@ func (e *Engine) MergePull(ctx context.Context, projectID, repo string, n int, s
 	if sha == "" {
 		return nil, fmt.Errorf("sha is required: the head commit you reviewed")
 	}
-	if _, _, r, err := e.trackedPull(projectID, repo, n); err == nil && method == "rebase" {
-		if c, err := e.st.Connection(r.Conn); err == nil && c.Kind == "gitlab" {
-			return nil, fmt.Errorf("method must be merge or squash on GitLab")
-		}
+	_, _, r, err := e.trackedPull(projectID, repo, n)
+	if err != nil {
+		return nil, err
+	}
+	c, token, err := e.hostToken(ctx, r)
+	if err != nil {
+		return nil, err
+	}
+	if method == "rebase" && c.Kind == "gitlab" {
+		return nil, fmt.Errorf("method must be merge or squash on GitLab")
 	}
 	pv, err := e.PullPreview(ctx, projectID, repo, n, true)
 	if err != nil {
@@ -466,14 +489,6 @@ func (e *Engine) MergePull(ctx context.Context, projectID, repo string, n int, s
 	}
 	if !pv.Mergeable {
 		return nil, &MergeRefusal{Reason: "not mergeable: " + pv.Blocked, Preview: pv}
-	}
-	pr, _, r, err := e.trackedPull(projectID, repo, n)
-	if err != nil {
-		return nil, err
-	}
-	c, token, err := e.hostToken(ctx, r)
-	if err != nil {
-		return nil, err
 	}
 	switch c.Kind {
 	case "github":
@@ -504,8 +519,7 @@ func (e *Engine) MergePull(ctx context.Context, projectID, repo string, n int, s
 	e.goBG(func() { // (the watcher's read marks it merged and tells the chats, as for a merge on the host)
 		c, cancel := context.WithTimeout(e.bgCtx, 30*time.Second)
 		defer cancel()
-		e.checkPull(c, pr)
-		e.emitPulls(projectID)
+		_, _ = e.RefreshPulls(c, projectID)
 	})
 	pv.State, pv.Mergeable = "merged", false
 	return pv, nil
@@ -618,7 +632,7 @@ var prMediaAuths sync.Map // projectID/repo/n → prMediaAuth
 // images come in a burst).
 func (e *Engine) mediaAuth(ctx context.Context, projectID, repo string, n int) (prMediaAuth, error) {
 	key := fmt.Sprintf("%s/%s/%d", projectID, repo, n)
-	if v, ok := prMediaAuths.Load(key); ok && time.Since(v.(prMediaAuth).at) < 5*time.Minute {
+	if v, ok := prMediaAuths.Load(key); ok && time.Since(v.(prMediaAuth).at) < time.Minute { // (a removed connection's token stops soon)
 		return v.(prMediaAuth), nil
 	}
 	_, _, r, err := e.trackedPull(projectID, repo, n)
@@ -633,6 +647,12 @@ func (e *Engine) mediaAuth(ctx context.Context, projectID, repo string, n int) (
 	if c.Kind == "gitlab" {
 		m.project, _ = gitlabProjectPath(c.BaseURL, r.URL)
 	}
+	prMediaAuths.Range(func(k, v any) bool {
+		if time.Since(v.(prMediaAuth).at) > time.Minute {
+			prMediaAuths.Delete(k)
+		}
+		return true
+	})
 	prMediaAuths.Store(key, m)
 	return m, nil
 }
@@ -688,12 +708,15 @@ var ErrMediaOrigin = errMediaOrigin
 // repository's own assets), and the signed and proxied image hosts (signed URLs: no token);
 // GitLab (scope: the instance's base URL): the instance's uploads.
 func mediaOrigin(kind, scope string, u *url.URL) (bool, bool) {
-	if u.Scheme != "https" || u.User != nil || (u.Port() != "" && u.Port() != "443") {
+	if u.Scheme != "https" || u.User != nil || path.Clean(u.Path) != u.Path || strings.Contains(strings.ToLower(u.EscapedPath()), "%2f") {
 		return false, false
 	}
 	h := strings.ToLower(u.Hostname())
 	switch kind {
 	case "github":
+		if u.Port() != "" && u.Port() != "443" {
+			return false, false
+		}
 		switch h {
 		case "github.com":
 			ok := strings.HasPrefix(u.Path, "/user-attachments/assets/") ||
@@ -707,7 +730,7 @@ func mediaOrigin(kind, scope string, u *url.URL) (bool, bool) {
 		if err != nil || !strings.EqualFold(b.Hostname(), h) || u.Port() != b.Port() {
 			return false, false
 		}
-		ok := strings.Contains(u.Path, "/uploads/")
+		ok := gitlabUploadPath.MatchString(strings.TrimPrefix(u.Path, strings.TrimRight(b.Path, "/")))
 		return ok, ok
 	}
 	return false, false
@@ -723,12 +746,20 @@ func githubAssetStore(kind string, u *url.URL) bool {
 		strings.EqualFold(u.Hostname(), "github-production-user-asset-6210df.s3.amazonaws.com")
 }
 
+var mediaTransport = func() http.RoundTripper {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.ResponseHeaderTimeout = 60 * time.Second
+	return t
+}()
+
 // mediaClient follows redirects only to another allowed media origin, and sends the token on
 // none of them (Go drops Authorization off the first host; a GitLab token header is dropped here).
 func mediaClient(kind, scope string, rt http.RoundTripper) *http.Client {
+	if rt == nil {
+		rt = mediaTransport
+	}
 	return &http.Client{
-		Transport: rt,
-		Timeout:   60 * time.Second,
+		Transport: rt, // (no Client.Timeout: it would cut a long video; the request's context ends it)
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) > 3 {
 				return errors.New("too many redirects")
@@ -748,8 +779,16 @@ func mediaClient(kind, scope string, rt http.RoundTripper) *http.Client {
 // MediaType: an image or video's content type from its first bytes ("" for anything else).
 func MediaType(head []byte) string {
 	if len(head) >= 8 && (string(head[4:8]) == "ftyp" || string(head[4:8]) == "moov" || string(head[4:8]) == "mdat") {
-		if len(head) >= 12 && string(head[8:10]) == "qt" {
-			return "video/quicktime"
+		if len(head) >= 12 {
+			switch string(head[8:12]) {
+			case "avif", "avis":
+				return "image/avif"
+			case "heic", "heix", "heim", "heis", "hevc", "hevx", "mif1", "msf1":
+				return "image/heic"
+			}
+			if string(head[8:10]) == "qt" {
+				return "video/quicktime"
+			}
 		}
 		return "video/mp4"
 	}
