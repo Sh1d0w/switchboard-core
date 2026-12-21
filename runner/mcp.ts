@@ -8,7 +8,7 @@ import readline from "node:readline";
 import { ctl, ctlPutFile, saveFiles } from "./ctl.ts";
 import { branchRepos, changedFiles, publishBranches, uncommitted, uncommittedFiles, workspaceChanges } from "./git.ts";
 import { flushRunner } from "./outbox.ts";
-import { GUEST } from "./ctl.ts";
+import { GUEST, WRITER } from "./ctl.ts";
 
 // A consult agent's (runner/main.ts): what its tools start (a recording, a browser, a video)
 // gets the chat's usual environment; this process keeps where its runner's flush is.
@@ -139,7 +139,7 @@ async function handle(msg: any) {
           }
           delete args.file;
         }
-        if (name === "report" && GUEST) {
+        if (name === "report" && GUEST && !WRITER) {
           // a consult agent leaves its changes uncommitted, always (the chat that asked it keeps
           // them): no commit check, nothing published; the server lists what it changed
           delete args.workspace_changes, delete args.uncommitted, delete args.changed_files;
@@ -167,7 +167,7 @@ async function handle(msg: any) {
           args.changed_files = await changedFiles().catch(() => []);
           args.uncommitted_files = await uncommitted().catch(() => []);
         }
-        if (!GUEST && (ready || ["spawn_agent", "push_branch", "open_pull_request", "report", "mark_done"].includes(name))) {
+        if ((!GUEST || WRITER) && (ready || ["spawn_agent", "push_branch", "open_pull_request", "report", "mark_done"].includes(name))) {
           const problems = await publishBranches();
           // (a helper started now just doesn't see the unpublished commits)
           if (problems.length && name !== "spawn_agent") return refuse(`your branch couldn't be published: ${problems.join("; ")}`);

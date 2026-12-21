@@ -41,6 +41,11 @@ type Command struct {
 	// Consult: consult_start / consult_end: the consult agent whose runner the host's runner
 	// starts in its container, or ends (consult.go)
 	Consult string `json:"consult,omitempty"`
+	// consult_start of a workflow's block (workflows.go): a write block commits (writer); its
+	// commits carry its block and pass
+	Writer bool   `json:"writer,omitempty"`
+	Block  string `json:"block,omitempty"`
+	Pass   int    `json:"pass,omitempty"`
 }
 
 // threadRT is the live side of a chat: its three unix sockets and wake-up signal.

@@ -118,6 +118,16 @@ type consultRecord struct {
 	Outcome   string `json:"outcome,omitempty"`
 	Why       string `json:"why,omitempty"`
 	Left      int    `json:"left,omitempty"` // processes its end had to kill after its runner (-1: not confirmed)
+	// a workflow's block (Initiator workflowInitiator: workflows.go)
+	Step   string `json:"step,omitempty"`
+	Block  string `json:"block,omitempty"`
+	Pass   int    `json:"pass,omitempty"`
+	Writer bool   `json:"writer,omitempty"`
+}
+
+// consultStart: the command that has the host's runner start the guest.
+func consultStart(id string, rec consultRecord) Command {
+	return Command{Type: "consult_start", Consult: id, Writer: rec.Writer, Block: rec.Block, Pass: rec.Pass}
 }
 
 // The caps on consults an agent asks for itself (request_consult): at most 3 a turn and 2 at a
@@ -1043,8 +1053,8 @@ func (e *Engine) launchGuest(id string, host *store.Thread, rt *threadRT) bool {
 		return false
 	}
 	e.guestRuntime(id, host.ID, rt.machine)
-	e.updateConsult(id, func(r *consultRecord) { r.Launched = time.Now().UnixMilli() })
-	rt.push(Command{Type: "consult_start", Consult: id})
+	rec := e.updateConsult(id, func(r *consultRecord) { r.Launched = time.Now().UnixMilli() })
+	rt.push(consultStart(id, rec))
 	return true
 }
 
@@ -1786,7 +1796,7 @@ func (e *Engine) restoreConsults(threads []store.Thread) {
 				e.guestRuntime(t.ID, host.ID, hrt.machine)
 				_ = e.st.RequeueMail(t.ID)                               // (as for any chat: its runner never confirmed what it was being handed)
 				if !rec.Seen && !hrt.hasCommand("consult_start", t.ID) { // (asked to start just before the restart: the runner may never have taken it; it starts one runner per consult)
-					hrt.push(Command{Type: "consult_start", Consult: t.ID})
+					hrt.push(consultStart(t.ID, rec))
 				}
 			case hrt != nil:
 				e.goBG(func() { e.startGuest(t.ID) })

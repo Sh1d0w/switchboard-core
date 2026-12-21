@@ -89,7 +89,11 @@ const tell = (consult: string, state: string, more: Record<string, unknown> = {}
   ctl("POST", "/consult-state", { consult, state, ...more }).catch(() => {});
 
 // startGuest starts a consult's runner (once: a second start of a running one does nothing).
-export async function startGuest(id: string): Promise<void> {
+// A workflow's write block (writer) commits: no guard, the agent's commit hooks, its block and
+// pass for their trailers (bin/git, git.ts COMMIT_HOOK).
+export type GuestOpts = { writer?: boolean; block?: string; pass?: number };
+
+export async function startGuest(id: string, opts: GuestOpts = {}): Promise<void> {
   if (!ID.test(id) || guests.has(id)) return;
   const room = headroom();
   if (room < MIN_HEADROOM) {
@@ -103,14 +107,22 @@ export async function startGuest(id: string): Promise<void> {
   const log = fs.openSync(path.join(dir, "runner.log"), "a");
   // (PATH as this runner's: its own git, for the work tree's fingerprints on a private index
   // (tree.ts), is the real one; the agent's processes get bin/git, main.ts)
-  const env = gitGuard(dir, {
+  const base: NodeJS.ProcessEnv = {
     ...process.env,
     SB_GUEST: id,
     SB_RUNNER_FLUSH: guestFlush(id),
     OPENCODE_CONFIG_DIR: `/sb/cfg/consult/${id}/oc`,
     XDG_DATA_HOME: path.join(dir, "data"),
     XDG_STATE_HOME: path.join(dir, "state"),
-  });
+  };
+  delete base.SB_WRITER;
+  delete base.SB_BLOCK;
+  delete base.SB_PASS;
+  if (opts.block && ID.test(opts.block)) {
+    base.SB_BLOCK = opts.block;
+    base.SB_PASS = String(Number.isInteger(opts.pass) && opts.pass! > 0 ? opts.pass : 1);
+  }
+  const env = opts.writer ? { ...base, SB_WRITER: "1" } : gitGuard(dir, base);
   let proc: ChildProcess;
   try {
     // detached: its own process group, so ending it never takes this runner down
@@ -253,7 +265,7 @@ export function cleanStale(proc = "/proc"): number {
 
 // guestCommand: a control command about a guest (never waited for by the turn it comes in).
 export function guestCommand(cmd: any): boolean {
-  if (cmd?.type === "consult_start") void startGuest(String(cmd.consult ?? ""));
+  if (cmd?.type === "consult_start") void startGuest(String(cmd.consult ?? ""), { writer: cmd.writer === true, block: cmd.block, pass: cmd.pass });
   else if (cmd?.type === "consult_end") void endGuest(String(cmd.consult ?? ""));
   else return false;
   return true;

@@ -41,6 +41,8 @@
 #    index.lock to refresh it, under a writer's feet).
 # A program that calls /usr/bin/git directly, or clears SB_GUEST (or points SB_WORK_DIR, the
 # tests' workspace, elsewhere), isn't held by either (docs: access decisions).
+# A workflow's write block (SB_WRITER, set by the runner for it alone: guests.ts) commits like the
+# chat, behind the same one-writer lock; the scheduler runs one at a time in a workspace.
 REAL=/usr/bin/git
 WORK=${SB_WORK_DIR:-/work}
 REPOS=${SB_REPOS_DIR:-/sb/repos} # (the workspace repositories' mirrors, their origin: env.go)
@@ -109,7 +111,7 @@ path_in_work() {
 
 READS=" status log diff show rev-parse ls-files ls-tree ls-remote cat-file rev-list blame annotate grep describe version help shortlog whatchanged for-each-ref show-ref show-branch var check-ignore check-attr check-ref-format check-mailmap merge-base name-rev diff-files diff-index diff-tree range-diff cherry count-objects verify-commit verify-tag archive format-patch "
 
-if [ -n "$SB_GUEST" ]; then
+if [ -n "$SB_GUEST" ] && [ -z "$SB_WRITER" ]; then
   export GIT_OPTIONAL_LOCKS=0
   { IFS= read -r -d '' WREAL; IFS= read -r -d '' RREAL; } < <(realpath -m -z -- "$WORK" "$REPOS" 2>/dev/null)
   WREAL=${WREAL:-$WORK} RREAL=${RREAL:-$REPOS}
@@ -647,7 +649,7 @@ if [ -n "$SB_GUEST" ]; then
   fi
 fi
 
-if [ -n "$SB_GUEST" ] && [ -n "$inwork" ]; then
+if [ -n "$SB_GUEST" ] && [ -z "$SB_WRITER" ] && [ -n "$inwork" ]; then
   [ -n "$noguard" ] && deny "$asked" "its guard (a git config of its own, in ${SB_GIT_GUARD:-TMPDIR}) couldn't be written, so nothing in the workspace runs: check that directory."
   # the first word of rest that isn't an option, and whether one of the given options is there
   first() { local a; for a in "${rest[@]}"; do case "$a" in -*) ;; *) echo "$a"; return ;; esac; done; }
