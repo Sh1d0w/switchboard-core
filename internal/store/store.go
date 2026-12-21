@@ -388,6 +388,9 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(feedSchema); err != nil { // the project's feed (feed.go)
 		return nil, fmt.Errorf("feed schema: %w", err)
 	}
+	if _, err := db.Exec(workflowSchema); err != nil { // workflows, their runs, steps and questions (workflows.go)
+		return nil, fmt.Errorf("workflows schema: %w", err)
+	}
 	if _, err := db.Exec(netGrantSchema); err != nil { // network requests' chat grants and their audit (netgrant.go)
 		return nil, fmt.Errorf("net grants schema: %w", err)
 	}
