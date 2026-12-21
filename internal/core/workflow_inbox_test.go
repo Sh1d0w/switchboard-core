@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -123,8 +124,99 @@ func TestWorkflowLoopCapCard(t *testing.T) {
 }
 
 func TestOptionLabelsShared(t *testing.T) {
-	got := optionLabels([]wfOption{{ID: "a", Label: "Go"}, {ID: "b", Label: "Go"}, {ID: "c", Label: "Stop"}})
-	if strings.Join(got, "|") != "Go (a)|Go (b)|Stop" {
+	got := optionLabels([]wfOption{{ID: "a", Label: "Go"}, {ID: "b", Label: " Go "}, {ID: "c", Label: "Stop"}, {ID: "d", Label: "  "}})
+	if strings.Join(got, "|") != "Go (a)|Go (b)|Stop|d" {
 		t.Fatalf("labels: %v", got)
+	}
+}
+
+func wfAg(h *wfHarness, id string, outs ...string) wfBlock {
+	b := wfBlock{ID: id, Kind: blockAgent, Title: id, Model: h.model, Instructions: "do " + id, Workspace: "read-only"}
+	for _, o := range outs {
+		b.Outcomes = append(b.Outcomes, wfOutcome{ID: o})
+	}
+	return b
+}
+
+// A loop's cap asked on a done step: the run reaching its end another way closes its card.
+func TestWorkflowLoopCapCardAtEnd(t *testing.T) {
+	h := newWfHarness(t)
+	g := wfGraph{Blocks: []wfBlock{{ID: "start", Kind: blockStart, Title: "Start"}, wfAg(h, "a", "ok"), wfAg(h, "b", "ok", "changes"), wfAg(h, "c", "ok"),
+		{ID: "j", Kind: blockJoin, Title: "Join", Join: "any"}, {ID: "end", Kind: blockEnd, Title: "End", Actions: []string{"report"}}},
+		Edges: []wfEdge{{ID: "e1", From: "start", Outcome: "start", To: "a"}, {ID: "e2", From: "start", Outcome: "start", To: "c"},
+			{ID: "e3", From: "a", Outcome: "ok", To: "b"}, {ID: "e4", From: "b", Outcome: "changes", To: "a", Back: true, Max: 1},
+			{ID: "e5", From: "b", Outcome: "ok", To: "j"}, {ID: "e6", From: "c", Outcome: "ok", To: "j"}, {ID: "e7", From: "j", Outcome: "done", To: "end"}}}
+	raw, _ := json.Marshal(g)
+	r := h.start(raw)
+	c := h.launched("c", 1)
+	h.ok(h.launched("a", 1), "ok", nil)
+	h.ok(h.launched("b", 1), "changes", nil)
+	h.ok(h.launched("a", 2), "ok", nil)
+	h.ok(h.launched("b", 2), "changes", nil)
+	h.waitStatus(r.ID, "needs_you")
+	q := h.question(r.ID, "b")
+	card := h.card(r.HostThread, q.ID)
+	h.ok(c, "ok", nil)
+	h.waitStatus(r.ID, "done")
+	if it, _ := h.e.st.InboxItem(card.ID); it.Answered == 0 || it.Answer != "" {
+		t.Fatalf("the cap's card after the run ended: %+v", it)
+	}
+	if wq, _ := h.e.st.WorkflowQuestion(q.ID); !wq.Outdated {
+		t.Fatalf("the cap's question after the run ended: %+v", wq)
+	}
+}
+
+// A gate a loop back outdates closes its card; labels are trimmed and shared ones told apart.
+func TestWorkflowGateCardOutdated(t *testing.T) {
+	h := newWfHarness(t)
+	g := wfGraph{Blocks: []wfBlock{{ID: "start", Kind: blockStart, Title: "Start"}, wfAg(h, "a", "ok"), wfAg(h, "c", "ok", "changes"),
+		{ID: "g", Kind: blockGate, Title: "Gate", Prompt: "Go?", Outcomes: []wfOutcome{{ID: "y", Label: "Go "}, {ID: "z", Label: "Go"}, {ID: "n", Label: "No"}}},
+		{ID: "end", Kind: blockEnd, Title: "End", Actions: []string{"report"}}},
+		Edges: []wfEdge{{ID: "e1", From: "start", Outcome: "start", To: "a"}, {ID: "e2", From: "a", Outcome: "ok", To: "g"}, {ID: "e3", From: "a", Outcome: "ok", To: "c"},
+			{ID: "e4", From: "c", Outcome: "changes", To: "a", Back: true, Max: 3}, {ID: "e5", From: "c", Outcome: "ok", To: "end"},
+			{ID: "e6", From: "g", Outcome: "y", To: "end"}, {ID: "e7", From: "g", Outcome: "z", To: "end"}, {ID: "e8", From: "g", Outcome: "n", To: "end"}}}
+	raw, _ := json.Marshal(g)
+	r := h.start(raw)
+	h.ok(h.launched("a", 1), "ok", nil)
+	q := h.question(r.ID, "g")
+	card := h.card(r.HostThread, q.ID)
+	var ask Ask
+	_ = json.Unmarshal(card.Ask, &ask)
+	if len(ask.Options) != 3 || ask.Options[0].Label != "Go (y)" || ask.Options[1].Label != "Go (z)" || ask.Options[2].Label != "No" {
+		t.Fatalf("the gate's labels: %+v", ask.Options)
+	}
+	h.ok(h.launched("c", 1), "changes", nil)
+	if it, _ := h.e.st.InboxItem(card.ID); it.Answered == 0 || it.Answer != "" {
+		t.Fatalf("an outdated gate's card: %+v", it)
+	}
+	h.ok(h.launched("a", 2), "ok", nil)
+	q = h.question(r.ID, "g")
+	card = h.card(r.HostThread, q.ID)
+	if err := h.e.AnswerInbox(card.ID, "Go (z)"); err != nil {
+		t.Fatal(err)
+	}
+	if wq, _ := h.e.st.WorkflowQuestion(q.ID); wq.Answer != "z" {
+		t.Fatalf("a shared label's answer: %+v", wq)
+	}
+}
+
+// A card whose question was settled behind its back (no card update): answering it is a
+// conflict, and the card closes.
+func TestWorkflowCardConflictCloses(t *testing.T) {
+	h := newWfHarness(t)
+	r := h.start(featureDevPreset(h.model, h.model, h.model))
+	h.ok(h.launched("planner", 1), "planned", map[string]string{"plan": "v1"})
+	h.waitStatus(r.ID, "needs_you")
+	gate := h.question(r.ID, "approval")
+	c := h.card(r.HostThread, gate.ID)
+	if ok, err := h.e.st.AnswerWorkflowQuestion(gate.ID, "approve", "", "user"); !ok || err != nil {
+		t.Fatal(ok, err)
+	}
+	var wc wfConflict
+	if err := h.e.AnswerInbox(c.ID, "Approve"); !errors.As(err, &wc) {
+		t.Fatalf("answering a settled question's card: %v", err)
+	}
+	if it, _ := h.e.st.InboxItem(c.ID); it.Answered == 0 {
+		t.Fatalf("the card stays open after a conflict: %+v", it)
 	}
 }

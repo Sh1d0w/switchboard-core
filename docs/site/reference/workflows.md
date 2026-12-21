@@ -101,7 +101,7 @@ Its answer (`POST /inbox/{id}/answer`) is an option's label, which the server tu
 option's id and gives the run, without a note (`400` for another label, `409` as above; a `409`
 closes the card too). The run closes the card itself: with the label (an `answer` event) when the
 question is answered either way, with no answer (`inbox_resolved`) when it goes out of date or
-the run stops. No agent waits on it: `close_question` refuses it.
+the run ends or stops. No agent waits on it: `close_question` refuses it.
 
 ## Rendering
 

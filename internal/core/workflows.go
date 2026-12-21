@@ -328,6 +328,7 @@ func (e *Engine) arrive(x *wfRun, id string, from *store.WorkflowStep) error {
 			return err
 		}
 		e.cancelRunning(x, func(s store.WorkflowStep) bool { return s.ID != st.ID }, "the run reached its end")
+		e.outdateAll(x)
 		runID, stepID := x.run.ID, st.ID
 		x.after = append(x.after, func() { e.runEnd(runID, stepID) })
 		return nil
@@ -338,7 +339,7 @@ func (e *Engine) arrive(x *wfRun, id string, from *store.WorkflowStep) error {
 		}
 		opts := []wfOption{}
 		for _, o := range b.Outcomes {
-			opts = append(opts, wfOption{ID: o.ID, Label: cmp.Or(o.Label, o.ID)})
+			opts = append(opts, wfOption{ID: o.ID, Label: cmp.Or(strings.TrimSpace(o.Label), o.ID)})
 		}
 		prompt := b.Prompt
 		if src := x.step(from.ID); src != nil && src.Headline != "" {
@@ -371,9 +372,10 @@ func (e *Engine) ask(x *wfRun, st *store.WorkflowStep, kind, prompt string, opts
 		ask.Options = append(ask.Options, AskOption{Label: l})
 	}
 	ab, _ := json.Marshal(ask)
-	it := &store.InboxItem{ProjectID: x.run.ProjectID, ThreadID: x.run.HostThread, Kind: "question", Body: cmp.Or(prompt, x.g.block(st.BlockID).Title), Ask: ab}
-	if err := e.st.PutInbox(it); err != nil {
-		return err
+	it := &store.InboxItem{ProjectID: x.run.ProjectID, ThreadID: x.run.HostThread, Kind: "question", Body: x.cardBody(q), Ask: ab}
+	if err := e.st.PutInbox(it); err != nil { // the Control Room still has the question
+		log.Printf("workflow %s: question %s: no inbox card: %v", x.run.ID, q.ID, err)
+		return nil
 	}
 	e.Emit(x.run.ProjectID, x.run.HostThread, "question", map[string]any{"id": it.ID, "text": it.Body, "ask": ask}, false)
 	return nil
@@ -386,9 +388,13 @@ func (e *Engine) settleCards(x *wfRun, q *store.WorkflowQuestion, label string) 
 		if label == "" {
 			e.Emit("", "", "inbox_resolved", map[string]string{"id": id}, true)
 		} else {
-			e.Emit(x.run.ProjectID, x.run.HostThread, "answer", map[string]string{"id": id, "question": q.Prompt, "text": label}, false)
+			e.Emit(x.run.ProjectID, x.run.HostThread, "answer", map[string]string{"id": id, "question": x.cardBody(q), "text": label}, false)
 		}
 	}
+}
+
+func (x *wfRun) cardBody(q *store.WorkflowQuestion) string {
+	return cmp.Or(q.Prompt, x.g.block(q.BlockID).Title)
 }
 
 // answerRunCard: the user answered a run question's inbox card (its option's label).
@@ -1080,17 +1086,18 @@ func (e *Engine) AnswerWorkflowQuestion(qid, answer, note, by string) error {
 	})
 }
 
-// optionLabels: the options as an inbox card shows them; a label two options share gets its id.
+// optionLabels: the options as an inbox card shows them, one line each; a label two options
+// share gets its id.
 func optionLabels(opts []wfOption) []string {
-	n := map[string]int{}
-	for _, o := range opts {
-		n[o.Label]++
-	}
 	ls := make([]string, len(opts))
+	n := map[string]int{}
 	for i, o := range opts {
-		ls[i] = o.Label
-		if n[o.Label] > 1 {
-			ls[i] += " (" + o.ID + ")"
+		ls[i] = cmp.Or(oneLine(o.Label, 80), o.ID)
+		n[ls[i]]++
+	}
+	for i, o := range opts {
+		if n[ls[i]] > 1 {
+			ls[i] = oneLine(ls[i], 60) + " (" + o.ID + ")"
 		}
 	}
 	return ls
@@ -1114,14 +1121,20 @@ func (e *Engine) CancelWorkflowRun(id, by string) error {
 	})
 }
 
-func (e *Engine) stopRun(x *wfRun, status, why string) error {
-	e.cancelRunning(x, func(store.WorkflowStep) bool { return true }, why)
+// outdateAll: the run is over: no question of it waits any more (a loop's cap asked on a done step too).
+func (e *Engine) outdateAll(x *wfRun) {
 	if qs, err := e.st.WorkflowQuestions(x.run.ID, true); err == nil {
 		for i := range qs {
 			e.outdate(x, &qs[i])
 		}
 	}
-	x.st.Asks, x.st.Writer = map[string]wfAsk{}, ""
+	x.st.Asks = map[string]wfAsk{}
+}
+
+func (e *Engine) stopRun(x *wfRun, status, why string) error {
+	e.cancelRunning(x, func(store.WorkflowStep) bool { return true }, why)
+	e.outdateAll(x)
+	x.st.Writer = ""
 	x.run.Status, x.run.Error, x.run.Ended = status, why, time.Now().UnixMilli()
 	x.event(e, status, map[string]any{"why": why})
 	runID := x.run.ID

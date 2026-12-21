@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -97,6 +98,48 @@ func TestWorkflowsAPI(t *testing.T) {
 	if code != 404 {
 		t.Fatalf("missing question: %d", code)
 	}
+
+	// a gate's inbox card: answered by an option's label; another label 400, a second answer 409
+	gw := fmt.Sprintf(`{"project_id":%q,"name":"Sign off","graph":{"blocks":[{"id":"start","kind":"start","title":"Start"},{"id":"g","kind":"gate","title":"Sign off","prompt":"Ship it?","outcomes":[{"id":"ship","label":"Ship it"},{"id":"hold","label":"Hold"}]},{"id":"end","kind":"end","title":"End","actions":["report"]}],"edges":[{"from":"start","outcome":"start","to":"g"},{"from":"g","outcome":"ship","to":"end"},{"from":"g","outcome":"hold","to":"end"}]}}`, p.ID)
+	code, out = do(t, h, "POST", "/api/v1/workflows", "", gw)
+	if code != 200 {
+		t.Fatalf("gate workflow: %d %v", code, out)
+	}
+	gid := out["id"].(string)
+	runCard := func() (string, string) {
+		code, out := do(t, h, "POST", "/api/v1/workflows/"+gid+"/runs", "", `{"task":"v2"}`)
+		if code != 200 {
+			t.Fatalf("gate run: %d %v", code, out)
+		}
+		host := out["host_thread"].(string)
+		for range 100 {
+			qs, _ := st.OpenQuestions(host)
+			if len(qs) == 1 {
+				return qs[0].ID, out["id"].(string)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+		t.Fatal("no inbox card for the gate")
+		return "", ""
+	}
+	card, _ := runCard()
+	if code, out = do(t, h, "POST", "/api/v1/inbox/"+card+"/answer", "", `{"text":"Maybe"}`); code != 400 {
+		t.Fatalf("a label that isn't an option: %d %v", code, out)
+	}
+	if code, out = do(t, h, "POST", "/api/v1/inbox/"+card+"/answer", "", `{"text":"Ship it"}`); code != 200 {
+		t.Fatalf("the card's answer: %d %v", code, out)
+	}
+	if code, out = do(t, h, "POST", "/api/v1/inbox/"+card+"/answer", "", `{"text":"Hold"}`); code != 409 {
+		t.Fatalf("a second answer: %d %v", code, out)
+	}
+	card, run := runCard()
+	if code, out = do(t, h, "POST", "/api/v1/workflow-runs/"+run+"/cancel", "", ""); code != 200 {
+		t.Fatalf("cancel: %d %v", code, out)
+	}
+	if it, _ := st.InboxItem(card); it.Answered == 0 {
+		t.Fatalf("a cancelled run's card stays open: %+v", it)
+	}
+
 	if code, out = do(t, h, "DELETE", "/api/v1/workflows/"+draft, "", ""); code != 200 {
 		t.Fatalf("delete: %d %v", code, out)
 	}

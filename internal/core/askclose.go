@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -92,15 +93,17 @@ func runQuestion(it *store.InboxItem) string {
 // stay: Switchboard applies their answer itself, after the tidy is done; so do a workflow
 // run's, which the run closes.
 func (e *Engine) closeOpenQuestions(threadID string) {
-	open, _ := e.st.OpenQuestions(threadID)
-	for i := range open {
-		if isRuleQuestion(&open[i]) || runQuestion(&open[i]) != "" {
-			continue
-		}
-		if _, err := e.st.CloseQuestion(open[i].ID); err == nil {
-			e.Emit("", "", "inbox_resolved", map[string]string{"id": open[i].ID}, true)
+	for _, it := range e.stoppableQuestions(threadID) {
+		if _, err := e.st.CloseQuestion(it.ID); err == nil {
+			e.Emit("", "", "inbox_resolved", map[string]string{"id": it.ID}, true)
 		}
 	}
+}
+
+// stoppableQuestions: a chat's open questions that end with it (not rule or run questions).
+func (e *Engine) stoppableQuestions(threadID string) []store.InboxItem {
+	open, _ := e.st.OpenQuestions(threadID)
+	return slices.DeleteFunc(open, func(it store.InboxItem) bool { return isRuleQuestion(&it) || runQuestion(&it) != "" })
 }
 
 // openQuestionsFor: the questions still waiting for the user that a chat may close: its own

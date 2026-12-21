@@ -537,7 +537,11 @@ func (s *Store) SettleRunQuestion(qid, answer string) ([]string, error) {
 		}
 		ids = append(ids, id)
 	}
+	err = rows.Err()
 	rows.Close()
+	if err != nil {
+		return nil, err
+	}
 	for _, id := range ids {
 		if _, err := s.db.Exec(`UPDATE inbox SET answer=?, answered=? WHERE id=? AND answered=0`, answer, now(), id); err != nil {
 			return nil, err
