@@ -4,11 +4,11 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { probe } from "./record.ts";
+import { playsAsIs, probe } from "./record.ts";
 
 export const MAX_MEDIA = 10 * 1024 * 1024; // (the server checks it again: prtools.go maxPRMedia)
-export const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
-export const VIDEO_EXT = /\.(mp4|mov|webm)$/i;
+const IMAGE_EXT = /\.(png|jpe?g|gif|webp)$/i;
+const VIDEO_EXT = /\.(mp4|mov|webm)$/i;
 
 const BUDGET = 9.5 * 1024 * 1024 * 8; // bits: under the cap with room for the container
 const AUDIO = 64_000;
@@ -22,6 +22,12 @@ const TRIES = [
 
 export function mediaKind(p: string): "image" | "video" | null {
   return IMAGE_EXT.test(p) ? "image" : VIDEO_EXT.test(p) ? "video" : null;
+}
+
+// playable: a browser plays the video as it is (an unreadable one is the look's to refuse).
+export function playable(file: string): boolean {
+  const p = probe(file);
+  return !p || playsAsIs(p);
 }
 
 function hasAudio(file: string): boolean {
@@ -49,16 +55,17 @@ function encode(args: string[], timeoutMs: number): Promise<{ code: number | nul
 
 // shrinkVideo re-encodes a video to an H.264 MP4 of at most MAX_MEDIA in dir, or throws why it can't.
 export async function shrinkVideo(file: string, dir: string, deadlineMs = DEADLINE_MS): Promise<string> {
-  if (spawnSync("ffmpeg", ["-version"], { timeout: 10_000 }).error) throw new Error(`the video is over 10 MB and this chat has no ffmpeg to re-encode it. ${smaller}`);
   const p = probe(file);
-  if (!p || p.kind !== "video" || !(p.duration > 0)) throw new Error(`the video is over 10 MB and ffprobe can't read its length to re-encode it. ${smaller}`);
+  const why = p && p.kind === "video" && !playsAsIs(p) && fs.statSync(file).size <= MAX_MEDIA ? `is in ${p.codec}, which browsers don't play,` : "is over 10 MB";
+  if (spawnSync("ffmpeg", ["-version"], { timeout: 10_000 }).error) throw new Error(`the video ${why} and this chat has no ffmpeg to re-encode it. ${smaller}`);
+  if (!p || p.kind !== "video" || !(p.duration > 0)) throw new Error(`the video ${why} and ffprobe can't read its length to re-encode it. ${smaller}`);
   const audio = hasAudio(file);
   const out = path.join(dir, path.basename(file).replace(/\.[^.]+$/, "") + ".mp4");
   const end = Date.now() + deadlineMs;
   for (const t of TRIES) {
     const rate = Math.floor((BUDGET / p.duration - (audio ? AUDIO : 0)) * t.share);
     if (rate < MIN_VIDEO_BITRATE)
-      throw new Error(`the video is over 10 MB and too long (${Math.round(p.duration)} s) to fit at a watchable quality. ${smaller}`);
+      throw new Error(`the video ${why} and too long (${Math.round(p.duration)} s) to fit at a watchable quality. ${smaller}`);
     const left = end - Date.now();
     if (left < 5_000) break;
     const r = await encode(
@@ -71,10 +78,10 @@ export async function shrinkVideo(file: string, dir: string, deadlineMs = DEADLI
     if (r.code !== 0) {
       fs.rmSync(out, { force: true });
       if (r.code === null) break; // (out of time)
-      throw new Error(`the video is over 10 MB and re-encoding it failed (${r.err.trim().slice(-300) || `exit ${r.code}`}). ${smaller}`);
+      throw new Error(`the video ${why} and re-encoding it failed (${r.err.trim().slice(-300) || `exit ${r.code}`}). ${smaller}`);
     }
     if (fs.statSync(out).size <= MAX_MEDIA) return out;
   }
   fs.rmSync(out, { force: true });
-  throw new Error(`the video is over 10 MB and re-encoding couldn't bring it under (or ran out of time). ${smaller}`);
+  throw new Error(`the video ${why} and re-encoding couldn't bring it under (or ran out of time). ${smaller}`);
 }

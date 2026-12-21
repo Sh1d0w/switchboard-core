@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"strings"
 	"testing"
 
@@ -52,7 +54,7 @@ func TestUpdatePRAndUploadGitHub(t *testing.T) {
 		t.Fatalf("patch body: %v", patched)
 	}
 
-	name, data, err := mediaFile("/work/.scratch/My Shot!.png", []byte("PNG"))
+	name, data, err := mediaFile("/work/.scratch/My Shot!.png", testPNG)
 	if err != nil || !strings.HasSuffix(name, "-My-Shot.png") {
 		t.Fatalf("mediaFile: %v %q", err, name)
 	}
@@ -60,12 +62,12 @@ func TestUpdatePRAndUploadGitHub(t *testing.T) {
 	if err != nil || !strings.Contains(out, "![") || !strings.Contains(out, "(https://github.com/user-attachments/assets/abc-123)") {
 		t.Fatalf("upload: %v %q", err, out)
 	}
-	if string(uploaded) != "PNG" || uploadAuth == "" || !strings.Contains(uploadQuery, "repository_id=4242") || !strings.Contains(uploadQuery, "content_type=image%2Fpng") {
+	if !bytes.Equal(uploaded, testPNG) || uploadAuth == "" || !strings.Contains(uploadQuery, "repository_id=4242") || !strings.Contains(uploadQuery, "content_type=image%2Fpng") {
 		t.Fatalf("upload request: %q %q %q", uploadQuery, uploadAuth, uploaded)
 	}
 	// a video: its type, and its bare URL on a paragraph of its own (GitHub plays nothing else)
 	for ext, ct := range map[string]string{".mp4": "video%2Fmp4", ".MOV": "video%2Fquicktime", ".webm": "video%2Fwebm"} {
-		vname, vdata, err := mediaFile("/work/.scratch/flow"+ext, []byte("VID"))
+		vname, vdata, err := mediaFile("/work/.scratch/flow"+ext, mediaSample[strings.ToLower(ext)])
 		if err != nil {
 			t.Fatalf("%s: %v", ext, err)
 		}
@@ -167,19 +169,32 @@ func TestUpdateMRAndUploadGitLab(t *testing.T) {
 		t.Fatalf("upload: %v %q %q", err, out, gotFile)
 	}
 	// a video goes the same way: GitLab's own markdown for it shows a player
-	name, data, err := mediaFile("/work/flow.webm", []byte("WEBM"))
+	name, data, err := mediaFile("/work/flow.webm", mediaSample[".webm"])
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out, err = gitlabUploadMedia(ctx, base, h, name, data); err != nil || !strings.HasSuffix(gotFile, "-flow.webm:WEBM") || !strings.Contains(out, "![x](/uploads/") {
+	if out, err = gitlabUploadMedia(ctx, base, h, name, data); err != nil || !strings.HasSuffix(gotFile, "-flow.webm:"+string(mediaSample[".webm"])) || !strings.Contains(out, "![x](/uploads/") {
 		t.Fatalf("video upload: %v %q %q", err, out, gotFile)
 	}
 }
 
+// the first bytes of each kind of file upload_media takes
+var mediaSample = map[string][]byte{
+	".png": testPNG, ".jpg": fakeJPEG(1), ".jpeg": fakeJPEG(2), ".gif": []byte("GIF89a\x01\x00\x01\x00\x00\x00\x00;"),
+	".webp": []byte("RIFF\x1a\x00\x00\x00WEBPVP8 \x0e\x00\x00\x00"), ".mp4": fakeMP4(3, 10),
+	".mov": append([]byte{0, 0, 0, 8, 'w', 'i', 'd', 'e'}, fakeMP4(4, 10)...), ".webm": {0x1a, 0x45, 0xdf, 0xa3, 0x9f, 0x42, 0x86, 0x81, 0x01},
+}
+
 func TestMediaFileValidation(t *testing.T) {
 	for _, p := range []string{"/work/a.png", "/work/a.JPG", "/work/a.jpeg", "/work/a.gif", "/work/a.webp", "/work/a.mp4", "/work/a.mov", "/work/a.webm"} {
-		if _, _, err := mediaFile(p, []byte("x")); err != nil {
+		if _, _, err := mediaFile(p, mediaSample[strings.ToLower(path.Ext(p))]); err != nil {
 			t.Errorf("%s refused: %v", p, err)
+		}
+	}
+	// the bytes say what it is, not only the name (the host is told the name's type)
+	for p, data := range map[string][]byte{"/work/a.png": fakeMP4(1, 10), "/work/a.mp4": testPNG, "/work/a.webm": fakeMP4(1, 10), "/work/a.gif": []byte("x")} {
+		if _, _, err := mediaFile(p, data); err == nil || !strings.Contains(err.Error(), "isn't the") {
+			t.Errorf("%s with other bytes: %v", p, err)
 		}
 	}
 	for _, p := range []string{"/work/a.svg", "/work/a.mkv", "/work/a.avi", "/work/a"} {
@@ -197,6 +212,7 @@ func TestMediaFileValidation(t *testing.T) {
 	if _, _, err := mediaFile("/work/a.mp4", big); err == nil || !strings.Contains(err.Error(), "video too large (max 10 MB)") {
 		t.Fatalf("oversized video: %v", err)
 	}
+	copy(big, fakeMP4(5, 0))
 	if _, _, err := mediaFile("/work/a.mp4", big[:maxPRMedia]); err != nil {
 		t.Fatalf("10 MB exactly: %v", err)
 	}
@@ -293,6 +309,14 @@ func TestPRToolDefaultRepo(t *testing.T) {
 	_ = e.st.CreateThread(one)
 	if got := upd(one, ``); !strings.Contains(got, "web is not connected") {
 		t.Errorf("a chat on one repository: %q", got)
+	}
+	// an upload refused before it reaches the tool (which repository?) lets go of its file too
+	vid := putBlob(t, e, h, "flow.mp4", fakeMP4(6, 100))
+	if _, err := call(t, e, h, "upload_media", `{"path":"/work/flow.mp4","sha":"`+vid+`","branch_repos":["app","web"]}`); err == nil || !strings.Contains(err.Error(), "say which repository") {
+		t.Errorf("upload_media in a chat on two: %v", err)
+	}
+	if e.st.HeldBy(h.ID, vid) {
+		t.Error("an upload refused before the tool left its hold")
 	}
 	if _, err := findRepo(p, ""); err == nil || !strings.Contains(err.Error(), "say which repository with repo: this project has app, web") {
 		t.Errorf("findRepo: %v", err)

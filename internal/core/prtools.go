@@ -21,6 +21,7 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -31,7 +32,7 @@ import (
 var prToolDefs = []ToolDef{
 	{"update_pull_request", "Change the title and/or description of a pull request (GitHub) or merge request (GitLab) on one of your repositories. The body replaces the whole description: read it first if you only want to add to it. To show a screenshot or video in it, upload_media first and paste what it returns.",
 		obj(map[string]any{"repo": str("Repository name; optional if the project has one"), "number": map[string]any{"type": "integer", "description": "Pull request / merge request number"}, "title": str("Optional: new title"), "body": str("Optional: new description (markdown), replaces the old one")}, "number")},
-	{"upload_media", "Upload a screenshot or video from your workspace (images: png, jpg, gif, webp, max 10 MB; videos: mp4, mov, webm, re-encoded to fit 10 MB when larger; path under /work) so a pull request description or comment can show it inline. Returns what to paste into update_pull_request, open_pull_request or comment_pull_request: markdown for an image; for a video on GitHub a bare URL, which plays only on a line of its own with a blank line before and after. On GitHub it uploads with the project's GH_TOKEN secret (the user's own token): without one GitHub refuses, and you attach the file in your chat instead (switchboard_attach). Never commit screenshots or videos to your branch for this.",
+	{"upload_media", "Upload a screenshot or video from your workspace (images: png, jpg, gif, webp, max 10 MB; videos: mp4, mov, webm, re-encoded to an H.264 MP4 under 10 MB when larger or in a codec browsers don't play; path under /work) so a pull request description or comment can show it inline. Returns what to paste into update_pull_request, open_pull_request or comment_pull_request: markdown for an image; for a video on GitHub a bare URL, which plays only on a line of its own with a blank line before and after. On GitHub it uploads with the project's GH_TOKEN secret (the user's own token): without one GitHub refuses, and you attach the file in your chat instead (switchboard_attach). Never commit screenshots or videos to your branch for this.",
 		obj(map[string]any{"repo": str("Repository name; optional if the project has one"), "path": str("Absolute path under /work")}, "path")},
 }
 
@@ -40,8 +41,9 @@ func init() { allTools = append(allTools, prToolDefs...) }
 // Where GitHub takes attachments (tests point it at a fake).
 var githubUploads = "https://uploads.github.com"
 
-// maxPRMedia: our cap on a file put in a pull request, images and videos alike (GitHub takes up
-// to 100 MB; the runner re-encodes a larger video to fit: runner/prmedia.ts).
+// maxPRMedia: our cap on a file put in a pull request, images and videos alike: GitHub's for
+// images, and for videos on free plans (paid: 100 MB); the runner re-encodes a larger video to
+// fit (runner/prmedia.ts).
 const maxPRMedia = 10 << 20
 
 var mediaExts = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
@@ -50,6 +52,9 @@ var mediaExts = map[string]string{".png": "image/png", ".jpg": "image/jpeg", ".j
 func isVideoName(name string) bool {
 	return strings.HasPrefix(mediaExts[strings.ToLower(path.Ext(name))], "video/")
 }
+
+// uploadedText starts upload_media's answer when the file went; the proof gate reads it (helperwork.go uploaded).
+const uploadedText = "Uploaded. Paste"
 
 var unsafeName = lazyRegexp(`[^A-Za-z0-9._-]+`)
 
@@ -79,7 +84,6 @@ func (e *Engine) prTool(ctx context.Context, t *store.Thread, name string, a map
 		if sha == "" {
 			return "", fmt.Errorf("upload_media needs the file streamed by this chat's runner, which is older than the server: attach the file in the chat instead (switchboard_attach)")
 		}
-		defer e.dropUploadHold(t, sha) // (nothing refers to the file once it's uploaded, or refused)
 		var err error
 		if fileName, data, err = e.mediaUpload(t, cmp.Or(s("upload_name"), s("path")), sha); err != nil {
 			return "", err
@@ -167,6 +171,17 @@ func errTooLarge(p string) error {
 	return fmt.Errorf("image too large (max 10 MB)")
 }
 
+// mediaBytesMatch: the bytes are of the type the name gives the host (its content type).
+func mediaBytesMatch(ext string, data []byte) bool {
+	switch mediaExts[ext] {
+	case "video/mp4", "video/quicktime": // (a QuickTime file may start with another atom than ftyp)
+		return len(data) >= 8 && slices.Contains([]string{"ftyp", "moov", "mdat", "wide", "free", "skip"}, string(data[4:8]))
+	case "video/webm":
+		return bytes.HasPrefix(data, []byte{0x1a, 0x45, 0xdf, 0xa3})
+	}
+	return http.DetectContentType(data) == mediaExts[ext]
+}
+
 // mediaFile validates an upload's name and bytes and returns a safe file name.
 func mediaFile(p string, data []byte) (string, []byte, error) {
 	if err := checkMediaName(p); err != nil {
@@ -178,6 +193,9 @@ func mediaFile(p string, data []byte) (string, []byte, error) {
 	}
 	if len(data) > maxPRMedia {
 		return "", nil, errTooLarge(p)
+	}
+	if !mediaBytesMatch(ext, data) {
+		return "", nil, fmt.Errorf("%s isn't the %s file its name says", p, strings.TrimPrefix(ext, "."))
 	}
 	base := strings.Trim(unsafeName.ReplaceAllString(strings.TrimSuffix(path.Base(p), path.Ext(p)), "-"), "-.")
 	if base == "" {
@@ -250,10 +268,10 @@ func githubUploadMedia(ctx context.Context, owner, repo string, h map[string]str
 	if isVideoName(name) {
 		// (GitHub plays a video only for its bare URL alone in a paragraph: as ![](…) it's a broken
 		// picture, in a sentence a plain link)
-		return "Uploaded. Paste this URL into the pull request description or a comment on a line of its own, with a blank line before and after " +
+		return uploadedText + " this URL into the pull request description or a comment on a line of its own, with a blank line before and after " +
 			"(GitHub shows a player only then; not as ![](…), not inside a sentence):\n\n" + out.URL + "\n", nil
 	}
-	return fmt.Sprintf("Uploaded. Paste this markdown into the pull request description or a comment:\n\n![%s](%s)", name, out.URL), nil
+	return fmt.Sprintf(uploadedText+" this markdown into the pull request description or a comment:\n\n![%s](%s)", name, out.URL), nil
 }
 
 // uploadRefusedFor: after GitHub refuses a repository's upload for good (the token can't
@@ -406,5 +424,5 @@ func gitlabUploadMedia(ctx context.Context, base string, h map[string]string, na
 	if resp.StatusCode >= 300 || out.Markdown == "" {
 		return "", fmt.Errorf("could not upload the file: HTTP %d %v", resp.StatusCode, out.Message)
 	}
-	return "Uploaded. Paste this markdown into the merge request description or a comment (it only works in this project):\n\n" + out.Markdown, nil
+	return uploadedText + " this markdown into the merge request description or a comment (it only works in this project):\n\n" + out.Markdown, nil
 }

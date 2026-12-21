@@ -353,6 +353,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 	}
 	s := func(k string) string { v, _ := a[k].(string); return strings.TrimSpace(v) }
 	n := func(k string) int { v, _ := a[k].(float64); return int(v) }
+	if name == "upload_media" {
+		defer e.dropUploadHold(t, s("sha")) // (the file the runner streamed for it: uploaded or refused, nothing refers to it after)
+	}
 	allowed := false
 	for _, d := range e.toolsFor(t) {
 		if d.Name == name {

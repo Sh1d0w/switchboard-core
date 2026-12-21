@@ -463,9 +463,9 @@ func (e *Engine) shownSince(t *store.Thread, since int64) shown {
 	return sh
 }
 
-// uploaded: an upload_media call's output says it went (prtools.go); a refusal or the runner's
-// look before sending may still read "completed".
-func uploaded(out string) bool { return strings.Contains(out, "Uploaded. Paste") }
+// uploaded: an upload_media call's output says it went; a refusal or the runner's look before
+// sending may still read "completed".
+func uploaded(out string) bool { return strings.Contains(out, uploadedText) }
 
 // proofNote is what the parent reads with a report that couldn't show its change.
 func proofNote(a map[string]any) string {

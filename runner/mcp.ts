@@ -52,6 +52,7 @@ function withImage(id: unknown, r: { text: string; isError: boolean; image?: str
 async function handle(msg: any) {
   const { id, method, params } = msg;
   if (id === undefined) return; // notification
+  let mediaOut = "", mediaTmp = ""; // (upload_media: the file streamed, and a re-encoded copy's folder)
   try {
     switch (method) {
       case "initialize":
@@ -176,31 +177,29 @@ async function handle(msg: any) {
         if (name === "advise") args.workspace = await workspaceChanges().catch((e) => `(couldn't read: ${e?.message ?? e})`);
         if (name === "upload_media") {
           delete args.sha, delete args.data_b64, delete args.upload_name; // (only the runner fills them in)
-          let shrunk = "";
           try {
             const real = attachable(String(args.path ?? ""));
-            const { mediaKind, shrinkVideo, MAX_MEDIA } = await import("./prmedia.ts");
+            const { mediaKind, shrinkVideo, playable, MAX_MEDIA } = await import("./prmedia.ts");
             const kind = mediaKind(real);
             if (!kind) return refuse("only png, jpg, gif and webp images and mp4, mov and webm videos can be uploaded");
             const size = fs.statSync(real).size;
             if (kind === "image" && size > MAX_MEDIA) return refuse("image too large (max 10 MB): make it smaller (a smaller window, or crop it)");
             // looked at before it goes, as attach does (record.ts): both count as proof
             const { beforeAttach } = await import("./record.ts");
-            const look = await beforeAttach(real);
-            if (look) return withImage(id, { ...look, text: look.text.replace(/\battach\b/g, "upload_media") });
-            let file = real;
-            if (kind === "video" && size > MAX_MEDIA) {
-              const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sb-media-"));
-              shrunk = dir;
-              file = await shrinkVideo(real, dir);
+            const reencode = kind === "video" && (size > MAX_MEDIA || !playable(real));
+            const look = await beforeAttach(real, undefined, reencode);
+            if (look) return withImage(id, { ...look, text: look.text.replace(/\battach\b/g, "upload_media") }); // (record.ts words it for attach)
+            mediaOut = real;
+            // over the cap, or in a codec browsers don't play (HEVC, ProRes…): an H.264 MP4 under it
+            if (reencode) {
+              mediaTmp = fs.mkdtempSync(path.join(os.tmpdir(), "sb-media-"));
+              mediaOut = await shrinkVideo(real, mediaTmp);
             }
-            args.upload_name = path.basename(file);
-            args.sha = (await ctlPutFile(file, path.basename(file))).sha; // (streamed: PUT /blob)
+            args.upload_name = path.basename(mediaOut);
+            args.sha = (await ctlPutFile(mediaOut, path.basename(mediaOut))).sha; // (streamed: PUT /blob)
             args.path = path.resolve("/work", String(args.path ?? ""));
           } catch (e: any) {
             return refuse(e.message);
-          } finally {
-            if (shrunk) fs.rmSync(shrunk, { recursive: true, force: true });
           }
         }
         if (name === "attach") {
@@ -240,9 +239,10 @@ async function handle(msg: any) {
         let r = await ctl("POST", "/tool", { name, args });
         // a chat holds a few files no call has named yet, the oldest going past that: a file that
         // went is streamed again, once
-        if (name === "attach" && args.sha && r.status === 200 && r.json?.is_error && /send it again/i.test(String(r.json?.text ?? ""))) {
+        if ((name === "attach" || name === "upload_media") && args.sha && r.status === 200 && r.json?.is_error && /send it again/i.test(String(r.json?.text ?? ""))) {
           try {
-            args.sha = (await ctlPutFile(attachable(String(args.path)), path.basename(String(args.path)))).sha;
+            const f = name === "upload_media" ? mediaOut : attachable(String(args.path));
+            args.sha = (await ctlPutFile(f, path.basename(f))).sha;
             r = await ctl("POST", "/tool", { name, args });
           } catch (e: any) {
             return reply(id, { content: [{ type: "text", text: `Error: ${e.message}` }], isError: true });
@@ -272,6 +272,8 @@ async function handle(msg: any) {
     }
   } catch (e: any) {
     return fail(id, -32603, e?.message ?? String(e));
+  } finally {
+    if (mediaTmp) fs.rmSync(mediaTmp, { recursive: true, force: true });
   }
 }
 

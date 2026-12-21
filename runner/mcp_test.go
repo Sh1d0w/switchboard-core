@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -68,7 +69,7 @@ func TestMCPDesignKitAndFile(t *testing.T) {
 
 	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "mcp.ts")
 	cmd.Dir = "."
-	cmd.Env = append(os.Environ(), "SB_SOCK_DIR="+sock, "SB_WORK_DIR="+work)
+	cmd.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+sock, "SB_WORK_DIR="+work) // (a consult's shell would route its calls to /consult/<id>)
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
 	cmd.Stderr = os.Stderr
@@ -247,7 +248,7 @@ func TestMCPAttachVideoPoster(t *testing.T) {
 	defer srv.Close()
 
 	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "mcp.ts")
-	cmd.Env = append(os.Environ(), "SB_SOCK_DIR="+sock, "SB_WORK_DIR="+work)
+	cmd.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+sock, "SB_WORK_DIR="+work) // (a consult's shell would route its calls to /consult/<id>)
 	in, _ := cmd.StdinPipe()
 	out, _ := cmd.StdoutPipe()
 	cmd.Stderr = os.Stderr
@@ -368,6 +369,7 @@ func TestMCPUploadMedia(t *testing.T) {
 		}
 	}
 	ff("-f", "lavfi", "-i", "testsrc=s=320x240", "-frames:v", "1", filepath.Join(scratch, "shot.png"))
+	ff("-f", "lavfi", "-i", "testsrc2=s=320x240", "-frames:v", "1", filepath.Join(scratch, "again.png"))
 	// noise makes it big: about 20 MB in 4 s
 	ff("-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=4,noise=alls=30:allf=t", "-c:v", "libx264", "-preset", "ultrafast", "-qp", "18",
 		"-pix_fmt", "yuv420p", filepath.Join(scratch, "big.mov"))
@@ -375,9 +377,12 @@ func TestMCPUploadMedia(t *testing.T) {
 		t.Fatalf("the test video isn't over 10 MB: %v", st)
 	}
 	ff("-f", "lavfi", "-i", "testsrc=s=320x240:r=25:d=1", "-c:v", "libx264", "-pix_fmt", "yuv420p", filepath.Join(scratch, "flow.mkv"))
+	// small, but in a codec browsers don't play (as HEVC or ProRes from a phone or a Mac)
+	ff("-f", "lavfi", "-i", "testsrc=s=320x240:r=25:d=2", "-c:v", "mpeg4", filepath.Join(scratch, "old.mp4"))
 
 	var mu sync.Mutex
-	blobs := map[string][]byte{}
+	blobs, puts := map[string][]byte{}, map[string]int{}
+	var gone atomic.Bool
 	got := make(chan map[string]any, 8)
 	ln, err := net.Listen("unix", filepath.Join(sock, "ctl.sock"))
 	if err != nil {
@@ -391,12 +396,18 @@ func TestMCPUploadMedia(t *testing.T) {
 			sha := hex.EncodeToString(sum[:])
 			mu.Lock()
 			blobs[sha] = b
+			puts[r.URL.Query().Get("name")]++
 			mu.Unlock()
 			_ = json.NewEncoder(w).Encode(map[string]any{"sha": sha, "size": len(b), "name": r.URL.Query().Get("name")})
 		case r.URL.Path == "/tool":
 			var body map[string]any
 			b, _ := io.ReadAll(r.Body)
 			_ = json.Unmarshal(b, &body)
+			// (the file's hold gone before the call came: the runner streams it again, once)
+			if a, _ := body["args"].(map[string]any); a["upload_name"] == "again.png" && !gone.Swap(true) {
+				_, _ = w.Write([]byte(`{"text":"Error: could not read again.png: send it again","is_error":true}`))
+				return
+			}
 			got <- body
 			_, _ = w.Write([]byte(`{"text":"Uploaded. Paste this"}`))
 		default:
@@ -416,7 +427,7 @@ func TestMCPUploadMedia(t *testing.T) {
 	}
 	start := func(env ...string) (func(args map[string]any) (string, map[string]any), func()) {
 		cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "mcp.ts")
-		cmd.Env = append(append(os.Environ(), "SB_SOCK_DIR="+sock, "SB_WORK_DIR="+work), env...)
+		cmd.Env = append(append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+sock, "SB_WORK_DIR="+work), env...)
 		in, _ := cmd.StdinPipe()
 		out, _ := cmd.StdoutPipe()
 		cmd.Stderr = os.Stderr
@@ -468,6 +479,9 @@ func TestMCPUploadMedia(t *testing.T) {
 	if a["upload_name"] != "shot.png" || a["path"] != "/work/.scratch/shot.png" || http.DetectContentType(shot) != "image/png" || a["data_b64"] != nil {
 		t.Fatalf("the picture went as %v", a)
 	}
+	if out, a := call(map[string]any{"path": "/work/.scratch/again.png"}); a == nil || puts["again.png"] != 2 || !strings.Contains(out, "Uploaded") {
+		t.Fatalf("a file whose hold went: %s %v, streamed %d times", out, a, puts["again.png"])
+	}
 	if out, a := call(map[string]any{"path": "/work/.scratch/flow.mkv"}); a != nil || !strings.Contains(out, "mp4, mov and webm") {
 		t.Fatalf("an mkv: %s %v", out, a)
 	}
@@ -483,7 +497,18 @@ func TestMCPUploadMedia(t *testing.T) {
 	if b, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_name,pix_fmt", "-of", "csv=p=0", re).Output(); err != nil || strings.TrimSpace(string(b)) != "h264,yuv420p" {
 		t.Fatalf("the re-encoded video: %v %q", err, b)
 	}
-	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "sb-media-*", "big.mp4")); len(left) > 0 {
+	out, a := call(map[string]any{"path": "/work/.scratch/old.mp4"})
+	if a == nil {
+		t.Fatalf("an mpeg4 video: %s", out)
+	}
+	mu.Lock()
+	old := blobs[a["sha"].(string)]
+	mu.Unlock()
+	_ = os.WriteFile(re, old, 0o644)
+	if b, err := exec.Command("ffprobe", "-v", "error", "-select_streams", "v", "-show_entries", "stream=codec_name", "-of", "csv=p=0", re).Output(); err != nil || strings.TrimSpace(string(b)) != "h264" || a["upload_name"] != "old.mp4" {
+		t.Fatalf("an mpeg4 video went as %v: %v %q", a, err, b)
+	}
+	if left, _ := filepath.Glob(filepath.Join(os.TempDir(), "sb-media-*", "*.mp4")); len(left) > 0 {
 		t.Errorf("the re-encoded copy stayed: %v", left)
 	}
 
