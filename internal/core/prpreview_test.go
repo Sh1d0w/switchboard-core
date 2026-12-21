@@ -184,6 +184,11 @@ func TestPullPreviewAndMerge(t *testing.T) {
 	if len(pv.Related) != 2 || pv.Related[0].Repo != "api" || !pv.Related[1].Current {
 		t.Errorf("related: %+v", pv.Related)
 	}
+	for _, g := range pv.Gates {
+		if g.Key == "advisor" && (!g.OK || g.Label != "No advisor set") {
+			t.Errorf("advisor gate without an advisor: %+v", g)
+		}
+	}
 	if pv.Mergeable || !strings.Contains(pv.Blocked, "ui-tests") {
 		t.Errorf("gates with a failing check: %v %q", pv.Mergeable, pv.Blocked)
 	}

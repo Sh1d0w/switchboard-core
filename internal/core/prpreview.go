@@ -304,12 +304,16 @@ func (e *Engine) advisorReview(t *store.Thread) string {
 
 // prGates: the conditions a merge from the apps needs, all of them, and the first that fails.
 func prGates(p *PullPreview) ([]PRGate, bool, string) {
+	advisor := "Advisor review"
+	if p.Agent.Advisor == "none" {
+		advisor = "No advisor set"
+	}
 	g := []PRGate{
 		{Key: "open", OK: p.State == "open", Label: "Open", Detail: map[bool]string{true: "", false: "it is " + p.State}[p.State == "open"]},
 		{Key: "checks", OK: p.Checks.State == "passing", Label: "Checks passing"},
 		{Key: "conflict", OK: !p.conflict(), Label: "No conflicts"},
 		{Key: "draft", OK: !p.Draft, Label: "Ready for review"},
-		{Key: "advisor", OK: p.Agent.Advisor == "reviewed" || p.Agent.Advisor == "none", Label: "Advisor review"},
+		{Key: "advisor", OK: p.Agent.Advisor == "reviewed" || p.Agent.Advisor == "none", Label: advisor},
 		{Key: "changes", OK: !p.changesRequested(), Label: "No changes requested"},
 		{Key: "threads", OK: p.Unresolved == 0, Label: "Threads resolved"},
 	}
