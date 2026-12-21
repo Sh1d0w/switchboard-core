@@ -2708,7 +2708,7 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 - **Acceptance:** a save from an old rev gets 409; problems name their block or edge (one start, an end reachable, every outcome routed, no forward cycle, back edges point back and are capped, references name an earlier block's declared slot, agent models run agents); a draft can't run.
 - **API / events / tools:** API: `GET/POST /workflows`, `GET/PUT/DELETE /workflows/{id}`, `POST /workflows/validate`; events: `workflow`, `approval` (`workflow_save`); tools: `workflow_list`, `workflow_read`, `workflow_validate`, `workflow_save` (the coordinator's and your chats': a proposal you approve, with what it changes, saved at the rev it read or not at all), `workflow_start`.
 - **Desktop:** Control Room → a workflow → the editor (canvas, inspector; Delete, Ctrl+Z / Ctrl+Shift+Z, Ctrl+S, Esc inside the editor only).
-- **Android:** a block's fields (model, instructions, outcomes, checks, outputs); no graph editor.
+- **Android:** Control Room → a workflow: name, description and each block's title, model (the server's tool-capable models), role, instructions and gate prompt, checked as you type, saved at the rev it read; outcomes, checks and outputs shown read-only; no graph editor.
 - **Parity:** Desktop ☐ · Android ☐ (graph editing desktop only, by decision) · swbctl ☐
 
 ### WF-002 · Feature dev preset
@@ -2717,6 +2717,7 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 - **Acceptance:** `POST /workflows {"preset": "feature-dev"}` makes a workflow with no problems.
 - **API / events / tools:** API: `POST /workflows`.
 - **Desktop:** Control Room → New workflow → Feature dev.
+- **Android:** Control Room → Workflows → New from Feature dev.
 - **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
 
 ### WF-003 · Runs
@@ -2725,6 +2726,7 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 - **Acceptance:** covered by `internal/core/workflows_test.go` (to the end, loop back and its cap, gate changes, refusals, one writer, join any, restore, cancel).
 - **API / events / tools:** API: `POST /workflows/{id}/runs`, `GET /workflow-runs`, `GET /workflow-runs/{id}`, `POST /workflow-runs/{id}/cancel`; events: `workflow_run`, `workflow_step`; tools: the block's `report` (`outcome`, `headline`, `result`, `outputs`, `issues`, `services`).
 - **Desktop:** the composer's `$` picker; Control Room.
+- **Android:** the composer's `$` picker (at the message's start; Enter or Tab picks on a keyboard); the run opens in the Control Room.
 - **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
 
 ### WF-004 · Control Room and its questions
