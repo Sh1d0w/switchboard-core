@@ -98,7 +98,7 @@ func TestWorkflowSlugTaken(t *testing.T) {
 	if err := s.SaveWorkflow(b, 1); !errors.Is(err, ErrSlugTaken) {
 		t.Fatalf("rename: %v", err)
 	}
-	if _, err := s.db.Exec(`INSERT INTO workflows(`+wfCols+`) VALUES('wf_dup','p1','Bug fix','bug-fix','',1,'{}','user',1,1)`); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO workflows(` + wfCols + `) VALUES('wf_dup','p1','Bug fix','bug-fix','',1,'{}','user',1,1)`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.SaveWorkflow(&Workflow{ID: "wf_dup", ProjectID: "p1", Name: "Bug fix", Slug: "bug-fix", Graph: g}, 1); err != nil {

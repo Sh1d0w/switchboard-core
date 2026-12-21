@@ -77,9 +77,6 @@ func (e *Engine) SaveWorkflow(w *store.Workflow, baseRev int) (*WorkflowView, er
 	}
 	w.Name = strings.TrimSpace(w.Name)
 	w.Slug = workflowSlug(w.Name)
-	if w.Slug == "" {
-		return nil, errors.New("give the workflow a name with letters or digits: `$` starts it by that name")
-	}
 	if err := e.st.SaveWorkflow(w, baseRev); err != nil {
 		if errors.Is(err, store.ErrConflict) {
 			return nil, wfConflict("the workflow changed since you opened it; reload it")
@@ -120,7 +117,8 @@ func (e *Engine) AddFeatureDevWorkflow(projectID string) (*WorkflowView, error) 
 	}
 	m := p.DefaultModel
 	name, have := "Feature dev", e.mustWorkflows(projectID)
-	for n := 2; n <= 100 && slices.ContainsFunc(have, func(w store.Workflow) bool { return w.Slug == workflowSlug(name) }); n++ {
+	taken := func(w store.Workflow) bool { return w.Slug == workflowSlug(name) }
+	for n := 2; n <= 100 && slices.ContainsFunc(have, taken); n++ {
 		name = fmt.Sprintf("Feature dev %d", n)
 	}
 	w := &store.Workflow{ProjectID: projectID, Name: name, Description: "Plan, approve, build and test in a loop, review alongside, verify, then a draft pull request.",

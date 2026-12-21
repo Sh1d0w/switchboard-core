@@ -24,7 +24,7 @@ Every route is Device scope (any paired device, as the chats are).
 | --- | --- | --- |
 | `GET` | `/api/v1/workflows` | `{"workflows": [Workflow]}`, every project's, or `?project=` one's, by name |
 | `GET` | `/api/v1/workflows/{id}` | One `Workflow` |
-| `POST` | `/api/v1/workflows` | `{"project_id", "name", "description", "graph"}`, or `{"project_id", "preset": "feature-dev"}` (the starter, on the project's default model, named "Feature dev", else "Feature dev 2"…); answers the `Workflow`. `400` when the name has no letters or digits, or another of the project's workflows has its `slug` |
+| `POST` | `/api/v1/workflows` | `{"project_id", "name", "description", "graph"}`, or `{"project_id", "preset": "feature-dev"}` (the starter, on the project's default model, named "Feature dev", else "Feature dev 2"…); answers the `Workflow`. `400` when another of the project's workflows has its `slug` (a name without a–z or 0–9 has an empty `slug`: saved, but `$` can't start it) |
 | `PUT` | `/api/v1/workflows/{id}` | `{"name", "description", "graph", "rev"}`: a new rev. `rev` is the one it was read at: `409` when it moved. A graph with problems is saved (drafts). `400` when a new name's `slug` is another workflow's of the project (a name that keeps its slug is always taken) |
 | `DELETE` | `/api/v1/workflows/{id}` | Delete it and its revs (its runs stay); `400` while a run of it is going |
 | `POST` | `/api/v1/workflows/validate` | `{"graph"}` → `{"problems": [Problem]}`, nothing saved |

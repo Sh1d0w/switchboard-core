@@ -207,14 +207,15 @@ func (e *Engine) toolWorkflowSave(t *store.Thread, a map[string]any, reason stri
 		}
 		x.Graph = raw
 	}
-	if workflowSlug(x.Name) == "" {
-		return "", errors.New("give the workflow a name with letters or digits (nothing was proposed)")
+	if x.Name == "" {
+		return "", errors.New("give the workflow a name (nothing was proposed)")
 	}
 	if len(x.Graph) == 0 {
 		return "", errors.New("give the workflow its graph (nothing was proposed)")
 	}
+	slug := workflowSlug(x.Name)
 	for _, w := range e.mustWorkflows(t.ProjectID) {
-		if w.Slug == workflowSlug(x.Name) && (cur == nil || w.ID != cur.ID) {
+		if slug != "" && (cur == nil || slug != cur.Slug) && w.Slug == slug && (cur == nil || w.ID != cur.ID) {
 			return "", fmt.Errorf("the project has a workflow named %q already: pick another name, or change that one (nothing was proposed)", w.Name)
 		}
 	}
@@ -380,9 +381,9 @@ func (e *Engine) resolveWorkflowApproval(it *store.InboxItem, approved bool, a m
 			outcome, id = "saved", w.ID
 			msg = fmt.Sprintf("[Approved by the user and saved: workflow %q (%s), rev %d; `$%s` starts it]", w.Name, w.ID, w.Rev, w.Slug)
 		case errors.Is(err, store.ErrConflict):
-			outcome, msg = "stale", fmt.Sprintf("[Approved by the user, but not saved] the workflow %q changed since you read it (someone edited it): read it again and propose your change on that", a["name"])
+			outcome, msg = "stale", fmt.Sprintf(notSaved+"the workflow %q changed since you read it (someone edited it): read it again and propose your change on that", a["name"])
 		default:
-			outcome, msg = "failed", fmt.Sprintf("[Approved by the user, but not saved] %v", err)
+			outcome, msg = "failed", fmt.Sprintf(notSaved+"%v", err)
 		}
 	}
 	e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": approved, "action": "workflow_save",

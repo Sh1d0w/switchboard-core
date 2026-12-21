@@ -1,8 +1,10 @@
 package core
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,7 +13,9 @@ import (
 )
 
 func TestControlRoomShowsAnEndedRunOnce(t *testing.T) {
-	run := func(id, status string) RunView { return RunView{WorkflowRun: store.WorkflowRun{ID: id, Status: status}} }
+	run := func(id, status string) RunView {
+		return RunView{WorkflowRun: store.WorkflowRun{ID: id, Status: status}}
+	}
 	cr := &ControlRoom{Live: []RunView{run("a", "needs_you"), run("b", "running")}, Recent: []RunView{run("a", "done")},
 		Questions: []RoomQuestion{{WorkflowQuestion: store.WorkflowQuestion{RunID: "a"}}, {WorkflowQuestion: store.WorkflowQuestion{RunID: "b"}}}, Counts: map[string]int{}}
 	cr.settle(map[string]bool{"a": true})
@@ -44,8 +48,30 @@ func TestWorkflowSlugsAreUniqueInAProject(t *testing.T) {
 	if _, err := h.e.SaveWorkflow(&store.Workflow{ID: a.ID, Name: "Bug Fix", Graph: g}, a.Rev); err != nil {
 		t.Fatalf("its own slug refused: %v", err)
 	}
-	if _, err := h.e.SaveWorkflow(&store.Workflow{ProjectID: h.p.ID, Name: "!!!", Graph: g}, 0); err == nil {
-		t.Fatal("a name with no letters or digits was saved")
+	for range 2 {
+		if w, err := h.e.SaveWorkflow(&store.Workflow{ProjectID: h.p.ID, Name: "Сборка", Graph: g}, 0); err != nil || w.Slug != "" {
+			t.Fatalf("a name without a-z: %+v %v", w, err)
+		}
+	}
+	// an older database's duplicate: the coordinator may propose an edit that keeps its name
+	db, err := sql.Open("sqlite", filepath.Join(h.e.cfg.DataDir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO workflows(id,project_id,name,slug,description,rev,graph,created_by,created,updated) VALUES('wf_dup',?,'Bug fix','bug-fix','',1,?,'user',1,1)`, h.p.ID, string(g)); err != nil {
+		t.Fatal(err)
+	}
+	main, err := h.e.MainThread(h.p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	turn(t, h.e, main, "user", "user")
+	if _, err := tool(t, h.e, main, "workflow_save", map[string]any{"id": "wf_dup", "rev": 1, "description": "kept", "reason": "r"}); err != nil {
+		t.Fatalf("an older duplicate's edit refused: %v", err)
+	}
+	if _, err := tool(t, h.e, main, "workflow_save", map[string]any{"id": b.ID, "rev": b.Rev, "name": "Bug fix", "reason": "r"}); err == nil || !strings.Contains(err.Error(), "already") {
+		t.Fatal("proposed a rename onto another workflow's slug")
 	}
 	for _, want := range []string{"Feature dev", "Feature dev 2"} {
 		if w, err := h.e.AddFeatureDevWorkflow(h.p.ID); err != nil || w.Name != want {
