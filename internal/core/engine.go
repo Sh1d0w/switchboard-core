@@ -18,6 +18,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
 	"log"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -247,6 +248,7 @@ type Engine struct {
 	previews previewQueue // documents' previews the control plane is making (previews.go)
 	// previewRender makes an Office file's PDF (tests: a fake); nil: renderPreview, in a container
 	previewRender func(ctx context.Context, ext string, data []byte) (previewMade, error)
+	mediaRT       http.RoundTripper // a request's media fetches (tests: a fake host); nil: the default
 
 	// Background work (chat starts, sweeps, titles, tidies…) runs through goBG, so Close can
 	// stop it (bgCtx ends) and wait for it; srvWG: the chats' socket servers.

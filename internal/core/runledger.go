@@ -390,9 +390,14 @@ func (e *Engine) ledgerSince(t *store.Thread, since int64) runLedger {
 	return led
 }
 
+// codeReviewLoad: the step loaded the code-review skill (named as the skill tool reads it).
+func (s toolStep) codeReviewLoad() bool {
+	return s.Title == "switchboard_skill" && s.Status == "completed" && strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(argOf(s.Input, "name")), "/"), "code-review")
+}
+
 // add takes one tool call (event id) into the ledger (step led.Steps).
 func (led *runLedger) add(s toolStep, id int64) {
-	if s.Title == "switchboard_skill" && s.Status == "completed" && strings.EqualFold(strings.TrimPrefix(strings.TrimSpace(argOf(s.Input, "name")), "/"), "code-review") { // (named as the skill tool reads it)
+	if s.codeReviewLoad() {
 		led.ReviewID = id
 	}
 	c := led.work.step(s)

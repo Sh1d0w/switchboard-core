@@ -302,6 +302,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		writeJSON(w, 200, prs)
 		return nil
 	})
+	a.pullPreviewRoutes(h)
 	h("PATCH /api/v1/projects/{id}", a.patchProject)
 	// deleting removes everything the project or chat made, everywhere (cleanup.go)
 	// (in the background: stopping containers and removing files can take a while; the apps
