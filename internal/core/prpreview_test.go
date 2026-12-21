@@ -104,11 +104,14 @@ func (f *previewHost) handler(t *testing.T) http.Handler {
 		}
 		switch {
 		case r.URL.Path == "/repos/me/app/pulls/9" && r.Method == "GET":
-			if r.Header.Get("Accept") != "application/vnd.github.html+json" {
-				t.Errorf("Accept: %q", r.Header.Get("Accept"))
+			// (the engine's pull request watcher reads it too, as plain JSON: like GitHub, only
+			// the html Accept gets body_html, so the description checks prove the preview asks for it)
+			body := `"body":"Adds **archive**",`
+			if r.Header.Get("Accept") == "application/vnd.github.html+json" {
+				body = `"body_html":"<p>Adds <b>archive</b></p><img src=\"https://github.com/user-attachments/assets/abc\"><script>x()</script>",`
 			}
 			_, _ = w.Write([]byte(`{"number":9,"html_url":"https://github.com/me/app/pull/9","title":"Archive chats","state":"open","draft":false,
-				"body_html":"<p>Adds <b>archive</b></p><img src=\"https://github.com/user-attachments/assets/abc\"><script>x()</script>",
+				` + body + `
 				"updated_at":"2026-12-20T10:00:00Z","mergeable":true,"mergeable_state":"` + f.mergeable + `","additions":12,"deletions":3,"changed_files":2,
 				"user":{"login":"sb-bot"},"head":{"sha":"` + f.head + `"}}`))
 		case r.URL.Path == "/repos/me/app/pulls/9/commits":
@@ -157,6 +160,7 @@ func previewFixture(t *testing.T, f *previewHost) (*Engine, *store.Project) {
 	old := githubAPI
 	githubAPI = srv.URL
 	t.Cleanup(func() { githubAPI = old })
+	t.Cleanup(e.Close) // (first: a merge's background read ends before the fake host goes)
 	conn := &store.Connection{Kind: "github", Name: "GitHub", BaseURL: "https://github.com", Account: "me", Secret: json.RawMessage(`{"auth":"pat","token":"ghp_test"}`)}
 	if err := e.st.PutConnection(conn); err != nil {
 		t.Fatal(err)

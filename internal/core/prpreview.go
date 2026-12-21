@@ -481,12 +481,12 @@ func (e *Engine) MergePull(ctx context.Context, projectID, repo string, n int, s
 		}
 	}
 	prPreviews.Delete(fmt.Sprintf("%s/%s/%d", projectID, repo, n))
-	go func() { // (the watcher's read marks it merged and tells the chats, as for a merge on the host)
-		c, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	e.goBG(func() { // (the watcher's read marks it merged and tells the chats, as for a merge on the host)
+		c, cancel := context.WithTimeout(e.bgCtx, 30*time.Second)
 		defer cancel()
 		e.checkPull(c, pr)
 		e.emitPulls(projectID)
-	}()
+	})
 	pv.State, pv.Mergeable = "merged", false
 	return pv, nil
 }
