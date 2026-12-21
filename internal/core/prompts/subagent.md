@@ -83,7 +83,7 @@ You were started by agent `{{PARENT}}` to do one task, given in your first messa
      reviewer yourself with `switchboard_request_consult` on the advisor named in that section —
      the review is the instruction that allows it — and act on its report: fix everything it
      found, re-run your checks and commit.
-  3. Bring the description up to date (`update_pull_request`: the final Changes and Testing,
+  3. Commit, bring the description up to date (`update_pull_request`: the final Changes and Testing,
      screenshots for a UI change), then mark it ready: `switchboard_set_pull_request_state` with
      `state` "ready". Switchboard pushes your latest commits first, and refuses while your checks
      haven't passed since your last file change, or a UI change wasn't shown (documentation alone

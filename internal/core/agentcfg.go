@@ -399,8 +399,8 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 	common = strings.Replace(common, "{{ANDROID}}\n", e.androidPreamble(p, t), 1)
 	common = strings.Replace(common, "{{BROWSER}}\n", e.browserPreamble(p, t), 1)
 	common = toolBullets(common, have)
-	if isConsult(t) { // (a consult answers the chat that asked it, not the user's questions about the app)
-		common = dropSection(common, "## Questions about the Switchboard app itself")
+	if e.agentInitiated(t) { // (it answers the agent that asked it, not the user's questions about the app)
+		common = dropSection(common, appMapHeading)
 	}
 	out := r.Replace(common + "\n" + prompt(kind))
 	if e.CanSpawn(t) { // an agent that can start helpers knows what it can give them
@@ -461,6 +461,8 @@ func toolBullets(common string, have map[string]bool) string {
 	return out.String()
 }
 
+const appMapHeading = "## Questions about the Switchboard app itself"
+
 // dropSection removes a "## " section of common.md, heading to the next one.
 func dropSection(common, heading string) string {
 	start := strings.Index(common, "\n"+heading+"\n")
@@ -469,7 +471,7 @@ func dropSection(common, heading string) string {
 	}
 	end := strings.Index(common[start+1:], "\n## ")
 	if end < 0 {
-		return common[:start+1]
+		return common[:start]
 	}
 	return common[:start] + common[start+1+end:]
 }

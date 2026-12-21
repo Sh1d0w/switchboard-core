@@ -23,24 +23,29 @@ func TestMeasureContext(t *testing.T) {
 	e, _, lead, agent := consultSetup(t)
 	p, _ := e.st.Project(lead.ProjectID)
 	if src := os.Getenv("SB_CTX_MEMORY"); src != "" {
-		ents, _ := os.ReadDir(src)
+		ents, err := os.ReadDir(src)
+		if err != nil {
+			t.Fatal(err)
+		}
 		for _, ent := range ents {
-			if b, err := os.ReadFile(filepath.Join(src, ent.Name())); err == nil && !ent.IsDir() {
-				_ = e.MemoryWrite(p.ID, lead.ID, ent.Name(), string(b), "seed")
+			b, err := os.ReadFile(filepath.Join(src, ent.Name()))
+			if ent.IsDir() || err != nil {
+				continue
+			}
+			if err := e.MemoryWrite(p.ID, lead.ID, ent.Name(), string(b), "seed"); err != nil {
+				t.Fatalf("seed %s: %v", ent.Name(), err)
 			}
 		}
 	}
 	chat := &store.Thread{ProjectID: p.ID, Kind: "chat", ModelID: p.DefaultModel, Branch: "sb/chat"}
-	_ = e.st.CreateThread(chat)
-	id, err := requestConsultAt(t, e, agent, nil, "Review my work", "")
+	if err := e.st.CreateThread(chat); err != nil {
+		t.Fatal(err)
+	}
+	ans, err := requestConsultAt(t, e, agent, nil, "Review my work", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	id = id[strings.Index(id, "Started consult agent ")+len("Started consult agent "):]
-	if i := strings.IndexAny(id, " :"); i >= 0 {
-		id = id[:i]
-	}
-	consult, _ := e.st.Thread(id)
+	consult := startedConsult(t, e, ans)
 	var rows []string
 	for _, c := range []struct {
 		name string

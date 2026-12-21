@@ -288,3 +288,17 @@ func TestAskUserSaidOnce(t *testing.T) {
 		}
 	}
 }
+
+func TestDropSection(t *testing.T) {
+	doc := "# T\n\n## A\na\n\n## B\nb\n\n## C\nc\n"
+	for _, c := range []struct{ heading, want string }{
+		{"## B", "# T\n\n## A\na\n\n## C\nc\n"},
+		{"## C", "# T\n\n## A\na\n\n## B\nb\n"},
+		{"## Z", doc},
+		{"## A", "# T\n\n## B\nb\n\n## C\nc\n"},
+	} {
+		if got := dropSection(doc, c.heading); got != c.want {
+			t.Errorf("dropSection(%q) = %q, want %q", c.heading, got, c.want)
+		}
+	}
+}

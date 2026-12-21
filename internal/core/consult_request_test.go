@@ -26,22 +26,35 @@ func requestConsultAt(t *testing.T, e *Engine, asker *store.Thread, rt *threadRT
 // the initiator, and the guest doesn't comment on pull requests (decision 5) nor asks consults
 // of its own (it's at the last level). The agent's own report is refused while the consult
 // works, and the guest's report is not.
+// startedConsult: the consult a request_consult answer names.
+func startedConsult(t *testing.T, e *Engine, out string) *store.Thread {
+	t.Helper()
+	i := strings.Index(out, "Started consult agent ")
+	if i < 0 {
+		t.Fatalf("the tool's answer: %q", out)
+	}
+	id := out[i+len("Started consult agent "):]
+	if j := strings.IndexAny(id, " :"); j >= 0 {
+		id = id[:j]
+	}
+	c, err := e.st.Thread(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
 func TestRequestConsult(t *testing.T) {
 	e, opus, _, agent := consultSetup(t)
 	out, err := requestConsultAt(t, e, agent, nil, "Review my uncommitted changes: load the code-review skill and go wide", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out, "Started consult agent") {
-		t.Fatalf("the tool's answer: %q", out)
-	}
-	id := out[strings.Index(out, "Started consult agent ")+len("Started consult agent "):]
-	if i := strings.IndexAny(id, " :"); i >= 0 {
-		id = id[:i]
-	}
-	c, err := e.st.Thread(id)
-	if err != nil {
-		t.Fatal(err)
+	c := startedConsult(t, e, out)
+	id := c.ID
+	pr, _ := e.st.Project(c.ProjectID)
+	if p := e.renderPreamble(pr, c, &store.Model{}); strings.Contains(p, appMapHeading) || !strings.Contains(p, "\n## Skills\n") {
+		t.Errorf("an agent-asked consult's preamble should drop only the app map")
 	}
 	if c.Kind != "sub" || c.Role != "consult" || c.ParentID != agent.ID || c.Consult != consultWorking || c.Branch != "" {
 		t.Errorf("consult: %+v", c)
