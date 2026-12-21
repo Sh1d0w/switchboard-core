@@ -289,9 +289,11 @@ func (p *PullPreview) headCommitted() time.Time {
 	return at
 }
 
-// advisorReview: whether a consult on the project's advisor model reviewed the chat's work
-// (the advisor code-review gate's consult; none when the project has no advisor); stale when
-// every review ended before the head's commit was made.
+// advisorReview: whether a code review by a consult on the project's advisor model covers the
+// chat's work (none when the project has no advisor). Only a consult that finished, reported
+// and loaded the code-review skill counts: not one that failed or was stopped, nor the
+// advisor's advice. Stale when every such review reported before the head's commit was made,
+// or when that time isn't known.
 func (e *Engine) advisorReview(t *store.Thread, head time.Time) string {
 	m, _, ok := e.advisorFor(t)
 	if !ok {
@@ -303,11 +305,22 @@ func (e *Engine) advisorReview(t *store.Thread, head time.Time) string {
 		if !isConsult(&k) || k.ModelID != m.ID {
 			continue
 		}
+		rec, err := e.consultRecErr(k.ID)
+		if err != nil || rec.Initiator == advisorInitiator {
+			continue
+		}
 		if k.Status == "running" || k.Status == "starting" {
 			state = "running"
 			continue
 		}
-		if !head.IsZero() && time.UnixMilli(k.Updated).Before(head) {
+		if k.Status != "done" || rec.Report == 0 || !e.loadedCodeReview(k.ID) {
+			continue
+		}
+		ended := time.UnixMilli(k.Updated)
+		if ml, err := e.st.MailByID(rec.Report); err == nil {
+			ended = time.UnixMilli(ml.Created)
+		}
+		if head.IsZero() || ended.Before(head) {
 			if state == "missing" {
 				state = "stale"
 			}
@@ -316,6 +329,21 @@ func (e *Engine) advisorReview(t *store.Thread, head time.Time) string {
 		return "reviewed"
 	}
 	return state
+}
+
+// loadedCodeReview: the chat loaded the code-review skill (among its last 2000 tool calls).
+func (e *Engine) loadedCodeReview(threadID string) bool {
+	evs, err := e.st.RecentEvents(threadID, []string{"tool_call"}, 2000)
+	if err != nil {
+		return false
+	}
+	for _, ev := range evs {
+		var s toolStep
+		if json.Unmarshal(ev.Payload, &s) == nil && s.codeReviewLoad() {
+			return true
+		}
+	}
+	return false
 }
 
 // prGates: the conditions a merge from the apps needs, all of them, and the first that fails.

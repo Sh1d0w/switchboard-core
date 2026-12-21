@@ -468,17 +468,49 @@ func TestGitLabUploadAPI(t *testing.T) {
 
 // An advisor review that ended before the head's commit doesn't count.
 func TestAdvisorReviewStale(t *testing.T) {
-	a := newAdvisorSetup(t)
-	a.setProject(t, a.advisor)
-	c := &store.Thread{ProjectID: a.p.ID, Kind: "sub", ParentID: a.helper.ID, ModelID: a.advisor, Consult: consultEnded, Status: "done"}
-	if err := a.e.st.CreateThread(c); err != nil {
-		t.Fatal(err)
-	}
-	if got := a.e.advisorReview(a.helper, time.Now().Add(-time.Hour)); got != "reviewed" {
-		t.Errorf("review after the head: %s", got)
-	}
-	if got := a.e.advisorReview(a.helper, time.Now().Add(time.Hour)); got != "stale" {
-		t.Errorf("review before the head: %s", got)
+	head := time.Now().Add(-time.Hour)
+	for _, c := range []struct {
+		name, status, initiator string
+		review, report          bool
+		head                    time.Time
+		want                    string
+	}{
+		{"a finished code review after the head", "done", "agent", true, true, head, "reviewed"},
+		{"the user's @model review", "done", "", true, true, head, "reviewed"},
+		{"a finished code review before the head", "done", "agent", true, true, time.Now().Add(time.Hour), "stale"},
+		{"the head's time unknown", "done", "agent", true, true, time.Time{}, "stale"},
+		{"a consult that never loaded code-review", "done", "agent", false, true, head, "missing"},
+		{"a consult that failed", "error", "agent", true, true, head, "missing"},
+		{"a consult that was stopped", "stopped", "agent", true, true, head, "missing"},
+		{"a consult with no report", "done", "agent", true, false, head, "missing"},
+		{"the advisor's advice", "done", advisorInitiator, true, true, head, "missing"},
+		{"a review still working", "running", "agent", false, false, head, "running"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			a := newAdvisorSetup(t)
+			a.setProject(t, a.advisor)
+			k := &store.Thread{ProjectID: a.p.ID, Kind: "sub", ParentID: a.helper.ID, ModelID: a.advisor, Consult: consultEnded, Status: c.status}
+			if err := a.e.st.CreateThread(k); err != nil {
+				t.Fatal(err)
+			}
+			if c.review {
+				a.e.Emit(a.p.ID, k.ID, "tool_call", map[string]any{"title": "switchboard_skill", "kind": "other", "status": "completed", "input": `{"name":"code-review"}`}, false)
+			}
+			a.e.Emit(a.p.ID, k.ID, "tool_call", map[string]any{"title": "switchboard_skill", "kind": "other", "status": "completed", "input": `{"name":"plan-format"}`}, false)
+			a.e.updateConsult(k.ID, func(r *consultRecord) {
+				r.Initiator = c.initiator
+				if c.report {
+					m := &store.Mail{ThreadID: a.helper.ID, FromThread: k.ID, Kind: "report", Body: "reviewed"}
+					if err := a.e.st.PutMail(m); err != nil {
+						t.Fatal(err)
+					}
+					r.Report = m.ID
+				}
+			})
+			if got := a.e.advisorReview(a.helper, c.head); got != c.want {
+				t.Errorf("%s, want %s", got, c.want)
+			}
+		})
 	}
 }
 
