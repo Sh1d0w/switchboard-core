@@ -687,6 +687,12 @@ func (e *Engine) workflowGuest(t *store.Thread) bool {
 	return isConsult(t) && e.consultRec(t.ID).Initiator == workflowInitiator
 }
 
+// wfConflict: a refusal the API answers 409 (the state moved under the caller).
+type wfConflict string
+
+func (c wfConflict) Error() string      { return string(c) }
+func (wfConflict) Is(target error) bool { return target == store.ErrConflict }
+
 // workflowOn: tools consultOff withholds that a block keeps (it can tell the user on the feed).
 var workflowOn = setOf("feed_post", "feed_dismiss")
 
@@ -899,14 +905,14 @@ func (e *Engine) AnswerWorkflowQuestion(qid, answer, note, by string) error {
 	}
 	return e.withRun(q.RunID, func(x *wfRun) error {
 		if terminalRun(x.run.Status) {
-			return errors.New("the run has ended")
+			return wfConflict("the run has ended")
 		}
 		ok, err := e.st.AnswerWorkflowQuestion(qid, answer, note, cmp.Or(by, "user"))
 		if err != nil {
 			return err
 		}
 		if !ok {
-			return errors.New("that question was answered already, or is out of date")
+			return wfConflict("that question was answered already, or is out of date")
 		}
 		if nq, err := e.st.WorkflowQuestion(qid); err == nil {
 			e.Emit(x.run.ProjectID, x.run.HostThread, "workflow_question", nq, false)

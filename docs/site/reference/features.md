@@ -49,7 +49,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 | `AUTO` | Automations | | `SEC` | Client-side safety |
 | `SEARCH` | Web search | | `MCP` | Connected tools |
 | `ADV` | The advisor | | `RES` | Chat resources: Docker for agents |
-| `OPS` | Operator | | | |
+| `OPS` | Operator | | `WF` | Workflows and the Control Room |
 
 
 ---
@@ -2697,5 +2697,45 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **Parity:** Desktop ◐ · Android ◐ (both built on their `feat/operator-send` branches, not released yet) · swbctl ☐
 
 <!-- source: internal/core/operator.go, internal/core/operatorloop.go, internal/core/operatortools.go, internal/core/operatorproposals.go, internal/store/operator.go, internal/api/operator.go -->
+
+## WF: workflows and the Control Room
+
+See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contract](workflows.md) (routes, objects, events, rendering).
+
+### WF-001 · Workflow definitions
+
+- **Behaviour:** A project has workflows: graphs of start, agent, approval gate, join and end blocks joined by outcome edges, forward or back (a loop, capped 1–10, default 3). Every agent block has its own model, instructions (with `{{from.<block>.<slot>}}` references), outcomes (optionally guarded), done checks, declared outputs, workspace rights and tool set; roles are labels. Each save is a new rev; a graph with problems saves as a draft and says what's wrong.
+- **Acceptance:** a save from an old rev gets 409; problems name their block or edge (one start, an end reachable, every outcome routed, no forward cycle, back edges point back and are capped, references name an earlier block's declared slot, agent models run agents); a draft can't run.
+- **API / events / tools:** API: `GET/POST /workflows`, `GET/PUT/DELETE /workflows/{id}`, `POST /workflows/validate`; events: `workflow`.
+- **Desktop:** Control Room → a workflow → the editor (canvas, inspector; Delete, Ctrl+Z / Ctrl+Shift+Z, Ctrl+S, Esc inside the editor only).
+- **Android:** a block's fields (model, instructions, outcomes, checks, outputs); no graph editor.
+- **Parity:** Desktop ☐ · Android ☐ (graph editing desktop only, by decision) · swbctl ☐
+
+### WF-002 · Feature dev preset
+
+- **Behaviour:** The starter workflow: Planner → approval gate → Implementer (the writer) → Tester and Reviewer side by side → join → Verifier → end (draft pull requests, report). Tester's `changes` and the gate's Request changes loop back, at most 3 times each. Models default to the project's.
+- **Acceptance:** `POST /workflows {"preset": "feature-dev"}` makes a workflow with no problems.
+- **API / events / tools:** API: `POST /workflows`.
+- **Desktop:** Control Room → New workflow → Feature dev.
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+
+### WF-003 · Runs
+
+- **Behaviour:** A run pins the rev it started on and gets its own chat (the run's container and branch). Each agent block's pass is a chat of its own in that container; its prompt has the task, its instructions with references filled in, what the blocks before it reported, and on a loop the previous pass's report and the issues. One write block at a time; read-only blocks run beside it. A report is checked (its outcome is one the block has, guards and done checks hold); a refused report says what's missing. After 2 unknown outcomes, 3 failed checks, or a pass's chat ending without a report, the run asks the user. A back edge starts a new generation and marks the passes after its target outdated; at its cap the run asks the user. A join waits for all its branches or the first (the others stop). The end opens draft pull requests and writes the run's report. Write blocks' commits carry `Sb-Block` and `Sb-Pass` trailers. A restart restores runs.
+- **Acceptance:** covered by `internal/core/workflows_test.go` (to the end, loop back and its cap, gate changes, refusals, one writer, join any, restore, cancel).
+- **API / events / tools:** API: `POST /workflows/{id}/runs`, `GET /workflow-runs`, `GET /workflow-runs/{id}`, `POST /workflow-runs/{id}/cancel`; events: `workflow_run`, `workflow_step`; tools: the block's `report` (`outcome`, `headline`, `result`, `outputs`, `issues`).
+- **Desktop:** the composer's `$` picker; Control Room.
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+
+### WF-004 · Control Room and its questions
+
+- **Behaviour:** Every project's live runs (waiting on you first) with their graphs coloured by their steps, loop counts, and the runs that ended in the last day; a step opens its chat. The Questions inbox lists gates, loop caps and refused passes with their options and a note; **All chats** adds the chats' own questions.
+- **Acceptance:** answers outside the options are refused (400); a second answer, an outdated question or an ended run's is 409; the view updates from `workflow_*` events.
+- **API / events / tools:** API: `GET /control-room`, `POST /workflow-questions/{id}/answer`, `GET /inbox` (All chats); events: `workflow_run`, `workflow_step`, `workflow_question`.
+- **Desktop:** Operator → Control Room tab; the sidebar entry under Operator.
+- **Android:** the Control Room screen.
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+
+<!-- source: internal/core/workflowgraph.go, internal/core/workflows.go, internal/core/workflowapi.go, internal/store/workflows.go, internal/api/workflows.go -->
 
 <!-- source: Sh1d0w/switchboard:src (Main.qml, Sidebar.qml, ChatPane.qml, MessageDelegate.qml, TodoPanel.qml, Settings.qml, ProjectDialog.qml, ArtifactsBrowser.qml, SkillPicker.qml, SkillsEditor.qml, MemoryView.qml, MachinesPane.qml, Welcome.qml), internal/cli, internal/api/*.go, internal/core/tools.go; see each linked page for line-level sources -->

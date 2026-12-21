@@ -804,6 +804,27 @@ The assistant built into the server ([guide](../concepts/operator.md)). Its obje
 
 <!-- source: internal/api/operator.go, internal/core/operator.go, internal/core/operatorproposals.go -->
 
+## Workflows
+
+Graphs of agent blocks run on a task, and the Control Room ([guide](../concepts/workflows.md)). Objects, events and rendering rules are in [their contract](workflows.md); `/whoami` says `"workflows": true` when these are served.
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/workflows` | `{"workflows"}`, every project's or `?project=` one's, each with its `problems` |
+| `GET` | `/api/v1/workflows/{id}` | One definition |
+| `POST` | `/api/v1/workflows` | `{"project_id", "name", "description", "graph"}` or `{"project_id", "preset": "feature-dev"}` |
+| `PUT` | `/api/v1/workflows/{id}` | `{"name", "description", "graph", "rev"}`: a new rev; `409` when `rev` moved |
+| `DELETE` | `/api/v1/workflows/{id}` | Delete it (its runs stay); `400` while a run of it is going |
+| `POST` | `/api/v1/workflows/validate` | `{"graph"}` → `{"problems"}` |
+| `POST` | `/api/v1/workflows/{id}/runs` | `{"task"}`: start a run; answers the run |
+| `GET` | `/api/v1/workflow-runs` | `{"runs"}`, newest first; `?project=`, `?limit=` |
+| `GET` | `/api/v1/workflow-runs/{id}` | A run with its graph, steps and open questions |
+| `POST` | `/api/v1/workflow-runs/{id}/cancel` | Stop a run |
+| `POST` | `/api/v1/workflow-questions/{id}/answer` | `{"answer", "note"}`; `409` when it was answered, outdated or its run ended |
+| `GET` | `/api/v1/control-room` | `{"live", "recent", "questions", "counts"}` |
+
+<!-- source: internal/api/workflows.go, internal/core/workflowapi.go, internal/core/workflows.go -->
+
 ## Export
 
 | Method | Path | What it does |

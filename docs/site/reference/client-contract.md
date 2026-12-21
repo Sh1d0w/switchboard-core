@@ -112,7 +112,7 @@ Until the client is connected and has at least one provider and one project, the
 | Call | Answer |
 |---|---|
 | `GET /api/v1/health` | `{"ok": true, "mode": "local", "version": "<build>", "api": <n>, "api_min": <n>, "time": "<RFC 3339>"}` |
-| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network", "security"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, how it's reached (below), and its device auth state (`security`, below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log), `"operator": true` (Operator: [its contract](operator.md)), `"update_one_confirm": true` (an update's uploads are staging and its `POST /server/update` is the one confirmed request: below, **Update server**); a server without the key hasn't the feature |
+| `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network", "security"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, how it's reached (below), and its device auth state (`security`, below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log), `"operator": true` (Operator: [its contract](operator.md)), `"workflows": true` (workflows, their runs and the Control Room: [their contract](workflows.md)), `"update_one_confirm": true` (an update's uploads are staging and its `POST /server/update` is the one confirmed request: below, **Update server**); a server without the key hasn't the feature |
 | `GET /api/v1/whoami` → `security` | `{"mode", "claimed", "grace_until", "grace_expired", "claim_available"[, "device"]}` (`device` — `{"id", "name", "scope", "caps"}`, the caller's own — only for a paired caller): the server's device auth mode (`none` — a server that doesn't check devices — `locked`, `optional`, `grace`, `enforced`), whether an Owner device exists, when the grace was planned to end (ms; 0: none) and whether it has — a banner's date: nothing is cut off at it, the Owner ends the grace — and whether a claim is possible (a server with no Owner yet: it can be claimed with the bootstrap secret). **`network` is trimmed for unpaired callers** (a server in `grace` or `optional` mode answers unpaired requests, but not with its network map): a client reads `security` to know what it is, and on a `401 {"error": "pair_required"}` (or `device_revoked`: drop the token first) to open its pairing screen |
 
 Every API response also carries `Switchboard-Api: <api_min>-<api>` (today `1-2`), the host
@@ -1756,6 +1756,12 @@ The assistant built into the server has a contract of its own: [Operator](operat
 - **Keys (desktop):** **Ctrl+O** opens Operator.
 
 <!-- source: internal/api/operator.go, docs/site/reference/operator.md -->
+
+### Workflows and the Control Room
+
+Workflows have a contract of their own: [Workflows](workflows.md) (gate, routes, objects, events, rendering). In short: show the **Control Room** and the composer's `$` picker only when `/whoami` says `"workflows": true`; the run's state comes as `workflow_run`, `workflow_step` and `workflow_question` events on `/stream`; a question is answered with one of its option ids; Android edits a block's fields, not the graph.
+
+<!-- source: internal/api/workflows.go, docs/site/reference/workflows.md -->
 
 ### Skills and the `/` picker
 
