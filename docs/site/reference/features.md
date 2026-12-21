@@ -2734,8 +2734,8 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 - **Behaviour:** Every project's live runs (waiting on you first) with their graphs coloured by their steps, loop counts, and the runs that ended in the last day; a step opens its chat. The Questions inbox lists gates, loop caps and refused passes with their options and a note; **All chats** adds the chats' own questions. Each run question is also a choice card in the inbox on the run's chat, so it notifies like any question; answering either one settles both, and the run closes the card when the question goes out of date or the run ends or stops.
 - **Acceptance:** answers outside the options are refused (400); a second answer, an outdated question or an ended run's is 409; the view updates from `workflow_*` events; covered by `internal/core/workflow_inbox_test.go` (the card's options, answered from the inbox or the Control Room, closed on stop, refused to `close_question`).
 - **API / events / tools:** API: `GET /control-room`, `POST /workflow-questions/{id}/answer`, `GET /inbox` (All chats; a run question's card, `ask.workflow_question`), `POST /inbox/{id}/answer`; events: `workflow_run`, `workflow_step`, `workflow_question`, `question`, `answer`, `inbox_resolved`.
-- **Desktop:** Operator → Control Room tab; the sidebar entry under Operator. Its lists take Up/Down and Enter; Esc goes from a run back to the runs, then out.
-- **Android:** the Control Room screen.
+- **Desktop:** Operator → Control Room tab; the sidebar entry under Operator. Its lists take Up/Down and Enter (listed in the keyboard help); Esc goes from a run back to the list it was opened from, then out.
+- **Android:** the Control Room screen; back from a run returns to the tab it was opened from.
 - **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
 
 <!-- source: internal/core/workflowgraph.go, internal/core/workflows.go, internal/core/workflowapi.go, internal/store/workflows.go, internal/api/workflows.go -->
