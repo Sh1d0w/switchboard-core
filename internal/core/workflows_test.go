@@ -389,3 +389,73 @@ func TestWorkflowCancel(t *testing.T) {
 		t.Fatal("a run without a task started")
 	}
 }
+
+func TestWorkflowServicesHandoff(t *testing.T) {
+	h := newWfHarness(t)
+	r, im := h.throughGate()
+	host, err := h.e.st.Thread(r.HostThread)
+	if err != nil || !h.e.runWorking(host) {
+		t.Fatalf("a working run's host isn't kept: %v", err)
+	}
+	if p := h.prompt(im); !strings.Contains(p, "## The run's services\n\nNone reported yet.") || !strings.Contains(p, "named volumes") {
+		t.Fatalf("implementer prompt lacks the services section:\n%s", p)
+	}
+	stack := "compose project `app` (compose.yaml): db on :5432 (volume app_pgdata, seeded by `make seed`), web on http://localhost:8080"
+	if _, err := h.e.blockReported(im.RunID, im.ID, wfReport{Outcome: "built", Headline: "built", Result: "r",
+		Outputs: map[string]string{"changes": "theme.go"}, Services: stack}, wfChecks{passed: true}); err != nil {
+		t.Fatal(err)
+	}
+	te, rv := h.launched("tester", 1), h.launched("reviewer", 1)
+	for _, s := range []store.WorkflowStep{te, rv} {
+		if p := h.prompt(s); !strings.Contains(p, "As Implementer, pass 1 left them:\n\n"+stack) {
+			t.Fatalf("%s's prompt lacks the stack:\n%s", s.BlockID, p)
+		}
+	}
+	h.ok(te, "pass", map[string]string{"tests": "ok"})
+	if _, err := h.e.blockReported(rv.RunID, rv.ID, wfReport{Outcome: "reviewed", Headline: "h", Result: "r",
+		Outputs: map[string]string{"findings": "none"}, Services: "none"}, wfChecks{passed: true}); err != nil {
+		t.Fatal(err)
+	}
+	if p := h.prompt(h.launched("verifier", 1)); !strings.Contains(p, "None reported yet.") {
+		t.Fatalf("a stack taken down still shows:\n%s", p)
+	}
+	h.e.CancelWorkflowRun(r.ID, "user")
+	h.waitStatus(r.ID, "cancelled")
+	if host, _ = h.e.st.Thread(r.HostThread); h.e.runWorking(host) {
+		t.Fatal("an ended run still keeps its host")
+	}
+}
+
+func TestWorkflowBlockResources(t *testing.T) {
+	h := newWfHarness(t)
+	h.p.Browser, h.p.Android = "on", "on"
+	if err := h.e.st.UpdateProject(h.p); err != nil {
+		t.Fatal(err)
+	}
+	r := h.start(featureDevPreset(h.model, h.model, h.model))
+	host, _ := h.e.st.Thread(r.HostThread)
+	block := &store.Thread{ID: store.NewID("t"), ProjectID: h.p.ID, ParentID: host.ID, Kind: "sub", Role: "consult", Consult: consultHandover, ModelID: h.model}
+	if err := h.e.st.CreateThread(block); err != nil {
+		t.Fatal(err)
+	}
+	plain := &store.Thread{ID: store.NewID("t"), ProjectID: h.p.ID, ParentID: host.ID, Kind: "sub", Role: "consult", Consult: consultHandover, ModelID: h.model}
+	if err := h.e.st.CreateThread(plain); err != nil {
+		t.Fatal(err)
+	}
+	h.e.updateConsult(block.ID, func(c *consultRecord) { c.Asker, c.Initiator = host.ID, workflowInitiator })
+	h.e.updateConsult(plain.ID, func(c *consultRecord) { c.Asker = host.ID })
+	if h.e.resourceChat(block).ID != host.ID || h.e.resourceChat(plain).ID != plain.ID {
+		t.Fatal("a block's resources aren't its run's")
+	}
+	for _, tool := range []string{"browser_start", "device_start"} {
+		if !hasTool(h.e, block, tool) || hasTool(h.e, plain, tool) {
+			t.Fatalf("%s: block %v, plain consult %v", tool, hasTool(h.e, block, tool), hasTool(h.e, plain, tool))
+		}
+	}
+	if !strings.Contains(h.e.browserPreamble(h.p, block), "- Browser:") || !strings.Contains(h.e.dockerPreamble(h.p, block), "- Docker:") {
+		t.Fatal("a block's instructions don't name its browser and Docker")
+	}
+	if h.e.dockerPreamble(h.p, plain) != "" {
+		t.Fatal("a plain consult got Docker's line")
+	}
+}

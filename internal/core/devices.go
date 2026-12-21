@@ -71,6 +71,7 @@ func androidOn(p *store.Project) bool { return p != nil && p.Android == "on" }
 // androidFor: the chat gets the device tools (a working chat with a shell, in a project with
 // devices on, whose container started with them).
 func (e *Engine) androidFor(t *store.Thread) bool {
+	t = e.resourceChat(t)
 	if leanChat(t) || isConsult(t) {
 		return false
 	}
@@ -575,6 +576,7 @@ func deviceAnswer(s chatdev.Status, m *chatdev.Manager, quietMin int) DeviceAnsw
 
 // deviceTool runs the agent's device_start, device_status and device_stop.
 func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, name string, raw json.RawMessage) (string, error) {
+	t, rt = e.resourceRT(t, rt)
 	if !e.androidFor(t) {
 		return "", errors.New("Android devices are off for this project (the user turns them on in Project settings → Docker & devices)")
 	}
@@ -679,6 +681,7 @@ func (e *Engine) deviceRefused(machineID, why string) {
 
 // androidPreamble is the agent's line about its Android device ("" when it has none).
 func (e *Engine) androidPreamble(p *store.Project, t *store.Thread) string {
+	t = e.resourceChat(t)
 	if !androidOn(p) || leanChat(t) || isConsult(t) {
 		return ""
 	}

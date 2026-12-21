@@ -1900,7 +1900,7 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 	idleFor, busy, working := time.Since(rt.lastWork), rt.busy, time.Now().Before(rt.working)
 	rt.mu.Unlock()
 	pending, _ := e.st.PendingMail(id)
-	if busy || working || pending > 0 { // (working: a render that outlives its turn, ctl POST /working)
+	if busy || working || pending > 0 || e.runWorking(t) { // (working: a render that outlives its turn, ctl POST /working)
 		return
 	}
 	if e.browserHeld(id) { // (a user in control of its browser: its container isn't idled under it)

@@ -41,6 +41,8 @@ type wfState struct {
 	Nudges   map[string]int               `json:"nudges,omitempty"`   // step → turns ended without a report
 	Asks     map[string]wfAsk             `json:"asks,omitempty"`     // open question → what its answer does
 	Feedback map[string]string            `json:"feedback,omitempty"` // block → what its next pass should know
+	Services string                       `json:"services,omitempty"` // what runs in the run's container, as the last block to say so left it
+	SvcBy    string                       `json:"svc_by,omitempty"`   // that block's title and pass
 }
 
 // wfAsk: what an answer to a needs-you question acts on.
@@ -641,6 +643,13 @@ func (e *Engine) blockPrompt(x *wfRun, b *wfBlock, s *store.WorkflowStep) string
 		p.WriteString("Read-only: read the code in /work, run commands and tests, but don't change, stage or commit any file there (another block writes). " +
 			"Scratch files go in /tmp.\n\n")
 	}
+	p.WriteString("## The run's services\n\n")
+	if x.st.Services != "" && !strings.EqualFold(x.st.Services, "none") {
+		fmt.Fprintf(&p, "As %s left them:\n\n%s\n\n", x.st.SvcBy, x.st.Services)
+	} else {
+		p.WriteString("None reported yet.\n\n")
+	}
+	p.WriteString(wfServicesRule + "\n\n")
 	p.WriteString("## Your report\n\nWhen you're done, call `switchboard_report` once, with:\n")
 	var outs []string
 	for _, o := range b.Outcomes {
@@ -667,6 +676,7 @@ func (e *Engine) blockPrompt(x *wfRun, b *wfBlock, s *store.WorkflowStep) string
 		fmt.Fprintf(&p, "- `outputs`: an object with %s, each a string; later blocks read them.\n", strings.Join(ss, ", "))
 	}
 	p.WriteString("- `issues`: the problems the next pass must fix, when you send the work back.\n")
+	p.WriteString("- `services`: only when you started, stopped or changed services: how you left them.\n")
 	if len(b.DoD) > 0 {
 		names := map[string]string{"headline": "a headline", "outputs": "every output filled", "tests_passed": "a check that passed after your last change",
 			"committed": "everything committed"}
@@ -687,6 +697,16 @@ func (e *Engine) workflowGuest(t *store.Thread) bool {
 	return isConsult(t) && e.consultRec(t.ID).Initiator == workflowInitiator
 }
 
+// wfServicesRule: how blocks share what runs in the run's container (Docker, its volumes, the
+// browser, the device stay between blocks: they're the run host's).
+const wfServicesRule = "The run's blocks share one container, with its Docker (images, containers, volumes), browser and Android device: " +
+	"what a block starts is there for the next. Before you start a stack, check the services above (`docker compose ps`, its health check) " +
+	"and reuse it, with its data. You may stop it when that helps (to free memory for a test run, say) and start it again: keep data in " +
+	"named volumes, stop with `docker compose stop` or `down` without `-v`, and start again with `up -d` and no new seed. Reset or re-seed " +
+	"only when your task needs fresh data, and say why. When you started, stopped or changed services, say in your report's `services`: " +
+	"the Compose project and file, the services and their URLs or ports, where the data lives (volumes) and how it was seeded, the " +
+	"credentials (test ones, never real secrets), how to check it's healthy, and how to start it again on the same data."
+
 // wfConflict: a refusal the API answers 409 (the state moved under the caller).
 type wfConflict string
 
@@ -695,6 +715,37 @@ func (wfConflict) Is(target error) bool { return target == store.ErrConflict }
 
 // workflowOn: tools consultOff withholds that a block keeps (it can tell the user on the feed).
 var workflowOn = setOf("feed_post", "feed_dismiss")
+
+// runWorking: t hosts a run that is working (not waiting on the user, not ended): its
+// container, Docker, browser and device aren't idled under its blocks.
+func (e *Engine) runWorking(t *store.Thread) bool {
+	if t == nil || t.Role != "workflow" {
+		return false
+	}
+	r, err := e.st.WorkflowRunByHost(t.ID)
+	return err == nil && r.Status == "running"
+}
+
+// resourceChat: the chat whose container's Docker, browser and device t uses: a workflow
+// block's is its run's (they live on for the run's next blocks); any other chat's is its own.
+func (e *Engine) resourceChat(t *store.Thread) *store.Thread {
+	if !e.workflowGuest(t) {
+		return t
+	}
+	if h, err := e.hostOf(t); err == nil {
+		return h
+	}
+	return t
+}
+
+// resourceRT is resourceChat with the runtime the tools act on.
+func (e *Engine) resourceRT(t *store.Thread, rt *threadRT) (*store.Thread, *threadRT) {
+	h := e.resourceChat(t)
+	if h == t {
+		return t, rt
+	}
+	return h, e.liveRuntime(h.ID)
+}
 
 // workflowBlockOf: the block t's pass runs (nil: t isn't a block's chat).
 func (e *Engine) workflowBlockOf(t *store.Thread) *wfBlock {
@@ -727,6 +778,7 @@ type wfReport struct {
 	Result   string            `json:"result"`
 	Outputs  map[string]string `json:"outputs"`
 	Issues   []string          `json:"issues"`
+	Services string            `json:"services"`
 }
 
 var wfReportTool = ToolDef{"report", "Report your pass to the workflow: its outcome picks where the run goes next. Switchboard checks it before it's taken (the outcome is one of yours, your outputs, your done checks) and says what's missing.",
@@ -736,6 +788,7 @@ var wfReportTool = ToolDef{"report", "Report your pass to the workflow: its outc
 		"result":   str("Your report in full: what you did, found and verified"),
 		"outputs":  map[string]any{"type": "object", "description": "Your declared outputs, by id, each a string", "additionalProperties": map[string]any{"type": "string"}},
 		"issues":   map[string]any{"type": "array", "description": "What the next pass must fix, when you send the work back", "items": map[string]any{"type": "string"}},
+		"services": str("Only when you started, stopped or changed services the next blocks use (a Compose stack, a dev server, a database, a device): how you left them, as the run's services section describes. \"none\" when you took them all down"),
 	}, "outcome", "headline", "result")}
 
 // workflowReported: a block's report tool. Refusals are counted; past their cap the user is asked.
@@ -828,6 +881,9 @@ func (e *Engine) blockReported(runID, stepID string, rp wfReport, chk wfChecks) 
 		}
 		delete(x.st.Bad, s.ID)
 		delete(x.st.Nudges, s.ID)
+		if sv := strings.TrimSpace(rp.Services); sv != "" {
+			x.st.Services, x.st.SvcBy = clip(sv, 4000), fmt.Sprintf("%s, pass %d", x.g.block(s.BlockID).Title, s.Pass)
+		}
 		out = "Taken: the run goes on from your outcome `" + o.ID + "`. You're done: end your turn now, without another message."
 		if err := e.fire(x, s); err != nil {
 			return err

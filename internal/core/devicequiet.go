@@ -105,7 +105,7 @@ func (e *Engine) quietIdle(ctx context.Context, now time.Time) {
 	quiet := time.Duration(min) * time.Minute
 	for _, r := range e.resourcesOf(func(r Resource) bool { return r.Kind == KindAndroid && r.State == ResRunning && !r.Stale }) {
 		t, err := e.st.Thread(r.ThreadID)
-		if err != nil || e.inTurn(t) {
+		if err != nil || e.inTurn(t) || e.runWorking(t) {
 			continue
 		}
 		since := time.UnixMilli(max(r.LastUsedAt, r.StartedAt))
