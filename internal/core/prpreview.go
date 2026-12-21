@@ -230,6 +230,7 @@ func (e *Engine) PullPreview(ctx context.Context, projectID, repo string, n int,
 	}
 	if out.uncacheable {
 		prPreviews.Delete(key)
+		prSigned.Store(key, signed.set())
 	} else if v, ok := prPreviews.Load(key); !ok || v.(prPreviewEntry).p != out { // (a hit keeps its age)
 		prPreviews.Store(key, prPreviewEntry{p: out, at: time.Now(), key: out.updatedKey})
 		prSigned.Store(key, signed.set())
@@ -245,6 +246,13 @@ func prunePreviews() {
 	prPreviews.Range(func(k, v any) bool {
 		if time.Since(v.(prPreviewEntry).at) > 10*time.Minute {
 			prPreviews.Delete(k)
+			prSigned.Delete(k)
+			prSignedLocks.Delete(k)
+		}
+		return true
+	})
+	prSigned.Range(func(k, v any) bool {
+		if _, ok := prPreviews.Load(k); !ok && time.Now().After(v.(prSignedSet).until) {
 			prSigned.Delete(k)
 			prSignedLocks.Delete(k)
 		}
@@ -402,6 +410,9 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 				g[i].Detail = "failing: " + strings.Join(clipList(names, 4), ", ")
 			case "pending":
 				g[i].Detail = "still running"
+				if p.Checks.Note != "" {
+					g[i].Detail = p.Checks.Note
+				}
 			case "none":
 				g[i].Detail = "no checks ran on this commit (none set up for the repository?)"
 			default:
@@ -517,9 +528,9 @@ func (e *Engine) MergePull(ctx context.Context, projectID, repo string, n int, s
 	}
 	prPreviews.Delete(fmt.Sprintf("%s/%s/%d", projectID, repo, n))
 	e.goBG(func() { // (the watcher's read marks it merged and tells the chats, as for a merge on the host)
-		c, cancel := context.WithTimeout(e.bgCtx, 30*time.Second)
+		c, cancel := context.WithTimeout(e.bgCtx, 2*time.Minute) // (a running sweep may be waited for)
 		defer cancel()
-		_, _ = e.RefreshPulls(c, projectID)
+		e.refreshPull(c, projectID, repo, n)
 	})
 	pv.State, pv.Mergeable = "merged", false
 	return pv, nil
@@ -560,7 +571,7 @@ func (e *Engine) PullMedia(ctx context.Context, projectID, repo string, n int, r
 	if err != nil {
 		return nil, fmt.Errorf("bad media URL")
 	}
-	auth, ok := mediaOrigin(m.kind, m.scope, u)
+	auth, ok := m.origin(u)
 	if !ok {
 		return nil, fmt.Errorf("%w: not one of the host's attachment URLs", errMediaOrigin)
 	}
@@ -667,7 +678,19 @@ func mediaScope(c *store.Connection, r store.Repo) string {
 	return owner + "/" + name
 }
 
-var gitlabUploadPath = lazyRegexp(`^(?:/-/project/(\d+)|/(.+))/uploads/([0-9a-f]{16,64})/([^/]+)$`)
+var gitlabUploadPath = lazyRegexp(`^(?:/-/project/(\d+)|/((?:[^/-][^/]*/)*[^/]+))/uploads/([0-9a-f]{16,64})/([^/]+)$`)
+
+// gitlabUpload: an upload link's parts under the instance's relative root (nil when it isn't one).
+func gitlabUpload(prefix string, u *url.URL) []string {
+	if !strings.HasPrefix(u.Path, prefix+"/") {
+		return nil
+	}
+	rest := strings.TrimPrefix(u.Path, prefix)
+	if strings.HasPrefix(rest, "/api/") {
+		return nil
+	}
+	return gitlabUploadPath.FindStringSubmatch(rest)
+}
 
 // gitlabUploadAPI: the API's route for a GitLab upload link (/-/project/<id>/uploads/… or
 // /<project path>/uploads/…), which takes the token; nil for anything else.
@@ -680,7 +703,7 @@ func gitlabUploadAPI(m prMediaAuth, u *url.URL) *url.URL {
 		return nil
 	}
 	prefix := strings.TrimRight(b.Path, "/")
-	g := gitlabUploadPath.FindStringSubmatch(strings.TrimPrefix(u.Path, prefix))
+	g := gitlabUpload(prefix, u)
 	if g == nil {
 		return nil
 	}
@@ -696,6 +719,19 @@ func gitlabUploadAPI(m prMediaAuth, u *url.URL) *url.URL {
 	api.Path = prefix + "/api/v4/projects/" + id + "/uploads/" + g[3] + "/" + g[4]
 	api.RawPath = prefix + "/api/v4/projects/" + url.PathEscape(id) + "/uploads/" + g[3] + "/" + url.PathEscape(g[4])
 	return &api
+}
+
+// origin: mediaOrigin for this request; on GitLab the token goes only to its own project's
+// uploads (another project's is fetched as anyone would).
+func (m prMediaAuth) origin(u *url.URL) (bool, bool) {
+	auth, ok := mediaOrigin(m.kind, m.scope, u)
+	if auth && m.kind == "gitlab" {
+		b, _ := url.Parse(m.scope)
+		if g := gitlabUpload(strings.TrimRight(b.Path, "/"), u); g[1] == "" && !strings.EqualFold(g[2], m.project) {
+			auth = false
+		}
+	}
+	return auth, ok
 }
 
 var errMediaOrigin = errors.New("media refused")
@@ -730,7 +766,7 @@ func mediaOrigin(kind, scope string, u *url.URL) (bool, bool) {
 		if err != nil || !strings.EqualFold(b.Hostname(), h) || u.Port() != b.Port() {
 			return false, false
 		}
-		ok := gitlabUploadPath.MatchString(strings.TrimPrefix(u.Path, strings.TrimRight(b.Path, "/")))
+		ok := gitlabUpload(strings.TrimRight(b.Path, "/"), u) != nil
 		return ok, ok
 	}
 	return false, false

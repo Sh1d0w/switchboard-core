@@ -96,6 +96,15 @@ func (e *Engine) PullRequests(projectID, threadID string) ([]store.PullRequest, 
 // RefreshPulls reads a project's open requests from their hosts now (the apps' Reload), then
 // lists them. A host that doesn't answer in time leaves what was known.
 func (e *Engine) RefreshPulls(ctx context.Context, projectID string) ([]store.PullRequest, error) {
+	return e.refreshPulls(ctx, projectID, func(store.PullRequest) bool { return true })
+}
+
+// refreshPull reads one open request of the project now, as RefreshPulls does.
+func (e *Engine) refreshPull(ctx context.Context, projectID, repo string, n int) {
+	_, _ = e.refreshPulls(ctx, projectID, func(pr store.PullRequest) bool { return pr.Repo == repo && pr.Number == n })
+}
+
+func (e *Engine) refreshPulls(ctx context.Context, projectID string, want func(store.PullRequest) bool) ([]store.PullRequest, error) {
 	// never two reads at once (one notice per change): wait for a running sweep, then read
 	// again (that sweep may have started before the user's change)
 	for !e.pullWatching.CompareAndSwap(false, true) {
@@ -112,7 +121,7 @@ func (e *Engine) RefreshPulls(ctx context.Context, projectID string) ([]store.Pu
 		return nil, err
 	}
 	for i := range prs {
-		if prs[i].ProjectID != projectID {
+		if prs[i].ProjectID != projectID || !want(prs[i]) {
 			continue
 		}
 		c, cancel := context.WithTimeout(ctx, 20*time.Second)

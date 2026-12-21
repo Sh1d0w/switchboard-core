@@ -87,6 +87,9 @@ func TestMediaOrigin(t *testing.T) {
 		{"gitlab", "https://gl.example:8443", "https://gl.example:8443/g/app/uploads/0123456789abcdef/s.png", true, true},
 		{"gitlab", "https://gl.example:8443", "https://gl.example/g/app/uploads/0123456789abcdef/s.png", false, false},
 		{"gitlab", "https://gl.example/gitlab", "https://gl.example/gitlab/g/app/uploads/0123456789abcdef/s.png", true, true},
+		{"gitlab", "https://gl.example", "https://gl.example/other/private/-/raw/main/uploads/0123456789abcdef/x.png", false, false},
+		{"gitlab", "https://gl.example", "https://gl.example/api/v4/projects/5/repository/files/uploads/0123456789abcdef/x.png", false, false},
+		{"gitlab", "https://gl.example/gitlab", "https://gl.example/notgitlab/uploads/0123456789abcdef/x.png", false, false},
 	} {
 		u, _ := url.Parse(c.u)
 		auth, ok := mediaOrigin(c.kind, c.base, u)
@@ -579,6 +582,22 @@ func TestGitLabUploadAPI(t *testing.T) {
 	}
 }
 
+// GitLab's token goes only to the request's own project's uploads.
+func TestGitLabMediaTokenOwnProject(t *testing.T) {
+	m := prMediaAuth{kind: "gitlab", scope: "https://gl.example", project: "g/app"}
+	for in, want := range map[string]bool{
+		"https://gl.example/g/app/uploads/0123456789abcdef/s.png":       true,
+		"https://gl.example/G/App/uploads/0123456789abcdef/s.png":       true,
+		"https://gl.example/-/project/5/uploads/0123456789abcdef/s.png": true,
+		"https://gl.example/other/proj/uploads/0123456789abcdef/s.png":  false,
+	} {
+		u, _ := url.Parse(in)
+		if auth, ok := m.origin(u); !ok || auth != want {
+			t.Errorf("%s: auth %v ok %v, want auth %v", in, auth, ok, want)
+		}
+	}
+}
+
 // An advisor review that ended before the head's commit doesn't count.
 func TestAdvisorReviewStale(t *testing.T) {
 	head := time.Now().Add(-time.Hour)
@@ -740,5 +759,17 @@ func TestPullMediaRedirects(t *testing.T) {
 	resp.Body.Close()
 	if _, err := e.PullMedia(ctx, p.ID, "app", 9, "https://evil.example/x.png", ""); !errors.Is(err, ErrMediaOrigin) {
 		t.Fatalf("another origin: %v", err)
+	}
+}
+
+// A pending gate says why it waits when the host's read knows (no pipeline on the head yet).
+func TestChecksGatePendingNote(t *testing.T) {
+	for note, want := range map[string]string{"": "still running", "no pipeline has started on the head commit yet": "no pipeline has started on the head commit yet"} {
+		p := &PullPreview{State: "open"}
+		p.Checks.State, p.Checks.Note = "pending", note
+		g, _, _ := prGates(p)
+		if g[1].Key != "checks" || g[1].Detail != want {
+			t.Errorf("note %q: %+v", note, g[1])
+		}
 	}
 }
