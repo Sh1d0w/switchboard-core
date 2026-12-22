@@ -430,7 +430,7 @@ func videoReadBack(ar *store.Artifact) string {
 			fmt.Fprintf(&b, "- %s: %s%s\n", c.Name, state, map[bool]string{true: ", " + c.Text, false: ""}[c.Text != ""])
 		}
 	}
-	b.WriteString("\nTo change it, use switchboard_video (its notes action reads the user's review notes); deliver makes the next version.")
+	b.WriteString("\nTo change it, load the video-edit skill and use switchboard_video (its notes action reads the user's review notes); deliver makes the next version.")
 	return b.String()
 }
 
@@ -452,7 +452,7 @@ func trimFloat(f float64) string {
 }
 
 // errVideoPage: artifact_create and artifact_update don't write videos.
-var errVideoPage = errors.New("a video is changed with switchboard_video deliver")
+var errVideoPage = errors.New("a video is changed with switchboard_video deliver (load the video-edit skill first)")
 
 // runnerTool answers the tool calls the runner's file I/O needs, before callTool (tools.go):
 // video_deliver (the video tool's own call: not listed to the model), attach of a file the

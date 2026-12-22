@@ -251,10 +251,19 @@ func (e *Engine) depth(t *store.Thread) int {
 	return d
 }
 
-func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
+// toolsFor: the tools the chat's agent is offered now.
+func (e *Engine) toolsFor(t *store.Thread) []ToolDef { return e.toolSet(t, false) }
+
+// toolsWithSkills: those, and the ones its skills would bring (skilltools.go): what its
+// instructions may speak of.
+func (e *Engine) toolsWithSkills(t *store.Thread) []ToolDef { return e.toolSet(t, true) }
+
+func (e *Engine) toolSet(t *store.Thread, everySkill bool) []ToolDef {
 	if e.isTidy(t) { // a memory tidy: memory, questions about rules, report (memtidy.go)
 		return tidyTools(allTools)
 	}
+	unlocked := sync.OnceValue(func() map[string]bool { return e.unlockedTools(t) })
+	ungated := sync.OnceValue(func() bool { return everySkill || !e.relistsTools(t) })
 	var out []ToolDef
 	mcpOK := sync.OnceValue(func() bool { return e.mcpAllowed(t) }) // (both connected-tool tools ask; every server is read once)
 	agentWrote := e.agentInitiated(t)                               // (a consult an agent asked for itself: consult.go)
@@ -281,7 +290,7 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 				continue
 			}
 		case "wait_for", "design_kit", "record", "motion", "video", "graphic": // (they work in the container: a coordinator has no shell)
-			if e.leanNow(t) {
+			if e.leanNow(t) || skillGated(d.Name) && !ungated() && !unlocked()[d.Name] {
 				continue
 			}
 		case "accept":
@@ -503,6 +512,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				if mails, deferred, err = e.handOver(rt, t.ID); err != nil { // (a grant in one joins the turn's)
 					return "", err
 				}
+				e.unlockInvokedSkills(t, mails)                                   // (runner/mcp.ts relists after this call)
 				if len(mails) == 0 && len(deferred) == 0 && rt.isInterrupting() { // (a Send now came first)
 					return "Interrupted by the user. Stop and end your turn.", nil
 				}

@@ -155,6 +155,7 @@ func (e *Engine) contextWasCleared(t *store.Thread) {
 	e.stats[t.ID] = s
 	e.statsMu.Unlock()
 	e.clearTodos(t)
+	e.forgetSkillTools(t) // (the skills it had loaded went with the context: skilltools.go)
 	e.Emit(t.ProjectID, t.ID, contextCleared, map[string]any{}, false)
 	e.recallForgetChat(t.ID) // (what it was given is gone with its context)
 	if had {

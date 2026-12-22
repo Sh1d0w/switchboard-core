@@ -200,7 +200,7 @@ func (e *Engine) proofGate(t *store.Thread, led runLedger, a map[string]any) err
 			if v, _ := e.videoAsked.Load(t.ID); v != led.Since { // (once a task)
 				e.videoAsked.Store(t.ID, led.Since)
 				return fmt.Errorf("Your task is about behaviour (what happens when the user does something), and you showed it only in still pictures. "+
-					"Record the flow with switchboard_record (%s), look at its frames, then attach the video too. If a still picture really shows all of it, report again: "+
+					"Load the record-flows skill, record the flow with switchboard_record (%s), look at its frames, then attach the video too. If a still picture really shows all of it, report again: "+
 					"you won't be asked twice. Changed: %s", recordHow(web), fileList(ui))
 			}
 		}
@@ -233,7 +233,7 @@ func showHow(web bool) string {
 	if !web {
 		run = "Run the app (with no display: xvfb-run, QT_QPA_PLATFORM=offscreen) and show it: "
 	}
-	return run + "a screenshot for how it looks (a style, layout, text), a video (switchboard_record) for how it behaves (opening and closing, clicking through steps, " +
+	return run + "a screenshot for how it looks (a style, layout, text), a video (switchboard_record, after loading the record-flows skill) for how it behaves (opening and closing, clicking through steps, " +
 		"typing, an animation, a bug's steps). Look at each one before you send it (switchboard_attach shows it to you first) and fix what's wrong."
 }
 

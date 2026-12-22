@@ -60,7 +60,8 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 | `set_timer`, `cancel_timer` | yes | yes (not in a chat an automation started) | yes (not an agent of an automation's run) |
 | `advise` | no | when the project has an advisor | when the project has an advisor |
 | `skill`, `skill_save`, `skill_import`, `skill_delete` | yes | yes | yes |
-| `wait_for`, `design_kit`, `record`, `motion`, `video`, `graphic` | no (no shell) | yes | yes |
+| `wait_for` | no (no shell) | yes | yes |
+| `design_kit`, `record`, `motion`, `video`, `graphic` | no (no shell) | once a skill that uses it is loaded (below) | the same |
 | `device_start`, `device_status`, `device_stop` | no (no shell) | when the project's Android devices are on | the same |
 | `browser_start`, `browser_status`, `browser_stop` | no (no shell) | when the project's browser is on (on a machine that can't run it, they answer its reason) | the same |
 | `review_reply` | listed (no branch: never reviewed) | yes | yes |
@@ -84,6 +85,15 @@ How the list is filtered:
 - A call to a tool that isn't in the chat's list fails with `tool "x" is not available to this agent`.
 
 Other limits are checked when the tool runs. They are covered under each tool below.
+
+**Tools that come with a skill.** `record`, `video`, `motion`, `graphic` and `design_kit` have long descriptions and most chats never use them, so a chat is offered one only after it loads a skill that uses it:
+
+- **What unlocks one:** the skill that teaches it (`record-flows`, `video-edit`, `motion-video`, `graphics`, `design-canvas`), or any other skill whose instructions call it (`switchboard_record` in `code-review`, `android-device` and `motion-video`, a project's own skill too). It is unlocked by loading that skill with `skill`, or by the user starting a message with `/name`, once the message is handed over (at a prompt, in `wait_for_messages`, or with a tool's result mid-turn). A `/name` the user asks of a consult agent (`@model /name`) unlocks the consult's tools, not the asker's. The tools stay until the chat's context is cleared.
+- **What the agent sees:** the skill's answer ends with `This skill's tools are now among yours: switchboard_…`. Before then OpenCode doesn't list the tool, so a call to it fails. The shared instructions name these tools as they would be once loaded (so the instructions don't change mid-session) and say which skill brings each.
+- **How the list reaches OpenCode:** the MCP server declares `tools.listChanged`. After a `skill` or `wait_for_messages` call, and before each prompt (the runner asks it over a local socket, `SB_RUNNER_TOOLS`), it reads `GET /tools` again. When the list changed, it sends `notifications/tools/list_changed` and waits (at most 3 s) for OpenCode to list them again, so the tool is in the agent's next step. A `/name` that arrives with a tool's result mid-turn comes with a note telling the agent to load the skill with `skill`, which lists the tool.
+- **Claude subscription:** Claude Code (the Claude Agent provider) takes the tool list once per prompt, so a tool unlocked mid-turn would only arrive the next turn. Chats on a Claude subscription get all five from the start.
+
+<!-- source: internal/core/skilltools.go, internal/core/tools.go (toolSet), runner/toolsync.ts, runner/mcp.ts, runner/main.ts (sendPrompt) -->
 
 <!-- source: internal/core/tools.go:84-120, internal/core/tools.go:131-139, internal/core/tools.go:443-446, internal/core/base.go:31-35, internal/core/engine.go:78-83, internal/store/store.go:606, internal/core/skills.go:627-634, internal/core/skills.go:714 -->
 

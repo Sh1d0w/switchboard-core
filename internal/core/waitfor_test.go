@@ -66,6 +66,15 @@ func TestDesignKitToolOnTheServer(t *testing.T) {
 		}
 		return false
 	}
+	if has(h, "design_kit") {
+		t.Fatal("design_kit offered before design-canvas is loaded")
+	}
+	sk, err := a.e.Skill(h.ProjectID, "design-canvas", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.e.unlockSkillTools(h, sk)
+	a.e.unlockSkillTools(lead, sk)
 	if !has(h, "design_kit") || has(lead, "design_kit") || !has(lead, "artifact_create") {
 		t.Fatalf("offered: agent %v, coordinator %v", has(h, "design_kit"), has(lead, "design_kit"))
 	}

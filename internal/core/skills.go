@@ -794,6 +794,9 @@ func (e *Engine) skillTool(t *store.Thread, name, file string) (string, error) {
 	if len(s.Files) > 0 {
 		out += "\n" + skillFilesNote(s, leanChat(t))
 	}
+	if added := e.unlockSkillTools(t, s); len(added) > 0 && !e.leanNow(t) {
+		out += "\n" + skillToolsNote(added)
+	}
 	return strings.TrimLeft(e.noteFrame(t.ID, out), "\n"), nil
 }
 

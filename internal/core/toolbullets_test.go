@@ -119,8 +119,8 @@ func TestToolBulletsMatchTools(t *testing.T) {
 			_ = e.st.SetSetting(tidyRunKey+tidy.ID, string(b))
 			for _, ch := range []chat{{"coordinator", lead}, {"agent", sub}, {"user chat", own}, {"agent of a user chat", deep},
 				{"consult", consult}, {"automation run", run}, {"memory tidy", tidy}} {
-				have := map[string]bool{}
-				for _, d := range e.toolsFor(ch.th) {
+				have := map[string]bool{} // (its skills' tools included: the instructions don't change as it loads one)
+				for _, d := range e.toolsWithSkills(ch.th) {
 					have[d.Name] = true
 				}
 				files, err := e.agentFiles(p, ch.th)
@@ -225,6 +225,22 @@ func TestSkillBackedToolDescriptions(t *testing.T) {
 		c := &store.Thread{ProjectID: p.ID, Kind: "sub", ParentID: th.ID, Role: "consult", Consult: consultWorking}
 		_ = e.st.CreateThread(c)
 		for _, x := range []*store.Thread{th, c} {
+			// a skill-gated tool comes once its skill is loaded (skilltools.go)
+			before := map[string]bool{}
+			for _, d := range e.toolsFor(x) {
+				before[d.Name] = true
+			}
+			for tool, skill := range skillOf {
+				if skillGated(tool) {
+					if before[tool] {
+						t.Errorf("a %s %s has %s before loading %s", x.Kind, x.Role, tool, skill)
+					}
+					out, err := e.skillTool(x, skill, "")
+					if err != nil || !strings.Contains(out, "switchboard_"+tool) {
+						t.Errorf("loading %s for a %s %s: %v, %q", skill, x.Kind, x.Role, err, clip(out, 200))
+					}
+				}
+			}
 			have := map[string]bool{}
 			for _, d := range e.toolsFor(x) {
 				have[d.Name] = true

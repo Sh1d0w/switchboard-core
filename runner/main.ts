@@ -15,6 +15,7 @@ import { holdAfterTurn } from "./held.ts";
 import { recordOutput, shellResult } from "./toolcall.ts";
 import { mayTouchFiles, WorkTree } from "./tree.ts";
 import { flushSock, Outbox } from "./outbox.ts";
+import { syncTools, toolsSock } from "./toolsync.ts";
 import { forwardDockerPorts } from "./dockerports.ts";
 import { relayADB } from "./adbrelay.ts";
 import { relayCDP } from "./cdprelay.ts";
@@ -208,6 +209,7 @@ async function sendPrompt(params: any): Promise<any> {
   prompting++;
   strayTold = false;
   try {
+    await syncTools(TOOLS_SOCK); // (a tool a /name skill brought, or one a clear took: there from the turn's first step)
     return await acp.request("session/prompt", params);
   } finally {
     prompting--;
@@ -347,6 +349,7 @@ async function runStartHook(): Promise<boolean> {
 
 // ---------- session lifecycle ----------
 
+const TOOLS_SOCK = toolsSock();
 const MCP = [
   {
     name: "switchboard",
@@ -354,6 +357,7 @@ const MCP = [
     args: ["/sb/runner/mcp.ts"],
     env: [
       { name: "SB_RUNNER_FLUSH", value: flushSock() },
+      { name: "SB_RUNNER_TOOLS", value: TOOLS_SOCK }, // (the tool list brought up to date before each prompt: toolsync.ts)
       { name: "SB_RUNNER_PORTS", value: portsSock() }, // (its tools' ports are refused to the chat's browser: listeners.ts)
     ],
   },
