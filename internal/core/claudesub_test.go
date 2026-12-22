@@ -211,8 +211,13 @@ func TestClaudeSubSidePaths(t *testing.T) {
 // environment. Switchboard makes no calls of its own with it.
 func TestClaudeSubModelsOfThePin(t *testing.T) {
 	names, caps := claudeSubModels()
-	for _, n := range []string{"claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"} {
-		if c, ok := caps[n]; !ok || !slices.Contains(names, n) || c.Context != 200_000 || len(c.Efforts) != 5 {
+	want := map[string]int{"claude-opus-5-6": 400_000, "claude-sonnet-5-6": 400_000, "claude-opus-5-5": 200_000,
+		"claude-sonnet-5-5": 200_000, "claude-haiku-5-5": 200_000, "claude-fable-5-2": 200_000}
+	if len(names) != len(want) {
+		t.Errorf("models %v", names)
+	}
+	for n, ctx := range want {
+		if c, ok := caps[n]; !ok || !slices.Contains(names, n) || c.Context != ctx || len(c.Efforts) != 5 {
 			t.Errorf("%s: listed %v, caps %+v", n, slices.Contains(names, n), c)
 		}
 	}

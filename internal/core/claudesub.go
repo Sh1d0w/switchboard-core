@@ -98,9 +98,10 @@ func claudeSubModels() ([]string, map[string]store.Caps) {
 	yes := true
 	all := []string{"low", "medium", "high", "xhigh", "max"}
 	names := []string{"claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"}
+	window := map[string]int{"claude-opus-5-6": 400_000, "claude-sonnet-5-6": 400_000} // 400k of their 1M: the user's choice
 	caps := map[string]store.Caps{}
 	for _, n := range names {
-		caps[n] = store.Caps{Tools: &yes, Vision: &yes, Reason: &yes, Context: 200_000, Efforts: all}
+		caps[n] = store.Caps{Tools: &yes, Vision: &yes, Reason: &yes, Context: cmp.Or(window[n], 200_000), Efforts: all}
 	}
 	return names, caps
 }
