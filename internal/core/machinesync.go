@@ -393,14 +393,17 @@ func (e *Engine) importBranch(ctx context.Context, t *store.Thread, repo, tip st
 	if err != nil {
 		return err
 	}
-	if _, err := e.projectRepo(p, repo); err != nil {
+	r, err := e.projectRepo(p, repo)
+	if err != nil {
 		return err
 	}
 	ref := "refs/heads/" + t.Branch
 	if !ValidSHA(tip) || !ValidRef(ref) {
 		return fmt.Errorf("bad branch tip")
 	}
-	if err := e.ensureMirrors(ctx, p); err != nil {
+	one := *p // (another repository's damage doesn't keep this one's work out)
+	one.Repos = []store.Repo{r}
+	if err := e.ensureMirrors(ctx, &one); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)

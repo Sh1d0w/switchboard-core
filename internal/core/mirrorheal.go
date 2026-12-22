@@ -63,7 +63,9 @@ damaged() {
   grep -oE 'objects/[0-9a-f]{2}/[0-9a-f]{38,62}' "$1" | sort -u
   for p in objects/pack/*.pack; do
     [ -e "$p" ] || continue
-    $G verify-pack "${p%.pack}.idx" >/dev/null 2>&1 || echo "$p"
+    rc=0; $G -c pack.threads=1 -c core.bigFileThreshold=50m index-pack --verify "$p" >/dev/null 2>/tmp/v || rc=$?
+    # (killed or out of memory: that says nothing about the pack)
+    [ $rc -eq 0 ] || [ $rc -gt 128 ] || grep -qi 'memory' /tmp/v || echo "$p"
   done
 }
 `
@@ -87,6 +89,7 @@ repo="$1"; def="$2"; shift 2
 cd "/sb/repos/$repo.git"
 G="` + gitSafe + `"
 ` + gitFetch + mirrorChecks + `
+ls sb-damaged 2>/dev/null | sort -n | head -n -2 | while read -r old; do rm -rf "sb-damaged/$old"; done
 keep="sb-damaged/$(date +%s)"
 aside() { mkdir -p "$keep"; mv -f "$1" "$keep/$(printf %s "$1" | tr / _)"; }
 printf '[safe]\n\tdirectory = *\n' > ` + fetchSafe + `

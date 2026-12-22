@@ -253,6 +253,7 @@ When accounts exist, every event and memory commit authored "user" should record
 | Drop a coordinator's pending spawn (an agent it asked for that the agent limit refused; it won't be started) | `DELETE /pending-spawns/{id}` | Member |
 | Attachments upload and delete | `POST`/`DELETE /threads/{id}/attachments…` | Member |
 | Warm up the coordinator | `POST /projects/{id}/main` | Member |
+| Resync a repository: the server checks and repairs its own shared copy, and never drops recorded work | `POST /projects/{id}/repos/{repo}/resync` | Maintainer |
 | Empty a project's package caches (its chats download again) | `DELETE /projects/{id}/cache` | Maintainer |
 | A project's advisor (or none) | `advisor` on `PATCH /projects/{id}` | Maintainer |
 | A project's Docker for agents switch (on: its agents run Docker in VMs of their own; off stops them) | `docker` on `PATCH /projects/{id}` | Maintainer |

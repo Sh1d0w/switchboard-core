@@ -165,6 +165,22 @@ make status                                # running? which chat containers are 
 
 ## Git
 
+- **`the chat didn't start: 1 of N repositories couldn't be checked out`**: The message names the
+  repository, the server's copy it was cloned from, and what git said. `stopped after … s (its
+  time limit)` means the disk was too busy or too slow for the clone: send the message again
+  when less is running. Anything else (`exit code 128: fatal: …`) was already repaired and tried
+  once more: check the server's free disk space, then **Resync** the repository in Project
+  settings → General.
+
+- **`the shared copy of … is damaged and can't be repaired without losing work that isn't on its remote`**:
+  The named branches' commits are gone from the server's copy and aren't on the remote. Nothing
+  was replaced. Restore the repository from a backup. If somebody still has those commits, push
+  them to the remote and **Resync**. To go on without them, remove the repository from the
+  project, save, and add it again.
+
+- **`it can't be replaced while running chats of the project use it`**: Stop the project's
+  running chats, then **Resync** the repository.
+
 - **`you have no checkout or branch to push`**: The coordinator can't push. Ask it to have an agent do the push or PR.
 
 - **`remove the credentials from the URL and connect GitHub/GitLab in Settings → Git instead`**: Don't put tokens in repository URLs. Connect the host.

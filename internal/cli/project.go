@@ -302,6 +302,9 @@ func projectResync(args []string) error {
 			return nil
 		}
 	}
+	long := *httpClient
+	long.Timeout = 25 * time.Minute // (the server gives up after 20)
+	httpClient = &long
 	failed := 0
 	for _, name := range names {
 		var s struct{ State, Message string }

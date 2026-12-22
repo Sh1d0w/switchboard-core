@@ -247,6 +247,7 @@ var goldenRouteScopes = map[string]string{
 	"POST /api/v1/projects/{id}/memory/revert":                      "owner",
 	"POST /api/v1/projects/{id}/resources/stop":                     "device",
 	"POST /api/v1/projects/{id}/resources/{kind}/prepare":           "device",
+	"POST /api/v1/projects/{id}/repos/{repo}/resync":                "owner",
 	"POST /api/v1/projects/{id}/schedules":                          "owner",
 	"POST /api/v1/projects/{id}/skill-imports":                      "owner",
 	"POST /api/v1/projects/{id}/skill-imports/{iid}/install":        "owner",

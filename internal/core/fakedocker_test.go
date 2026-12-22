@@ -309,6 +309,9 @@ func fakeDocker(args []string) int {
 			if len(pos) > 0 {
 				b.Image = pos[0]
 			}
+			if len(opts["--rm"]) > 0 && len(opts["-d"]) == 0 {
+				return // (run in the foreground: gone by the time it answers)
+			}
 			s.Boxes = append(s.Boxes, b)
 			out.WriteString(b.ID + "\n")
 		case "image-inspect":
