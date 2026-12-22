@@ -240,7 +240,7 @@ func (e *Engine) SetBrowserLimit(machineID string, n int) error {
 	if machineID != store.LocalMachine {
 		// (its chats' lazy starts go by the limit their start brought: told now, and again with
 		// every chat's start and every browser tool's call)
-		_ = e.command(nil, machineID, "resource", map[string]string{"kind": KindBrowser, "action": "limit", "limit": strconv.Itoa(n)})
+		_ = e.post(machineID, "resource", map[string]string{"kind": KindBrowser, "action": "limit", "limit": strconv.Itoa(n)})
 	}
 	return nil
 }
@@ -1094,7 +1094,7 @@ const limitAgentAdvice = ": stop yours elsewhere, or ask the user to raise the m
 // ready or under way).
 func (e *Engine) prepareBrowserOn(machineID string) error {
 	if machineID != store.LocalMachine {
-		return e.command(nil, machineID, "resource", map[string]string{"kind": KindBrowser, "action": "prepare"})
+		return e.post(machineID, "resource", map[string]string{"kind": KindBrowser, "action": "prepare"})
 	}
 	if e.webs == nil {
 		return errors.New("the browser couldn't start on this server")

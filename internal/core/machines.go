@@ -400,44 +400,55 @@ func (c *machineConn) take() []MachineCommand {
 	return out
 }
 
-// command sends work to a machine and, unless ctx is nil, waits for its result. A command
-// not picked up in time (by ctx's end, or two minutes without one) is withdrawn, and a
-// machine that goes offline fails its waiters — one within its grace (machineGrace) is
-// waited for, as its chats are. A command lost on the way heals with the machine's next
-// poll (reconcileMachine).
+// command sends work to a machine and waits for its result. A command not picked up in time
+// (by ctx's end, or two minutes without one) is withdrawn, and a machine that goes offline
+// fails its waiters — one within its grace (machineGrace) is waited for, as its chats are. A
+// command lost on the way heals with the machine's next poll (reconcileMachine).
 func (e *Engine) command(ctx context.Context, machineID, typ string, payload any) error {
 	_, err := e.commandData(ctx, machineID, typ, payload)
 	return err
 }
 
-// commandData is command, returning what the machine answered.
-func (e *Engine) commandData(ctx context.Context, machineID, typ string, payload any) (json.RawMessage, error) {
+// post queues work for a machine without waiting for its result (withdrawn after two minutes
+// untaken, healed by reconcileMachine as command's is).
+func (e *Engine) post(machineID, typ string, payload any) error {
+	_, _, _, err := e.enqueue(machineID, typ, payload, time.Time{}, false)
+	return err
+}
+
+func (e *Engine) enqueue(machineID, typ string, payload any, deadline time.Time, wait bool) (*machineConn, MachineCommand, chan commandResult, error) {
 	b, err := json.Marshal(payload)
 	if err != nil {
-		return nil, err
+		return nil, MachineCommand{}, nil, err
 	}
 	id := make([]byte, 8)
 	_, _ = rand.Read(id)
 	cmd := MachineCommand{ID: hex.EncodeToString(id), Type: typ, Payload: b, expires: time.Now().Add(2 * time.Minute), seq: commandSeq.Add(1)}
-	if ctx != nil {
-		if d, ok := ctx.Deadline(); ok {
-			cmd.expires = d
-		}
+	if !deadline.IsZero() {
+		cmd.expires = deadline
 	}
 	c := e.conn(machineID)
-	wait := make(chan commandResult, 1)
+	var ch chan commandResult
 	c.mu.Lock()
 	c.queue = append(c.queue, cmd)
-	if ctx != nil {
-		c.waiters[cmd.ID] = wait
+	if wait {
+		ch = make(chan commandResult, 1)
+		c.waiters[cmd.ID] = ch
 	}
 	c.mu.Unlock()
 	select {
 	case c.notify <- struct{}{}:
 	default:
 	}
-	if ctx == nil {
-		return nil, nil
+	return c, cmd, ch, nil
+}
+
+// commandData is command, returning what the machine answered.
+func (e *Engine) commandData(ctx context.Context, machineID, typ string, payload any) (json.RawMessage, error) {
+	deadline, _ := ctx.Deadline()
+	c, cmd, wait, err := e.enqueue(machineID, typ, payload, deadline, true)
+	if err != nil {
+		return nil, err
 	}
 	defer func() {
 		c.mu.Lock()
@@ -482,7 +493,7 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 	for _, id := range running {
 		if rt := e.liveRuntime(id); rt != nil {
 			if rt.machine != m.ID {
-				_ = e.command(nil, m.ID, "stop", map[string]string{"thread_id": id})
+				_ = e.post(m.ID, "stop", map[string]string{"thread_id": id})
 			} else {
 				e.dockerStillOff(m.ID, id)
 			}
@@ -490,7 +501,7 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 		}
 		t, err := e.st.Thread(id)
 		if err != nil || t.MachineID != m.ID {
-			_ = e.command(nil, m.ID, "stop", map[string]string{"thread_id": id})
+			_ = e.post(m.ID, "stop", map[string]string{"thread_id": id})
 			continue
 		}
 		rt, err := e.runtimeOn(id, m.ID)
@@ -513,7 +524,7 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 		_ = e.st.SetSetting("fresh:"+id, "")                 // it started there, even if the answer got lost
 		if p, err := e.st.Project(t.ProjectID); err == nil { // its policy may have changed meanwhile
 			// per-chat: with its network grants too, so a grant made while it was away arrives (netask.go)
-			_ = e.command(nil, m.ID, "policy", map[string]any{"project_id": p.ID, "thread_id": t.ID, "policy": e.policyFor(t, p)})
+			_ = e.post(m.ID, "policy", map[string]any{"project_id": p.ID, "thread_id": t.ID, "policy": e.policyFor(t, p)})
 		}
 		e.dockerStillOff(m.ID, id)
 		log.Printf("machine %s: chat %s carries on", m.Name, id)
@@ -558,11 +569,11 @@ func (e *Engine) dockerStillOff(machineID, threadID string) {
 	}
 	if !dockerOn(p) {
 		e.dockerChats.Store(threadID, false)
-		_ = e.command(nil, machineID, "resource", map[string]string{"thread_id": threadID, "kind": KindDocker, "action": "detach", "why": chatvm.WhySwitchedOff})
+		_ = e.post(machineID, "resource", map[string]string{"thread_id": threadID, "kind": KindDocker, "action": "detach", "why": chatvm.WhySwitchedOff})
 	}
 	if !browserOn(p) {
 		e.browserChats.Store(threadID, false)
-		_ = e.command(nil, machineID, "resource", map[string]string{"thread_id": threadID, "kind": KindBrowser, "action": "detach", "why": chatweb.WhySwitchedOff})
+		_ = e.post(machineID, "resource", map[string]string{"thread_id": threadID, "kind": KindBrowser, "action": "detach", "why": chatweb.WhySwitchedOff})
 	}
 }
 
@@ -1000,7 +1011,7 @@ func (e *Engine) applyNoVM(machineID string, on bool) {
 		e.machinesChanged()
 		return
 	}
-	_ = e.command(nil, machineID, "resource", noVMPayload(on)) // (its next report has the capability)
+	_ = e.post(machineID, "resource", noVMPayload(on)) // (its next report has the capability)
 }
 
 func noVMPayload(on bool) map[string]any {
@@ -1026,7 +1037,7 @@ func (e *Engine) applyCacheMax(machineID string, n int64) {
 		}
 		return
 	}
-	_ = e.command(nil, machineID, "resource", cacheMaxPayload(n))
+	_ = e.post(machineID, "resource", cacheMaxPayload(n))
 }
 
 func cacheMaxPayload(n int64) map[string]any {
@@ -1166,7 +1177,7 @@ func (e *Engine) pushToMachines(projectID, typ string, payload any) {
 	for machine, ids := range targets {
 		for _, id := range ids {
 			if t, err := e.st.Thread(id); err == nil && t.ProjectID == projectID {
-				_ = e.command(nil, machine, typ, payload)
+				_ = e.post(machine, typ, payload)
 				break
 			}
 		}

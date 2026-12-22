@@ -209,8 +209,8 @@ func TestSkillImportAgentHardening(t *testing.T) {
 		t.Error("an agent's import installed without its card")
 	}
 	out, err = call(map[string]any{"import_id": iid, "review": "Left out a script that isn't text.", "remove_files": []any{"scripts/blob", "scripts/blob"}})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || !strings.Contains(out, "approve") {
+		t.Fatalf("propose: %v %s", err, out)
 	}
 	if imp, _ = e.SkillImportOf(p.ID, iid); len(imp.Changed) != 0 || strings.Join(imp.Removed, ",") != "scripts/blob" || imp.Digest == "" {
 		t.Errorf("after propose: changed %v removed %v digest %q", imp.Changed, imp.Removed, imp.Digest)

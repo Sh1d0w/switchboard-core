@@ -1031,7 +1031,7 @@ func (e *Engine) prepareOn(machineID, kind string) error {
 		})
 		return nil
 	}
-	return e.command(nil, machineID, "resource", map[string]string{"kind": kind, "action": "prepare"})
+	return e.post(machineID, "resource", map[string]string{"kind": kind, "action": "prepare"})
 }
 
 // sharedChanged sends a machine's shared items (resource_shared).

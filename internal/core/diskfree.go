@@ -54,14 +54,14 @@ func (e *Engine) freeStoppedDisks(machineID string, sweep bool) []Resource {
 	now := time.Now()
 	var freed []Resource
 	for _, r := range e.resourcesOf(func(r Resource) bool { return machineID == "" || r.MachineID == machineID }) {
-		ok, idle := e.diskTidyable(r, now, sweep)
-		if !ok {
+		if ok, _ := e.diskTidyable(r, now, sweep); !ok {
 			continue
 		}
 		l := e.lock("start:" + r.ThreadID)
 		if !l.TryLock() { // (starting: it may be about to use it)
 			continue
 		}
+		var ok, idle bool
 		if fr, err := e.resourceOf(r.ThreadID, r.Kind); err != nil {
 			l.Unlock()
 			continue

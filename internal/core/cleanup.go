@@ -56,7 +56,7 @@ func (e *Engine) reclaim(t *store.Thread) {
 	e.removeChatFiles(t.ID)
 	if t.MachineID != "" && t.MachineID != store.LocalMachine {
 		if _, err := e.st.Machine(t.MachineID); err == nil {
-			_ = e.command(nil, t.MachineID, "forget", map[string]string{"thread_id": t.ID})
+			_ = e.post(t.MachineID, "forget", map[string]string{"thread_id": t.ID})
 		}
 	}
 	if t.SessionID != "" { // the agent session lived in the home that's gone
@@ -576,7 +576,7 @@ func (e *Engine) machineGC(machineID string) {
 	if threads == nil {
 		return
 	}
-	_ = e.command(nil, machineID, "gc", map[string]any{"threads": threads, "projects": projects})
+	_ = e.post(machineID, "gc", map[string]any{"threads": threads, "projects": projects})
 }
 
 // machineKeeps: a chat's machine keeps its copy (until the sweep checked it for unsaved

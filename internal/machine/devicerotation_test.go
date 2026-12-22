@@ -80,7 +80,15 @@ esac
 	if !strings.Contains(string(b), want) || !strings.Contains(string(b), "exec c0ffee sh -c") {
 		t.Fatalf("docker was asked:\n%s\nwant %q", b, want)
 	}
-	time.Sleep(300 * time.Millisecond)
+	// (a question in flight when the viewer went still ends, with its "none")
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+		if r := f.RotationsTold(); len(r) > 0 && r[len(r)-1] != "ask" {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the last question never ended: %v", f.RotationsTold())
+		}
+	}
 	n := len(f.RotationsTold())
 	time.Sleep(2500 * time.Millisecond)
 	if got := len(f.RotationsTold()); got != n {

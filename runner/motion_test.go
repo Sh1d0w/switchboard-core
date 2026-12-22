@@ -285,6 +285,9 @@ console.log(JSON.stringify(out));
 		}
 		Heard, Flashes []float64
 	}
+	if err != nil {
+		t.Fatalf("node: %v\n%s", err, b)
+	}
 	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil {
 		t.Fatalf("node: %v\n%s", err, b)
 	}

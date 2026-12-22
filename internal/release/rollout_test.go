@@ -157,7 +157,7 @@ func TestUpdateCrashPoints(t *testing.T) {
 			if _, err := PassTrial(exe, builds[running]); err != nil {
 				t.Fatalf("%s: restart: %v", name, err)
 			}
-			want := map[string]string{} // file → content ("" absent)
+			var want map[string]string // file → content ("" absent)
 			switch running {
 			case "A": // the update never took: as before it
 				want = map[string]string{"": "A", ".sig": string(sigA), ".old": "O", ".old.sig": "sigO"}

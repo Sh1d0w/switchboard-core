@@ -294,7 +294,7 @@ func TestManagerPassesOverDeadConnections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(100 * time.Millisecond) // (taken in first)
+	waitParked(t, m, "c1", 1) // (taken in first)
 	dead.Close()
 	live, err := sidecar.DialUnix(context.Background(), web)
 	if err != nil {
@@ -314,7 +314,7 @@ func TestManagerPassesOverDeadConnections(t *testing.T) {
 		io.WriteString(live, "OK\n")
 		sidecar.Splice(&sidecar.BufConn{Conn: live, R: br}, up)
 	}()
-	time.Sleep(100 * time.Millisecond)
+	waitParked(t, m, "c1", 2)
 	c, err := sidecar.DialUnix(context.Background(), filepath.Join(m.chatDir("c1"), "net", loopSock))
 	if err != nil {
 		t.Fatal(err)
@@ -335,5 +335,24 @@ func TestManagerPassesOverDeadConnections(t *testing.T) {
 	m.Release("c1")
 	if _, err := sidecar.DialUnix(context.Background(), web); err == nil {
 		t.Error("web.sock outlived Release")
+	}
+}
+
+// waitParked waits until the chat's web.sock has taken n connections in.
+func waitParked(t *testing.T, m *Manager, chat string, n int) {
+	t.Helper()
+	for end := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		m.mu.Lock()
+		got := 0
+		if d := m.webs[chat]; d != nil {
+			got = len(d.parked)
+		}
+		m.mu.Unlock()
+		if got >= n {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatalf("%d of %d connections parked", got, n)
+		}
 	}
 }
