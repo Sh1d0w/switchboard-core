@@ -142,6 +142,9 @@ func Serve(args []string) error {
 	if _, err := eng.InitAuth(*authMode, *graceUntil, os.Stderr); err != nil {
 		return err
 	}
+	if err := eng.RemoveWorkflows(); err != nil { // (before Restore takes a workflow's chats back as consults)
+		return fmt.Errorf("removing workflows: %w", err)
+	}
 	eng.AfterRestore()
 	eng.Restore()
 	go eng.SweepRemovedRepos(ctx) // the server's own start: leftovers of removals done before there was a sweep

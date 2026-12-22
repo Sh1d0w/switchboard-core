@@ -94,8 +94,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			// server's addresses (the appendix: /whoami trims network for unpaired callers)
 			out["network"] = a.net.Summary() // read-only: it changes only from the server's shell
 		}
-		out["operator"] = true  // Operator's routes and stream are served (operator.go)
-		out["workflows"] = true // workflows, their runs and the Control Room are served (workflows.go)
+		out["operator"] = true // Operator's routes and stream are served (operator.go)
 		out["security"] = a.securityInfo(r)
 		writeJSON(w, 200, out)
 		return nil
@@ -106,7 +105,6 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a.feedRoutes(h)
 	a.logRoutes(h)
 	a.operatorRoutes(h)
-	a.workflowRoutes(h)
 	a.mailRoutes(h)
 	h("GET /api/v1/health", func(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, 200, map[string]any{"ok": true, "mode": "local", "version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "time": time.Now().UTC()})

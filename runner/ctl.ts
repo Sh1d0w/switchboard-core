@@ -10,8 +10,6 @@ export const SOCK_DIR = process.env.SB_SOCK_DIR || "/sb/sock"; // (tests point i
 // A consult agent's runner (a guest in its host chat's container: main.ts) reaches its own
 // control API through the host's socket, under /consult/<id>.
 export const GUEST = /^[A-Za-z0-9_-]{1,64}$/.test(process.env.SB_GUEST ?? "") ? process.env.SB_GUEST! : "";
-// a workflow's write block: a guest that commits and publishes like its host (guests.ts)
-export const WRITER = GUEST !== "" && process.env.SB_WRITER === "1";
 export const CTL_PREFIX = GUEST ? `/consult/${GUEST}` : "";
 
 export interface CtlResponse {

@@ -127,25 +127,6 @@ func TestGitWrapper(t *testing.T) {
 	if out, _ := run(nil, "diff", "--stat"); !strings.Contains(out, "1 file changed") {
 		t.Errorf("the refusals changed the work tree: %s", out)
 	}
-	// a workflow's write block (SB_WRITER) commits: it isn't held as a consult
-	if out, err := run(append(guest, "SB_WRITER=1"), "stash", "list"); err != nil || refused(out) {
-		t.Errorf("a write block's read: %v %s", err, out)
-	}
-	if out, err := run(append(guest, "SB_WRITER=1"), "checkout", "-q", "-b", "wb"); err != nil || refused(out) {
-		t.Errorf("a write block's switch: %v %s", err, out)
-	}
-	if out, err := run(append(guest, "SB_WRITER=1"), "commit", "-q", "-am", "by a block"); err != nil || refused(out) {
-		t.Errorf("a write block's commit: %v %s", err, out)
-	}
-	if out, err := run(nil, "reset", "-q", "--soft", "HEAD~1"); err != nil {
-		t.Fatalf("undoing it: %v %s", err, out)
-	}
-	if out, err := run(nil, "checkout", "-q", "main"); err != nil {
-		t.Fatalf("back: %v %s", err, out)
-	}
-	if out, err := run(nil, "reset", "-q"); err != nil {
-		t.Fatalf("unstage: %v %s", err, out)
-	}
 	if out, _ := run(nil, "diff", "--cached", "--stat"); strings.TrimSpace(out) != "" {
 		t.Errorf("the refusals staged: %s", out)
 	}

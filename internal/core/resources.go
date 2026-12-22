@@ -1642,7 +1642,6 @@ func (e *Engine) cleanResource(ctx context.Context, mid, kind, id string) (*Clea
 // dockerPreamble is the agent's line about Docker for agents ("" when it has none: its
 // project has it off, or its container started without it and hasn't started again).
 func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
-	t = e.resourceChat(t)
 	if !dockerOn(p) || leanChat(t) || isConsult(t) {
 		return ""
 	}

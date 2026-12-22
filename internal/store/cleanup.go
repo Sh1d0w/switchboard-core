@@ -115,12 +115,6 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		`DELETE FROM pull_requests WHERE project_id=?`,
 		`DELETE FROM pending_spawns WHERE project_id=?`,
 		`DELETE FROM feed_items WHERE project_id=?`,
-		`DELETE FROM workflow_steps WHERE run_id IN (SELECT id FROM workflow_runs WHERE project_id=?)`,
-		`DELETE FROM workflow_questions WHERE run_id IN (SELECT id FROM workflow_runs WHERE project_id=?)`,
-		`DELETE FROM workflow_events WHERE run_id IN (SELECT id FROM workflow_runs WHERE project_id=?)`,
-		`DELETE FROM workflow_runs WHERE project_id=?`,
-		`DELETE FROM workflow_versions WHERE workflow_id IN (SELECT id FROM workflows WHERE project_id=?)`,
-		`DELETE FROM workflows WHERE project_id=?`,
 		`DELETE FROM net_grant_log WHERE project_id=?`, // its network decisions' audit goes with it (netgrant.go)
 		`DELETE FROM mcp_project_servers WHERE project_id=?1 OR server_id IN (SELECT id FROM mcp_servers WHERE project_id=?1)`,
 		`DELETE FROM mcp_tool_policy WHERE project_id=?1 OR server_id IN (SELECT id FROM mcp_servers WHERE project_id=?1)`,
