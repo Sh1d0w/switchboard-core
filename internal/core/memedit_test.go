@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math/rand/v2"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -156,6 +159,8 @@ func TestMemoryEditReplacesAndAppends(t *testing.T) {
 		{"old's line break isn't lost", "a a\nb b\nc c\n", "b b\n", "x x", "a a\nx x\nc c\n"},
 		{"nor the one before it", "a a\nb b\nc c\n", "\nb b", "x x", "a a\nx x\nc c\n"},
 		{"new's line break adds no blank line", "a a\nb b\nc c\n", "b b", "x x\n", "a a\nx x\nc c\n"},
+		{"the blank line after it stays", "b b\n\n## H\n", "b b\n", "x x", "x x\n\n## H\n"},
+		{"and the one before it", "a a\n\nb b\n", "\nb b", "x x", "a a\n\nx x\n"},
 		{"stray blank lines go", "a a\n\n\n\nb b\n", "a a\n\n\n\nb b", "a a\n\nb b", "a a\n\nb b\n"},
 		{"stray blank lines after a line go", "a a\n\n\n\nb b\n", "a a\n\n\n\n", "a a", "a a\nb b\n"},
 	} {
@@ -179,6 +184,7 @@ func TestMemoryNoChangeIsNeverSaved(t *testing.T) {
 	m.seed("notes/n.md", editNote)
 	m.refused("memory_edit", map[string]any{"path": "notes/n.md", "old": "- one fact here", "new": "- one fact here"}, "nothing would change")
 	m.refused("memory_write", map[string]any{"path": "notes/n.md", "content": editNote}, "nothing would change")
+	m.refused("memory_write", map[string]any{"path": "notes/empty.md", "content": ""}, "new, empty file")
 	// blank lines at the end show in the diff
 	out := m.saved("memory_write", map[string]any{"path": "notes/n.md", "content": editNote + "\n\n"}, editNote+"\n\n")
 	if !strings.Contains(out, "+2 added") || !strings.HasSuffix(out, "\n+\n+\n") {
@@ -294,10 +300,67 @@ func TestNoteLinesLost(t *testing.T) {
 		{"separate items aren't one text", "- Use npm for the web client", "- Use npm\n- for the web client", true},
 		{"a short line in another line", "- npm", "- We publish with npm", true},
 		{"a short line under another heading", "## Staging\n\n- Port 8080\n\n## Production\n\n- Port 8080", "## Staging\n\n- Port 8080\n\n## Production\n", true},
+		{"a list of requests grows", "- Verified across #118/#122", "- Verified across #118/#122/#123", false},
+		{"one of its requests goes", "- Verified across #118/#122", "- Verified across #118/#123", true},
+		{"emphasis and quotes", "- A _very_ “slow” build", "- A **very** \"slow\" build", false},
+		{"a table's spaces", "| build | make app |", "|build|make app|", false},
+		{"a later stamp", "- The queue merges one at a time (2026-12-01)", "- The queue merges one at a time (2026-12-16)", false},
+		{"an earlier stamp", "- The key ends in winter (2026-12-16)", "- The key ends in winter (2026-12-01)", true},
+		{"its stamp gone", "- The key ends in winter (2026-12-16)", "- The key ends in winter", true},
+		{"turned around before a colon", "- Run make clean on prod", "- Never do this: run make clean on prod", true},
+		{"turned around after a comma", "- Deploy with make app", "- Deploy with make app, never", true},
+		{"called wrong", "- Run make clean on prod", "- Wrong: run make clean on prod", true},
+		{"no longer so", "- The API listens on port 8080", "- Formerly the API listens on port 8080", true},
+		{"hardly so", "- The queue is needed for merges", "- The queue is hardly needed for merges", true},
+		{"another value first", "The API uses port 8080", "The API uses port 9090 instead of 8080", true},
+		{"another value, then the old one", "The timeout is 30 seconds", "The timeout is 60 seconds, was 30 seconds", true},
+		{"a checkbox ticked", "- [ ] Rotate the deploy key", "- [x] Rotate the deploy key", true},
+		{"a name's case", "- Set DEBUG to see it all", "- Set debug to see it all", true},
+		{"a pattern's star", "- Ignore *.log in the repository", "- Ignore .log in the repository", true},
+		{"inline code between backticks in threes isn't a fence", "```make app``` builds it\n\n- The queue merges one at a time", "```make app``` builds it", true},
 		{"a short line's repeat", "## Staging\n\n- Port 8080\n- Port 8080", "## Staging\n\n- Port 8080", false},
 	} {
 		if lost := lostNoteLines(c.cur, c.next, nil); (len(lost) > 0) != c.lost {
 			t.Errorf("%s: lost %q, want lost: %v", c.name, lost, c.lost)
+		}
+	}
+}
+
+func TestMemoryEditRollsBackWhenGitFails(t *testing.T) {
+	m := newMemToolEnv(t)
+	m.seed("notes/n.md", editNote)
+	lock := filepath.Join(m.e.memoryDir(m.th.ProjectID), ".git", "index.lock")
+	if err := os.WriteFile(lock, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	args := map[string]any{"path": "notes/n.md", "content": editNote + "- more\n"}
+	m.refused("memory_write", args, "could not be committed", "Rolled back", "\n+- more")
+	m.refused("memory_edit", map[string]any{"path": "notes/new.md", "new": "- x"}, "Rolled back")
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	m.saved("memory_write", args, editNote+"- more\n")
+	if out, _ := git(m.e.memoryDir(m.th.ProjectID), "status", "--porcelain"); out != "" {
+		t.Errorf("left uncommitted: %s", out)
+	}
+}
+
+// The edit and its check work out the same text on their own, for any input.
+func TestMemoryEditMatchesItsCheck(t *testing.T) {
+	rnd := rand.New(rand.NewPCG(1, 2))
+	text := func(n int) string {
+		var b strings.Builder
+		for range rnd.IntN(n) {
+			b.WriteString([]string{"a", "b", "\n", "\n", " ", "- "}[rnd.IntN(6)])
+		}
+		return b.String()
+	}
+	for range 200_000 {
+		cur, old, new := text(12), text(5), text(5)
+		got, err := applyMemoryEdit("n.md", cur, old, new)
+		want, werr := rederiveMemoryEdit(cur, old, new)
+		if (err != nil) != (werr != nil) || got != want {
+			t.Fatalf("%q: %q → %q: %q (%v), its check: %q (%v)", cur, old, new, got, err, want, werr)
 		}
 	}
 }

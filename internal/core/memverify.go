@@ -136,10 +136,10 @@ func rederiveMemoryEdit(cur, old, new string) (string, error) {
 		}
 		return cur[:i] + new + cur[end:], nil
 	}
-	if opens && new[0] != '\n' && i > 0 && !br(i-1) {
+	if opens && new[0] != '\n' && i > 0 {
 		new = "\n" + new
 	}
-	if closes && new[len(new)-1] != '\n' && !br(end) {
+	if closes && new[len(new)-1] != '\n' {
 		new += "\n"
 	}
 	return cur[:i] + new + cur[end:], nil
@@ -158,6 +158,8 @@ func memFragmentError(f string) error {
 		"(for example, \"a closing parameter tag\"), or make the change in smaller calls. Nothing was written", f)
 }
 
+const maxDiffShown = 8000 // characters of a diff in a result
+
 // memDiffSummary is what a saved memory_edit/memory_write reports: size and lines before and
 // after, lines added and removed, and a short diff — a surprise is visible at once.
 func memDiffSummary(rel, before, after string, existed bool) string {
@@ -173,7 +175,7 @@ func memDiffSummary(rel, before, after string, existed bool) string {
 		if ls := strings.Split(d, "\n"); len(ls) > 40 {
 			d = strings.Join(ls[:40], "\n") + fmt.Sprintf("\n… %d more diff lines", len(ls)-40)
 		}
-		b.WriteString(d)
+		b.WriteString(cut(d, maxDiffShown))
 	} else {
 		b.WriteString("Only the file's final line break changed.\n")
 	}

@@ -70,7 +70,7 @@ project's chat (role `memory`), on its own branch from the project's base (`sb/m
 
 ### Facts are updated or archived, never dropped
 
-<!-- source: internal/core/memdedup.go (checkTidyFacts, movedToNotes, similarEntries), internal/core/prompts/memory-tidy.md -->
+<!-- source: internal/core/memdedup.go (checkTidyFacts, movedToNotes, similarEntries), internal/core/memnotes.go, internal/core/prompts/memory-tidy.md -->
 
 Like the rules, the facts are guarded by the server: whatever the tidy asks, even with
 `force`, a fact that was in `MEMORY.md` may go only when:
@@ -109,13 +109,19 @@ note it may add lines, and a line may go only when:
 
 - a copy of it stays (a line of one or two words: under the same headings);
 - a line or paragraph of the note still says all of it: the same words in order, with at most
-  three others between two of them, and no negation added or taken away. Punctuation,
-  formatting, articles and a `(2026-12-16)` stamp don't count; numbers, names, code and dates
-  in the text do; or
+  three others (and no number) between two of them, and no word in those sentences that turns
+  it around (*not*, *never*, *instead*, *formerly*, *was*). Punctuation, formatting and
+  articles don't count, and a `(2026-12-16)` stamp at the line's end may get later; numbers,
+  names, code, checkboxes and dates in the text count as written; or
 - it stands word for word in an `archive/` file.
 
 Anything else is refused, and the refusal lists the lines that would be lost, not the amended
 ones. So a fact moved into a note can't be dropped from there afterwards.
+
+This check reads words, not meaning. It lets through a contradiction in a sentence of its own
+("… Not true any more."), a later date in brackets that was no stamp, a line moved under
+another heading or list item, and the removal of a repeat under another heading. Headings and
+code blocks aren't checked. The tidy's diff shows all of these, and **Revert** undoes them.
 
 It changes memory only. Its tools are the memory tools, a question about a rule, and its
 report: it can't start agents, message agents, push, or write artifacts or skills, and no

@@ -648,7 +648,7 @@ Changes memory in place, safely alongside other agents. It does one of three thi
 
 - **Replace:** `old` (exact text that occurs once) becomes `new`.
 - **Remove:** `old` goes, when `new` is empty.
-- **Append:** `new` is added as a line, when `old` is left out. The file is created if missing.
+- **Append:** `new` is added as a line, when `old` is left out (without the line breaks around it). The file is created if missing.
 
 `old` and `new` both empty is refused, and so is an `old` of only whitespace: to remove blank lines, give the text around them as `old`. The prompts prefer it to `memory_write` for `RULES.md` and `MEMORY.md`.
 
@@ -672,7 +672,7 @@ too, and a restore that fails is reported as such), nothing is committed, and th
 tool-call markup fragment is refused with advice to reformat (`old` isn't scanned, so a line
 corrupted by such a fragment can still be removed). It fails if `old` isn't found, or occurs
 more than once, or if nothing would change. A refusal shows the change it attempted, as a diff
-(but for a character memory doesn't hold), and nothing is written. A line it adds to `RULES.md` or `MEMORY.md` that is very like an existing entry
+(but for a character memory doesn't hold), and nothing is written; a change git can't commit is rolled back too. A line it adds to `RULES.md` or `MEMORY.md` that is very like an existing entry
 (or, in `MEMORY.md`, like one of the user's rules) is refused, with that entry quoted and its
 line number: update it instead, or pass `force`. For one of the user's rules the refusal says
 to ask the user. A change to `RULES.md` that adds, rewords or removes a rule is refused, even
@@ -680,7 +680,7 @@ with `force`, unless the user's own message started the turn. Removing a whole l
 line break with it, and a line break at the end of `old` or `new` neither joins two lines nor
 adds a blank one. See [Memory hygiene](../concepts/memory-hygiene.md).
 
-<!-- source: internal/core/memverify.go:15-160, internal/core/env.go:852-1055, internal/core/memdedup.go:279-338 -->
+<!-- source: internal/core/memverify.go, internal/core/env.go (AgentMemoryEditSummary, applyMemoryEdit, commitMemory), internal/core/memdedup.go (findDuplicate) -->
 
 ### The memory tidy's tools
 

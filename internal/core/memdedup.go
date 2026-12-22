@@ -217,14 +217,10 @@ func plainText(line string) string {
 // or code), trimmed.
 func entryLines(text string) []string {
 	var out []string
-	fenced := false
+	fence, code := "", false
 	for _, l := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fenced = !fenced
-			continue
-		}
-		if fenced || t == "" || headingLevel(t) > 0 {
+		if fence, code = fenceStep(fence, t); code || t == "" || headingLevel(t) > 0 {
 			continue
 		}
 		out = append(out, t)
@@ -733,6 +729,9 @@ func (e *Engine) checkTidyNote(projectID, threadID, base, rel, cur, next string)
 	more := ""
 	if n := len(lost) - maxLostShown; n > 0 {
 		lost, more = lost[:maxLostShown], fmt.Sprintf("\n(and %d more)", n)
+	}
+	for i, l := range lost {
+		lost[i] = cut(l, 200)
 	}
 	return fmt.Errorf("Not saved: %s is a note memory relies on (MEMORY.md points to it, or you moved facts into it). "+
 		"A tidy may add to it, amend a line that keeps all it says, and remove repeats, but nothing else in the note or the archive holds these lines:\n%s%s\n"+

@@ -28,20 +28,32 @@ var setextRe = lazyRegexp(`^(=+|-+)[ \t]*$`)
 // listStart: a line that starts a list item (a setext underline under it is no heading).
 var listStart = lazyRegexp(`^([-*+]|[0-9]{1,9}[.)])([ \t]|$)`)
 
+// fenceStep follows code fences line by line: open is the fence a trimmed line t is in ("":
+// none); it returns the fence after t, and whether t is code or a fence itself. A line that
+// starts with inline code (```x``` ...) is text, and only the same marks close a fence.
+func fenceStep(open, t string) (string, bool) {
+	for _, m := range []string{"`", "~"} {
+		rest := strings.TrimLeft(t, m)
+		run := t[:len(t)-len(rest)]
+		switch {
+		case len(run) < 3:
+		case open == "" && (m == "~" || !strings.Contains(rest, m)):
+			return run, true
+		case open != "" && strings.HasPrefix(run, open) && strings.TrimSpace(rest) == "":
+			return "", true
+		}
+	}
+	return open, open != ""
+}
+
 func guardLines(text string) []guardLine {
 	raw := strings.Split(text, "\n")
 	out := make([]guardLine, len(raw))
-	fenced := false
+	fence := ""
 	for i, l := range raw {
 		t := strings.TrimSpace(l)
 		out[i].text = t
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			out[i].fence = true
-			fenced = !fenced
-			continue
-		}
-		if fenced {
-			out[i].fence = true
+		if fence, out[i].fence = fenceStep(fence, t); out[i].fence {
 			continue
 		}
 		if lvl, title, ok := atxHeading(t); ok {

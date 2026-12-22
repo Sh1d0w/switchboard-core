@@ -946,6 +946,9 @@ func (e *Engine) agentMemoryChange(projectID, threadID, rel, reason string, forc
 		return "", err
 	}
 	if next == cur {
+		if !existed {
+			return "", fmt.Errorf("Not saved: %s would be a new, empty file. Nothing was written", memRel(rel))
+		}
 		return "", fmt.Errorf("Not saved: nothing would change in %s. Nothing was written", memRel(rel))
 	}
 	if check != nil {
@@ -959,9 +962,29 @@ func (e *Engine) agentMemoryChange(projectID, threadID, rel, reason string, forc
 		}
 	}
 	if err := e.memoryWriteLocked(projectID, threadID, rel, next, reason); err != nil {
-		return "", withAttempt(err, rel, cur, next, existed)
+		return "", withAttempt(e.undoUncommitted(projectID, rel, cur, next, existed, err), rel, cur, next, existed)
 	}
 	return memDiffSummary(rel, cur, next, existed), nil
+}
+
+// undoUncommitted puts an agent's change back when it was written but git didn't commit it (err),
+// so that "Not saved" is true and the same call can be made again. (The work log's writes stay:
+// the next commit takes them along.)
+func (e *Engine) undoUncommitted(projectID, rel, cur, next string, existed bool, err error) error {
+	p, perr := e.safeMemPath(projectID, rel)
+	if perr != nil {
+		return err
+	}
+	if got, rerr := os.ReadFile(p); rerr != nil || string(got) != next {
+		return err // (commitMemory rolled it back itself)
+	}
+	if rerr := e.restoreMemoryFile(p, []byte(cur), existed); rerr != nil {
+		return fmt.Errorf("%s was written but not committed (%v), and restoring its previous state failed too (%v). Read the file before you go on", memRel(rel), err, rerr)
+	}
+	_, _ = git(e.memoryDir(projectID), "reset", "-q")
+	e.indexMemoryFile(projectID, memRel(rel))
+	e.memoryChanged(projectID)
+	return fmt.Errorf("Not saved: %s could not be committed (%v). Rolled back to its previous state", memRel(rel), err)
 }
 
 // applyMemoryEdit is MemoryEdit's change to a file's text: old (exactly once) becomes new,
@@ -999,10 +1022,10 @@ func applyMemoryEdit(rel, cur, old, new string) (string, error) {
 				new = "\n"
 			}
 		default:
-			if strings.HasPrefix(old, "\n") && !strings.HasPrefix(new, "\n") && !startsLine {
+			if strings.HasPrefix(old, "\n") && !strings.HasPrefix(new, "\n") && pre != "" {
 				new = "\n" + new
 			}
-			if strings.HasSuffix(old, "\n") && !strings.HasSuffix(new, "\n") && (post == "" || !endsLine) {
+			if strings.HasSuffix(old, "\n") && !strings.HasSuffix(new, "\n") {
 				new += "\n"
 			}
 		}
