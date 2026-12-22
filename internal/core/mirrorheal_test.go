@@ -273,12 +273,11 @@ func TestRepairThatWouldLoseWorkIsRefused(t *testing.T) {
 // Beyond repair in place: made anew with the old one kept, but not while a chat has it mounted.
 func TestMirrorBeyondRepairIsReplaced(t *testing.T) {
 	h := newHealRig(t)
-	if err := os.RemoveAll(filepath.Join(h.mirror, "objects")); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink("/nonexistent", filepath.Join(h.mirror, "objects")); err != nil {
-		t.Fatal(err)
-	}
+	base := mustGit(t, h.remote, "rev-parse", "main")
+	h.chat("sb/t1", base)
+	newer := h.commit("newer", h.mirror, "refs/heads/sb/t1") // (published, its report not here yet)
+	t.Setenv("FAKE_DOCKER_BEYOND_REPAIR", "1")
+	_ = os.Remove(filepath.Join(h.mirror, "HEAD"))
 	h.fake.update(func(s *fakeState) {
 		s.Boxes = append(s.Boxes, fakeBox{ID: "aaaaaaaaaaaa", Name: "chat", State: "running", Labels: map[string]string{"switchboard": "1"},
 			Mounts: []fakeMount{{Source: h.mirror, Destination: "/sb/repos/app.git"}}})
@@ -295,6 +294,17 @@ func TestMirrorBeyondRepairIsReplaced(t *testing.T) {
 	h.sound()
 	if len(h.removed()) != 1 {
 		t.Errorf("kept: %v", h.removed())
+	}
+	if s := h.e.MirrorStates(h.p)["app"]; !strings.Contains(s.Message, "sb/t1 ("+newer[:10]) || mustGit(t, h.mirror, "rev-parse", "sb/t1") != base {
+		t.Errorf("a branch went back without a word: %+v", s)
+	}
+	first := h.removed()[0]
+	for range 3 { // (an agent could go on)
+		_ = os.Remove(filepath.Join(h.mirror, "HEAD"))
+		h.ensure()
+	}
+	if kept := h.removed(); len(kept) != 2 || kept[0] != first {
+		t.Errorf("kept: %v", kept)
 	}
 }
 

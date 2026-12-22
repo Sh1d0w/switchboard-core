@@ -464,15 +464,51 @@ func GitContainerMounts(ctx context.Context, image string, reposDir string, rw b
 	if rw {
 		mode = ""
 	}
+	return gitContainer(ctx, image, reposDir, append([]string{reposDir + ":/sb/repos" + mode}, mounts...), script, args...)
+}
+
+// gitContainerFor is GitContainerMounts, writable, with one repository's mirror the only one
+// there: a link an agent planted in it leads to no other.
+func gitContainerFor(ctx context.Context, image, reposDir, repo, mount, script string, args ...string) (string, error) {
+	return gitContainer(ctx, image, reposDir, []string{filepath.Join(reposDir, repo+".git") + ":/sb/repos/" + repo + ".git", mount}, script, args...)
+}
+
+func gitContainer(ctx context.Context, image, reposDir string, mounts []string, script string, args ...string) (string, error) {
 	owner, done := gitRuns(reposDir) // (as the project's chats: chatuser.go)
 	defer done()
-	cmd := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", owner.RunAs(),
+	name := "switchboard-git-" + randomHex(8)
+	cmd := []string{"run", "--rm", "--name", name, "--pull=never", "--network", "none", "--user", owner.RunAs(),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g",
-		"--label", "switchboard=1", "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-e", "GIT_NO_LAZY_FETCH=1",
-		"-v", reposDir + ":/sb/repos" + mode}
+		"--label", "switchboard=1", "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-e", "GIT_NO_LAZY_FETCH=1"}
 	for _, m := range mounts {
 		cmd = append(cmd, "-v", m)
 	}
 	cmd = append(cmd, image, "sh", "-c", script, "sh")
-	return docker(ctx, append(cmd, args...)...)
+	// Given up, its container goes too, before the caller's locks do: killing "docker run" alone
+	// would leave it writing. (Removed until the command ends: it may only be on its way.)
+	run, kill := context.WithCancel(context.WithoutCancel(ctx))
+	defer kill()
+	ended := make(chan struct{})
+	go func() {
+		select {
+		case <-ended:
+			return
+		case <-ctx.Done():
+		}
+		for range 60 {
+			_, _ = docker(run, "rm", "-f", name)
+			select {
+			case <-ended:
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		kill() // (Docker doesn't answer)
+	}()
+	out, err := docker(run, append(cmd, args...)...)
+	close(ended)
+	if err != nil && ctx.Err() != nil {
+		return out, context.Cause(ctx)
+	}
+	return out, err
 }

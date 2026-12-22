@@ -12,6 +12,12 @@ import (
 
 func postSetupFailed(t *testing.T, e *Engine, rt *threadRT, body string) {
 	t.Helper()
+	if ps, _ := e.st.Projects(); len(ps) == 1 && len(ps[0].Repos) == 0 {
+		ps[0].Repos = []store.Repo{{Name: "shop", URL: "https://host/x"}}
+		if err := e.st.UpdateProject(&ps[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
 	rec := httptest.NewRecorder()
 	rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", "/setup-failed", strings.NewReader(body)))
 	if rec.Code != 204 {
@@ -113,4 +119,10 @@ func TestCleanGitOutput(t *testing.T) {
 	if got := cleanGitOutput(" a\x1b[31m\tb\n" + strings.Repeat("x", 3000) + "END "); len(got) > maxSetupStderr+3 || !strings.HasSuffix(got, "END") || strings.ContainsRune(got, '\x1b') {
 		t.Errorf("%q", got)
 	}
+}
+
+func ctlPost(rt *threadRT, path, body string) int {
+	rec := httptest.NewRecorder()
+	rt.ctl.ServeHTTP(rec, httptest.NewRequest("POST", path, strings.NewReader(body)))
+	return rec.Code
 }

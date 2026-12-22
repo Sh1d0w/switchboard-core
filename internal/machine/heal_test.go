@@ -25,10 +25,11 @@ esac
 T=$(mktemp -d); trap 'rm -rf "$T"' EXIT
 at=(-e "s#(^|[^A-Za-z0-9_.}/$-])/tmp\b#\1$T#g")
 while [ $# -gt 0 ]; do
-  if [ "$1" = -v ]; then IFS=: read -r host in _ <<< "$2"; at+=(-e "s#(^|[^A-Za-z0-9_.}/$-])$in\b#\1$host#g"); shift 2; continue; fi
+  if [ "$1" = -v ]; then IFS=: read -r host in _ <<< "$2"; case "$in" in /sb/repos/*) in=/sb/repos host=$(dirname "$host") ;; esac; at+=(-e "s#(^|[^A-Za-z0-9_.}/$-])$in\b#\1$host#g"); shift 2; continue; fi
   if [ "$1" = sh ] && [ "$2" = -c ]; then script=$3; shift 4; break; fi
   shift
 done
+[ -z "$BEYOND_REPAIR" ] || case "$script" in *sb-damaged*) echo "BAD still broken"; exit 0 ;; esac
 cd "$T"; sh -c "$(sed -E "${at[@]}" <<< "$script")" sh "$@"
 `
 
@@ -37,6 +38,7 @@ type copyRig struct {
 	a                   *Agent
 	pid, src, copy, tip string
 	mine                string // sb/t1's commit, on the control plane too
+	noUpstream          bool   // the control plane doesn't serve its copy of the remote
 }
 
 func newCopyRig(t *testing.T) *copyRig {
@@ -55,6 +57,10 @@ func newCopyRig(t *testing.T) *copyRig {
 	gitT(t, r.src, "checkout", "-q", "-b", "sb/t1")
 	r.mine = r.commit("mine")
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		if r.noUpstream && strings.HasSuffix(q.URL.Path, "/upstream") {
+			http.Error(w, "out of reach", http.StatusBadGateway)
+			return
+		}
 		refs := map[string]string{"refs/heads/main": r.tip}
 		if !strings.HasSuffix(q.URL.Path, "/upstream") {
 			refs["refs/heads/sb/t1"] = r.mine
@@ -136,7 +142,11 @@ func TestMachineRepairsItsCopies(t *testing.T) {
 		"HEAD gone":            func() { _ = os.Remove(filepath.Join(r.copy, "HEAD")) },
 		"objects cut short":    func() { r.breakObjects(r.copy) },
 		"upstream damaged too": func() { r.breakObjects(r.copy); r.breakObjects(up) },
-		"objects gone":         func() { _ = os.RemoveAll(filepath.Join(r.copy, "objects")) },
+		"objects a link": func() {
+			_ = os.RemoveAll(filepath.Join(r.copy, "objects"))
+			_ = os.Symlink("/nonexistent", filepath.Join(r.copy, "objects"))
+		},
+		"objects gone": func() { _ = os.RemoveAll(filepath.Join(r.copy, "objects")) },
 	} {
 		harm()
 		if err := r.start(); err != nil {
@@ -158,10 +168,8 @@ func TestMachineRepairsItsCopies(t *testing.T) {
 // Beyond repair, it's replaced, but not from under a running chat.
 func TestMachineReplacesACopyBeyondRepair(t *testing.T) {
 	r := newCopyRig(t)
-	_ = os.RemoveAll(filepath.Join(r.copy, "objects"))
-	if err := os.Symlink("/nonexistent", filepath.Join(r.copy, "objects")); err != nil {
-		t.Fatal(err)
-	}
+	_ = os.Remove(filepath.Join(r.copy, "HEAD"))
+	t.Setenv("BEYOND_REPAIR", "1")
 	t.Setenv("BOX_MOUNT", r.copy)
 	if err := r.start(); err == nil || !strings.Contains(err.Error(), "running chats") {
 		t.Fatalf("mounted: %v", err)
@@ -178,12 +186,26 @@ func TestMachineReplacesACopyBeyondRepair(t *testing.T) {
 
 func TestMachineResync(t *testing.T) {
 	r := newCopyRig(t)
+	up := filepath.Join(r.a.paths("", r.pid).Upstream, "app.git")
+	r.breakObjects(up) // (only the copy of the remote is damaged)
+	if err := r.a.resync(t.Context(), json.RawMessage(`{"project_id":"`+r.pid+`","repo":"app"}`)); err != nil {
+		t.Fatal(err)
+	}
+	gitT(t, up, "fsck", "--full", "--no-dangling")
 	if err := r.a.resync(t.Context(), json.RawMessage(`{"project_id":"../x","repo":"app"}`)); err == nil {
 		t.Error("a path as a project")
 	}
 	if err := r.a.resync(t.Context(), json.RawMessage(`{"project_id":"`+r.pid+`","repo":"other"}`)); err != nil {
 		t.Errorf("one with no copy here: %v", err)
 	}
+	// the remote's copy can't be had: said, and the shared one is repaired all the same
+	_ = os.Remove(filepath.Join(r.copy, "HEAD"))
+	r.noUpstream = true
+	if err := r.a.resync(t.Context(), json.RawMessage(`{"project_id":"`+r.pid+`","repo":"app"}`)); err == nil || !strings.Contains(err.Error(), "app's remote") {
+		t.Errorf("%v", err)
+	}
+	r.sound()
+	r.noUpstream = false
 	r.breakObjects(r.copy)
 	if err := r.a.resync(t.Context(), json.RawMessage(`{"project_id":"`+r.pid+`","repo":"app"}`)); err != nil {
 		t.Fatal(err)

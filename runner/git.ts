@@ -132,7 +132,7 @@ export async function prepareWorkspace(): Promise<Workspace> {
 }
 
 const mirrorOf = (r: { name: string }) => `${MIRRORS}/${r.name}.git`;
-const cloning = () => path.join(WORK, ".scratch", ".sb-cloning"); // (on /work's file system, to rename from; .scratch: one left by a killed container isn't unsaved work)
+const cloning = () => path.join(WORK, ".sb-cloning"); // (on /work's file system, to rename from; core/done.go doesn't take one left behind for unsaved work)
 
 // checkout makes one repository's checkout beside its place and moves it there whole, so one
 // cut short is never taken for a checkout. A failure is tried once more (another chat may have
@@ -141,7 +141,7 @@ async function checkout(r: (typeof REPOS)[number], dir: string, deadline: number
   const tmp = path.join(cloning(), r.name);
   for (let last = false; ; last = true) {
     try {
-      await cloneInto(r, tmp, deadline);
+      await cloneInto(r, tmp, deadline, problems);
       break;
     } catch (e: any) {
       fs.rmSync(tmp, { recursive: true, force: true });
@@ -160,15 +160,24 @@ async function checkout(r: (typeof REPOS)[number], dir: string, deadline: number
   fs.renameSync(tmp, dir);
 }
 
-async function cloneInto(r: (typeof REPOS)[number], tmp: string, deadline: number) {
+async function cloneInto(r: (typeof REPOS)[number], tmp: string, deadline: number, problems: string[]) {
   const left = () => Math.max(1, deadline - Date.now());
   fs.mkdirSync(cloning(), { recursive: true });
   await git(["clone", "-q", "--no-checkout", "--", mirrorOf(r), tmp], WORK, left());
   upstreamSet.delete(r.name); // (a new clone has no upstream remote yet)
-  await ensureUpstreamRemote(r, tmp, left());
+  let stale = false;
+  try {
+    await ensureUpstreamRemote(r, tmp, left());
+  } catch (e) {
+    // (not there, after a restore from a backup with the remote out of reach: the mirror will do)
+    if (fs.existsSync(path.join(UPSTREAMS, `${r.name}.git`, "HEAD"))) throw e;
+    stale = true;
+    problems.push(`${r.name}: the server has no copy of its remote now, so this chat starts from what the project had`);
+  }
   let start = "HEAD";
   if (BRANCH && (await verify(`origin/${BRANCH}`, tmp))) start = `origin/${BRANCH}`;
   else if (r.base?.startsWith("upstream/") && (await verify(r.base, tmp))) start = r.base; // (the repository's branch as the project sets it, or a pull-request helper's)
+  else if (stale && r.base?.startsWith("upstream/")) start = `origin/${r.base.slice("upstream/".length)}`;
   else if (r.base && (await verify(`origin/${r.base}`, tmp))) start = `origin/${r.base}`;
   else if (r.upstream && (await verify("upstream/HEAD", tmp))) start = "upstream/HEAD";
   else if (!(await verify("HEAD", tmp))) {

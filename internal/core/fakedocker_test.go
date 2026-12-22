@@ -197,6 +197,10 @@ func fakeDocker(args []string) int {
 	}
 	if cmd == "run" && os.Getenv("FAKE_DOCKER_SCRIPTS") != "" && len(pos) > 3 && pos[1] == "sh" && pos[2] == "-c" {
 		withFakeState(path, func(s *fakeState) { s.Calls = append(s.Calls, "script "+strings.Join(pos[5:], " ")) })
+		if os.Getenv("FAKE_DOCKER_BEYOND_REPAIR") != "" && pos[3] == mirrorRepairScript {
+			fmt.Println("BAD still broken")
+			return 0
+		}
 		return runScriptHere(opts["-v"], pos[3], pos[5:])
 	}
 	format := first(append(opts["--format"], opts["-f"]...))
@@ -381,6 +385,9 @@ func runScriptHere(mounts []string, script string, args []string) int {
 	at := map[string]string{"/tmp": tmp}
 	for _, m := range mounts {
 		if p := strings.Split(m, ":"); len(p) >= 2 {
+			if strings.HasPrefix(p[1], "/sb/repos/") { // (one repository's mirror)
+				p[0], p[1] = filepath.Dir(p[0]), "/sb/repos"
+			}
 			at[p[1]] = p[0]
 		}
 	}

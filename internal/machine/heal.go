@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
@@ -51,6 +50,17 @@ func (a *Agent) healCopies(ctx context.Context, pid string, repos []string, deep
 	if err != nil {
 		return err
 	}
+	var upErr error
+	if deep { // (a chat's checkout reads both copies)
+		for _, repo := range names {
+			if err := a.soundUpstream(ctx, image, pid, repo, mirror); err != nil {
+				if ctx.Err() != nil {
+					return context.Cause(ctx)
+				}
+				upErr = errors.Join(upErr, fmt.Errorf("this machine's copy of %s's remote: %w", repo, err)) // (its other copy is still seen to)
+			}
+		}
+	}
 	bad, err := core.CheckMirrors(ctx, image, mirror, deep, names)
 	if err != nil {
 		if deep {
@@ -71,7 +81,7 @@ func (a *Agent) healCopies(ctx context.Context, pid string, repos []string, deep
 		a.sound.Store(pid+"/"+repo, core.MirrorPrint(at(repo)))
 		log.Printf("project %s: this machine's copy of %s was repaired", pid, repo)
 	}
-	return nil
+	return upErr
 }
 
 // healCopy repairs one copy in place, or, beyond repair and with no chat using it, has the
@@ -79,50 +89,70 @@ func (a *Agent) healCopies(ctx context.Context, pid string, repos []string, deep
 func (a *Agent) healCopy(ctx context.Context, image, pid, repo, mirror string) error {
 	a.seeded.Delete(pid + "/" + repo)
 	up := filepath.Join(a.paths("", pid).Upstream, repo+".git")
-	if _, err := os.Stat(up); err == nil {
-		if _, err := core.Git(ctx, up, "rev-list", "--objects", "--all", "--quiet"); err != nil && ctx.Err() == nil {
-			if err := os.RemoveAll(up); err != nil { // (this machine's own, and the sync brings it back)
-				return err
-			}
-		}
-	}
-	if err := a.syncUpstream(ctx, pid, repo, nil); err != nil {
+	if err := a.soundUpstream(ctx, image, pid, repo, mirror); err != nil {
 		log.Printf("project %s: %s upstream: %v", pid, repo, err)
+		up = ""
 	}
-	lost, bad, err := core.RepairMirror(ctx, image, mirror, up, repo, "", nil)
+	rep, err := core.RepairMirror(ctx, image, mirror, up, repo, nil, nil)
 	if ctx.Err() != nil {
 		return context.Cause(ctx)
 	}
-	skip := a.liveBranches(pid)
-	if err == nil && len(lost) > 0 {
+	if err != nil {
+		return err
+	}
+	bad, skip := rep.Bad, a.liveBranches(pid)
+	if len(rep.Lost) > 0 {
 		var refs []string
-		for _, l := range lost {
+		for _, l := range rep.Lost {
 			refs = append(refs, l.Ref)
 		}
-		if err = core.DropMirrorRefs(ctx, image, mirror, repo, refs); err == nil {
-			skip = slices.DeleteFunc(skip, func(ref string) bool { return slices.Contains(refs, ref) })
-			var still map[string]string
-			if still, err = core.CheckMirrors(ctx, image, mirror, true, []string{repo}); err == nil {
-				bad = still[repo]
-			}
+		if err := core.DropMirrorRefs(ctx, image, mirror, repo, refs); err != nil {
+			return err
 		}
+		skip = slices.DeleteFunc(skip, func(ref string) bool { return slices.Contains(refs, ref) })
+		still, err := core.CheckMirrors(ctx, image, mirror, true, []string{repo})
+		if err != nil {
+			return err
+		}
+		bad = still[repo]
 	}
-	if err == nil && bad == "" {
+	if bad == "" {
 		return a.syncCopy(ctx, pid, repo, mirror, skip, false, nil)
 	}
-	log.Printf("project %s: this machine's copy of %s couldn't be repaired in place: %v %s", pid, repo, err, bad)
+	log.Printf("project %s: this machine's copy of %s couldn't be repaired in place: %s", pid, repo, bad)
 	m := filepath.Join(mirror, repo+".git")
 	if err := core.MirrorFree(ctx, m); err != nil {
 		return err
 	}
-	removed := filepath.Join(filepath.Dir(mirror), "removed")
-	if err := os.MkdirAll(removed, 0o700); err != nil {
-		return err
-	}
-	if err := os.Rename(m, filepath.Join(removed, fmt.Sprintf("%s.git.%d", repo, time.Now().Unix()))); err != nil {
+	if _, err := core.SetDamagedAside(m, filepath.Join(filepath.Dir(mirror), "removed"), image); err != nil {
 		return err
 	}
 	return a.syncCopy(ctx, pid, repo, mirror, nil, false, nil)
+}
+
+// soundUpstream brings this machine's copy of a repository's remote up to date, emptied first
+// when it's damaged (the directory stays: chats mount it).
+func (a *Agent) soundUpstream(ctx context.Context, image, pid, repo, mirror string) error {
+	dir := a.paths("", pid).Upstream
+	up := filepath.Join(dir, repo+".git")
+	if _, err := os.Stat(up); err == nil {
+		bad, err := core.CheckUpstream(ctx, image, mirror, dir, repo)
+		if err != nil {
+			return err
+		}
+		if bad != "" {
+			log.Printf("project %s: this machine's copy of %s's remote is damaged (%s): taking it again", pid, repo, bad)
+			for _, n := range []string{"packed-refs", "refs", "objects"} {
+				if err := os.RemoveAll(filepath.Join(up, n)); err != nil {
+					return err
+				}
+			}
+			if out, err := core.Git(ctx, "", "init", "-q", "--bare", up); err != nil {
+				return fmt.Errorf("%v: %s", err, out)
+			}
+		}
+	}
+	return a.syncUpstream(ctx, pid, repo, nil)
 }
 
 // resync is the control plane's Resync of a repository, for this machine's copy: nothing when

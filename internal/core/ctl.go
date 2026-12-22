@@ -90,8 +90,12 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if rt.host != "" { // (a consult agent prepares no workspace)
-			http.Error(w, "not a chat of its own", http.StatusForbidden)
+		if rt.host != "" || rt.prepared.Load() { // (a consult agent prepares no workspace)
+			http.Error(w, "no workspace is being prepared", http.StatusConflict)
+			return
+		}
+		if f.Failed = e.ownFailures(rt.id, f.Failed); len(f.Failed) == 0 {
+			http.Error(w, "none of the project's repositories", http.StatusBadRequest)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
@@ -498,7 +502,11 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				}
 				rt.mu.Unlock()
 			}
+			if ev.Type == "run_started" {
+				rt.prepared.Store(true) // (a runner from before this server's start said "ready" to the last one)
+			}
 			if ev.Type == "runner" && runnerState(ev.Payload) == "ready" {
+				rt.prepared.Store(true)
 				e.cloneRetried.Delete(t.ID)
 				var show bool
 				if ev.Payload, show = withStartSpan(t.ID, ev.Payload); !show {

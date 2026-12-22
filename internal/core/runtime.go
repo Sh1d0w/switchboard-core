@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
@@ -60,6 +61,7 @@ type threadRT struct {
 	lastLimit     time.Time   // last rate-limit notice shown
 	limits        []time.Time // recent rate-limited responses (usage.go, rateLimited)
 	startMu       sync.Mutex
+	prepared      atomic.Bool // its workspace is ready: a setup-failed comes too late (setupfailed.go)
 
 	machine string       // where the container runs: store.LocalMachine or a machine id
 	started time.Time    // when its runtime was made (a machine may take a while to report it)
@@ -647,7 +649,10 @@ func (e *Engine) ensureRunning(threadID string) { e.startChat(threadID, false) }
 
 // startChat is ensureRunning; warm: ahead of any message (WarmUp), so a failure is only logged
 // and the chat's status doesn't change.
-func (e *Engine) startChat(threadID string, warm bool) {
+func (e *Engine) startChat(threadID string, warm bool) { e.startChatIn(e.bgCtx, threadID, warm) }
+
+// startChatIn is startChat, given up with ctx too.
+func (e *Engine) startChatIn(ctx context.Context, threadID string, warm bool) {
 	if t, err := e.st.Thread(threadID); err == nil && isConsult(t) {
 		return // its runner runs in its host's container, started once (startGuest): nothing starts it again
 	}
@@ -668,7 +673,7 @@ func (e *Engine) startChat(threadID string, warm bool) {
 	defer l.Unlock()
 	// A delete, the user's Stop or Done give the start up (e.starts): they'd wait for all of it
 	// otherwise, image builds and an offline machine included. Then it fails silently.
-	ctx, end := e.starts.begin(e.bgCtx, threadID)
+	ctx, end := e.starts.begin(ctx, threadID)
 	defer end()
 	defer e.dropStaleStart(threadID)
 	if ctx.Err() != nil {

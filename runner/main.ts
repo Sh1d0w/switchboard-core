@@ -598,13 +598,12 @@ function goneIfEnded(status: number) {
 // container, so the runner only waits.
 async function setupFailed(failed: RepoFailure[], ok: number, total: number): Promise<never> {
   for (;;) {
+    let heard = false;
     try {
-      const r = await ctl("POST", "/setup-failed", { failed, ok, total });
-      if (r.status < 300) break;
+      heard = (await ctl("POST", "/setup-failed", { failed, ok, total })).status < 500;
     } catch {}
-    await sleep(1000);
+    await sleep(heard ? 60_000 : 1000); // (said again: a server that stopped right after hearing it knows nothing of it)
   }
-  for (;;) await sleep(60_000);
 }
 
 async function main() {

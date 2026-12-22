@@ -172,9 +172,9 @@ make status                                # running? which chat containers are 
   once more: check the server's free disk space, then **Resync** the repository in Project
   settings → General.
 
-- **`the shared copy of … is damaged and can't be repaired without losing work that isn't on its remote`**:
-  The named branches' commits are gone from the server's copy and aren't on the remote. Nothing
-  was replaced. Restore the repository from a backup. If somebody still has those commits, push
+- **`the shared copy of … is damaged (or: missing) and can't be made whole again without losing work that isn't on its remote`**:
+  The named branches' commits are gone from the server's copy and aren't on the remote. The
+  branches were left as they are. Restore the repository from a backup. If somebody still has those commits, push
   them to the remote and **Resync**. To go on without them, remove the repository from the
   project, save, and add it again.
 

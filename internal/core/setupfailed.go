@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -59,9 +60,31 @@ func (f setupFailure) error() error {
 	var b strings.Builder
 	fmt.Fprintf(&b, "the chat didn't start: %d of %d repositories couldn't be checked out", len(f.Failed), f.Total)
 	for _, r := range f.Failed {
-		fmt.Fprintf(&b, "\n%s (from %s): %s", r.Name, r.Source, r.Message)
+		msg := []rune(strings.Join(strings.Fields(r.Message), " "))
+		if len(msg) > 300 { // (all of it is in the event's repositories)
+			msg = append(msg[:300], '…')
+		}
+		fmt.Fprintf(&b, "\n%s (from %s): %s", r.Name, r.Source, string(msg))
 	}
 	return errors.New(b.String())
+}
+
+// ownFailures are the failures that name a repository of the chat's project, each once.
+func (e *Engine) ownFailures(threadID string, failed []repoFailure) (own []repoFailure) {
+	t, err := e.st.Thread(threadID)
+	if err != nil {
+		return nil
+	}
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil {
+		return nil
+	}
+	for _, r := range ProjectRepos(p) {
+		if i := slices.IndexFunc(failed, func(f repoFailure) bool { return f.Name == r.Name }); i >= 0 {
+			own = append(own, failed[i])
+		}
+	}
+	return own
 }
 
 // setupFailed ends the start of a chat whose workspace lacks a repository: an error the apps
@@ -106,17 +129,21 @@ func (e *Engine) endFailedSetup(rt *threadRT, f setupFailure) (again func()) {
 				e.mirrorSuspect.Store(mirrorKey(t.ProjectID, name), true)
 			}
 			e.StopContainer(rt.id)
+			ctx, end := e.starts.begin(e.bgCtx, rt.id) // (from here on, a Stop or a delete ends it)
 			return func() {
+				defer end()
 				if rt.machine != store.LocalMachine { // (it cloned from that machine's copies)
-					ctx, cancel := context.WithTimeout(e.bgCtx, 20*time.Minute)
+					mctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 					defer cancel()
 					for _, name := range damaged {
-						if err := e.command(ctx, rt.machine, "resync", map[string]string{"project_id": t.ProjectID, "repo": name}); err != nil {
+						if err := e.command(mctx, rt.machine, "resync", map[string]string{"project_id": t.ProjectID, "repo": name}); err != nil {
 							log.Printf("project %s: resyncing %s on %s: %v", t.ProjectID, name, rt.machine, err)
 						}
 					}
 				}
-				e.startChat(rt.id, s.warm)
+				if ctx.Err() == nil {
+					e.startChatIn(ctx, rt.id, s.warm)
+				}
 			}
 		}
 	}

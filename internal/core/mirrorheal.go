@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -29,6 +30,9 @@ import (
 // mirrorChecks is shared by both scripts: look prints what's wrong with the repository in the
 // current directory (nothing: it's sound); deep also reads every object.
 const mirrorChecks = `
+# stopped <exit code> <stderr>: git was killed or had no memory, which says nothing about the repository
+stopped() { [ "$1" -gt 128 ] || grep -qiE 'out of memory|cannot allocate|malloc' "$2"; }
+sure() { [ ! -e /tmp/unsure ] || { echo "git was stopped, or ran out of memory" >&2; exit 3; }; }
 look() {
   if [ -L HEAD ] || ! [ -f HEAD ] || ! [ -d objects ] || ! [ -d refs ]; then echo "its HEAD, objects or refs are missing"; return; fi
   $G rev-parse --git-dir >/dev/null 2>/tmp/e || { echo "git can't open it: $(tail -n 1 /tmp/e)"; return; }
@@ -44,7 +48,7 @@ look() {
   # (only chats' branches: a repository that had no commits when they started)
   if $G rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
     $G ls-tree -r HEAD >/dev/null 2>/tmp/e || { echo "its files can't be read: $(tail -n 1 /tmp/e)"; return; }
-  elif cut -d' ' -f2 /tmp/refs | grep '^refs/heads/' | grep -qv '^refs/heads/sb/'; then echo "its HEAD names a branch it doesn't have"; return
+  elif [ -z "$nohead" ] && cut -d' ' -f2 /tmp/refs | grep '^refs/heads/' | grep -qv '^refs/heads/sb/'; then echo "its HEAD names a branch it doesn't have"; return
   fi
   for i in objects/pack/*.idx; do
     [ -e "$i" ] || continue
@@ -54,7 +58,11 @@ look() {
 deep() {
   bad=$(look); [ -z "$bad" ] || { echo "$bad"; return; }
   [ -s /tmp/refs ] || return 0
-  $G rev-list --objects --all --quiet >/dev/null 2>/tmp/e || { echo "objects are missing: $(tail -n 1 /tmp/e)"; return; }
+  rc=0; $G rev-list --objects --all --quiet >/dev/null 2>/tmp/e || rc=$?
+  if [ $rc -ne 0 ]; then
+    if stopped $rc /tmp/e; then : > /tmp/unsure; else echo "objects are missing: $(tail -n 1 /tmp/e)"; fi
+    return
+  fi
   $G fsck --full --no-dangling --no-reflogs --no-progress >/tmp/o 2>&1 || :
   if damaged /tmp/o | grep -q .; then echo "objects are damaged: $(grep -m 1 -E 'corrupt|mismatch|unable|packfile|inflate' /tmp/o)"; fi
 }
@@ -64,31 +72,42 @@ damaged() {
   for p in objects/pack/*.pack; do
     [ -e "$p" ] || continue
     rc=0; $G -c pack.threads=1 -c core.bigFileThreshold=50m index-pack --verify "$p" >/dev/null 2>/tmp/v || rc=$?
-    # (killed or out of memory: that says nothing about the pack)
-    [ $rc -eq 0 ] || [ $rc -gt 128 ] || grep -qi 'memory' /tmp/v || echo "$p"
+    [ $rc -eq 0 ] || stopped $rc /tmp/v || echo "$p"
   done
 }
 `
 
-// mirrorCheckScript: "BAD <repo> <what>" for each repository that isn't sound, then DONE.
+// mirrorCheckScript: "BAD <repo> <what>" for each repository that isn't sound, then DONE. Mode
+// "up" is deep for the upstream copies in /up, whose HEAD is the remote's.
 const mirrorCheckScript = `mode="$1"; shift
-G="` + gitSafe + `"
+G="` + gitSafe + `" at=/sb/repos nohead=""
+if [ "$mode" = up ]; then
+  mode=deep nohead=1 at=/up
+  printf '[safe]\n\tdirectory = *\n' > ` + fetchSafe + `
+  G="env ` + gitSafeEnv + ` GIT_CONFIG_GLOBAL=` + fetchSafe + ` ` + gitSafeArgs + `"
+fi
 ` + mirrorChecks + `
 for repo in "$@"; do
-  cd "/sb/repos/$repo.git" 2>/dev/null || { echo "BAD $repo it can't be opened"; continue; }
-  bad=$($mode); [ -z "$bad" ] || echo "BAD $repo $(printf %s "$bad" | tr '\n' ' ')"
+  cd "$at/$repo.git" 2>/dev/null || { echo "BAD $repo it can't be opened"; continue; }
+  bad=$($mode); sure; [ -z "$bad" ] || echo "BAD $repo $(printf %s "$bad" | tr '\n' ' ')"
 done
 echo DONE`
 
-// mirrorRepairScript repairs one mirror in place: <repo> <upstream's default branch or "">
-// {<ref> <recorded tip>}. /up is the upstream copy (an empty directory when there's none).
-// "LOST <ref> <sha>": a recorded tip, or a published branch, whose commits are gone; then
-// "SOUND", or "BAD <what>". What it takes out of use is kept in the mirror's sb-damaged.
+// mirrorRepairScript repairs one mirror in place, the only one it sees: <repo> <branches HEAD
+// may name, best first> {<ref> <recorded tip>}. /up is the upstream copy (an empty directory
+// when there's none). "LOST <ref> <sha>": a recorded tip, or a published branch, whose commits
+// are gone; "BACK <ref> <sha>": a branch gone back to its recorded tip from a commit that's
+// gone; then "SOUND", or "BAD <what>". Ending any other way says nothing about the mirror. What
+// it takes out of use is kept in the mirror's sb-damaged.
 const mirrorRepairScript = `set -e
 repo="$1"; def="$2"; shift 2
 cd "/sb/repos/$repo.git"
-G="` + gitSafe + `"
+G="` + gitSafe + `" nohead=""
 ` + gitFetch + mirrorChecks + `
+# a mirror has no links; one an agent planted would lead what follows elsewhere
+find . -type l -exec rm -f {} +
+chmod -R u+rwX . 2>/dev/null || :
+[ -d sb-damaged ] || rm -f sb-damaged
 ls sb-damaged 2>/dev/null | sort -n | head -n -2 | while read -r old; do rm -rf "sb-damaged/$old"; done
 keep="sb-damaged/$(date +%s)"
 aside() { mkdir -p "$keep"; mv -f "$1" "$keep/$(printf %s "$1" | tr / _)"; }
@@ -99,15 +118,15 @@ fmt=sha1
 if [ -n "$up" ]; then fmt=$($U rev-parse --show-object-format); else fmt=$($G rev-parse --show-object-format 2>/dev/null || echo sha1); fi
 # files git needs to open it at all; its config and hooks are an agent's to write, so both start afresh
 find . -name '*.lock' -type f -mmin +10 -delete 2>/dev/null || :
-[ ! -L objects ] && [ ! -L refs ] || { echo "BAD its objects or refs are a link"; exit 0; }
+for d in objects objects/pack objects/info refs refs/heads refs/tags refs/heads/sb; do [ ! -e $d ] || [ -d $d ] || aside $d; done
 mkdir -p objects/pack objects/info refs/heads refs/tags
 rm -rf hooks objects/info/alternates
 if [ "$fmt" = sha256 ]; then printf '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n'
 else printf '[core]\n\trepositoryformatversion = 0\n\tbare = true\n'; fi > /tmp/config
-[ -f config ] && [ ! -L config ] || rm -rf config
-cp /tmp/config config.sb-new; mv -f config.sb-new config
-case "$(head -c 300 HEAD 2>/dev/null)" in "ref: refs/heads/"*) [ ! -L HEAD ] || bad=1 ;; *) bad=1 ;; esac
-if [ -n "$bad" ]; then rm -rf HEAD; echo "ref: refs/heads/${def:-main}" > HEAD; fi
+[ -f config ] || rm -rf config
+rm -rf config.sb-new; cp /tmp/config config.sb-new; mv -f config.sb-new config
+case "$(head -c 300 HEAD 2>/dev/null)" in "ref: refs/heads/"*) bad="" ;; *) bad=1 ;; esac
+if [ -n "$bad" ]; then b="${def%% *}"; rm -rf HEAD; echo "ref: refs/heads/${b:-main}" > HEAD; fi
 if [ -f packed-refs ] && ! $G for-each-ref >/dev/null 2>&1; then
   cp packed-refs /tmp/packed; aside packed-refs
   grep -E '^([0-9a-f]{40}|[0-9a-f]{64}) refs/[^ ]+$' /tmp/packed > packed-refs || :
@@ -116,7 +135,11 @@ fi
 # whole <sha>: everything it needs is here (what one before it needed isn't walked again)
 whole() {
   [ -n "$1" ] || return 1
-  { echo "$1"; sed 's/^/^/' /tmp/good; } | $G rev-list --objects --quiet --stdin >/dev/null 2>&1 || return 1
+  rc=0; { echo "$1"; sed 's/^/^/' /tmp/good; } | $G rev-list --objects --quiet --stdin >/dev/null 2>/tmp/w || rc=$?
+  if [ $rc -ne 0 ]; then
+    if stopped $rc /tmp/w; then : > /tmp/unsure; sure; fi
+    return 1
+  fi
   echo "$1" >> /tmp/good
 }
 # damaged objects go out of the way (git takes an object from a bad file before a good one)
@@ -134,12 +157,13 @@ rm -rf objects/info/commit-graphs
 # upstream's objects, whole: a fetch would leave out what the mirror's branches claim to have
 clean() { GIT_DIR=/tmp/clean.git GIT_OBJECT_DIRECTORY="$PWD/objects" $G "$@"; }
 $G init -q --bare --object-format="$fmt" /tmp/clean.git
-need=""
-if [ -n "$up" ]; then
-  $U for-each-ref --format='%(objectname)' | sort -u > /tmp/uptips
-  while read -r sha; do whole "$sha" || { need=1; break; }; done < /tmp/uptips
-fi
-if [ -n "$need" ]; then
+complete() { # what the mirror itself names is all here (upstream's newer commits aren't missed)
+  $G for-each-ref --format='%(objectname)' >/tmp/have 2>/tmp/e && [ ! -s /tmp/e ] || return 1
+  $G rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1 || return 1
+  while [ $# -ge 2 ]; do whole "$2" || return 1; shift 2; done
+  while read -r sha; do whole "$sha" || return 1; done < /tmp/have
+}
+if [ -n "$up" ] && ! complete "$@"; then
   mkfifo /tmp/pipe
   $U pack-objects --all --stdout -q </dev/null >/tmp/pipe & packer=$!
   clean index-pack --stdin </tmp/pipe >/dev/null
@@ -151,11 +175,15 @@ put() { $G update-ref "$1" "$2" 2>/dev/null || { [ ! -f "$1" ] || aside "$1"; $G
 while [ $# -ge 2 ]; do
   ref="$1"; want="$2"; shift 2
   cur=$($G rev-parse -q --verify "$ref^{commit}" 2>/dev/null) || cur=""
+  raw=$($G rev-parse -q --verify "$ref" 2>/dev/null) || raw=""
   if [ "$cur" = "$want" ] || { [ "$ref" != refs/heads/sb/main ] && whole "$cur" && $G merge-base --is-ancestor "$want" "$cur" 2>/dev/null; }; then whole "$cur" && continue; fi
-  if whole "$want"; then put "$ref" "$want"; else echo "LOST $ref $want"; fi
+  if whole "$want"; then
+    put "$ref" "$want"
+    [ "$ref" = refs/heads/sb/main ] || [ -z "$raw" ] || [ "$raw" = "$want" ] || echo "BACK $ref $raw"
+  else echo "LOST $ref $want"; fi
 done
 # the other branches: upstream's follow it, agents' stay
-find refs/heads -type f | while read -r f; do
+find refs -type f ! -name '*.lock' | while read -r f; do
   grep -qE '^([0-9a-f]{40}|[0-9a-f]{64})$' "$f" || case "$f" in refs/heads/sb/*) echo "LOST $f -" ;; *) aside "$f" ;; esac
 done
 $G for-each-ref --format='%(objectname) %(refname)' 2>/dev/null > /tmp/all || :
@@ -166,10 +194,11 @@ while read -r sha ref; do
     if whole "$new"; then put "$ref" "$new"; else $G update-ref -d "$ref"; fi ;;
   esac
 done < /tmp/all
-# HEAD: the branch it names, else upstream's default, else the project's base
+# HEAD: the branch it names, else the best there is
 head=$($G symbolic-ref HEAD 2>/dev/null) || head=""
 if ! $G rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
-  for b in "${head#refs/heads/}" "$def" main master; do
+  any=$($G for-each-ref --format='%(refname)' refs/heads | grep -v '^refs/heads/sb/' | head -n 1) || :
+  for b in "${head#refs/heads/}" $def main master "${any#refs/heads/}"; do
     [ -n "$b" ] || continue
     if ! $G rev-parse -q --verify "refs/heads/$b^{commit}" >/dev/null 2>&1 && [ -n "$up" ]; then
       new=$($U rev-parse -q --verify "refs/heads/$b") || new=""
@@ -178,7 +207,7 @@ if ! $G rev-parse -q --verify 'HEAD^{commit}' >/dev/null 2>&1; then
     if $G rev-parse -q --verify "refs/heads/$b^{commit}" >/dev/null 2>&1; then $G symbolic-ref HEAD "refs/heads/$b"; break; fi
   done
 fi
-bad=$(deep); if [ -n "$bad" ]; then echo "BAD $(printf %s "$bad" | tr '\n' ' ')"; else echo SOUND; fi`
+bad=$(deep); sure; if [ -n "$bad" ]; then echo "BAD $(printf %s "$bad" | tr '\n' ' ')"; else echo SOUND; fi`
 
 // mirrorDropScript removes branches whose commits are gone: <repo> <ref>...
 const mirrorDropScript = `repo="$1"; shift
@@ -192,7 +221,7 @@ func DropMirrorRefs(ctx context.Context, image, reposDir, repo string, refs []st
 		return err
 	}
 	defer done()
-	_, err = GitContainer(ctx, image, reposDir, true, empty, "/in:ro", mirrorDropScript, append([]string{repo}, refs...)...)
+	_, err = gitContainerFor(ctx, image, reposDir, repo, empty+":/in:ro", mirrorDropScript, append([]string{repo}, refs...)...)
 	return err
 }
 
@@ -211,7 +240,18 @@ func CheckMirrors(ctx context.Context, image, reposDir string, deep bool, repos 
 		return nil, err
 	}
 	defer done()
-	out, err := GitContainer(ctx, image, reposDir, false, empty, "/in:ro", mirrorCheckScript, append([]string{mode}, repos...)...)
+	return checkRepos(ctx, image, reposDir, empty, mode, repos)
+}
+
+// CheckUpstream reads a repository's upstream copy whole, and says what's wrong with it ("":
+// it's sound).
+func CheckUpstream(ctx context.Context, image, reposDir, upstreamDir, repo string) (string, error) {
+	bad, err := checkRepos(ctx, image, reposDir, upstreamDir, "up", []string{repo})
+	return bad[repo], err
+}
+
+func checkRepos(ctx context.Context, image, reposDir, up, mode string, repos []string) (map[string]string, error) {
+	out, err := GitContainer(ctx, image, reposDir, false, up, "/up:ro", mirrorCheckScript, append([]string{mode}, repos...)...)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errMirrorUnchecked, err)
 	}
@@ -232,24 +272,31 @@ func CheckMirrors(ctx context.Context, image, reposDir string, deep bool, repos 
 // RecordedRef is a branch of a mirror and the commit it's known to have had.
 type RecordedRef struct{ Ref, SHA string }
 
-// RepairMirror repairs a mirror in place from the upstream copy up ("" or absent: none). lost
-// are the branches whose commits neither has; bad is what's still wrong ("": it's sound).
-func RepairMirror(ctx context.Context, image, reposDir, up, repo, def string, recorded []RecordedRef) (lost []RecordedRef, bad string, err error) {
+// MirrorRepair is how a repair in place ended.
+type MirrorRepair struct {
+	Lost []RecordedRef // branches whose commits neither the mirror nor upstream has
+	Back []RecordedRef // branches that went back to their recorded tips, from these lost commits
+	Bad  string        // what's still wrong ("": it's sound)
+}
+
+// RepairMirror repairs a mirror in place from the upstream copy up ("" or absent: none). heads
+// are the branches its HEAD may name, best first. An error says nothing about the mirror.
+func RepairMirror(ctx context.Context, image, reposDir, up, repo string, heads []string, recorded []RecordedRef) (rep MirrorRepair, err error) {
 	if up == "" || !exists(filepath.Join(up, "HEAD")) {
 		empty, done, err := emptyDir()
 		if err != nil {
-			return nil, "", err
+			return rep, err
 		}
 		defer done()
 		up = empty
 	}
-	args := []string{repo, def}
+	args := []string{repo, strings.Join(heads, " ")}
 	for _, r := range recorded {
 		args = append(args, r.Ref, r.SHA)
 	}
-	out, err := GitContainer(ctx, image, reposDir, true, up, "/up:ro", mirrorRepairScript, args...)
+	out, err := gitContainerFor(ctx, image, reposDir, repo, up+":/up:ro", mirrorRepairScript, args...)
 	if err != nil {
-		return nil, "", errors.New(cleanGitOutput(err.Error()))
+		return rep, errors.New(cleanGitOutput(err.Error()))
 	}
 	ended := false
 	for _, line := range strings.Split(out, "\n") {
@@ -258,17 +305,19 @@ func RepairMirror(ctx context.Context, image, reposDir, up, repo, def string, re
 		case line == "SOUND":
 			ended = true
 		case strings.HasPrefix(line, "BAD "):
-			ended, bad = true, cleanGitOutput(line[4:])
+			ended, rep.Bad = true, cleanGitOutput(line[4:])
+		case len(f) == 3 && f[0] == "BACK" && ValidRef(f[1]):
+			rep.Back = append(rep.Back, RecordedRef{f[1], f[2]})
 		case len(f) == 3 && f[0] == "LOST" && ValidRef(f[1]):
-			if r := (RecordedRef{f[1], strings.TrimPrefix(f[2], "-")}); !slices.ContainsFunc(lost, func(l RecordedRef) bool { return l.Ref == r.Ref }) {
-				lost = append(lost, r)
+			if r := (RecordedRef{f[1], strings.TrimPrefix(f[2], "-")}); !slices.ContainsFunc(rep.Lost, func(l RecordedRef) bool { return l.Ref == r.Ref }) {
+				rep.Lost = append(rep.Lost, r)
 			}
 		}
 	}
 	if !ended {
-		return nil, "", errors.New("the repair ended early")
+		return MirrorRepair{}, errors.New("the repair ended early")
 	}
-	return lost, bad, nil
+	return rep, nil
 }
 
 // emptyDir is a directory with nothing in it to mount where a script expects one.
@@ -305,10 +354,15 @@ func MirrorPrint(m string) string {
 	return b.String()
 }
 
-// mirrorWhole: a directory whose HEAD names a branch (read as files, never with git).
+// mirrorWhole: a directory whose HEAD names a branch, whatever its name (read as files, never
+// with git).
 func mirrorWhole(m string) bool {
-	fi, err := os.Lstat(m)
-	return err == nil && fi.IsDir() && ReadHead(m) != ""
+	if fi, err := os.Lstat(m); err != nil || !fi.IsDir() {
+		return false
+	}
+	b, err := readSmall(filepath.Join(m, "HEAD"), 300)
+	branch, ok := strings.CutPrefix(strings.TrimSpace(string(b)), "ref: refs/heads/")
+	return err == nil && ok && branch != "" && !strings.ContainsFunc(branch, func(r rune) bool { return r <= ' ' || r == 0x7f })
 }
 
 // MirrorState is what's known of a repository's mirror, for the apps.
@@ -334,7 +388,7 @@ func (e *Engine) MirrorStates(p *store.Project) map[string]MirrorState {
 		s, known := v.(MirrorState)
 		switch _, err := os.Lstat(m); {
 		case errors.Is(err, fs.ErrNotExist):
-			if known || r.URL != "" && exists(e.upstreamPath(p.ID, r.Name)) || len(e.recordedRefs(p, r.Name)) > 0 {
+			if known || len(e.recordedRefs(p, r.Name)) > 0 {
 				if s.State == "" || s.State == "ok" {
 					s = MirrorState{State: "missing", Message: "the server's shared copy is gone", Checked: s.Checked}
 				}
@@ -369,29 +423,48 @@ func (e *Engine) recordedRefs(p *store.Project, repo string) []RecordedRef {
 	return out
 }
 
-// errMirrorLost: work the server knows of is in neither the mirror nor the upstream copy.
-func errMirrorLost(repo string, lost []RecordedRef) error {
+// refNames lists branches for a message, with their commits.
+func refNames(refs []RecordedRef) []string {
 	var names []string
-	for _, l := range lost {
+	for _, l := range refs {
 		n := strings.TrimPrefix(l.Ref, "refs/heads/")
 		if len(l.SHA) > 10 {
 			n += " (" + l.SHA[:10] + ")"
 		}
 		names = append(names, n)
 	}
+	return names
+}
+
+// errMirrorLost: work the server knows of is in neither the mirror nor the upstream copy.
+// state: "missing" or "damaged".
+func errMirrorLost(repo, state string, lost []RecordedRef) error {
+	names := refNames(lost)
 	more := ""
 	if len(names) > 5 {
 		more = fmt.Sprintf(" and %d more", len(names)-5)
 		names = names[:5]
 	}
-	return fmt.Errorf("the shared copy of %s is damaged and can't be repaired without losing work that isn't on its remote: %s%s. "+
-		"Nothing was replaced. Restore the repository from a backup, or, to go on without that work, remove it from the project and add it again", repo, strings.Join(names, ", "), more)
+	return fmt.Errorf("the shared copy of %s is %s and can't be made whole again without losing work that isn't on its remote: %s%s. "+
+		"Restore the repository from a backup, or, to go on without that work, remove it from the project and add it again", repo, state, strings.Join(names, ", "), more)
 }
 
 // ensureMirrors makes sure every repository of the project has a sound mirror: one that isn't
 // there is made (a clone of the host-only upstream copy, or a fresh seeded repository), a
 // damaged one is repaired. Chats starting together wait for one check, one seed, one repair.
 func (e *Engine) ensureMirrors(ctx context.Context, p *store.Project) error {
+	_, err := e.healMirrors(ctx, p)
+	return err
+}
+
+// upstreamLook is what a look at a repository's upstream copy came to.
+type upstreamLook struct {
+	did string // how it was mended
+	err error  // it isn't sound, and couldn't be mended
+}
+
+// healMirrors is ensureMirrors; it also answers how the upstream copies it had to read were.
+func (e *Engine) healMirrors(ctx context.Context, p *store.Project) (map[string]upstreamLook, error) {
 	var suspect []store.Repo
 	for _, r := range ProjectRepos(p) {
 		if !e.mirrorSound(p, r.Name) {
@@ -399,29 +472,42 @@ func (e *Engine) ensureMirrors(ctx context.Context, p *store.Project) error {
 		}
 	}
 	if len(suspect) == 0 {
-		return nil
+		return nil, nil
 	}
 	l := e.lock("make-mirrors:" + p.ID)
-	l.Lock()
+	if err := lockCtx(ctx, l); err != nil {
+		return nil, err
+	}
 	defer l.Unlock()
 	if err := mkdirChatReads(e.reposDir(p.ID)); err != nil { // (git runs there as the chat's user)
-		return err
+		return nil, err
 	}
 	var look, deep []string
-	repos := map[string]store.Repo{}
+	repos, ups := map[string]store.Repo{}, map[string]upstreamLook{}
+	heal := func(r store.Repo) error {
+		if _, done := ups[r.Name]; !done && r.URL != "" {
+			ups[r.Name] = e.soundUpstream(ctx, p, r)
+		}
+		return e.healMirror(ctx, p, r, ups[r.Name].err)
+	}
 	for _, r := range suspect {
 		if e.mirrorSound(p, r.Name) || !e.repoSavedNow(p.ID, r.Name) {
 			continue // (a start this one waited for saw to it; or it left the project meanwhile)
 		}
 		repos[r.Name] = r
 		if !mirrorWhole(e.mirrorPath(p.ID, r.Name)) {
-			if err := e.healMirror(ctx, p, r); err != nil {
-				return err
+			if err := heal(r); err != nil {
+				return ups, err
 			}
 			continue
 		}
 		if _, ok := e.mirrorSuspect.Load(mirrorKey(p.ID, r.Name)); ok {
 			deep = append(deep, r.Name)
+			if r.URL != "" { // (a clone reads both copies)
+				if ups[r.Name] = e.soundUpstream(ctx, p, r); ups[r.Name].err != nil {
+					log.Printf("project %s: %v", p.ID, ups[r.Name].err)
+				}
+			}
 		} else {
 			look = append(look, r.Name)
 		}
@@ -435,6 +521,9 @@ func (e *Engine) ensureMirrors(ctx context.Context, p *store.Project) error {
 		}
 		bad, err := e.checkMirrors(ctx, p, c.deep, c.names)
 		if err != nil {
+			if ctx.Err() != nil {
+				return ups, context.Cause(ctx)
+			}
 			// (a chat that then can't clone doesn't start either: setupfailed.go)
 			log.Printf("project %s: looking at the shared copies of its repositories: %v", p.ID, err)
 			continue
@@ -443,9 +532,22 @@ func (e *Engine) ensureMirrors(ctx context.Context, p *store.Project) error {
 			if bad[name] == "" {
 				continue
 			}
-			if err := e.healMirror(ctx, p, repos[name]); err != nil {
-				return err
+			if err := heal(repos[name]); err != nil {
+				return ups, err
 			}
+		}
+	}
+	return ups, nil
+}
+
+// lockCtx takes the lock, or gives up with ctx (a stopped or deleted chat doesn't wait for
+// another one's repair).
+func lockCtx(ctx context.Context, l *sync.Mutex) error {
+	for !l.TryLock() {
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(100 * time.Millisecond):
 		}
 	}
 	return nil
@@ -484,20 +586,26 @@ func (e *Engine) checkMirrors(ctx context.Context, p *store.Project, deep bool, 
 			continue
 		}
 		e.mirrorPrints.Store(key, prints[n])
-		e.mirrorSuspect.Delete(key)
+		if deep {
+			e.mirrorSuspect.Delete(key)
+		}
 		e.noteMirror(p, n, "ok", "")
 	}
 	return bad, nil
 }
 
 // healMirror makes a missing mirror and repairs a damaged one. What it can't do without
-// losing recorded work it refuses, and leaves as it was.
-func (e *Engine) healMirror(ctx context.Context, p *store.Project, r store.Repo) (err error) {
+// losing recorded work it refuses. upErr: the upstream copy can't be used.
+func (e *Engine) healMirror(ctx context.Context, p *store.Project, r store.Repo, upErr error) (err error) {
 	bl := e.lock("base:" + p.ID) // (sb/main stays put meanwhile: base.go)
-	bl.Lock()
+	if err := lockCtx(ctx, bl); err != nil {
+		return err
+	}
 	defer bl.Unlock()
 	l := e.lock("mirror:" + p.ID + "/" + r.Name)
-	l.Lock()
+	if err := lockCtx(ctx, l); err != nil {
+		return err
+	}
 	defer l.Unlock()
 	if !e.repoSavedNow(p.ID, r.Name) {
 		return nil
@@ -508,6 +616,7 @@ func (e *Engine) healMirror(ctx context.Context, p *store.Project, r store.Repo)
 	did := ""
 	defer func() {
 		switch {
+		case ctx.Err() != nil: // (cut short: nothing new is known)
 		case err != nil && missing:
 			e.noteMirror(p, r.Name, "missing", err.Error())
 		case err != nil:
@@ -522,16 +631,14 @@ func (e *Engine) healMirror(ctx context.Context, p *store.Project, r store.Repo)
 		return fmt.Errorf("the shared copy of %s: %v", r.Name, serr)
 	}
 	recorded := e.recordedRefs(p, r.Name)
-	if r.URL != "" {
-		if err := e.soundUpstream(ctx, p, r, !missing); err != nil {
-			return err
-		}
-	}
 	if missing {
-		if err := e.rebuildable(p, r, recorded); err != nil {
+		if upErr != nil {
+			return upErr
+		}
+		if err := e.rebuildable(p, r, "missing", recorded); err != nil {
 			return err
 		}
-		if err := e.buildMirror(ctx, p, r, m, recorded); err != nil {
+		if err := e.buildMirror(ctx, p, r, m, recorded, nil); err != nil {
 			return err
 		}
 		if len(recorded) > 0 {
@@ -540,49 +647,58 @@ func (e *Engine) healMirror(ctx context.Context, p *store.Project, r store.Repo)
 		}
 		return nil
 	}
-	var why string
+	up, why := "", "it isn't a directory"
+	if r.URL != "" && upErr == nil {
+		up = e.upstreamPath(p.ID, r.Name)
+	}
 	if fi.IsDir() {
 		image, _, err := e.EnsureBaseImage(ctx, func(string) {})
 		if err != nil {
 			return err
 		}
-		def := ""
-		if r.URL != "" {
-			def = defaultBranch(e.upstreamPath(p.ID, r.Name))
-		}
-		if def != "" && !ValidRef("refs/heads/"+def) {
-			def = ""
-		}
-		lost, bad, err := RepairMirror(ctx, image, e.reposDir(p.ID), e.upstreamPath(p.ID, r.Name), r.Name, def, recorded)
-		switch {
-		case ctx.Err() != nil:
+		rep, err := RepairMirror(ctx, image, e.reposDir(p.ID), up, r.Name, headBranches(up, r), recorded)
+		if ctx.Err() != nil {
 			return context.Cause(ctx)
-		case err == nil && len(lost) > 0:
-			return errMirrorLost(r.Name, lost)
-		case err == nil && bad == "":
-			did = "it was damaged, and was repaired"
+		}
+		if err == nil && len(rep.Lost) > 0 {
+			err = errMirrorLost(r.Name, "damaged", rep.Lost)
+			if upErr != nil {
+				err = fmt.Errorf("%w. (%w)", err, upErr)
+			}
+			return err
+		}
+		if err != nil {
+			return fmt.Errorf("the shared copy of %s is damaged, and its repair was cut short: %v", r.Name, err)
+		}
+		if rep.Bad == "" {
+			did = "it was damaged, and was repaired" + wentBack(rep.Back)
 			log.Printf("project %s: the shared copy of %s: %s", p.ID, r.Name, did)
 			return nil
-		case err != nil:
-			why = err.Error()
-		default:
-			why = bad
 		}
-	} else {
-		why = "it isn't a directory"
+		why = rep.Bad
 	}
 	log.Printf("project %s: the shared copy of %s couldn't be repaired in place: %s", p.ID, r.Name, why)
 	// Beyond repair: made anew, the old one kept aside. Its branches the server has no record
-	// of count too.
+	// of count too; what they have beyond their recorded tips is named.
+	var back []RecordedRef
 	for ref, sha := range ReadRefs(m) {
-		if strings.HasPrefix(ref, "refs/heads/sb/") && !slices.ContainsFunc(recorded, func(x RecordedRef) bool { return x.Ref == ref }) {
+		if !strings.HasPrefix(ref, "refs/heads/sb/") {
+			continue
+		}
+		switch i := slices.IndexFunc(recorded, func(x RecordedRef) bool { return x.Ref == ref }); {
+		case i < 0:
 			recorded = append(recorded, RecordedRef{ref, sha})
+		case recorded[i].SHA != sha && ref != "refs/heads/"+mainBranch:
+			back = append(back, RecordedRef{ref, sha})
 		}
 	}
 	if r.URL == "" {
 		return fmt.Errorf("the shared copy of %s is damaged (%s) and it has no remote to make it again from. Restore the repository from a backup", r.Name, why)
 	}
-	if err := e.rebuildable(p, r, recorded); err != nil {
+	if upErr != nil {
+		return fmt.Errorf("the shared copy of %s is damaged (%s): %w", r.Name, why, upErr)
+	}
+	if err := e.rebuildable(p, r, "damaged", recorded); err != nil {
 		return err
 	}
 	if fi.IsDir() {
@@ -590,21 +706,62 @@ func (e *Engine) healMirror(ctx context.Context, p *store.Project, r store.Repo)
 			return fmt.Errorf("the shared copy of %s is damaged (%s): %w", r.Name, why, err)
 		}
 	}
-	aside, err := e.setAside(p.ID, r.Name+".git")
+	aside := ""
+	err = e.buildMirror(ctx, p, r, m, recorded, func() (err error) {
+		if aside, err = SetDamagedAside(m, e.removedDir(p.ID), e.images.BaseTag()); err != nil {
+			return fmt.Errorf("the shared copy of %s is damaged (%s), and moving it aside failed: %v", r.Name, why, err)
+		}
+		return nil
+	})
 	if err != nil {
-		return fmt.Errorf("the shared copy of %s is damaged (%s), and moving it aside failed: %v", r.Name, why, err)
-	}
-	if err := e.buildMirror(ctx, p, r, m, recorded); err != nil {
 		return err
 	}
-	did = "it was beyond repair, and was made again from the remote; the old one is kept in the project's removed folder"
-	log.Printf("project %s: the shared copy of %s was beyond repair (%s): moved to %s and made again", p.ID, r.Name, why, aside)
+	did = "it was beyond repair, and was made again from the remote; the old one is kept in the project's removed folder" + wentBack(back)
+	log.Printf("project %s: the shared copy of %s was beyond repair (%s): moved to %s and made again%s", p.ID, r.Name, why, aside, wentBack(back))
 	return nil
+}
+
+// wentBack names the branches a repair put back to their recorded tips.
+func wentBack(refs []RecordedRef) string {
+	if len(refs) == 0 {
+		return ""
+	}
+	return ". These branches went back to the last commit recorded for them, and are published again from their chats' workspaces: " + strings.Join(refNames(refs), ", ")
+}
+
+// headBranches are the branches a mirror's HEAD may name, best first: upstream's default and
+// the project's.
+func headBranches(up string, r store.Repo) (names []string) {
+	if up != "" {
+		names = append(names, defaultBranch(up))
+	}
+	names = append(names, r.Branch)
+	return slices.DeleteFunc(names, func(b string) bool { return b == "" })
+}
+
+// SetDamagedAside moves a mirror beyond repair to the removed folder. The first one kept there
+// (it holds the branches from before) and the latest stay; an agent could make them at will.
+func SetDamagedAside(m, removed, image string) (string, error) {
+	if err := os.MkdirAll(removed, 0o700); err != nil {
+		return "", err
+	}
+	kept := filepath.Join(removed, filepath.Base(m)+".damaged-")
+	dest := fmt.Sprintf("%s%d", kept, time.Now().UnixNano())
+	if err := os.Rename(m, dest); err != nil {
+		return "", err
+	}
+	if old, _ := filepath.Glob(kept + "*"); len(old) > 2 {
+		slices.Sort(old)
+		for _, d := range old[1 : len(old)-1] {
+			_ = RemoveTree(d, image)
+		}
+	}
+	return dest, nil
 }
 
 // rebuildable refuses a new mirror that would lack recorded work: only what the upstream copy
 // has comes back with it.
-func (e *Engine) rebuildable(p *store.Project, r store.Repo, recorded []RecordedRef) error {
+func (e *Engine) rebuildable(p *store.Project, r store.Repo, state string, recorded []RecordedRef) error {
 	var lost []RecordedRef
 	for _, x := range recorded {
 		if r.URL != "" {
@@ -615,7 +772,7 @@ func (e *Engine) rebuildable(p *store.Project, r store.Repo, recorded []Recorded
 		lost = append(lost, x)
 	}
 	if len(lost) > 0 {
-		return errMirrorLost(r.Name, lost)
+		return errMirrorLost(r.Name, state, lost)
 	}
 	return nil
 }
@@ -643,24 +800,40 @@ func MirrorFree(ctx context.Context, m string) error {
 	}
 }
 
-// soundUpstream makes sure the host's own copy of the remote is there and, deep, that nothing
-// in it is missing: a damaged one is cloned again (its directory stays: chats mount it).
-func (e *Engine) soundUpstream(ctx context.Context, p *store.Project, r store.Repo, deep bool) error {
+// soundUpstream makes sure the host's own copy of the remote is there and whole: a damaged one
+// is cloned again (its directory stays: chats mount it).
+func (e *Engine) soundUpstream(ctx context.Context, p *store.Project, r store.Repo) (look upstreamLook) {
 	up := e.upstreamPath(p.ID, r.Name)
 	l := e.lock("upstream:" + up) // (as refreshUpstream, which may clone it too)
-	l.Lock()
+	if err := lockCtx(ctx, l); err != nil {
+		return upstreamLook{err: err}
+	}
 	defer l.Unlock()
-	if err := e.ensureUpstream(ctx, p, r); err != nil {
-		return err
+	if !exists(filepath.Join(up, "HEAD")) {
+		return upstreamLook{err: e.ensureUpstream(ctx, p, r)}
 	}
-	if !deep {
-		return nil
+	image, _, err := e.EnsureBaseImage(ctx, func(string) {})
+	if err != nil {
+		return upstreamLook{err: err}
 	}
-	_, err := gitEnvCtx(ctx, up, nil, "rev-list", "--objects", "--all", "--quiet")
-	if err == nil || ctx.Err() != nil {
-		return context.Cause(ctx)
+	bad, err := CheckUpstream(ctx, image, e.reposDir(p.ID), e.upstreamDir(p.ID), r.Name)
+	if ctx.Err() != nil {
+		return upstreamLook{err: context.Cause(ctx)}
 	}
-	log.Printf("project %s: the upstream copy of %s is damaged, cloning it again: %v", p.ID, r.Name, err)
+	if err != nil {
+		return upstreamLook{err: fmt.Errorf("the server's copy of %s's remote couldn't be checked: %w", r.Name, err)}
+	}
+	if bad == "" {
+		return look
+	}
+	log.Printf("project %s: the upstream copy of %s is damaged (%s), cloning it again", p.ID, r.Name, bad)
+	if err := e.recloneUpstream(ctx, p, r, up); err != nil {
+		return upstreamLook{err: fmt.Errorf("the server's copy of %s's remote is damaged (%s), and cloning it again failed: %s", r.Name, bad, redactURL(gitReason(err)))}
+	}
+	return upstreamLook{did: "the server's copy of its remote was damaged, and was cloned again"}
+}
+
+func (e *Engine) recloneUpstream(ctx context.Context, p *store.Project, r store.Repo, up string) error {
 	g, err := e.remoteGit(ctx, r)
 	if err != nil {
 		return err
@@ -671,9 +844,13 @@ func (e *Engine) soundUpstream(ctx context.Context, p *store.Project, r store.Re
 	}
 	defer os.RemoveAll(tmp)
 	if _, err := g.run(ctx, tmp, "clone", "--bare", "--quiet", "--no-local", "--no-recurse-submodules", "--", g.url(), "x"); err != nil {
-		return fmt.Errorf("the server's copy of %s's remote is damaged, and cloning it again failed: %s", r.Name, redactURL(gitReason(err)))
+		return err
 	}
-	for _, name := range []string{"HEAD", "config", "packed-refs", "refs", "objects"} {
+	// (HEAD goes first and comes last: a copy cut short in between is cloned again)
+	if err := os.RemoveAll(filepath.Join(up, "HEAD")); err != nil {
+		return err
+	}
+	for _, name := range []string{"config", "packed-refs", "refs", "objects", "HEAD"} {
 		if err := os.RemoveAll(filepath.Join(up, name)); err != nil {
 			return err
 		}
@@ -684,48 +861,68 @@ func (e *Engine) soundUpstream(ctx context.Context, p *store.Project, r store.Re
 	return nil
 }
 
+// forgetMirrors drops what's known of the mirrors whose key has this prefix (mirrorKey).
+func (e *Engine) forgetMirrors(prefix string) {
+	for _, m := range []*sync.Map{&e.mirrorPrints, &e.mirrorSuspect, &e.mirrorStates} {
+		m.Range(func(k, _ any) bool {
+			if strings.HasPrefix(k.(string), prefix) {
+				m.Delete(k)
+			}
+			return true
+		})
+	}
+}
+
+// ResyncResult is how a Resync ended.
+type ResyncResult struct {
+	MirrorState
+	Problems []string `json:"problems,omitempty"` // what went wrong beside it: the remote, a machine's copy
+}
+
 // ResyncRepo checks a repository's mirror thoroughly and repairs it, for the user: the same
 // repair a chat's start makes. The remote is fetched first, and the machines that have copies
 // of the project's repositories look at theirs.
-func (e *Engine) ResyncRepo(ctx context.Context, projectID, repo string) (MirrorState, error) {
+func (e *Engine) ResyncRepo(ctx context.Context, projectID, repo string) (res ResyncResult, err error) {
 	p, err := e.st.Project(projectID)
 	if err != nil {
-		return MirrorState{}, err
+		return res, err
 	}
 	r, err := findRepo(p, repo)
 	if err != nil {
-		return MirrorState{}, err
+		return res, err
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Minute) // (an app closed meanwhile doesn't leave it half done)
 	defer cancel()
-	var notes []string
 	if r.URL != "" {
 		up := e.upstreamPath(p.ID, r.Name)
 		upstreamFetched.Delete(up)
 		upstreamFailed.Delete(up)
 		if !e.refreshOneUpstream(ctx, p, r, "") {
 			if f, ok := upstreamFailed.Load(up); ok {
-				notes = append(notes, f.(upstreamFailure).msg)
+				res.Problems = append(res.Problems, f.(upstreamFailure).msg)
 			}
 		}
 	}
 	e.mirrorSuspect.Store(mirrorKey(p.ID, r.Name), true)
 	one := *p
 	one.Repos = []store.Repo{r}
-	if err := e.ensureMirrors(ctx, &one); err != nil {
-		return MirrorState{}, err
+	ups, err := e.healMirrors(ctx, &one)
+	if err != nil {
+		return res, err
+	}
+	if up := ups[r.Name]; up.err != nil {
+		res.Problems = append(res.Problems, up.err.Error())
 	}
 	if _, still := e.mirrorSuspect.Load(mirrorKey(p.ID, r.Name)); still {
-		return MirrorState{}, fmt.Errorf("the shared copy of %s couldn't be checked: see the server's log", r.Name)
+		return res, fmt.Errorf("the shared copy of %s couldn't be checked: see the server's log", r.Name)
 	}
 	e.guardRefs(ctx, p)
-	s := e.MirrorStates(p)[r.Name]
-	if s.Message != "" {
-		notes = append([]string{s.Message}, notes...)
+	res.MirrorState = e.MirrorStates(p)[r.Name]
+	if up := ups[r.Name].did; up != "" {
+		res.Message = strings.TrimPrefix(res.Message+". "+up, ". ")
 	}
-	notes = append(notes, e.resyncMachines(ctx, p, r.Name)...)
-	s.Message = strings.Join(notes, ". ")
-	return s, nil
+	res.Problems = append(res.Problems, e.resyncMachines(ctx, p, r.Name)...)
+	return res, nil
 }
 
 // resyncMachines has every machine online that holds the project's copies check and repair

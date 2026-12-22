@@ -626,8 +626,9 @@ func (e *Engine) mirrorPath(projectID, name string) string {
 // buildMirror makes a repository's mirror, the bare copy the project's chats share: a clone of
 // the host-only upstream copy with the recorded branches upstream still has the commits of, or
 // a fresh seeded repository. Agents can write the mirrors, so host git never runs in or under
-// them: this one is built in a host-only staging directory and renamed into place.
-func (e *Engine) buildMirror(ctx context.Context, p *store.Project, r store.Repo, m string, recorded []RecordedRef) error {
+// them: this one is built in a host-only staging directory and renamed into place, after clear
+// (nil: none) made room for it there.
+func (e *Engine) buildMirror(ctx context.Context, p *store.Project, r store.Repo, m string, recorded []RecordedRef, clear func() error) error {
 	if !e.repoSavedNow(p.ID, r.Name) {
 		return nil // (the repository left the project while the caller held its snapshot: the sweep is moving its data aside)
 	}
@@ -641,14 +642,28 @@ func (e *Engine) buildMirror(ctx context.Context, p *store.Project, r store.Repo
 		// The mirror starts as a local copy of the host-only upstream cache. --no-hardlinks:
 		// the mirror must not share files with it.
 		l := e.lock("upstream:" + e.upstreamPath(p.ID, r.Name)) // (as refreshUpstream, which may clone it too)
-		l.Lock()
-		err := e.ensureUpstream(ctx, p, r)
-		l.Unlock()
+		err := lockCtx(ctx, l)
+		if err == nil {
+			err = e.ensureUpstream(ctx, p, r)
+			l.Unlock()
+		}
 		if err != nil {
 			return err
 		}
 		if _, err := gitEnvCtx(ctx, stage, nil, "clone", "--bare", "--quiet", "--no-hardlinks", "--", e.upstreamPath(p.ID, r.Name), built); err != nil {
 			return err
+		}
+		if _, err := git(built, "rev-parse", "-q", "--verify", "HEAD^{commit}"); err != nil { // (the remote's names a branch it doesn't have)
+			first, _ := git(built, "for-each-ref", "--count=1", "--format=%(refname:lstrip=2)", "refs/heads")
+			for _, b := range []string{r.Branch, first} {
+				if _, err := git(built, "rev-parse", "-q", "--verify", "refs/heads/"+b+"^{commit}"); b == "" || err != nil {
+					continue
+				}
+				if _, err := git(built, "symbolic-ref", "HEAD", "refs/heads/"+b); err != nil {
+					return err
+				}
+				break
+			}
 		}
 		for _, x := range recorded {
 			if _, err := git(built, "update-ref", x.Ref, x.SHA); err != nil {
@@ -663,6 +678,11 @@ func (e *Engine) buildMirror(ctx context.Context, p *store.Project, r store.Repo
 	}
 	if o := projectOwner(e.reposDir(p.ID)); o != procOwner() { // (chats write it: chatuser.go)
 		if err := ownTree(built, o, -1); err != nil {
+			return err
+		}
+	}
+	if clear != nil {
+		if err := clear(); err != nil {
 			return err
 		}
 	}

@@ -3,6 +3,7 @@ package cli
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"maps"
@@ -296,6 +297,9 @@ func projectResync(args []string) error {
 		if err := call("GET", "/projects/"+args[0], nil, &r); err != nil {
 			return err
 		}
+		if r.Mirrors == nil {
+			return errors.New("this server is too old for resync: update it first")
+		}
 		names = slices.Sorted(maps.Keys(r.Mirrors))
 		if len(names) == 0 {
 			fmt.Fprintln(cmdOut, "no shared copies yet: they're made when the project's first agent starts")
@@ -307,7 +311,10 @@ func projectResync(args []string) error {
 	httpClient = &long
 	failed := 0
 	for _, name := range names {
-		var s struct{ State, Message string }
+		var s struct {
+			State, Message string
+			Problems       []string
+		}
 		if err := call("POST", "/projects/"+args[0]+"/repos/"+url.PathEscape(name)+"/resync", nil, &s); err != nil {
 			if len(names) == 1 {
 				return err
@@ -320,9 +327,15 @@ func projectResync(args []string) error {
 			s.State += " (" + s.Message + ")"
 		}
 		fmt.Fprintf(cmdOut, "%s: %s\n", name, s.State)
+		for _, p := range s.Problems {
+			fmt.Fprintf(cmdOut, "  problem: %s\n", p)
+		}
+		if len(s.Problems) > 0 {
+			failed++
+		}
 	}
 	if failed > 0 {
-		return fmt.Errorf("%d of %d repositories weren't resynced", failed, len(names))
+		return fmt.Errorf("%d of %d repositories weren't resynced everywhere", failed, len(names))
 	}
 	return nil
 }

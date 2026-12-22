@@ -91,7 +91,7 @@ func (r *workspaceRig) prepare(repos string, env ...string) workspaceResult {
 
 func (r *workspaceRig) nothingLeft(name string) {
 	r.t.Helper()
-	for _, p := range []string{name, ".scratch/.sb-cloning"} {
+	for _, p := range []string{name, ".sb-cloning"} {
 		if _, err := os.Lstat(filepath.Join(r.work, p)); err == nil {
 			r.t.Errorf("%s was left in the workspace", p)
 		}
