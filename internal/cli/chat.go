@@ -502,6 +502,10 @@ func render(e event, live bool) {
 			}
 			break
 		}
+		if s("action") == "workflow_save" { // (a chat from server 1.14)
+			fmt.Fprintf(cmdOut, "%s   %sproposed a workflow (removed feature)%s\n", who, dim, reset)
+			break
+		}
 		if s("action") == "bootstrap_save" { // an agent's bootstrap script: the diff against the current one
 			verb := map[string]string{"create": "set", "edit": "change", "clear": "remove"}[s("op")]
 			fmt.Fprintf(cmdOut, "%s   %s? wants to %s the bootstrap script (%s) — read it, then swbctl approve %s (or deny)%s\n", who, amber, verb, visible(s("reason")), s("id"), reset)

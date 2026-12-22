@@ -112,3 +112,15 @@ func TestListColumnsFitTheLongestName(t *testing.T) {
 		t.Errorf("project list: got\n%s\nwant\n%s", got, want)
 	}
 }
+
+// A chat from server 1.14 has proposals to save a workflow: nothing to approve any more.
+func TestLogOldWorkflowProposal(t *testing.T) {
+	var out strings.Builder
+	old := cmdOut
+	cmdOut = &out
+	t.Cleanup(func() { cmdOut = old })
+	render(event{ThreadID: "t1", Type: "approval", Payload: []byte(`{"id":"ib_1","action":"workflow_save","op":"create","name":"Ship it"}`)}, false)
+	if s := out.String(); !strings.Contains(s, "proposed a workflow (removed feature)") || strings.Contains(s, "approve") {
+		t.Errorf("an old proposal: %q", s)
+	}
+}
