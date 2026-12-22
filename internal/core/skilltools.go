@@ -29,6 +29,11 @@ func skillToolsKey(threadID string) string { return "skill_tools:" + threadID }
 // skillGated: the tool comes with a skill.
 func skillGated(name string) bool { _, ok := skillHome[name]; return ok }
 
+// relistsTools: the chat's model takes a changed tool list at its next step. Claude Code (the
+// Claude subscription's Claude Agent provider) takes it once per prompt, so a tool a skill
+// brought mid-turn would come a turn late: those chats get the gated tools from the start.
+func (e *Engine) relistsTools(t *store.Thread) bool { return !isClaudeSub(e.st, t.ModelID) }
+
 // unlockedTools: the gated tools the chat's loaded skills brought.
 func (e *Engine) unlockedTools(t *store.Thread) map[string]bool {
 	out := map[string]bool{}

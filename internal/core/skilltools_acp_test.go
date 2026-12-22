@@ -15,6 +15,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -28,6 +29,10 @@ type skillStub struct {
 
 func (s *skillStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
+	if strings.HasPrefix(r.URL.Path, "/v1/messages") {
+		s.anthropic(w, r, body)
+		return
+	}
 	tools := reqToolNames(body)
 	var req modelReq
 	_ = json.Unmarshal(body, &req)
@@ -59,6 +64,67 @@ func (s *skillStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, "data: [DONE]\n\n")
 }
 
+// anthropic is the same model on Anthropic's Messages API, as Claude Code (the Claude
+// subscription's Claude Agent provider) calls it; tool names lose Claude Code's MCP prefix.
+func (s *skillStub) anthropic(w http.ResponseWriter, r *http.Request, body []byte) {
+	if strings.HasSuffix(r.URL.Path, "/count_tokens") {
+		fmt.Fprint(w, `{"input_tokens":10}`)
+		return
+	}
+	var req struct {
+		Tools []struct {
+			Name string `json:"name"`
+		} `json:"tools"`
+		Messages []struct {
+			Role    string          `json:"role"`
+			Content json.RawMessage `json:"content"`
+		} `json:"messages"`
+	}
+	_ = json.Unmarshal(body, &req)
+	var tools []string
+	prefixed := ""
+	for _, tl := range req.Tools {
+		n := tl.Name
+		if i := strings.LastIndex(n, "__"); i >= 0 {
+			n = n[i+2:]
+		}
+		if n == "switchboard_skill" {
+			prefixed = tl.Name
+		}
+		tools = append(tools, n)
+	}
+	s.mu.Lock()
+	call := ""
+	if len(tools) > 0 {
+		s.steps = append(s.steps, tools)
+		if n := len(req.Messages); n > 0 && !strings.Contains(string(req.Messages[n-1].Content), "tool_result") && s.callSkill != "" {
+			call = s.callSkill
+		}
+	}
+	s.mu.Unlock()
+	w.Header().Set("Content-Type", "text/event-stream")
+	ev := func(name string, v map[string]any) {
+		v["type"] = name
+		b, _ := json.Marshal(v)
+		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", name, b)
+	}
+	ev("message_start", map[string]any{"message": map[string]any{"id": "msg_1", "type": "message", "role": "assistant", "model": "claude-sonnet-5-5",
+		"content": []any{}, "stop_reason": nil, "usage": map[string]int{"input_tokens": 10, "output_tokens": 1}}})
+	stop := "end_turn"
+	if call != "" {
+		args, _ := json.Marshal(map[string]string{"name": call})
+		ev("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "tool_use", "id": "toolu_1", "name": prefixed, "input": map[string]any{}}})
+		ev("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "input_json_delta", "partial_json": string(args)}})
+		stop = "tool_use"
+	} else {
+		ev("content_block_start", map[string]any{"index": 0, "content_block": map[string]any{"type": "text", "text": ""}})
+		ev("content_block_delta", map[string]any{"index": 0, "delta": map[string]any{"type": "text_delta", "text": "done"}})
+	}
+	ev("content_block_stop", map[string]any{"index": 0})
+	ev("message_delta", map[string]any{"delta": map[string]any{"stop_reason": stop}, "usage": map[string]int{"output_tokens": 1}})
+	ev("message_stop", map[string]any{})
+}
+
 func (s *skillStub) stepsSince(i int) [][]string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -69,7 +135,19 @@ func (s *skillStub) stepsSince(i int) [][]string {
 // control API: a skill-gated tool isn't sent to the model until the agent loads its skill,
 // and is sent from the very next step; a /name skill's tool is there from its prompt's first
 // step, once the runner syncs the list before the prompt (main.ts sendPrompt).
-func TestSkillToolsReachModel(t *testing.T) {
+func TestSkillToolsReachModel(t *testing.T) { skillToolsReachModel(t, false) }
+
+// With a Claude subscription, OpenCode's Claude Agent provider runs the pinned Claude Code as
+// the model, which takes the tool list once per prompt: so its chats get the gated tools from
+// the first step (relistsTools).
+func TestSkillToolsReachClaudeCode(t *testing.T) {
+	if _, err := os.Stat(claudecode.Binary); err != nil {
+		t.Skip("Claude Code is not installed")
+	}
+	skillToolsReachModel(t, true)
+}
+
+func skillToolsReachModel(t *testing.T, claude bool) {
 	if testing.Short() {
 		t.Skip("drives the agent: slow")
 	}
@@ -84,6 +162,9 @@ func TestSkillToolsReachModel(t *testing.T) {
 
 	m := newMcpEnv(t)
 	e, th := m.e, m.th
+	if claude {
+		_, th = claudeSubChat(t, e, "https://api.anthropic.com/v1", "sk-ant-oat01-x", "open")
+	}
 	rt := &threadRT{id: th.ID}
 	rt.ctl = e.ctlHandler(rt)
 	home := t.TempDir()
@@ -106,6 +187,11 @@ func TestSkillToolsReachModel(t *testing.T) {
 			"models":  map[string]any{"m": map[string]any{"name": "m", "tool_call": true}}}},
 		"permission": map[string]string{"*": "allow", "execute": "deny", "task": "deny", "skill": "deny"},
 	}
+	if claude {
+		oc["model"], oc["small_model"] = "claude-agent/claude-sonnet-5-5", "claude-agent/claude-sonnet-5-5"
+		oc["provider"] = map[string]any{"claude-agent": map[string]any{"options": map[string]any{"baseURL": llm.URL},
+			"models": map[string]any{"claude-sonnet-5-5": map[string]any{"name": "claude-sonnet-5-5", "tool_call": true}}}}
+	}
 	b, _ := json.Marshal(oc)
 	_ = os.WriteFile(filepath.Join(cfg, "opencode.json"), b, 0o644)
 	work := filepath.Join(home, "work")
@@ -115,6 +201,9 @@ func TestSkillToolsReachModel(t *testing.T) {
 		"HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_DATA_HOME="+filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
 		"OPENCODE_DISABLE_MODELS_FETCH=1", "OPENCODE_DISABLE_AUTOUPDATE=1", "NO_COLOR=1")
+	if claude {
+		env = append(env, claudeSubEnv()...)
+	}
 	runner, _ := filepath.Abs(filepath.Join("..", "..", "runner"))
 	mcp := []any{map[string]any{"name": "switchboard", "command": node, "args": []string{filepath.Join(runner, "mcp.ts")},
 		"env": []any{
@@ -147,6 +236,13 @@ func TestSkillToolsReachModel(t *testing.T) {
 		return stub.stepsSince(from)
 	}
 
+	if claude {
+		steps := prompt("make a social card")
+		if len(steps) == 0 || !slices.Contains(steps[0], "switchboard_graphic") || !slices.Contains(steps[0], "switchboard_design_kit") {
+			t.Errorf("Claude Code's first step: %v", steps)
+		}
+		return
+	}
 	// the agent loads graphics: its first step had no switchboard_graphic, its next one has
 	steps := prompt("make a social card")
 	if len(steps) < 2 {

@@ -26,6 +26,12 @@ func TestSkillGatedTools(t *testing.T) {
 			t.Errorf("%s isn't among the tools the chat's skills bring", tool)
 		}
 	}
+	_, sub := claudeSubChat(t, e, "https://api.anthropic.com/v1", "sk-ant-oat01-x", "open")
+	for tool := range skillHome {
+		if !offered(e, sub, tool) {
+			t.Errorf("%s not offered to a Claude subscription's chat", tool)
+		}
+	}
 	if _, err := m.call(t, "graphic", `{"name":"x"}`); err == nil || !strings.Contains(err.Error(), "not available") {
 		t.Errorf("graphic called before its skill: %v", err)
 	}

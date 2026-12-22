@@ -263,6 +263,7 @@ func (e *Engine) toolSet(t *store.Thread, everySkill bool) []ToolDef {
 		return tidyTools(allTools)
 	}
 	unlocked := sync.OnceValue(func() map[string]bool { return e.unlockedTools(t) })
+	ungated := sync.OnceValue(func() bool { return everySkill || !e.relistsTools(t) })
 	var out []ToolDef
 	mcpOK := sync.OnceValue(func() bool { return e.mcpAllowed(t) }) // (both connected-tool tools ask; every server is read once)
 	agentWrote := e.agentInitiated(t)                               // (a consult an agent asked for itself: consult.go)
@@ -289,7 +290,7 @@ func (e *Engine) toolSet(t *store.Thread, everySkill bool) []ToolDef {
 				continue
 			}
 		case "wait_for", "design_kit", "record", "motion", "video", "graphic": // (they work in the container: a coordinator has no shell)
-			if e.leanNow(t) || skillGated(d.Name) && !everySkill && !unlocked()[d.Name] {
+			if e.leanNow(t) || skillGated(d.Name) && !ungated() && !unlocked()[d.Name] {
 				continue
 			}
 		case "accept":
