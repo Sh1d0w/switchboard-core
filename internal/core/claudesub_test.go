@@ -75,7 +75,7 @@ func TestClaudeSubGateway(t *testing.T) {
 	tools := `"tools":[{"name":"mcp__opencode__read","input_schema":{"type":"object"}}]`
 	claude := map[string]string{"Authorization": "Bearer " + claudePlaceholder, "X-Api-Key": "planted",
 		"Anthropic-Beta": "claude-code-20250219,oauth-2025-04-20,effort-2025-11-24", "X-App": "cli",
-		"User-Agent": "claude-cli/2.1.352 (external, opencode, agent-sdk/0.3.301)", "X-Claude-Code-Session-Id": "s1"}
+		"User-Agent": "claude-cli/2.1.354 (external, opencode, agent-sdk/0.3.301)", "X-Claude-Code-Session-Id": "s1"}
 	rec := send("POST", "/v1/messages?beta=true", `{"model":"claude-sonnet-5-5",`+tools+`,"messages":[]}`, claude)
 	if rec.Code != 200 || got == nil {
 		t.Fatalf("messages: %d %s", rec.Code, rec.Body)
@@ -202,6 +202,20 @@ func TestClaudeSubSidePaths(t *testing.T) {
 		{KindGoogle, "/models/g:countTokens", true}, {KindOpenAI, "/responses", false}, {KindOpenRouter, "/chat/completions", false}} {
 		if sideRoute(c.kind, c.suffix) != c.side {
 			t.Errorf("sideRoute(%s, %s) = %v", c.kind, c.suffix, !c.side)
+		}
+	}
+}
+
+func TestClaudeSubModelsOfThePin(t *testing.T) {
+	names, caps := claudeSubModels()
+	want := map[string]int{"claude-opus-5-6": 400_000, "claude-sonnet-5-6": 400_000, "claude-opus-5-5": 200_000,
+		"claude-sonnet-5-5": 200_000, "claude-haiku-5-5": 200_000, "claude-fable-5-2": 200_000}
+	if len(names) != len(want) {
+		t.Errorf("models %v", names)
+	}
+	for n, ctx := range want {
+		if c, ok := caps[n]; !ok || !slices.Contains(names, n) || c.Context != ctx || len(c.Efforts) != 5 {
+			t.Errorf("%s: listed %v, caps %+v", n, slices.Contains(names, n), c)
 		}
 	}
 }
