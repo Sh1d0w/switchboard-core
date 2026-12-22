@@ -124,8 +124,8 @@ answers `426 Upgrade Required` with
 versions (other methods on them don't). `/machine/…` never answers 426: machines are matched by
 `protocol` and build. Without the header (or with a value that isn't a whole number) the request
 is served as before. `swbctl` and the desktop send it on every request and the event stream
-(the desktop: `Switchboard-Client-Api: 2`); Android sends it once it compares ranges (its `SERVER_API`), and
-until then sends none. Both apps follow the same rules:
+(the desktop: `Switchboard-Client-Api: 2`); Android sends its `SERVER_API` on every request
+too (since 1.0.0). Both apps follow the same rules:
 
 - `GET /whoami` goes first, before anything else is loaded. Its `api` and `api_min` decide the
   rest ([What a client does with it](versions.md#what-a-client-does-with-it)): no `api`, or one
@@ -1913,7 +1913,7 @@ API level 2. `@model` in an agent's chat or a plain chat asks that model as a co
 
 ### Chat resources (Docker for agents)
 
-Additive within API level 2 (the level isn't raised: Android still compares it by equality, and `compat.json` refuses a raise until it states a range). **Detect it** by the `capability` object on each machine of `GET /machines`; a server without chat resources has none, and the client shows nothing of this section.
+Additive within API level 2 (the level isn't raised: a field clients gate on by its presence needs no new level). **Detect it** by the `capability` object on each machine of `GET /machines`; a server without chat resources has none, and the client shows nothing of this section.
 
 A **chat resource** is something heavy a chat holds on its machine beside its container. Today one kind, `docker`: a small virtual machine of the chat's own that runs its Docker ([Docker for agents](../how-to/docker-for-agents.md)). Later kinds (an Android device, a browser) use the same object, calls and events: a client written against this section shows them without changes, using `kind` only for its icon and title (an unknown kind: a generic icon and the kind as text). A chat has at most one resource of each kind; a resource exists from its first use until its disk is freed.
 
