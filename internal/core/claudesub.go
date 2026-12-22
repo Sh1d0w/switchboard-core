@@ -98,14 +98,9 @@ func claudeSubModels() ([]string, map[string]store.Caps) {
 	yes := true
 	all := []string{"low", "medium", "high", "xhigh", "max"}
 	names := []string{"claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"}
-	long := map[string]bool{"claude-opus-5-6": true, "claude-sonnet-5-6": true} // 1M context (Claude Code 2.1.354's changelog)
 	caps := map[string]store.Caps{}
 	for _, n := range names {
-		c := store.Caps{Tools: &yes, Vision: &yes, Reason: &yes, Context: 200_000, Efforts: all}
-		if long[n] {
-			c.Context = 1_000_000
-		}
-		caps[n] = c
+		caps[n] = store.Caps{Tools: &yes, Vision: &yes, Reason: &yes, Context: 200_000, Efforts: all}
 	}
 	return names, caps
 }

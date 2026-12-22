@@ -209,6 +209,15 @@ func TestClaudeSubSidePaths(t *testing.T) {
 // A subscription chat runs on OpenCode's Claude Agent provider through the gateway, with Claude
 // Code signed in with the placeholder; the token itself is in neither its config nor its
 // environment. Switchboard makes no calls of its own with it.
+func TestClaudeSubModelsOfThePin(t *testing.T) {
+	names, caps := claudeSubModels()
+	for _, n := range []string{"claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"} {
+		if c, ok := caps[n]; !ok || !slices.Contains(names, n) || c.Context != 200_000 || len(c.Efforts) != 5 {
+			t.Errorf("%s: listed %v, caps %+v", n, slices.Contains(names, n), c)
+		}
+	}
+}
+
 func TestClaudeSubChatConfig(t *testing.T) {
 	e := newTestEngine(t)
 	p, th := claudeSubChat(t, e, "https://api.anthropic.com/v1", "sk-ant-oat01-secret", "open")
