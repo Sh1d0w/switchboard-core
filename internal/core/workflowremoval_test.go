@@ -69,6 +69,11 @@ func TestRemoveWorkflows(t *testing.T) {
 	leftRun(t, db, "wr1", host.ProjectID, host.ID, lead.ID, "running")
 	leftRun(t, db, "wr2", host.ProjectID, starting.ID, "", "needs_you")
 	leftRun(t, db, "wr3", host.ProjectID, "tgone", lead.ID, "done")
+	stopped := &store.Thread{ProjectID: host.ProjectID, ParentID: lead.ID, Kind: "sub", Role: "workflow", Title: "Feature dev: stopped", Status: "starting", MachineID: host.MachineID}
+	if err := e.st.CreateThread(stopped); err != nil {
+		t.Fatal(err)
+	}
+	leftRun(t, db, "wr4", host.ProjectID, stopped.ID, "", "cancelled") // (stopped just before the update)
 
 	put := func(kind, body, ask string) string {
 		it := &store.InboxItem{ProjectID: host.ProjectID, ThreadID: lead.ID, Kind: kind, Body: body, Ask: json.RawMessage(ask)}
@@ -105,6 +110,9 @@ func TestRemoveWorkflows(t *testing.T) {
 	for _, id := range []string{block.ID, waiting.ID} {
 		waitUntil(t, "a block's end", func() bool { return e.consultRec(id).Outcome == outcomeCancelled })
 		waitUntil(t, "its config removed", func() bool { return configs.has("remove " + id) })
+		if why := e.consultRec(id).Why; !strings.Contains(why, "workflows were removed") {
+			t.Errorf("block %s ended because %q", id, why)
+		}
 		if c, _ := e.st.Thread(id); c.Consult != consultEnded || c.Status != "stopped" {
 			t.Errorf("block %s: %s, %s", id, c.Consult, c.Status)
 		}
@@ -121,8 +129,10 @@ func TestRemoveWorkflows(t *testing.T) {
 	if n, _ := e.st.PendingMail(lead.ID); n != 0 {
 		t.Errorf("the chat that started a run would wake: %d", n)
 	}
-	if s, _ := e.st.Thread(starting.ID); s.Status != "idle" {
-		t.Errorf("a run's chat that was starting for a block: %s", s.Status)
+	for _, id := range []string{starting.ID, stopped.ID} {
+		if s, _ := e.st.Thread(id); s.Status != "idle" {
+			t.Errorf("a run's chat that was starting for a block: %s", s.Status)
+		}
 	}
 
 	answered := func(id string) bool { it, _ := e.st.InboxItem(id); return it.Answered != 0 }

@@ -83,7 +83,8 @@ func (s *Store) RemoveWorkflows(feed []FeedItem, mail []Mail) (blocks int, err e
 		exec(`UPDATE mailbox SET delivered=-1 WHERE thread_id=? AND delivered IN (0, ?)`, id, mailInFlight)
 	}
 	// a host that was only starting its container for a block has no work of its own to lose
-	exec(`UPDATE threads SET status='idle' WHERE status='starting' AND id IN (SELECT host_thread FROM workflow_runs WHERE status NOT IN ('done','failed','cancelled'))
+	// (of a run stopped just before too: its container may still have been starting)
+	exec(`UPDATE threads SET status='idle' WHERE status='starting' AND id IN (SELECT host_thread FROM workflow_runs)
 		AND NOT EXISTS (SELECT 1 FROM mailbox WHERE thread_id=threads.id AND `+pendingWhere+`)`, mailInFlight, NoteMail, RelayMail, HeldMail)
 	exec(`UPDATE inbox SET answer='', answered=? WHERE `+openWorkflowQuestion, t)
 	if err != nil {

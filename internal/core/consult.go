@@ -1747,7 +1747,11 @@ func (e *Engine) restoreConsults(threads []store.Thread) {
 					l.Lock()
 					defer l.Unlock()
 					if c, err := e.st.Thread(t.ID); err == nil && e.consultRec(t.ID).Outcome == "" {
-						e.finishEnd(c, consultOutcome(c.Status), "Switchboard restarted while it ended", false)
+						why := "Switchboard restarted while it ended"
+						if rec.Initiator == workflowInitiator { // (workflowremoval.go)
+							why = "workflows were removed from Switchboard"
+						}
+						e.finishEnd(c, consultOutcome(c.Status), why, false)
 					}
 				})
 				continue
