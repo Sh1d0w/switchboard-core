@@ -61,9 +61,9 @@ log_has() { local out; out=$("$SB" log "$1" 2>/dev/null | sed 's/\x1b\[[0-9;]*m/
 ( cd "$ROOT" && v="$(scripts/version.sh)" && m="$(go list -m)" && go build -ldflags "-X $m/internal/core.Build=$v" -o bin/swbctl ./cmd/swbctl ) || { echo "build failed"; exit 1; }
 # (after the build, which keeps Go's own cache: nothing below reads your config or cache)
 export XDG_CONFIG_HOME="$WORK/config" XDG_CACHE_HOME="$WORK/cache"
-# the daemon runs its built-in runner and base image (as an installed one does)
+# the daemon runs its built-in runner and base image (as an installed one does); no device to pair here
 start_daemon() {
-  "$ROOT/bin/swbctl" serve -addr "127.0.0.1:$PORT" -run "$RUN" >>"$WORK/daemon.log" 2>&1 &
+  "$ROOT/bin/swbctl" serve -addr "127.0.0.1:$PORT" -auth optional -run "$RUN" >>"$WORK/daemon.log" 2>&1 &
   DPID=$!
   for _ in $(seq 50); do curl -s "$SB_ADDR/api/v1/health" >/dev/null 2>&1 && break; sleep 0.2; done
 }
