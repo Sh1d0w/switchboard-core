@@ -238,7 +238,7 @@ For scripts and the apps, `--json` on `setup`, `server update` and `release fetc
 
 ```console
 $ swbctl version --json
-{"version":"1.9.0","api":2,"api_min":1,"protocol":5,"setup_schema":1,"go":"go1.27.4","os":"linux","arch":"amd64","keys":[{"id":"c738f503108f64c7","status":"current"},{"id":"3ecb92167769dfe8","status":"next"}]}
+{"version":"1.9.0","api":2,"api_min":1,"protocol":5,"setup_schema":1,"go":"go1.27.5","os":"linux","arch":"amd64","keys":[{"id":"c738f503108f64c7","status":"current"},{"id":"3ecb92167769dfe8","status":"next"}]}
 $ swbctl setup server atlas --network tailscale --json --yes
 {"type":"hello","schema":1,"swbctl":"1.9.0","command":"setup server"}
 {"type":"plan","steps":[{"id":"connect","title":"Connecting over SSH"},{"id":"copy","title":"Copying the setup"},…]}
@@ -323,7 +323,7 @@ Exit codes: 0 done, 1 failed, 2 a usage error or a missing answer, 3 removed fro
 
 ## Build and test
 
-You need Go 1.26 or newer (`go.mod` names the toolchain `go1.27.4`, which `go` fetches and builds with unless `GOTOOLCHAIN=local`), git with the full history and tags (the version comes from them), and Docker with buildx to run the server.
+You need Go 1.26 or newer (`go.mod` names the toolchain `go1.27.5`, which `go` fetches and builds with unless `GOTOOLCHAIN=local`), git with the full history and tags (the version comes from them), and Docker with buildx to run the server.
 
 ```sh
 git clone https://github.com/Sh1d0w/switchboard-core && cd switchboard-core
