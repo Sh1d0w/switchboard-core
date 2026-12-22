@@ -83,6 +83,21 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			"files": promptFiles(sent)})
 	})
 
+	// POST /setup-failed: a repository of the chat has no checkout: the start fails (setupfailed.go).
+	mux.HandleFunc("POST /setup-failed", func(w http.ResponseWriter, r *http.Request) {
+		var f setupFailure
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&f); err != nil || len(f.Failed) == 0 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if rt.host != "" { // (a consult agent prepares no workspace)
+			http.Error(w, "not a chat of its own", http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		e.goBG(func() { e.setupFailed(rt, f) }) // (it stops the container that is asking)
+	})
+
 	// GET /brief: a summary of the transcript, for continuing when the agent's session is lost.
 	mux.HandleFunc("GET /brief", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"brief": e.handoffBrief(rt.id)})

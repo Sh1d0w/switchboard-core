@@ -813,6 +813,11 @@ func (e *Engine) diedMidTurn(t *store.Thread, wake bool) {
 }
 
 func (e *Engine) fail(threadID string, err error) {
+	e.failWith(threadID, err, map[string]any{"message": err.Error()})
+}
+
+// failWith is fail with the error event's payload.
+func (e *Engine) failWith(threadID string, err error, payload map[string]any) {
 	if e.bgCtx.Err() != nil {
 		return // cut short by Close: the chat didn't fail
 	}
@@ -821,7 +826,7 @@ func (e *Engine) fail(threadID string, err error) {
 	if terr != nil {
 		return
 	}
-	e.Emit(t.ProjectID, t.ID, "error", map[string]string{"message": err.Error()}, false)
+	e.Emit(t.ProjectID, t.ID, "error", payload, false)
 	e.setStatus(t, "error")
 	if t.ParentID != "" && !e.isTidy(t) && !e.reportedSinceTask(t) { // its coordinator no longer waits in a loop: it must hear of it
 		e.tellParent(t, fmt.Sprintf("[Switchboard] Your agent %s couldn't run: %s. Tell the user, and start it again or another one if the work still needs doing.",

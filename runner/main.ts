@@ -9,7 +9,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { ctl, GUEST, saveFiles, sleep, SOCK_DIR, type PromptFile } from "./ctl.ts";
 import { agentPath, cleanStale, guestCommand } from "./guests.ts";
-import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDirs } from "./git.ts";
+import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDirs, type RepoFailure } from "./git.ts";
 import { checkConfigMounts } from "./mounts.ts";
 import { holdAfterTurn } from "./held.ts";
 import { recordOutput, shellResult } from "./toolcall.ts";
@@ -593,6 +593,20 @@ function goneIfEnded(status: number) {
   process.exit(0);
 }
 
+// A repository without its checkout: the agent never starts (it would work around it: no
+// branch, no upstream, nothing published). The server fails the start and stops this
+// container, so the runner only waits.
+async function setupFailed(failed: RepoFailure[], ok: number, total: number): Promise<never> {
+  for (;;) {
+    try {
+      const r = await ctl("POST", "/setup-failed", { failed, ok, total });
+      if (r.status < 300) break;
+    } catch {}
+    await sleep(1000);
+  }
+  for (;;) await sleep(60_000);
+}
+
 async function main() {
   let hello: any;
   for (;;) {
@@ -614,7 +628,9 @@ async function main() {
   // own part, before this container ran)
   const took: Record<string, number> = { repos: JSON.parse(process.env.SB_REPOS || "[]").length };
   let t0 = Date.now();
-  const problems = GUEST ? [] : await prepareWorkspace(); // (a consult agent's is its host's, ready)
+  const { problems, failed, ok } = GUEST ? { problems: [], failed: [], ok: took.repos } : await prepareWorkspace(); // (a consult agent's is its host's, ready)
+  if (failed.length) return setupFailed(failed, ok, took.repos);
+  took.repos_ok = ok;
   took.workspace_ms = Date.now() - t0;
   // files the user sent before, for a fresh workspace (after a move, or a cleanup)
   const missing = (await saveFiles(hello.files ?? [])).trim();

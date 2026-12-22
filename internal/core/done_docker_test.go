@@ -294,7 +294,7 @@ func TestReopenedChatStartsFromItsBranch(t *testing.T) {
 		_, err := testDocker(t, "run", "--rm", "--pull=never", "--network", "none", "--user", procOwner().RunAs(),
 			"-e", "HOME=/tmp", "-e", "SB_THREAD=x", "-e", "SB_BRANCH="+branch, "-e", `SB_REPOS=[{"name":"app","base":"sb/parent"}]`,
 			"-v", repos+":/sb/repos", "-v", work+":/work", "-v", runner+":/sb/runner:ro", "-w", "/work", image,
-			"node", "-e", `import("/sb/runner/git.ts").then(m => m.prepareWorkspace()).then(p => { if (p.length) { console.error(p); process.exit(1) } })`)
+			"node", "-e", `import("/sb/runner/git.ts").then(m => m.prepareWorkspace()).then(p => { if (p.problems.length || p.failed.length) { console.error(p); process.exit(1) } })`)
 		if err != nil {
 			t.Fatal(err)
 		}
