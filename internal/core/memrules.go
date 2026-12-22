@@ -204,5 +204,5 @@ func checkRuleNote(rulesText, rel, cur, next string) error {
 		return nil
 	}
 	return fmt.Errorf("Not saved: %s is a note one of the user's rules points to, so it's part of that rule: you may only add "+
-		"to its end (memory_edit with old empty). %s", memRel(rel), agentRuleHint)
+		"to its end (memory_edit with `old` left out and `new` the line to add). %s", memRel(rel), agentRuleHint)
 }

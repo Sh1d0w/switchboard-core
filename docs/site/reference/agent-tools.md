@@ -638,18 +638,25 @@ verified before it's committed: if the file doesn't hold the content afterwards,
 back to its previous state, nothing is committed, and the error says so — a write is never
 reported saved unless it was. A payload holding a tool-call markup fragment (a leaked
 `</parameter`, `<parameter=` or `antml:` tag) is refused with advice to reformat. Like
-`memory_edit`, it refuses near-duplicates, an empty `MEMORY.md`, a Rules heading in
+`memory_edit`, it refuses a write that changes nothing (a refusal shows the change it
+attempted), near-duplicates, an empty `MEMORY.md`, a Rules heading in
 `MEMORY.md`, anything but rule lines in `RULES.md`, and any write to `work/`.
 
 ### `switchboard_memory_edit`
 
-Changes memory in place, safely alongside other agents. It replaces `old` (exact text that occurs once) with `new`, appends `new` as a line when `old` is empty, or removes `old` when `new` is empty. The file is created if missing. The prompts prefer it to `memory_write` for `RULES.md` and `MEMORY.md`.
+Changes memory in place, safely alongside other agents. It does one of three things:
+
+- **Replace:** `old` (exact text that occurs once) becomes `new`.
+- **Remove:** `old` goes, when `new` is empty.
+- **Append:** `new` is added as a line, when `old` is left out. The file is created if missing.
+
+`old` and `new` both empty is refused, and so is an `old` of only whitespace: to remove blank lines, give the text around them as `old`. The prompts prefer it to `memory_write` for `RULES.md` and `MEMORY.md`.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `path` | string | yes | Path ending in `.md`: `RULES.md`, `MEMORY.md` or `notes/<topic>.md`. |
-| `old` | string | no | Exact text to replace; empty to append. |
-| `new` | string | yes | Replacement text, the line to append, or empty to remove `old`. |
+| `old` | string | no | Exact text to replace or remove, taken as given (spaces and line breaks too). Leave out to append. |
+| `new` | string | yes | Replacement text; empty to remove `old`; without `old`, the line to append (not empty). |
 | `reason` | string | yes | One-line reason, used as the commit message. |
 | `force` | boolean | no | Save even though it looks like an existing entry (`true` or `"true"`). |
 
@@ -664,12 +671,14 @@ back; a write that didn't take is rolled back to its previous state (the restore
 too, and a restore that fails is reported as such), nothing is committed, and the error says so. A `new` payload holding a
 tool-call markup fragment is refused with advice to reformat (`old` isn't scanned, so a line
 corrupted by such a fragment can still be removed). It fails if `old` isn't found, or occurs
-more than once. A line it adds to `RULES.md` or `MEMORY.md` that is very like an existing entry
+more than once, or if nothing would change. A refusal shows the change it attempted, as a diff
+(but for a character memory doesn't hold), and nothing is written. A line it adds to `RULES.md` or `MEMORY.md` that is very like an existing entry
 (or, in `MEMORY.md`, like one of the user's rules) is refused, with that entry quoted and its
 line number: update it instead, or pass `force`. For one of the user's rules the refusal says
 to ask the user. A change to `RULES.md` that adds, rewords or removes a rule is refused, even
 with `force`, unless the user's own message started the turn. Removing a whole line (`new` empty) takes its
-line break with it. See [Memory hygiene](../concepts/memory-hygiene.md).
+line break with it, and a line break at the end of `old` or `new` neither joins two lines nor
+adds a blank one. See [Memory hygiene](../concepts/memory-hygiene.md).
 
 <!-- source: internal/core/memverify.go:15-160, internal/core/env.go:852-1055, internal/core/memdedup.go:279-338 -->
 

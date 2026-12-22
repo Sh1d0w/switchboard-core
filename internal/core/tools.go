@@ -74,8 +74,8 @@ var allTools = []ToolDef{
 	{"memory_read", "Read a project memory file: RULES.md (the user's rules), MEMORY.md (facts), notes/<topic>.md, work/<month>.md (the work log), archive/…", obj(map[string]any{"path": str("Path ending in .md")}, "path")},
 	{"memory_write", "Create or replace a project memory file: the whole file in one validated call (at most 64 KB), so a tidy's rework of a file goes in one call. Memory is shared by all chats and models of this project. Every write is verified: if the file didn't take the content, it's rolled back and an error says so. The result reports what changed (bytes and lines before→after, and a short diff), plus a note pointing at notes/ when a line you write to MEMORY.md or RULES.md is over the length guideline (the write stands). Each write is a git commit in the project's memory repo, so any change can be rolled back.",
 		obj(map[string]any{"path": str("Path ending in .md, e.g. notes/testing.md"), "content": str("Full new file content"), "reason": str("One-line reason, used as the commit message"), "force": forceArg}, "path", "content", "reason")},
-	{"memory_edit", "Change project memory in place, safely alongside other agents: replace `old` (exact text that occurs once) with `new`, or leave `old` empty to append `new` as a line (the file is created if missing); `new` empty removes `old`. Prefer this to memory_write for RULES.md and MEMORY.md. A line very like an existing entry is refused: update that entry instead. The change is verified after it's written and the file rolled back if it didn't take; the result reports what changed (a short diff), plus a note pointing at notes/ when a line the edit leaves over the length guideline in MEMORY.md or RULES.md (the write stands). A fact may leave MEMORY.md only when a line saying the same stays, it's updated in the same edit, or its line stands word for word in a note or in archive/ (add it there first, then remove it here).",
-		obj(map[string]any{"path": str("Path ending in .md: RULES.md (the user's rules), MEMORY.md (facts) or notes/<topic>.md"), "old": str("Exact text to replace; empty to append"), "new": str("Replacement text, the line to append, or empty to remove `old`"), "reason": str("One-line reason, used as the commit message"), "force": forceArg}, "path", "new", "reason")},
+	{"memory_edit", "Change project memory in place, safely alongside other agents: to replace, give `old` (exact text that occurs once) and `new`; to remove, give `old` and an empty `new`; to append a line, leave `old` out and give `new` (the file is created if missing). `old` and `new` both empty is refused: it never removes anything. Prefer this to memory_write for RULES.md and MEMORY.md. A line very like an existing entry is refused: update that entry instead. The change is verified after it's written and the file rolled back if it didn't take; the result reports what changed (a short diff; a refused change's error shows the change it attempted), plus a note pointing at notes/ when a line the edit leaves over the length guideline in MEMORY.md or RULES.md (the write stands). A fact may leave MEMORY.md only when a line saying the same stays, it's updated in the same edit, or its line stands word for word in a note or in archive/ (add it there first, then remove it here).",
+		obj(map[string]any{"path": str("Path ending in .md: RULES.md (the user's rules), MEMORY.md (facts) or notes/<topic>.md"), "old": str("Exact text to replace or remove, which occurs once; leave out to append `new`"), "new": str("Replacement text; empty to remove `old`; without `old`, the line to append (not empty)"), "reason": str("One-line reason, used as the commit message"), "force": forceArg}, "path", "new", "reason")},
 	memoryDeleteTool, // the memory tidy only
 	{"feed_post", "Post one short item to the project's Dashboard feed: something the user should read when they next look (a digest, a list, an alert, a reminder, a note). " +
 		"An item is not a report: keep it to a title and a short markdown body, and link the full report as an artifact. Posting again with the same key replaces that item and marks it unread again, so a daily digest doesn't stack up. " +
@@ -748,7 +748,16 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		}
 		return "Saved to project memory: " + s("path") + "\n\n" + summary, nil
 	case "memory_edit":
-		summary, err := e.AgentMemoryEditSummary(t.ProjectID, t.ID, s("path"), s("old"), s("new"), s("reason"), forced(a))
+		// (as given, not through s: trimmed, an old of line breaks would be empty, and so an append)
+		old, isText := a["old"].(string)
+		if !isText && a["old"] != nil {
+			return "", fmt.Errorf("Not saved: `old` must be a string. Nothing was written")
+		}
+		text, isText := a["new"].(string)
+		if !isText {
+			return "", fmt.Errorf("Not saved: `new` is required, as a string (empty to remove `old`). Nothing was written")
+		}
+		summary, err := e.AgentMemoryEditSummary(t.ProjectID, t.ID, s("path"), old, text, s("reason"), forced(a))
 		if err != nil {
 			return "", err
 		}

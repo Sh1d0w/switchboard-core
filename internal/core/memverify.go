@@ -99,13 +99,20 @@ func verifyMemoryEdit(rel, cur, old, new string, next string) error {
 
 // rederiveMemoryEdit computes what cur becomes when old becomes new, without going through
 // applyMemoryEdit: an empty old appends new as a line; otherwise old (exactly once) is
-// replaced, and removing a whole line takes its line break with it.
+// replaced, removing a whole line takes its line break with it, and a line break at old's or
+// new's end neither joins lines nor adds a blank one.
 func rederiveMemoryEdit(cur, old, new string) (string, error) {
 	if old == "" {
+		if strings.TrimSpace(new) == "" {
+			return "", fmt.Errorf("`old` and `new` are both empty")
+		}
 		if cur != "" && !strings.HasSuffix(cur, "\n") {
 			cur += "\n"
 		}
-		return cur + strings.TrimRight(new, "\n") + "\n", nil
+		return cur + strings.Trim(new, "\n") + "\n", nil
+	}
+	if strings.TrimSpace(old) == "" {
+		return "", fmt.Errorf("`old` is only whitespace")
 	}
 	if n := strings.Count(cur, old); n != 1 {
 		if n == 0 {
@@ -115,8 +122,25 @@ func rederiveMemoryEdit(cur, old, new string) (string, error) {
 	}
 	i := strings.Index(cur, old)
 	end := i + len(old)
-	if new == "" && end < len(cur) && cur[end] == '\n' && (i == 0 || cur[i-1] == '\n') {
-		end++ // a whole line removed: its line break goes too
+	br := func(at int) bool { return at >= 0 && at < len(cur) && cur[at] == '\n' }
+	opens, closes := old[0] == '\n', old[len(old)-1] == '\n' // old holds the line break before, after it
+	if !closes && br(end) && strings.HasSuffix(new, "\n") {
+		new = new[:len(new)-1]
+	}
+	if new == "" {
+		if (i == 0 || br(i-1)) && !closes && br(end) {
+			end++ // a whole line removed: its line break goes too
+		}
+		if (opens || closes) && i > 0 && !br(i-1) && end < len(cur) && !br(end) {
+			new = "\n"
+		}
+		return cur[:i] + new + cur[end:], nil
+	}
+	if opens && new[0] != '\n' && i > 0 && !br(i-1) {
+		new = "\n" + new
+	}
+	if closes && new[len(new)-1] != '\n' && !br(end) {
+		new += "\n"
 	}
 	return cur[:i] + new + cur[end:], nil
 }
@@ -150,8 +174,18 @@ func memDiffSummary(rel, before, after string, existed bool) string {
 			d = strings.Join(ls[:40], "\n") + fmt.Sprintf("\n… %d more diff lines", len(ls)-40)
 		}
 		b.WriteString(d)
+	} else {
+		b.WriteString("Only the file's final line break changed.\n")
 	}
 	return b.String()
+}
+
+// withAttempt adds to a refused or failed change's error what the change would have done.
+func withAttempt(err error, rel, cur, next string, existed bool) error {
+	if checkOddCharacters(rel, cur, next) != nil {
+		return err // (its characters aren't repeated)
+	}
+	return fmt.Errorf("%w\n\nAttempted change (not saved):\n%s", err, memDiffSummary(rel, cur, next, existed))
 }
 
 func countLines(s string) int {
@@ -165,21 +199,14 @@ func countLines(s string) int {
 }
 
 // lineCounts is how many lines after holds that before doesn't (added) and the other way
-// round (removed), counting a line as many times as it appears; a trailing newline is not a
-// line (as in countLines and lineDiff).
+// round (removed), counting a line as many times as it appears; the final line break is not a
+// line (as in countLines and lineDiff), blank lines before it are.
 func lineCounts(before, after string) (added, removed int) {
-	split := func(s string) []string {
-		s = strings.TrimRight(s, "\n")
-		if s == "" {
-			return nil
-		}
-		return strings.Split(s, "\n")
-	}
 	have := map[string]int{}
-	for _, l := range split(before) {
+	for _, l := range diffLines(before) {
 		have[l]++
 	}
-	for _, l := range split(after) {
+	for _, l := range diffLines(after) {
 		if have[l] > 0 {
 			have[l]--
 		} else {
