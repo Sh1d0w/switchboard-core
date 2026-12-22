@@ -852,11 +852,11 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### COMP-005 · Switch model
 
-- **Behaviour:** Pick another model for the chat; models without tool calling are marked "chat only"; chips show tools, vision, reasoning and context size.
-- **Acceptance:** the picker lists models by provider with their chips, and switching shows a Switched model line.
+- **Behaviour:** Pick another model for the chat, in the list every model setting uses: search on top, short names ("Opus 5.6") under each account, older models folded, the context size, and "chat only" on models without tool calling. A closed field names the account only when more than one has that model ("Opus 5.6 · Claude Personal"). The rules: [client contract](client-contract.md#model-picker).
+- **Acceptance:** the picker lists models by account, a search finds them by name, id or account, and switching shows a Switched model line.
 - **API / events / tools:** API: `GET /models`, `PATCH /threads/{id}` (`model_id`); events: `handoff`.
 - **Desktop:** the composer's model chip; Ctrl+P → Switch model.
-- **Android:** the composer's model chip (a tap opens the model sheet: the filter, the groups and the chips).
+- **Android:** the composer's model chip (a tap opens the model sheet: the same search, groups and names).
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`model`)
 
 ### COMP-006 · Mention a model with @

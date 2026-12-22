@@ -101,9 +101,26 @@ func claudeSubModels() ([]string, map[string]store.Caps) {
 	window := map[string]int{"claude-opus-5-6": 400_000, "claude-sonnet-5-6": 400_000} // 400k of their 1M: the user's choice
 	caps := map[string]store.Caps{}
 	for _, n := range names {
-		caps[n] = store.Caps{Tools: &yes, Vision: &yes, Reason: &yes, Context: cmp.Or(window[n], 200_000), Efforts: all}
+		caps[n] = store.Caps{Tools: &yes, Vision: &yes, Reason: &yes, Label: claudeLabel(n), Context: cmp.Or(window[n], 200_000), Efforts: all}
 	}
 	return names, caps
+}
+
+// claudeLabel is a model id as Anthropic's model list names it (claude-opus-5-6 → "Claude Opus
+// 5.6"), so a subscription's models read as an API account's do.
+func claudeLabel(id string) string {
+	var words, version []string
+	for _, t := range strings.Split(id, "-") {
+		if t == "" {
+			continue
+		}
+		if t[0] >= '0' && t[0] <= '9' {
+			version = append(version, t)
+		} else {
+			words = append(words, strings.ToUpper(t[:1])+t[1:])
+		}
+	}
+	return strings.TrimSpace(strings.Join(words, " ") + " " + strings.Join(version, "."))
 }
 
 // claudeSubEnv is the environment of every chat while a subscription is set up (none of it

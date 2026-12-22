@@ -218,6 +218,11 @@ func TestClaudeSubModelsOfThePin(t *testing.T) {
 			t.Errorf("%s: listed %v, caps %+v", n, slices.Contains(names, n), c)
 		}
 	}
+	for n, label := range map[string]string{"claude-opus-5-6": "Claude Opus 5.6", "claude-fable-5-2": "Claude Fable 5.2"} {
+		if caps[n].Label != label {
+			t.Errorf("%s: label %q, want %q", n, caps[n].Label, label)
+		}
+	}
 }
 
 // A subscription chat runs on OpenCode's Claude Agent provider through the gateway, with Claude
