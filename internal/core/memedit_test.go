@@ -318,6 +318,7 @@ func TestNoteLinesLost(t *testing.T) {
 		{"a name's case", "- Set DEBUG to see it all", "- Set debug to see it all", true},
 		{"a pattern's star", "- Ignore *.log in the repository", "- Ignore .log in the repository", true},
 		{"inline code between backticks in threes isn't a fence", "```make app``` builds it\n\n- The queue merges one at a time", "```make app``` builds it", true},
+		{"a divider", "- The queue merges one at a time\n\n## Old\n\n---", "- The queue merges one at a time", false},
 		{"a short line's repeat", "## Staging\n\n- Port 8080\n- Port 8080", "## Staging\n\n- Port 8080", false},
 	} {
 		if lost := lostNoteLines(c.cur, c.next, nil); (len(lost) > 0) != c.lost {

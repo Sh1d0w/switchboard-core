@@ -99,7 +99,7 @@ func lostNoteLines(cur, next string, archived map[string]bool) []string {
 		if archived[l.text] || staysHere[noteLine{text: l.text, under: l.under}] || slicesContains(lost, l.text) {
 			continue
 		}
-		if stays[l.text] && len(noteWords(l.text)) >= shortNote {
+		if n := len(noteWords(l.text)); n == 0 || stays[l.text] && n >= shortNote { // (0: a divider)
 			continue
 		}
 		if held(l.text, l.under) || (l.block != l.text && held(l.block, l.under)) {
