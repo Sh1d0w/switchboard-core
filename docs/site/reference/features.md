@@ -1335,7 +1335,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### MODEL-010 · Display names for models
 
-- **Status:** `in progress` (the server's half is built; the apps' field is planned)
+- **Status:** `in progress` (the server's half and Android's field are built; the desktop's is planned)
 - **Behaviour:** A model can be given a display name of the user's own ("Qwen on the box", "Fast Claude"): at most 60 characters, one line of plain text (no backticks, control or invisible characters); empty brings back the vendor's. It is kept apart from the vendor's label, so refreshing the provider's models never loses it, and it is the name shown everywhere a model is named: the pickers, a chat's header, `@` mentions (which match it) and the agents' list of models.
 - **Acceptance:** a name over 60 characters, or with a line break, backtick or invisible character, is refused with 400 and nothing is saved; a refresh keeps it; `""` brings back the vendor's label; other clients show it after the `models` event.
 - **API / events / tools:** API: `PATCH /models/{id}` (`label`), `GET /models` (`caps.label` the name to show, `caps.label_user` the user's); events: `models` (transient).
@@ -1936,7 +1936,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Behaviour:** The desktop app follows the system theme (Omarchy) live and its language file; right-to-left languages mirror the layout.
 - **Acceptance:** a theme change applies while the app runs (the desktop watches the theme files). (theme.cpp:14-28)
 - **Desktop:** automatic.
-- **Parity:** Desktop ✅ · Android ◐ (theme ✅; English only) · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ (themes done; English only) · swbctl n/a
 
 ### SET-005 · The Settings panel
 
@@ -2736,7 +2736,7 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 - **API / events / tools:** API: `POST /workflows/{id}/runs`, `GET /workflow-runs`, `GET /workflow-runs/{id}`, `POST /workflow-runs/{id}/cancel`; events: `workflow_run`, `workflow_step`; tools: the block's `report` (`outcome`, `headline`, `result`, `outputs`, `issues`, `services`).
 - **Desktop:** the composer's `$` picker; Control Room.
 - **Android:** the composer's `$` picker (at the message's start; Enter or Tab picks on a keyboard); the run opens in the Control Room.
-- **Parity:** Desktop ☐ · Android ✅ · swbctl ☐
+- **Parity:** Desktop ☐ · Android ◐ (not yet with a real run) · swbctl ☐
 
 ### WF-004 · Control Room and its questions
 
@@ -2745,7 +2745,7 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 - **API / events / tools:** API: `GET /control-room`, `POST /workflow-questions/{id}/answer`, `GET /inbox` (All chats; a run question's card, `ask.workflow_question`), `POST /inbox/{id}/answer`; events: `workflow_run`, `workflow_step`, `workflow_question`, `question`, `answer`, `inbox_resolved`.
 - **Desktop:** Operator → Control Room tab; the sidebar entry under Operator. Its lists take Up/Down and Enter (listed in the keyboard help); Esc goes from a run back to the list it was opened from, then out.
 - **Android:** the Control Room screen; back from a run returns to the tab it was opened from.
-- **Parity:** Desktop ☐ · Android ✅ · swbctl ☐
+- **Parity:** Desktop ☐ · Android ◐ (not yet with a real run) · swbctl ☐
 
 <!-- source: internal/core/workflowgraph.go, internal/core/workflows.go, internal/core/workflowapi.go, internal/store/workflows.go, internal/api/workflows.go -->
 
