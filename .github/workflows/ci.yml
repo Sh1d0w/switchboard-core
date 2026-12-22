@@ -57,7 +57,7 @@ jobs:
       # (images/base/Dockerfile). v7.1.0, not v7.2.0: v7.2.0 was 6 days old when pinned
       # (2026-12-08), and this project waits 7 days before taking a new npm release;
       # the same wait is applied to actions here.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
