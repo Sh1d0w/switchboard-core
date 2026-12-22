@@ -617,6 +617,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			rt.nudgeWithheld() // (one pending had no room in this answer)
 		}
 		mails = ij.mails
+		e.unlockInvokedSkills(t, mails) // (a /name mid-turn: listed at the next skill call or prompt)
 		readState := rt.readStateOf(mails)
 		if len(mails) > 0 {
 			rt.forgetRead(mails)
