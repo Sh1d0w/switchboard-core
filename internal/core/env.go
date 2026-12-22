@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -624,58 +623,11 @@ func (e *Engine) mirrorPath(projectID, name string) string {
 	return filepath.Join(e.reposDir(projectID), name+".git")
 }
 
-// ensureMirrors creates the bare mirror chats share for every repo: a clone of the
-// host-only upstream copy, or a fresh seeded repository. Agents can write the mirrors, so
-// host git never runs in or under them: a mirror is built in a host-only staging directory
-// and renamed into place, and one that's been damaged (no HEAD) is moved aside, never
-// repaired in place (git there could run a planted hook).
-func (e *Engine) ensureMirrors(p *store.Project) error {
-	whole := func(m string) bool {
-		fi, err := os.Lstat(m)
-		hd, herr := os.Lstat(filepath.Join(m, "HEAD"))
-		return err == nil && herr == nil && fi.IsDir() && hd.Mode().IsRegular()
-	}
-	missing := false
-	for _, r := range ProjectRepos(p) {
-		missing = missing || !whole(e.mirrorPath(p.ID, r.Name))
-	}
-	if !missing {
-		return nil
-	}
-	l := e.lock("make-mirrors:" + p.ID) // a new project's first helpers start together
-	l.Lock()
-	defer l.Unlock()
-	if err := mkdirChatReads(e.reposDir(p.ID)); err != nil { // (git runs there as the chat's user)
-		return err
-	}
-	for _, r := range ProjectRepos(p) {
-		m := e.mirrorPath(p.ID, r.Name)
-		if _, err := os.Lstat(m); err == nil {
-			if whole(m) {
-				continue
-			}
-			aside := fmt.Sprintf("%s.damaged-%d", m, time.Now().Unix())
-			if err := os.Rename(m, aside); err != nil {
-				return fmt.Errorf("the shared copy of %s is damaged: %v", r.Name, err)
-			}
-			log.Printf("project %s: the shared copy of %s was damaged; moved to %s and made again", p.ID, r.Name, aside)
-			// the first damaged copy (it holds the branches from before) and the latest are kept;
-			// an agent could make them at will
-			if old, _ := filepath.Glob(m + ".damaged-*"); len(old) > 2 {
-				slices.Sort(old)
-				for _, d := range old[1 : len(old)-1] {
-					_ = RemoveTree(d, e.images.BaseTag())
-				}
-			}
-		}
-		if err := e.buildMirror(p, r, m); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (e *Engine) buildMirror(p *store.Project, r store.Repo, m string) error {
+// buildMirror makes a repository's mirror, the bare copy the project's chats share: a clone of
+// the host-only upstream copy with the recorded branches upstream still has the commits of, or
+// a fresh seeded repository. Agents can write the mirrors, so host git never runs in or under
+// them: this one is built in a host-only staging directory and renamed into place.
+func (e *Engine) buildMirror(ctx context.Context, p *store.Project, r store.Repo, m string, recorded []RecordedRef) error {
 	if !e.repoSavedNow(p.ID, r.Name) {
 		return nil // (the repository left the project while the caller held its snapshot: the sweep is moving its data aside)
 	}
@@ -690,13 +642,18 @@ func (e *Engine) buildMirror(p *store.Project, r store.Repo, m string) error {
 		// the mirror must not share files with it.
 		l := e.lock("upstream:" + e.upstreamPath(p.ID, r.Name)) // (as refreshUpstream, which may clone it too)
 		l.Lock()
-		err := e.ensureUpstream(context.Background(), p, r)
+		err := e.ensureUpstream(ctx, p, r)
 		l.Unlock()
 		if err != nil {
 			return err
 		}
-		if _, err := git(stage, "clone", "--bare", "--quiet", "--no-hardlinks", "--", e.upstreamPath(p.ID, r.Name), built); err != nil {
+		if _, err := gitEnvCtx(ctx, stage, nil, "clone", "--bare", "--quiet", "--no-hardlinks", "--", e.upstreamPath(p.ID, r.Name), built); err != nil {
 			return err
+		}
+		for _, x := range recorded {
+			if _, err := git(built, "update-ref", x.Ref, x.SHA); err != nil {
+				return err
+			}
 		}
 	} else if err := seedRepo(stage, built, r.Name); err != nil {
 		return err

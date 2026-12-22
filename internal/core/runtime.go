@@ -1556,7 +1556,7 @@ func (e *Engine) prepareProject(ctx context.Context, t *store.Thread, p *store.P
 	if leanChat(t) {
 		e.goLean(ctx, t, p) // (once: an orchestrator from before hands over its branch)
 	} else {
-		if err := e.ensureMirrors(p); err != nil {
+		if err := e.ensureMirrors(ctx, p); err != nil {
 			return err
 		}
 		e.refreshUpstream(ctx, p, t.ID)

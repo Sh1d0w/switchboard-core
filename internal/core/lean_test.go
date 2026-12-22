@@ -373,7 +373,7 @@ func baseProjectWith(t *testing.T, names ...string) (e *Engine, p *store.Project
 	if err := e.st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
 	lead = &store.Thread{ProjectID: p.ID, Kind: "orchestrator"}

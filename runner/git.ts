@@ -172,9 +172,13 @@ async function cloneInto(r: (typeof REPOS)[number], tmp: string, deadline: numbe
   else if (r.base && (await verify(`origin/${r.base}`, tmp))) start = `origin/${r.base}`;
   else if (r.upstream && (await verify("upstream/HEAD", tmp))) start = "upstream/HEAD";
   else if (!(await verify("HEAD", tmp))) {
-    if ((await git(["for-each-ref", "--count=1", "refs/remotes"], tmp)) !== "") throw new Error(`${mirrorOf(r)}: its HEAD names a branch it doesn't have`);
-    await git(["symbolic-ref", "HEAD", `refs/heads/${BRANCH}`], tmp); // (no commits yet: the chat's branch starts empty)
-    return;
+    const others = (await git(["for-each-ref", "--format=%(refname)", "refs/remotes/origin"], tmp)).split("\n");
+    if (others.includes("refs/remotes/origin/sb/main")) start = "origin/sb/main"; // (the project's base)
+    else if (others.some((b) => b && b !== "refs/remotes/origin/HEAD" && !b.startsWith("refs/remotes/origin/sb/"))) throw new Error(`${mirrorOf(r)}: its HEAD names a branch it doesn't have`);
+    else {
+      await git(["symbolic-ref", "HEAD", `refs/heads/${BRANCH}`], tmp); // (no commits yet, but chats': this one's branch starts empty)
+      return;
+    }
   }
   await git(["checkout", "-q", "-B", BRANCH, start], tmp, left());
 }

@@ -184,6 +184,10 @@ func (e *Engine) serveBundle(w http.ResponseWriter, r *http.Request, p *store.Pr
 			def = defaultBranch(dir) // host-only copy: git is fine here
 		}
 	} else { // (agents write this one: its HEAD is read as a file)
+		if !mirrorWhole(dir) { // (an empty branch list would pass for a repository with nothing in it)
+			http.Error(w, "the server's shared copy of "+repo+" is missing or damaged: resync it in Project settings", http.StatusConflict)
+			return
+		}
 		def = strings.TrimPrefix(ReadHead(dir), "refs/heads/")
 	}
 	refs := ReadRefs(dir)
@@ -335,7 +339,8 @@ $G update-ref "$ref" "$tip"`
 	// MachineImportScript is the machine's side of a sync: the bundle's commits, then each
 	// branch tip listed in /in/refs ("sha ref" lines, checked by the machine), except the
 	// branches in /in/skip (its running chats' own, which it owns while they run), and the
-	// default branch in /in/head (checked by the machine; empty: HEAD stays).
+	// default branch in /in/head (checked by the machine; empty: HEAD stays). "SKIPPED <ref>":
+	// a tip whose commit neither the bundle nor the copy has.
 	MachineImportScript = `set -e
 repo="$1"
 mkdir -p /sb/repos && cd /sb/repos
@@ -349,7 +354,7 @@ if [ -s /in/x.bundle ]; then
 fi
 while read -r sha ref; do
   grep -qxF "$ref" /in/skip && continue
-  $G cat-file -e "$sha^{commit}" 2>/dev/null && $G update-ref "$ref" "$sha" || true
+  if $G cat-file -e "$sha^{commit}" 2>/dev/null; then $G update-ref "$ref" "$sha" || true; else echo "SKIPPED $ref"; fi
 done < /in/refs
 [ ! -s /in/head ] || $G symbolic-ref HEAD "$(cat /in/head)" || true
 $G for-each-ref --format='%(refname)' refs/sb-sync | while read -r r; do $G update-ref -d "$r"; done`
@@ -395,7 +400,7 @@ func (e *Engine) importBranch(ctx context.Context, t *store.Thread, repo, tip st
 	if !ValidSHA(tip) || !ValidRef(ref) {
 		return fmt.Errorf("bad branch tip")
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(ctx, p); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)

@@ -5,11 +5,15 @@ package core
 // published). Its runner reports what failed and waits; here the start ends in an error.
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log"
 	"strings"
+	"time"
 	"unicode"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 type setupFailure struct {
@@ -61,23 +65,62 @@ func (f setupFailure) error() error {
 }
 
 // setupFailed ends the start of a chat whose workspace lacks a repository: an error the apps
-// show, and its container goes. Its messages wait for its next start.
+// show, and its container goes. Its messages wait for its next start. A clone git refused is
+// tried once more first, in a new start: that one reads every object of the mirror and repairs
+// it (mirrorheal.go).
 func (e *Engine) setupFailed(rt *threadRT, f setupFailure) {
 	l := e.lock("start:" + rt.id) // (the start may still be finishing: its container has only just come up)
 	l.Lock()
-	defer l.Unlock()
+	again := e.endFailedSetup(rt, f)
+	l.Unlock()
+	if again != nil {
+		again()
+	}
+}
+
+func (e *Engine) endFailedSetup(rt *threadRT, f setupFailure) (again func()) {
 	rt.startMu.Lock()
 	defer rt.startMu.Unlock()
 	if e.liveRuntime(rt.id) != rt {
-		return // (stopped, or deleted, meanwhile)
+		return nil // (stopped, or deleted, meanwhile)
 	}
+	t, terr := e.st.Thread(rt.id)
+	if terr != nil {
+		return nil
+	}
+	var damaged []string
 	for i := range f.Failed {
 		r := &f.Failed[i]
 		r.Name, r.Source, r.Message, r.Stderr = cleanGitOutput(r.Name), cleanGitOutput(r.Source), cleanGitOutput(r.Message), cleanGitOutput(r.Stderr)
+		if !r.TimedOut && r.Signal == "" { // (one stopped by a limit says nothing about the mirror)
+			damaged = append(damaged, r.Name)
+		}
 	}
 	err := f.error()
 	v, _ := startSpans.Load(rt.id)
 	s, _ := v.(startSpan)
+	if len(damaged) > 0 {
+		if _, tried := e.cloneRetried.LoadOrStore(rt.id, true); !tried {
+			log.Printf("chat %s: %v; looking at the shared copies and starting it once more", rt.id, err)
+			for _, name := range damaged {
+				e.mirrorSuspect.Store(mirrorKey(t.ProjectID, name), true)
+			}
+			e.StopContainer(rt.id)
+			return func() {
+				if rt.machine != store.LocalMachine { // (it cloned from that machine's copies)
+					ctx, cancel := context.WithTimeout(e.bgCtx, 20*time.Minute)
+					defer cancel()
+					for _, name := range damaged {
+						if err := e.command(ctx, rt.machine, "resync", map[string]string{"project_id": t.ProjectID, "repo": name}); err != nil {
+							log.Printf("project %s: resyncing %s on %s: %v", t.ProjectID, name, rt.machine, err)
+						}
+					}
+				}
+				e.startChat(rt.id, s.warm)
+			}
+		}
+	}
+	e.cloneRetried.Delete(rt.id)
 	if n, _ := e.st.PendingMail(rt.id); s.warm && n == 0 { // (nobody waits for it: as startChat)
 		log.Printf("warming chat %s: %v", rt.id, err)
 	} else {
@@ -85,4 +128,5 @@ func (e *Engine) setupFailed(rt *threadRT, f setupFailure) {
 		e.failWith(rt.id, err, map[string]any{"message": err.Error(), "repositories": f.Failed})
 	}
 	e.StopContainer(rt.id)
+	return nil
 }

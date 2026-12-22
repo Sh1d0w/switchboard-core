@@ -77,7 +77,7 @@ func newRepoProject(t *testing.T) (*Engine, *store.Project, *store.Thread, strin
 	if err := e.st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
 	// a helper of the orchestrator: it does the pushes and PRs (the orchestrator has no branch)
@@ -612,7 +612,7 @@ func TestRefreshFetchesEveryRepositoryTogether(t *testing.T) {
 	if err := e.st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
 	th := &store.Thread{ProjectID: p.ID, Kind: "chat"}

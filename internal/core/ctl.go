@@ -499,6 +499,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				rt.mu.Unlock()
 			}
 			if ev.Type == "runner" && runnerState(ev.Payload) == "ready" {
+				e.cloneRetried.Delete(t.ID)
 				var show bool
 				if ev.Payload, show = withStartSpan(t.ID, ev.Payload); !show {
 					continue

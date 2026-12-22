@@ -16,7 +16,7 @@ func TestDamagedMirrorIsNeverRepairedInPlace(t *testing.T) {
 	if err := e.st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
 	repo := ProjectRepos(p)[0].Name
@@ -31,7 +31,7 @@ func TestDamagedMirrorIsNeverRepairedInPlace(t *testing.T) {
 	if err := os.Remove(filepath.Join(m, "HEAD")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(proof); err == nil {
@@ -59,7 +59,7 @@ func TestMirrorsMadeOnceWhenHelpersStartTogether(t *testing.T) {
 	}
 	errs := make(chan error, 4)
 	for range 4 {
-		go func() { errs <- e.ensureMirrors(p) }()
+		go func() { errs <- e.ensureMirrors(t.Context(), p) }()
 	}
 	for range 4 {
 		if err := <-errs; err != nil {

@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -143,11 +145,11 @@ func keepRepos(list []map[string]string, current []any) {
 }
 
 func projectCmd(args []string) error {
-	if err := flaglessSub("project", &args, "rm", "list", "show", "cache-clear"); err != nil {
+	if err := flaglessSub("project", &args, "rm", "list", "show", "resync", "cache-clear"); err != nil {
 		return err
 	}
 	if len(args) == 0 {
-		return usagef("usage: swbctl project create|list|show|set|secret|registry-login|build|cache-clear|rm|mcp")
+		return usagef("usage: swbctl project create|list|show|set|secret|registry-login|build|resync|cache-clear|rm|mcp")
 	}
 	sub, args := args[0], args[1:]
 	switch sub {
@@ -242,6 +244,8 @@ func projectCmd(args []string) error {
 		return call("PUT", "/projects/"+pos[0]+"/secrets/"+pos[1], map[string]string{"value": value, "scope": *scope}, nil)
 	case "registry-login":
 		return projectRegistryLogin(args)
+	case "resync":
+		return projectResync(args)
 	case "cache-clear":
 		if err := need(args, 1, "project cache-clear <id>"); err != nil {
 			return err
@@ -277,6 +281,47 @@ func projectCmd(args []string) error {
 		return followBuild(pos[0], since)
 	}
 	return usagef("unknown project command %q", sub)
+}
+
+// projectResync checks and repairs the server's shared copy of one repository, or of all.
+func projectResync(args []string) error {
+	if len(args) != 1 && len(args) != 2 {
+		return usagef("usage: swbctl project resync <id> [<repository>]")
+	}
+	names := args[1:]
+	if len(names) == 0 {
+		var r struct {
+			Mirrors map[string]any `json:"repo_mirrors"`
+		}
+		if err := call("GET", "/projects/"+args[0], nil, &r); err != nil {
+			return err
+		}
+		names = slices.Sorted(maps.Keys(r.Mirrors))
+		if len(names) == 0 {
+			fmt.Fprintln(cmdOut, "no shared copies yet: they're made when the project's first agent starts")
+			return nil
+		}
+	}
+	failed := 0
+	for _, name := range names {
+		var s struct{ State, Message string }
+		if err := call("POST", "/projects/"+args[0]+"/repos/"+url.PathEscape(name)+"/resync", nil, &s); err != nil {
+			if len(names) == 1 {
+				return err
+			}
+			failed++
+			fmt.Fprintf(cmdOut, "%s: failed: %v\n", name, err)
+			continue
+		}
+		if s.Message != "" {
+			s.State += " (" + s.Message + ")"
+		}
+		fmt.Fprintf(cmdOut, "%s: %s\n", name, s.State)
+	}
+	if failed > 0 {
+		return fmt.Errorf("%d of %d repositories weren't resynced", failed, len(names))
+	}
+	return nil
 }
 
 const registryLoginUsage = "project registry-login <id> [<host> --username U [--password-stdin] | rm <host>]"

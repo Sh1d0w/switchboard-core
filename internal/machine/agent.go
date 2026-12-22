@@ -88,6 +88,7 @@ type Agent struct {
 	gcAt    map[string]time.Time // gc and clean commands waiting: when each arrived
 	locks   sync.Map             // "chat:<id>" / "project:<id>" -> *sync.Mutex
 	cpTips  sync.Map             // project/repo -> the control plane's branch tips at the last sync
+	sound   sync.Map             // project/repo -> its copy's core.MirrorPrint when it was found sound (heal.go)
 	seeded  sync.Map             // project/repo -> the upstream tips its copy last took (sync.go seed)
 	pushed  sync.Map             // thread/repo -> the branch tip last sent to the control plane
 
@@ -512,6 +513,8 @@ func (a *Agent) enqueue(ctx context.Context, c core.MachineCommand) {
 	switch c.Type {
 	case "memory", "policy", "skills":
 		key = "project:" + p.ProjectID
+	case "resync": // (minutes for a large repository)
+		key = "resync:" + p.ProjectID
 	case "usage", "load", "gc", "storage": // their own queues: a gc can take a while, usage is asked for live
 		key = c.Type
 	case "build": // one queue: one image build ahead at a time on a machine (each takes minutes)
@@ -964,6 +967,8 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 				data, err = core.WorkspaceStatus(ctx, image, a.paths(p.ThreadID, "").Work, p.Tips)
 				l.Unlock()
 			}
+		case "resync": // check a repository's copy here thoroughly, and repair it (heal.go)
+			err = a.resync(ctx, c.Payload)
 		case "memory":
 			err = a.syncMemory(ctx, p.ProjectID)
 		case "skills":

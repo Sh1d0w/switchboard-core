@@ -38,6 +38,7 @@ func TestSetupFailedEndsTheStart(t *testing.T) {
 	if err := e.st.PutMail(&store.Mail{ThreadID: th.ID, Kind: "user", Body: "go"}); err != nil {
 		t.Fatal(err)
 	}
+	e.cloneRetried.Store(th.ID, true) // (its second start: the first repairs and starts again)
 	postSetupFailed(t, e, rt, oneRepoFailed)
 
 	cur, _ := e.st.Thread(th.ID)
@@ -96,6 +97,7 @@ func TestSetupFailedOnAWarmStart(t *testing.T) {
 		if waiting {
 			_ = e.st.PutMail(&store.Mail{ThreadID: th.ID, Kind: "user", Body: "go"})
 		}
+		e.cloneRetried.Store(th.ID, true)
 		postSetupFailed(t, e, rt, oneRepoFailed)
 		evs, _ := e.st.RecentEvents(th.ID, []string{"error"}, 5)
 		if (len(evs) == 1) != waiting {

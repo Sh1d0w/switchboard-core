@@ -227,7 +227,11 @@ type Engine struct {
 	// removalTold: project id + "\x00" + repo name -> the coordinator was told that repository
 	// left the project, so the notice is said once per removal, not on every sweep (repocleanup.go)
 	removalTold sync.Map
-	clock       func() time.Time
+	// project id + "/" + repo name -> its mirror (mirrorheal.go): its MirrorPrint when found
+	// sound, that a clone of it failed (looked at thoroughly next), its MirrorState
+	mirrorPrints, mirrorSuspect, mirrorStates sync.Map
+	cloneRetried                              sync.Map // chat id -> its start was tried again after a failed clone (setupfailed.go)
+	clock                                     func() time.Time
 
 	checkWorkspace workspaceCheck // tests: instead of workspaceStatus (done.go)
 	sweeping       atomic.Bool    // a sweep of finished chats is under way (cleanup.go)

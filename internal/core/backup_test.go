@@ -132,7 +132,7 @@ func populate(t *testing.T, e *Engine, st *store.Store) populated {
 	}
 	p.skillLog = hostGit(t, filepath.Join(e.projectDir(pr.ID), "skills"), "log", "--format=%H %s")
 	// the shared repository with the chats' branches, and a planted hook
-	if err := e.ensureMirrors(pr); err != nil {
+	if err := e.ensureMirrors(t.Context(), pr); err != nil {
 		t.Fatal(err)
 	}
 	m := e.mirrorPath(pr.ID, ProjectRepos(pr)[0].Name)

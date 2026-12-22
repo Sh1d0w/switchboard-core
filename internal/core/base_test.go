@@ -145,7 +145,7 @@ func TestBaseOnARepositoryWithNoCommits(t *testing.T) {
 	mustGit(t, "", "init", "-q", "--bare", "-b", "main", remote)
 	p := &store.Project{Name: "demo", Repos: []store.Repo{{Name: "app", URL: remote}}}
 	_ = e.st.CreateProject(p)
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
 	ctx := context.Background()

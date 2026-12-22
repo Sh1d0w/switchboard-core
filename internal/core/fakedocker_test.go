@@ -1,13 +1,17 @@
 package core
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"syscall"
@@ -191,6 +195,10 @@ func fakeDocker(args []string) int {
 		}
 		pos = append(pos, a)
 	}
+	if cmd == "run" && os.Getenv("FAKE_DOCKER_SCRIPTS") != "" && len(pos) > 3 && pos[1] == "sh" && pos[2] == "-c" {
+		withFakeState(path, func(s *fakeState) { s.Calls = append(s.Calls, "script "+strings.Join(pos[5:], " ")) })
+		return runScriptHere(opts["-v"], pos[3], pos[5:])
+	}
 	format := first(append(opts["--format"], opts["-f"]...))
 	code := 0
 	var out strings.Builder
@@ -355,6 +363,38 @@ func fakeDocker(args []string) int {
 	})
 	fmt.Print(out.String())
 	return code
+}
+
+var scriptPath = regexp.MustCompile(`(^|[^A-Za-z0-9_.}/$-])(/tmp|/up|/in|/out|/sb/repos)\b`)
+
+// runScriptHere runs a git container's script on this host (FAKE_DOCKER_SCRIPTS): its mounts
+// and its /tmp are the directories they stand for.
+func runScriptHere(mounts []string, script string, args []string) int {
+	tmp, err := os.MkdirTemp("", "script-")
+	if err != nil {
+		panic(err)
+	}
+	defer os.RemoveAll(tmp)
+	at := map[string]string{"/tmp": tmp}
+	for _, m := range mounts {
+		if p := strings.Split(m, ":"); len(p) >= 2 {
+			at[p[1]] = p[0]
+		}
+	}
+	script = scriptPath.ReplaceAllStringFunc(script, func(s string) string {
+		i := strings.Index(s, "/")
+		return s[:i] + cmp.Or(at[s[i:]], s[i:])
+	})
+	c := exec.Command("sh", append([]string{"-c", script, "sh"}, args...)...)
+	c.Dir, c.Stdout, c.Stderr = tmp, os.Stdout, os.Stderr
+	if err := c.Run(); err != nil {
+		var x *exec.ExitError
+		if errors.As(err, &x) {
+			return x.ExitCode()
+		}
+		return 125
+	}
+	return 0
 }
 
 func first(v []string) string {
