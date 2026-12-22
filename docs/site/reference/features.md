@@ -62,7 +62,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** a first run without a stored address shows the choice; entering a reachable address connects and shows that server's projects; the choice survives restarts; "Change server" returns to the choice.
 - **API / events / tools:** API: `GET /whoami`, `GET /health`.
 - **Desktop:** first-run screen; Settings → Server → Change server.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`SB_ADDR`; `swbctl setup server --here`)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`SB_ADDR`; `swbctl setup server --here`)
 
 ### SRV-002 · Set up a server or machine over SSH
 
@@ -93,7 +93,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** a server restart shows disconnected, then connected, with no events lost or duplicated.
 - **API / events / tools:** API: `GET /stream` (SSE, `Last-Event-ID`/`since`), `GET /last_event`.
 - **Desktop:** the dot in the sidebar header.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (`watch` follows; no reconnect)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ◐ (`watch` follows; no reconnect)
 
 ### SRV-005 · Update or restart the server
 
@@ -133,7 +133,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** each gate appears only while its condition holds and disappears as soon as it's met.
 - **API / events / tools:** API: `GET /providers`, `GET /projects`.
 - **Desktop:** main window (Main.qml:58-59,152-200).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### SRV-010 · Client API levels and too-old clients
 
@@ -204,7 +204,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** states update live from events; counts match; collapsing is remembered; a top-level chat created through the API shows under its project, after the main chat's agents.
 - **API / events / tools:** API: `GET /projects`, `GET /threads`, `GET /projects/{id}/threads`; events: `thread`, `status`, `thread_deleted`, `project`, `project_deleted`.
 - **Desktop:** sidebar.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`chats`)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`chats`)
 
 ### CHAT-002 · Open a project (warm the coordinator)
 
@@ -212,7 +212,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** opening a project calls the endpoint once and shows the coordinator's chat.
 - **API / events / tools:** API: `POST /projects/{id}/main`.
 - **Desktop:** click a project.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### CHAT-003 · Start a plain chat or a coordinator chat
 
@@ -220,7 +220,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** the new chat appears and opens.
 - **API / events / tools:** API: `POST /projects/{id}/threads` (`kind` chat or orchestrator).
 - **Desktop:** the project's chat opens on creation.
-- **Parity:** Desktop ◐ (can't create one itself; shows those made through the API in the sidebar) · Android ☐ · swbctl ✅ (`chat new`)
+- **Parity:** Desktop ◐ (can't create one itself; shows those made through the API in the sidebar) · Android ◐ (can't create one itself; shows those made through the API in the sidebar) · swbctl ✅ (`chat new`)
 
 ### CHAT-004 · Read a chat's history
 
@@ -228,7 +228,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** a reopened chat shows the same transcript as before, including attachments, artifacts and cards, after an app restart. Switching back to a chat opened before shows it in the same frame, with no wait on the network and no empty-chat welcome in between. A chat opened for the first time never shows the welcome while its history loads.
 - **API / events / tools:** API: `GET /threads/{id}`, `GET /threads/{id}/events?last=&before=&lean=1` (`?since=` for what's newer than a copy).
 - **Desktop:** select a chat.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`log`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`log`)
 
 ### CHAT-005 · Switch between chats by keyboard
 
@@ -252,7 +252,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** a rename shows everywhere the chat's title appears, on every connected client.
 - **API / events / tools:** API: `PATCH /threads/{id}` (`title`); events: `thread`.
 - **Desktop:** not offered (automatic titles only).
-- **Parity:** Desktop ◐ (automatic titles; no rename control) · Android ☐ · swbctl n/a
+- **Parity:** Desktop ◐ (automatic titles; no rename control) · Android ◐ · swbctl n/a
 
 ### CHAT-008 · Status pill, branch and context gauge
 
@@ -269,7 +269,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** an event in a closed chat bolds it and opening the chat clears it; nothing is stored on the server.
 - **API / events / tools:** events: `assistant_text`, `question`, `subagent_finished`. See the [client contract](client-contract.md).
 - **Desktop:** sidebar rows.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### CHAT-010 · Search the archive
 
@@ -277,7 +277,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** the archive opens collapsed, and typing filters archived chats by title or role (case-insensitive), newest first, at most 50 shown. (backend.cpp:784-796)
 - **API / events / tools:** API: `GET /projects/{id}/threads`.
 - **Desktop:** sidebar → Archived · N.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (`chats` lists all)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ◐ (`chats` lists all)
 
 
 ### CHAT-011 · Dashboard
@@ -415,7 +415,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** deltas appear live and the final text replaces them without flicker or duplication.
 - **API / events / tools:** events: `assistant_delta`, `assistant_text`.
 - **Desktop:** transcript.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`watch`, final text)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`watch`, final text)
 
 ### TRANS-002 · Tidy folding of steps
 
@@ -423,14 +423,14 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** the summary counts match the steps and categories of the [client contract](client-contract.md).
 - **API / events / tools:** events: `tool_call`, `tool_progress`, `reasoning`, `reasoning_delta`, `agent_message`, `run_started`, `run_finished`.
 - **Desktop:** default transcript.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ### TRANS-003 · Debug view
 
 - **Behaviour:** A local preference shows every tool call (kind icon, ✓/✕, expandable input and output) and every thought.
 - **Acceptance:** toggling it re-renders the open chat both ways.
 - **Desktop:** Settings → Chat → Show every tool call and thought.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`log` shows all)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`log` shows all)
 
 ### TRANS-004 · System lines
 
@@ -438,7 +438,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** each event type renders as its own one-line notice with the right icon, and the compaction line expands to the summary.
 - **API / events / tools:** events: `memory_write`, `context_compacted`, `handoff`, `rate_limited`, `start_hook`, `egress_blocked`, `warning`, `error`.
 - **Desktop:** transcript.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
 
 ### TRANS-005 · Media from agents
 
@@ -446,14 +446,14 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** images show inline, videos load only on tap (their poster before it), and a non-inert file is saved rather than opened; a `media` event for an image carries `w` and `h`, as does an image attachment (`w`, `h` on `attachments[]`), and its row has its final height before the image decodes; a video an agent attaches carries `poster` (core `TestStreamedAttachPoster`; runner `TestMCPAttachVideoPoster`: through `attach`, a video that opens on black gets its first drawn frame); desktop `videoPlayerPosterDownloadEnlarge`, Android `PicturesScreenshotTest.videoPosterDownloadAndEnlarge` and `viewerShowsAnEnlargedVideo`; a damaged poster shows the film icon (black in a player), desktop `damagedPostersShowTheFallback`, Android `DamagedPosterScreenshotTest`.
 - **API / events / tools:** API: `GET /blobs/{sha}`; events: `media` (`w`, `h` for images, `poster` for videos); tools: `attach`. A video an agent edited for you comes as a `video` artifact instead (ART-015).
 - **Desktop:** transcript.
-- **Parity:** Desktop ✅ · Android ☐ (a video's poster, Download and Enlarge ✅ since 2026-12-11) · swbctl ◐ (prints the name)
+- **Parity:** Desktop ✅ · Android ◐ (a video's poster, Download and Enlarge ✅ since 2026-12-11) · swbctl ◐ (prints the name)
 
 ### TRANS-006 · Copy messages
 
 - **Behaviour:** every message, yours and the agent's, has a copy button on hover; it copies the text exactly, and the icon turns into a check with "Copied" for a moment.
 - **Acceptance:** the clipboard holds the message's exact text; the confirmation shows and fades.
 - **Desktop:** hover a message (Sh1d0w/switchboard:src/CopyButton.qml).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### TRANS-007 · Code blocks
 
@@ -469,14 +469,14 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** the footer follows the latest step and disappears when the turn ends; after a send, every frame stays at the end with no Latest pill (the view springing back into bounds isn't scrolling away); scrolling up stops auto-scroll and shows Latest, and new rows then leave the view where it is; an opened chat's first frame with content is at its end.
 - **API / events / tools:** events: `tool_progress`, `reasoning_delta`, `assistant_delta`, `run_finished`, `status`.
 - **Desktop:** under the transcript.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### TRANS-009 · Suggestions in an empty chat
 
 - **Behaviour:** An empty chat (not an agent's) shows four suggested first tasks; tapping one puts it in the composer to edit or send. Above them it says what the chat is: a coordinator (the main chat, or another one made through the API) plans and delegates (agents work on their own branches from the project base `sb/main`; it has no branch of its own); an agent or a plain chat names its branch. (ChatPane.qml:323-365)
 - **Acceptance:** tapping a suggestion fills the composer without sending.
 - **Desktop:** empty project chat.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ### TRANS-010 · Your message reached the busy agent
 
@@ -484,7 +484,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** an `interjected` event whose `kinds` has `user` marks your newest unmarked bubble (one per `user`), in both transcript views, and adds no row; other agents' messages mark nothing.
 - **API / events / tools:** events: `interjected` (`mail_ids`, `kinds`).
 - **Desktop:** under the message bubble.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### TRANS-011 · An agent's files in the main chat
 
@@ -500,7 +500,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** a known id becomes a `chat:<id>` link showing the title, not underlined, out of the inline-code chip, bold kept; the cases above stay as written; `chat:` links open only chats the app knows (a gone one says so); a title change re-renders.
 - **API / events / tools:** links `chat:<id>` (in the app); events: `thread` (titles).
 - **Desktop:** the transcript's prose.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### TRANS-013 · Tables in answers
 
@@ -536,7 +536,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** the client marks the main chat as such and never offers actions that don't apply to it (Mark done, delete); `spawn_agent`'s result asks a coordinator that hasn't replied yet in the turn to tell the user, and doesn't once it has.
 - **API / events / tools:** tools: `spawn_agent`, `wait_for_messages`, `team_status`, `send_message`, `accept`, `mark_done`. See [Projects, the coordinator and agents](../concepts/projects-and-agents.md).
 - **Desktop:** the project's row in the sidebar opens it.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
 
 ### HELP-009 · A lean harness: small contexts, few requests, a stable prompt
 
@@ -564,7 +564,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** cards update live from the agent's events. An agent can't report while its todo list has items pending or in progress ("Update your todo list first: mark finished items completed and dropped ones cancelled"), so a finished agent's card shows its list ticked off; an agent without a list may report.
 - **API / events / tools:** API: `GET /threads/{id}` (each agent's todos); events: `subagent_started`, `subagent_finished`, `todo_update` (agent's), `status`, `thread`.
 - **Desktop:** cards in the parent's transcript.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (`chats` tree)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ◐ (`chats` tree)
 
 ### HELP-003 · Messages between agents
 
@@ -572,7 +572,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** debug view: a report and a forwarded message appear in both chats, with sender and recipient. Default view: no message cards except an agent's task and, in the agent's own chat, its report; each other message counts once in the run's summary (the `send_message`/`report` tool calls aren't counted again); while it's the newest step the live line says "Messaging between agents" or "Hearing back from an agent". Five progress messages from a working agent start no coordinator turn; its report (or its turn's end) starts one turn with all of them; an `urgent` one starts a turn at once. While they're held, the idle coordinator shows Idle, not Queued, on the desktop and on Android.
 - **API / events / tools:** events: `agent_message` (`starts_turn`); tools: `send_message`, `report`, `read_mail`. Long mail (over 16 KiB) never rides a tool result: it stays queued for the next turn's prompt, a busy recipient gets a short notice with the mail id, and `read_mail` / `GET /threads/{id}/mail/{mail_id}` serve the full body (secret values masked) from SQLite after the fact (HELP-032).
 - **Desktop:** transcript.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`mail`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`mail`)
 
 ### HELP-032 · Long messages and reports are never cut silently
 
@@ -605,7 +605,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** `TestSpawnTakesTheMentionedModel` (the first agent without a model runs the mention, the next is refused; several are refused; `default`; a named model while another is open is noted; the user's next message clears them), `TestMentionsStayOpen`, `TestOpenMentions` (store); "opus 5" never resolves to Opus 5.5; "fable 5.2" picks `claude-fable-5.2` over its `:batch` twin; "pro", "o3", "5", "gpt" or "mini" alone are refused with candidates; an ambiguous name returns the candidates instead of starting an agent; a model without tool calling is refused with the reason; the agent card shows the model and its price.
 - **API / events / tools:** tools: `spawn_agent` (its result names the model and price); API: `GET /api/v1/models/resolve?q=&prefer=`; events: `subagent_started` (`model`, `price`).
 - **Desktop:** agent cards show "Agent · role · provider · model · $in/$out/M" ("Agent" alone for the default role).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`models --resolve`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`models --resolve`)
 
 ### HELP-011 · The coordinator's context refreshes from the project's state
 
@@ -817,7 +817,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a failed send shows "Not sent" with the reason and keeps the text.
 - **API / events / tools:** API: `POST /threads/{id}/messages`; events: `user_message`.
 - **Desktop:** the composer at the bottom of a chat.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`send`)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`send`)
 
 ### COMP-002 · Push and PR grant chips
 
@@ -825,7 +825,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** words alone never set a grant.
 - **API / events / tools:** API: `POST /threads/{id}/messages` (`grant`). See [Grants and approvals](../concepts/grants-and-approvals.md).
 - **Desktop:** chips in the composer's toolbar.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`--allow push`, `pr` or `push,pr`; any other value is an error)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`--allow push`, `pr` or `push,pr`; any other value is an error)
 
 ### COMP-003 · Attach files
 
@@ -833,7 +833,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** each limit and error state above behaves as described, and a removed file is gone from the server.
 - **API / events / tools:** API: `POST /threads/{id}/attachments?name=`, `DELETE /threads/{id}/attachments/{sha}`, `POST /threads/{id}/messages` (`attachments`). See [Attachments](../concepts/attachments.md).
 - **Desktop:** paperclip, drag and drop, Ctrl+V.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐ (API only)
+- **Parity:** Desktop ✅ · Android ◐ (photos exercised on the emulator) · swbctl ☐ (API only)
 
 ### COMP-010 · Files passed on to agents
 
@@ -848,7 +848,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** sent attachments render the same after an app restart.
 - **API / events / tools:** API: `GET /blobs/{sha}`; events: `user_message` (`attachments`).
 - **Desktop:** transcript.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ### COMP-005 · Switch model
 
@@ -963,7 +963,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Behaviour:** A button next to the bootstrap script starts `/bootstrap` in the project's chat. The agent reads the repositories, writes the script and proposes it with `project_bootstrap_save` (SKILL-005): you approve it from a card instead of pasting it.
 - **Acceptance:** the button sends /bootstrap to the project's chat, and the agent's script arrives as an approval card, not as text to copy.
 - **Desktop:** Project settings → Image → Bootstrap script → Ask the agent.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`send "/bootstrap"`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`send "/bootstrap"`)
 
 ### SKILL-005 · Approve a bootstrap script an agent proposes
 
@@ -980,7 +980,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a card appears for each create or update, and an artifact link opens the large view.
 - **API / events / tools:** events: `artifact`, `artifacts_deleted`.
 - **Desktop:** transcript; large view.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
 
 ### ART-002 · View an artifact
 
@@ -988,7 +988,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** an HTML artifact can't load anything from the network, and version arrows step through history.
 - **API / events / tools:** API: `GET /artifacts/{id}?version=`.
 - **Desktop:** the dock's **Artifacts** pill (with the count; Ctrl+P → Artifacts) opens the Artifacts view: the list on the left (in an agent's chat the artifacts made in it, with **Show all (N)** for the project's; the coordinator's and the main chat's list the project's; title filter past six), the one picked on the right. A long artifact scrolls, with its scroll bar in sight while there's more than fits.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`artifact <id>`, text)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`artifact <id>`, text)
 
 ### ART-006 · Open an artifact large
 
@@ -1012,7 +1012,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a save made from an old version shows the conflict and keeps your text.
 - **API / events / tools:** API: `PUT /artifacts/{id}` (`base_version`); events: `artifact`.
 - **Desktop:** pencil, Ctrl+S.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### ART-004 · Artifacts browser
 
@@ -1021,7 +1021,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **API / events / tools:** API: `GET /projects/{id}/artifacts`, `POST /projects/{id}/artifacts/delete`, `DELETE /artifacts/{id}`.
 - **Desktop:** the search box at the top of the Artifacts tab.
 - **Android:** the Artifacts screen; from an agent's chat (its dock chip or the menu) it opens on the artifacts made in that chat (`?chat=`), with a **This chat** pill that widens it to the project.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`artifacts`, `artifact rm`)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`artifacts`, `artifact rm`)
 
 ### ART-005 · Agent cleanup on request
 
@@ -1131,7 +1131,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a comment on lines whose code is unchanged stays on that code after commits that add or remove lines above it; a comment whose lines changed shows under "Outdated comments" with its code; drafts survive closing the panel and switching chats; the agent's reply shows in the thread and the chat; each thread shows its state.
 - **API / events / tools:** API: `GET /threads/{id}/review`, `POST /threads/{id}/review/comments`, `PATCH` / `DELETE /threads/{id}/review/comments/{cid}`, `DELETE /threads/{id}/review/comments`, `POST /threads/{id}/review/comments/{cid}/replies`, `POST /threads/{id}/review`, `GET /threads/{id}/changes` (`head`). Events: `user_message` (`review`, `reply_to`), `review_reply`, `review_changed`, `relayed`. Tools: `review_reply`.
 - **Desktop:** the Changes view: the line's comment button, drag across line numbers, or C/Enter; the review bar; threads; review cards and file:line chips in the chat.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (shows reviews and replies in `log`)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ◐ (shows reviews and replies in `log`)
 
 
 ---
@@ -1152,7 +1152,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a memory_write event shows a Saved to memory line with the file and reason; a write that didn't take is rolled back (nothing committed, the error says so — a failed rollback never claims success); an edit's result shows what changed, and a long line's result carries the note while the write stands; a fragment-shaped payload is refused with advice to reformat.
 - **API / events / tools:** events: `memory_write`; tools: `memory_edit`, `memory_write`, `memory_search`, `memory_read`, `memory_list`.
 - **Desktop:** transcript.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
 
 ### MEM-003 · Memory search by meaning
 
@@ -1160,7 +1160,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** the progress count updates while embedding runs.
 - **API / events / tools:** API: `GET`/`PUT /memory-search`.
 - **Desktop:** Settings → Models → Memory search.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 ### MEM-004 · Memory hygiene
 
@@ -1169,7 +1169,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a tidy's line shows counts and a diff that match the memory's history; Revert restores memory as before the tidy; no tidy write can change, drop or add a rule; no agent write changes, drops or adds a rule outside a turn the user's own message started (even with `force`), and nothing but rule lines goes under `## Rules`; any h1 or h2 whose text starts with "rules" (closing `#`s, tabs, indents, case, emphasis, setext `===`/`---` underlines) is a guarded Rules section, and outside the user's turn no agent adds a heading starting with "rules"; no agent writes a control character (but tab and CRLF), bare `\r`, U+2028/U+2029, an invisible format character or invalid UTF-8 into memory; outside the user's turn a note a rule points to only grows at its end, and a tidy never deletes it; no tidy write can drop a fact or fold different facts into one (even with `force`): a fact goes only when a line saying the same stays, a corrected version of it replaces it in the same edit (never one that only adds or removes a negation, and close to the fact as it was when the tidy started), it moved in full to a note the tidy wrote, with a pointer left, or its line stands word for word in any `archive/*.md` file; a tidy only adds to, and never deletes, a note MEMORY.md points to or it moved facts into; answering a rule question changes `MEMORY.md` (as the user) without waking an agent; the card's timetable and model round-trip.
 - **API / events / tools:** API: `GET`/`PUT`/`POST /projects/{id}/memory-tidy`, `POST /projects/{id}/memory/revert`; events: `memory_tidied`, `memory_reverted`; tools: `memory_edit`/`memory_write` (`force`), `memory_delete` (tidy only), the tidy's `ask_user` (`rule`, `found`, `update_to`).
 - **Desktop:** memory view → Housekeeping card; the tidy line in the project's chat (opens the tidy's chat, shows what changed, Revert); rule questions in the inbox.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`memory tidy`, `memory revert`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`memory tidy`, `memory revert`)
 
 
 
@@ -1201,7 +1201,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** every field round-trips (create, reopen, same values) and invalid input shows the server's error; an edit survives switching sections and only the sections it touched are marked; a variables line that isn't `KEY=VALUE` is flagged under the field and Save opens Environment with the error; the network preset chips are the server's (`GET /presets`), with each preset's hosts on hover; the Network line lists `mcp_reach` from `GET /projects/{id}` (each `host (name)`, comma separated) and is hidden when it's empty.
 - **API / events / tools:** API: `POST /projects`, `GET`/`PATCH /projects/{id}` (`mcp_reach`, `mcp_hosts`), `GET /presets`, `GET /connections/{id}/repos`.
 - **Desktop:** **New project** in the sidebar; Ctrl+P → Project settings.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project create/set/show/list`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`project create/set/show/list`)
 
 ### PROJ-002 · Secrets
 
@@ -1209,7 +1209,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a value is never displayed after saving and deleting removes it.
 - **API / events / tools:** API: `PUT`/`DELETE /projects/{id}/secrets/{name}`.
 - **Desktop:** Project settings → Environment → Secrets.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (`project secret`: asked without echo when stdin and stderr are terminals, else `--value-stdin` (exit 2 naming it when only stdin is a terminal; over 1 MB is an error); no delete)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ◐ (`project secret`: asked without echo when stdin and stderr are terminals, else `--value-stdin` (exit 2 naming it when only stdin is a terminal; over 1 MB is an error); no delete)
 
 ### PROJ-003 · Build the project image
 
@@ -1233,7 +1233,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** deletion needs confirmation and the project disappears from every client.
 - **API / events / tools:** API: `DELETE /projects/{id}`; events: `project_deleted`.
 - **Desktop:** Project settings → Danger zone → Delete project.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project rm`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`project rm`)
 
 ### PROJ-006 · Repositories the policy doesn't allow
 
@@ -1241,7 +1241,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a flagged repository shows "This repository is outside the allowed folders / hosts: add it in Settings or change it" (with the reason) on its row; starting a chat shows that message as the chat's error; the project's other settings still save; allowing the folder or host (or changing the address) clears the flag and chats start again.
 - **API / events / tools:** API: `GET /projects/{id}` (`repo_problems`: repository name → message), `PATCH /projects/{id}` (checks only new or changed repositories); events: `error` (the chat's start refused), `status`.
 - **Desktop:** Project settings → General → Repositories (a warning under the repository).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (chat start shows the error; `project show` doesn't list the flags)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ◐ (chat start shows the error; `project show` doesn't list the flags)
 
 ### PROJ-007 · Build attempts, kept per chat
 
@@ -1266,7 +1266,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a vendor provider without a key is refused with the server's message.
 - **API / events / tools:** API: `GET`/`POST /providers`, `DELETE /providers/{id}`, `POST /providers/{id}/refresh`.
 - **Desktop:** Settings → Models.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`provider`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`provider`)
 
 ### MODEL-002 · Test a model
 
@@ -1290,7 +1290,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** the rate-limited and switched-model lines appear in the chat.
 - **API / events / tools:** events: `rate_limited`, `handoff`.
 - **Desktop:** Project settings → Models → When rate-limited.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project set --fallback-model`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`project set --fallback-model`)
 
 ### MODEL-005 · OpenRouter
 
@@ -1298,7 +1298,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** both connection paths end with a working provider; the browser's return is accepted only on its own nonce path (others get a 404); a cancelled sign-in leaves nothing behind on the server; a wrong pasted key is refused; a provider can't point OpenRouter anywhere else, and a replaced key for any vendor provider goes only to the vendor; only chosen models appear in the model picker; Settings → Usage shows OpenRouter's reported cost.
 - **API / events / tools:** API: `POST /api/v1/openrouter/auth`, `DELETE /api/v1/openrouter/auth/{state}`, `POST /api/v1/openrouter/connect`, `GET /api/v1/providers/{id}/catalog`, `PUT /api/v1/providers/{id}/models`, `GET /api/v1/providers/{id}/account`, `PATCH /api/v1/providers/{id}`; events: `warning` (credits), `rate_limited`.
 - **Desktop:** Settings → Models → Add a provider → OpenRouter (Connect, Paste a key, Choose models, Reconnect, Replace key); the provider card's **Choose models**.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`provider add --kind openrouter`, the key asked without echo on a terminal or `--key-stdin`, an empty one an error; `provider enable`; no browser sign-in)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`provider add --kind openrouter`, the key asked without echo on a terminal or `--key-stdin`, an empty one an error; `provider enable`; no browser sign-in)
 
 ### MODEL-006 · Reasoning effort
 
@@ -1335,12 +1335,12 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### MODEL-010 · Display names for models
 
-- **Status:** `in progress` (the server's half is built; the apps' field is planned)
+- **Status:** `in progress` (the server's half and Android's field are built; the desktop's is planned)
 - **Behaviour:** A model can be given a display name of the user's own ("Qwen on the box", "Fast Claude"): at most 60 characters, one line of plain text (no backticks, control or invisible characters); empty brings back the vendor's. It is kept apart from the vendor's label, so refreshing the provider's models never loses it, and it is the name shown everywhere a model is named: the pickers, a chat's header, `@` mentions (which match it) and the agents' list of models.
 - **Acceptance:** a name over 60 characters, or with a line break, backtick or invisible character, is refused with 400 and nothing is saved; a refresh keeps it; `""` brings back the vendor's label; other clients show it after the `models` event.
 - **API / events / tools:** API: `PATCH /models/{id}` (`label`), `GET /models` (`caps.label` the name to show, `caps.label_user` the user's); events: `models` (transient).
 - **Desktop:** planned (Settings → Models → a model's row → Rename).
-- **Parity:** Desktop ☐ (planned) · Android ☐ (planned) · swbctl ☐ (API only)
+- **Parity:** Desktop ☐ (planned) · Android ◐ · swbctl ☐ (API only)
 
 ### MODEL-011 · Claude subscription
 
@@ -1372,7 +1372,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **API / events / tools:** API: `POST /connections/github` `{name}` (returns the browser URL), `POST /connections/github/token` `{name, token}`, `PATCH /connections/{id}` `{name}` and/or `{token}` (409 for a taken name), `GET /connections` (each with `name`, `auth` `pat`|`app`, `ready`, `error`, `expires`, `expiry` `""`|`soon`|`expired`), `/connect/github/*` (the icon: `/connect/github/icon[?connection=<id>]`, `/connect/github/logo.png`); events: `connection`.
 - **Desktop:** Settings → Connections → GitHub. A GitHub App account's row (not a token account's) has **Set its icon on GitHub** (an image icon), which opens the server's `/connect/github/icon?connection=<id>` in the browser: the icon step for that app, for one connected earlier. A server older than this page (1.0.0-rc.1 and before) answers it with 404; the action shows there all the same, since the apps pair with a server by its API level (versions.md), which this page didn't raise.
 - **Android:** Settings → Connections → Git hosts → GitHub; a GitHub App account's row has **Set its icon on GitHub** too (as the desktop's, a labelled button).
-- **Parity:** Desktop ✅ · Android ☐ (**Set its icon on GitHub** ✅; the rest isn't verified yet with a real GitHub account on a scratch server) · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ (**Set its icon on GitHub** ✅; the rest isn't verified yet with a real GitHub account on a scratch server) · swbctl ☐
 
 ### GIT-002 · Connect GitLab
 
@@ -1380,7 +1380,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a bad token shows the server's error and a good one shows the account and repository count.
 - **API / events / tools:** API: `POST /connections/gitlab`.
 - **Desktop:** Settings → Connections → GitLab.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 ### GIT-003 · Remove a connection
 
@@ -1388,7 +1388,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** the connection disappears from the list on every client.
 - **API / events / tools:** API: `DELETE /connections/{id}`.
 - **Desktop:** Settings → Connections.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 ### GIT-004 · Push and pull request results
 
@@ -1396,7 +1396,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** each card links to the remote branch or pull request.
 - **API / events / tools:** events: `pushed`, `pull_request`; tools: `push_branch`, `open_pull_request`.
 - **Desktop:** transcript.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
 
 ### GIT-007 · Agents deliver code as a draft, ready for review once verified
 
@@ -1411,7 +1411,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
   - a non-draft request still asks.
 - **API / events / tools:** tools: `open_pull_request` (`draft`), `set_pull_request_state`, `push_branch`; events: `pull_request` (in the agent's chat and its coordinator's, with `draft`, `from`).
 - **Desktop:** transcript cards (with the request's live status: GIT-009), the Pull requests panel (GIT-010).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
 
 ### GIT-008 · Switchboard watches open requests
 
@@ -1425,7 +1425,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
   - on merge, the agent is marked done (by `merged`) and its coordinator is told.
 - **API / events / tools:** API: `GET /projects/{id}/pulls` (`?chat=`); events: `pr_status` (agent's and coordinator's chats), `pulls` (project).
 - **Desktop:** the request's card in the chat shows how it stands, live (GIT-009); the Pull requests view lists them (GIT-010).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 ### GIT-009 · A request's card follows it
 
@@ -1439,7 +1439,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
   - a reloaded chat shows exactly what it showed live.
 - **API / events / tools:** events: `pull_request` (`from`, `draft`), `pr_status`.
 - **Desktop:** transcript; see the [client contract](client-contract.md#pull-request-cards-and-the-pull-requests-panel).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### GIT-010 · Pull requests panel
 
@@ -1452,7 +1452,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
   - a narrow panel calls the tab "PRs".
 - **API / events / tools:** API: `GET /projects/{id}/pulls`; events: `pulls`, `pr_status`.
 - **Desktop:** the dock's pull-request pill (Ctrl+P → Pull requests): the view over the window; the coordinator's is "Open pull requests", open ones only.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### GIT-011 · Agents read where pull requests stand
 
@@ -1468,7 +1468,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** nothing can be added before the lists have loaded; saving one list leaves the other as it is; entries round-trip as the server saved them (cleaned, lower-cased hosts); an invalid entry (relative or missing folder, `/`, the server's data directory, a host with a scheme or path) shows the server's error and saves nothing; removing an entry flags projects that depended on it (PROJ-006).
 - **API / events / tools:** API: `GET`/`PUT /settings/repositories` (`{local_folders, private_hosts}`; a `PUT` may carry just one).
 - **Desktop:** Settings → Connections → Repositories.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 ### GIT-006 · Repository addresses the server accepts
 
@@ -1529,7 +1529,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** online state and load update while the screen is open.
 - **API / events / tools:** API: `GET /machines`; events: `machines`.
 - **Desktop:** Settings → Machines.
-- **Parity:** Desktop ✅ (Settings → Machines: "updating itself" or "outdated" with the build and CPU it runs; the Dashboard: "updating itself" / "outdated: update it by hand") · Android ☐ · swbctl ✅ (`machine list`: `build`, `outdated`)
+- **Parity:** Desktop ✅ (Settings → Machines: "updating itself" or "outdated" with the build and CPU it runs; the Dashboard: "updating itself" / "outdated: update it by hand") · Android ◐ · swbctl ✅ (`machine list`: `build`, `outdated`)
 
 ### MACH-002 · Add a machine
 
@@ -1553,7 +1553,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** the values refresh every few seconds while Usage is open and stop when closed or on Storage.
 - **API / events / tools:** API: `GET /machines/{id}/usage`.
 - **Desktop:** Settings → Machines → ⓘ.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 ### MACH-005 · Load-aware placement
 
@@ -1620,7 +1620,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a Debian with `docker.io` ends with Docker CE and its images; with chats running nothing is removed and the step says why; a daemon.json with other settings keeps them, in order; one that isn't JSON is left alone; swarm mode is left alone; `docker info` says live-restore is on afterwards; a container keeps running through a Docker CE update with live-restore on (measured).
 - **API / events / tools:** `docker` on `GET /machines`, `docker_host` on `GET /machines/{id}/usage`; `swbctl docker-config live-restore`.
 - **Desktop:** the machine's Docker line and its notices with Set up again.
-- **Parity:** Desktop ☐ · Android ☐ · swbctl ✅ (`setup`, `docker-config`)
+- **Parity:** Desktop ☐ · Android ◐ · swbctl ✅ (`setup`, `docker-config`)
 - **Status:** in review
 
 ---
@@ -1732,7 +1732,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** without KVM, `offer` `compose` until it's turned on, then `compose`; a chat's `docker run`, a compose stack with a `/work` bind mount, a pull through the cache and `-p 8080:80` at `localhost:8080` work; a `--privileged --pid=host --network host -v /:/h` container sees none of the server's data, no home folder, no other process of `sb-chat`, not the server's API on loopback and not the machine's Docker; stopping leaves no process; a server restart adopts a running engine; off stops the engines with a note.
 - **API / events / tools:** `docker_no_vm` on `GET /machines` and `PATCH /machines/{id}`; `capability.docker.offer`; `detail.tier` `compose`; events `machines`, `resource`, `resource_note`.
 - **Desktop:** the switch in the machine's view and in Settings → Docker & devices, with its sentence and **Learn more**; "Docker (no VM)" where a VM reads "Docker (VM)".
-- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ☐ · Android ◐ · swbctl ☐
 - **Status:** in review
 
 ### RES-013 · Android devices for agents
@@ -1816,7 +1816,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Acceptance:** the count matches pending items and answering removes the item on every client; an `mcp_auth` item opens Settings → Connections and closes itself (`inbox_resolved`) when the server signs in again.
 - **API / events / tools:** API: `GET /inbox`, `POST /inbox/{id}/answer` (`always` for a connected tool call; `dismiss` for `mcp_auth`); events: `approval`, `question`, `approval_resolved`, `answer`, `mcp_auth`, `inbox_resolved`.
 - **Desktop:** the "N need you" badge on the sidebar's Dashboard entry (approval requests put off with Later included).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`inbox`, `approve [--always]`, `deny`, `answer`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`inbox`, `approve [--always]`, `deny`, `answer`)
 
 ### NOTIF-002 · Approval cards in the chat
 
@@ -1824,7 +1824,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Acceptance:** the card names the exact commit for pushes and shows the outcome after an answer; a connected tool card shows its outcome from `approval_resolved` (`done`, `failed`, `stale`, `declined`). A push or PR card (and its Needs you item) unfolds the staged commit's own diff (files, +/−, commits, patch), read from the server's host-only stage copy, so you see exactly what approving publishes; a diff of any other commit is refused with an error.
 - **API / events / tools:** API: `GET /inbox/{id}/diff`; events: `approval`, `approval_resolved`.
 - **Desktop:** transcript; Needs you.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`watch`, `log`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`watch`, `log`)
 
 ### NOTIF-003 · Question cards
 
@@ -1832,7 +1832,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Acceptance:** the answer is checked by the server and the card keeps the chosen option; a question answered in the chat stops waiting in Needs you on every client (`inbox_resolved`).
 - **API / events / tools:** events: `question`, `answer`, `inbox_resolved`; tools: `ask_user`, `close_question`.
 - **Desktop:** transcript and Needs you.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`answer`)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`answer`)
 
 ### NOTIF-004 · Push notifications
 
@@ -1840,7 +1840,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Behaviour:** Notify the phone when something needs you or a job finishes, also while the app isn't running (a push from the server). While the app runs, NOTIF-005 does this.
 - **Acceptance:** a phone is notified of a new approval or question with the app closed.
 - **Desktop:** n/a.
-- **Parity:** Desktop n/a · Android ☐ · swbctl n/a
+- **Parity:** Desktop n/a · Android ☐ (planned: needs a push from the server; NOTIF-005 covers the running app) · swbctl n/a
 
 ### NOTIF-005 · Notifications and a chime while the app runs
 
@@ -1869,7 +1869,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Acceptance:** archiving moves the chat under Archived and a message brings it back; a reported agent woken by an agent's message is archived again after the turn, unless the user spoke in that turn or more messages wait for it.
 - **API / events / tools:** API: `PATCH /threads/{id}` (`archived`); events: `thread`.
 - **Desktop:** hover a chat in the sidebar.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 ### LIFE-002 · Mark done
 
@@ -1886,7 +1886,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Acceptance:** a double click can't delete and the main chat has no delete control.
 - **API / events / tools:** API: `DELETE /threads/{id}`; events: `thread_deleted`.
 - **Desktop:** hover a chat in the sidebar → trash.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`rm`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`rm`)
 
 ### LIFE-004 · Delete archived chats in bulk
 
@@ -1894,7 +1894,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Acceptance:** the result notice reports deleted and skipped chats.
 - **API / events / tools:** API: `POST /projects/{id}/archive/delete`; events: `archive_deleted`.
 - **Desktop:** hover Archived · N → Delete archived chats….
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 ### LIFE-005 · Retention
 
@@ -1902,7 +1902,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Acceptance:** the value round-trips and a custom value outside 1–365 is refused.
 - **API / events / tools:** API: `GET`/`PUT /settings/retention`.
 - **Desktop:** Settings → Chat.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 
 ---
@@ -1922,7 +1922,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Behaviour:** Kept on the device, not the server: server address, debug view, notifications (NOTIF-005), and other UI state listed in the [client contract](client-contract.md). The desktop app keeps them in `~/.config/switchboard/switchboard.conf`, beside its server choice files (see [data directory](data-directory.md#desktop-app-files)).
 - **Acceptance:** these preferences survive an app restart and never reach the server; a client that moves where it stores them carries every existing preference over once, on the first start with an empty store, and never overwrites a value changed since (desktop: from `~/.config/Unknown Organization/switchboard.conf`, which is kept for now).
 - **Desktop:** various (see the client contract).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### SET-003 · Keyboard shortcuts and help
 
@@ -1936,7 +1936,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Behaviour:** The desktop app follows the system theme (Omarchy) live and its language file; right-to-left languages mirror the layout.
 - **Acceptance:** a theme change applies while the app runs (the desktop watches the theme files). (theme.cpp:14-28)
 - **Desktop:** automatic.
-- **Parity:** Desktop ✅ · Android ☐ (follow the system theme and language) · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ (themes done; English only) · swbctl n/a
 
 ### SET-005 · The Settings panel
 
@@ -1955,7 +1955,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Behaviour:** Opt-in (off by default). An AES-256-GCM archive of the database, vault key, memory, skills, mirrors, blobs and machine identities, under a recovery key shown once. Daily at a chosen hour, keep the newest N, back up now, verify. Changing the destination needs the key. See [Back up and restore](../how-to/backup-restore.md).
 - **Acceptance:** a backup can be verified and restored on a fresh server.
 - **Desktop:** Settings → Backups.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 ### BACK-002 · Restore
 
@@ -1974,28 +1974,28 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Behaviour:** A client loads images and files only from the server's blobs; remote images in agent markdown become links; links carrying credentials are refused; redirects aren't followed; non-web links don't open.
 - **Acceptance:** agent text pointing at any other host fetches nothing.
 - **Desktop:** everywhere agent content is shown.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ### SEC-002 · Sandbox previews
 
 - **Behaviour:** HTML and mermaid artifacts render with no network access.
 - **Acceptance:** a page that tries to fetch a URL gets nothing and the user is offered the address instead.
 - **Desktop:** the Artifacts view.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ### SEC-003 · Open only inert files
 
 - **Behaviour:** Images, PDF and text open directly; anything else is saved, not executed.
 - **Acceptance:** tapping an executable or archive saves it and shows where.
 - **Desktop:** attachment and media cards.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ### SEC-004 · Play well with the cross-site guard
 
 - **Behaviour:** Requests carry no cross-site `Origin`/`Sec-Fetch-Site`; a client never embeds the server in a web view that could send such requests from other pages.
 - **Acceptance:** every write request succeeds against a server with the guard on.
 - **Desktop:** n/a (native client).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
 
 
 ---
@@ -2016,7 +2016,7 @@ See [Where a chat runs](../concepts/placement.md).
   - draining the home machine makes the next start a placement on another machine.
 - **API / events:** `thread.machine_id`; the `thread` event when it changes.
 - **Desktop:** the chat header's ••• menu, WHERE IT RUNS: **on `<machine>`**.
-- **Parity:** Desktop ✅ · Android ☐
+- **Parity:** Desktop ✅ · Android ◐
 
 ### PLACE-002 · A new chat starts on the machine with the most room
 
@@ -2035,7 +2035,7 @@ See [Where a chat runs](../concepts/placement.md).
   - with one candidate, no usage is read.
 - **API / events:** `placed` event on the chat; `GET /api/v1/threads/{id}` → `placement`.
 - **Desktop:** automatic. Settings → Machines describes it.
-- **Parity:** Desktop ✅ · Android ☐
+- **Parity:** Desktop ✅ · Android ◐
 
 ### PLACE-003 · Floors and full machines
 
@@ -2052,7 +2052,7 @@ See [Where a chat runs](../concepts/placement.md).
   - an unsampled machine is neither skipped nor favoured (it counts as half free).
 - **API / events:** `placed.warning`; `placement.warning`.
 - **Desktop:** a warning icon beside **on `<machine>`**, and a warning line in the chat.
-- **Parity:** Desktop ✅ · Android ☐
+- **Parity:** Desktop ✅ · Android ◐
 
 ### PLACE-004 · Locality: where the image and repositories are
 
@@ -2070,7 +2070,7 @@ See [Where a chat runs](../concepts/placement.md).
   - removing a machine or deleting a project leaves no marks behind.
 - **API / events:** `placed.scores[].image`.
 - **Desktop:** in the placement tooltip ("its image is already there").
-- **Parity:** Desktop ✅ · Android ☐
+- **Parity:** Desktop ✅ · Android ◐
 
 ### PLACE-005 · A price per machine
 
@@ -2088,7 +2088,7 @@ See [Where a chat runs](../concepts/placement.md).
   - Settings → Machines → a machine's pencil button: the **Price an hour** field
     (empty means free);
   - the machine's row shows "N an hour" when it is set.
-- **Parity:** Desktop ✅ · Android ☐
+- **Parity:** Desktop ✅ · Android ◐
 
 ### PLACE-006 · Many chats at once spread out
 
@@ -2106,7 +2106,7 @@ See [Where a chat runs](../concepts/placement.md).
   - a failed start stops counting.
 - **API / events:** `placed.scores[].slots`.
 - **Desktop:** automatic.
-- **Parity:** Desktop ✅ · Android ☐
+- **Parity:** Desktop ✅ · Android ◐
 
 ### PLACE-007 · Usage sampling for placement
 
@@ -2139,7 +2139,7 @@ See [Where a chat runs](../concepts/placement.md).
   - reopening the chat, or reloading the chat list, keeps the tooltip.
 - **Desktop:** hover over **on `<machine>`** in the chat header's ••• menu, WHERE IT RUNS ("on the server" when it runs
   on the server and there was a choice).
-- **Parity:** Desktop ✅ · Android ☐
+- **Parity:** Desktop ✅ · Android ◐
 
 ---
 
@@ -2180,7 +2180,7 @@ See [Web search](../how-to/web-search.md) and [Security model → Web search](..
   - chats' stray-container cleanup leaves it alone.
 - **API / events / tools:** `GET /websearch` (`state`, `healthy`, `version`, `up_to_date`, `engines`).
 - **Desktop:** Settings → Web search → Built-in SearXNG.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐ (REST only)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐ (REST only)
 
 ### SEARCH-004 · Your own SearXNG
 
@@ -2191,7 +2191,7 @@ See [Web search](../how-to/web-search.md) and [Security model → Web search](..
   - an instance without JSON results fails with a hint about `search.formats`.
 - **API / events / tools:** `PUT /websearch` (`mode: custom`, `url`, `auth_kind`, `auth_user`, `auth_secret`).
 - **Desktop:** Settings → Web search → My own SearXNG.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐ (REST only)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐ (REST only)
 
 ### SEARCH-005 · Web search settings, status and a test search
 
@@ -2203,7 +2203,7 @@ See [Web search](../how-to/web-search.md) and [Security model → Web search](..
   - a test search shows titles, links, snippets, engines and the time taken.
 - **API / events / tools:** `GET`/`PUT /websearch`, `POST /websearch/test`, `POST /websearch/restart`.
 - **Desktop:** Settings → Web search (in the Agents group).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ☐ (REST only)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐ (REST only)
 
 ### SEARCH-006 · Limits, cache and outages
 
@@ -2214,7 +2214,7 @@ See [Web search](../how-to/web-search.md) and [Security model → Web search](..
   - an outage shows "Web search is unavailable: …" in the chat at most every 5 minutes.
 - **API / events / tools:** tool `switchboard_web_search`; event `error`.
 - **Desktop:** the chat shows the notice as an error line.
-- **Parity:** Desktop ✅ · Android ☐ (show `error` events) · swbctl ✅ (`log`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`log`)
 
 ### SEARCH-007 · Web searches in the transcript
 
@@ -2222,7 +2222,7 @@ See [Web search](../how-to/web-search.md) and [Security model → Web search](..
 - **Acceptance:** a `tool_progress`/`tool_call` titled `switchboard_web_search` shows stage "Searching the web" and the `query` from its `input`, also when that input was clipped.
 - **API / events / tools:** events `tool_progress`, `tool_call` (`title`, `input`).
 - **Desktop:** a chat's work row.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ✅ · Android ◐ · swbctl n/a
 
 ---
 
@@ -2236,7 +2236,7 @@ See [Automations](../concepts/automations.md) and [Set up an automation](../how-
 - **Acceptance:** the list updates live from events; filter and search work; a row's switch changes only `enabled`, at once, without touching unsaved edits; the bot mark shows for `created_by != "user"`.
 - **API / events / tools:** API: `GET /automations?project=<id>` (`{automations, server_tz}`), `GET /automations/{id}`, `PATCH /automations/{id}` `{enabled}`; events: `automation`.
 - **Desktop:** sidebar row **Automations** (between the brand row and Projects; enabled count, a lamp while a run is going, a red badge for failing ones), Ctrl+A, Project settings → Automations → Open Automations.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`automation list [project]`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`automation list [project]`)
 
 ### AUTO-002 · Create and edit an automation
 
@@ -2244,7 +2244,7 @@ See [Automations](../concepts/automations.md) and [Set up an automation](../how-
 - **Acceptance:** every field round-trips through `GET`; a save with a stale `if_rev` gets 409 and the user is told; the server's validation message is shown; the project can't change after creation.
 - **API / events / tools:** API: `POST /automations` (201), `PATCH /automations/{id}` (partial; `if_rev`); events: `automation` (`created`, `updated`).
 - **Desktop:** Automations → New (Ctrl+N), select a row, Save (Ctrl+S), ⋯ → Duplicate.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`automation add`, `automation set`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`automation add`, `automation set`)
 
 ### AUTO-003 · Timetables: presets, once, cron, time zones
 
@@ -2252,7 +2252,7 @@ See [Automations](../concepts/automations.md) and [Set up an automation](../how-
 - **Acceptance:** each preset makes the cron in the [concept table](../concepts/automations.md#timetables) and reads back as that preset; the preview follows changes; an invalid timetable shows the server's message and disables Save; a one-off switches itself off after it runs.
 - **API / events / tools:** API: `POST /automations/preview` `{cron | once_at, tz}` → `{next: [ms…], describe}` or `{error}` (always 200).
 - **Desktop:** Automations → editor → When.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`automation preview`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`automation preview`)
 
 ### AUTO-004 · Runs: start, modes, repositories, overlap
 
@@ -2260,7 +2260,7 @@ See [Automations](../concepts/automations.md) and [Set up an automation](../how-
 - **Acceptance:** a Once automation two minutes ahead runs at its time and its run appears in the history; a subset run's `/work` holds only the chosen repositories; a run chat has a calendar-clock mark in the sidebar and a header chip with the automation's name that opens it; Run now is disabled while there are unsaved changes.
 - **API / events / tools:** API: `POST /automations/{id}/run` → `{thread, run}`; events: `automation_ran`, `automation` (`run`), `automation_notice`, `thread`, `user_message` (`automation`, `name`: a chat-mode run's instructions).
 - **Desktop:** editor header → Run now (Ctrl+Enter); a row's play button on hover.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`automation run`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`automation run`)
 
 ### AUTO-005 · Run history
 
@@ -2268,7 +2268,7 @@ See [Automations](../concepts/automations.md) and [Set up an automation](../how-
 - **Acceptance:** a new run appears without reloading; Open chat selects the run's chat and closes the screen; Stop stops the run's chat.
 - **API / events / tools:** API: `GET /automations/{id}/runs?limit=50`, `POST /threads/{id}/stop`; events: `automation` (`run`, with `run`).
 - **Desktop:** Automations → editor → Runs.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`automation runs`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`automation runs`)
 
 ### AUTO-006 · Notifications and what happens after a run
 
@@ -2276,7 +2276,7 @@ See [Automations](../concepts/automations.md) and [Set up an automation](../how-
 - **Acceptance:** an `automation` event with `notify: true` shows a toast with the name and outcome as plain text; the sidebar badge counts automations with `failing: true`; archive and keep behave as set.
 - **API / events / tools:** events: `automation` (`run`, `notify`), `automation_notice`.
 - **Desktop:** toast; sidebar Automations row; inbox.
-- **Parity:** Desktop ✅ · Android ☐
+- **Parity:** Desktop ✅ · Android ◐
 
 ### AUTO-007 · Pause, resume, delete, restore
 
@@ -2284,7 +2284,7 @@ See [Automations](../concepts/automations.md) and [Set up an automation](../how-
 - **Acceptance:** a paused automation never starts on its own; resuming counts from that moment (no catch-up); a restored automation is paused with its definition.
 - **API / events / tools:** API: `PATCH /automations/{id}` `{enabled}`, `DELETE /automations/{id}`, `POST /automations/restore` `{definition}`; events: `automation` (`paused`, `enabled`, `deleted`, `restored`).
 - **Desktop:** a row's switch; editor ⋯ → Pause / Delete.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`automation pause`, `resume`, `rm`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`automation pause`, `resume`, `rm`)
 
 ### AUTO-008 · Agents propose, pause and delete automations
 
@@ -2292,7 +2292,7 @@ See [Automations](../concepts/automations.md) and [Set up an automation](../how-
 - **Acceptance:** approving saves exactly what the card showed; a change to the automation after the proposal makes approving save nothing (`outcome: "stale"`) and the agent is told; Review in editor opens the proposal as an unsaved draft and saving it answers the approval (`outcome: "replaced"`); an agent's or a run's attempt is refused; a proposal never sets `allow_push`, `allow_pr` or `allow_mcp_ask`, and its card says "Push, pull requests and 'Ask' tools stay off: only you can allow them."
 - **API / events / tools:** API: `POST /inbox/{id}/answer` (`approve` / `deny`), `POST /automations` and `PATCH /automations/{id}` with `resolves: <inbox id>`; events: `approval`, `approval_resolved` (`outcome`: saved, stale, failed, declined, replaced), `automation` (in the agent's chat for pause and delete, with `by` and `reason`); tools: `automation_list`, `automation_save`, `automation_pause`, `automation_delete`.
 - **Desktop:** the chat's approval card; inbox.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ◐ (`log` shows the proposal; `approve`, `deny`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ◐ (`log` shows the proposal; `approve`, `deny`)
 
 ### AUTO-009 · Allow push and pull requests
 
@@ -2300,7 +2300,7 @@ See [Automations](../concepts/automations.md) and [Set up an automation](../how-
 - **Acceptance:** only the client sets them (an agent's proposal can't, and its card says they stay off); a run's push asks for approval when they're off.
 - **API / events / tools:** API: `allow_push`, `allow_pr` (and `allow_mcp_ask`, MCP-013) on `POST`/`PATCH /automations`; tools: `push_branch`, `open_pull_request`.
 - **Desktop:** Automations → editor → Permissions.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`--allow-push`, `--allow-pr`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`--allow-push`, `--allow-pr`)
 
 ### AUTO-010 · Scheduled runs from before
 
@@ -2308,7 +2308,7 @@ See [Automations](../concepts/automations.md) and [Set up an automation](../how-
 - **Acceptance:** an old schedule runs at its old times after the upgrade; the "Scheduled runs now live here." hint shows once per computer; after a backup restore every automation is paused and each affected project has an inbox notice (`action: "automations_paused"`) with Open Automations.
 - **API / events / tools:** API: `GET`/`POST /projects/{id}/schedules`, `PUT`/`DELETE /schedules/{id}`, `POST /schedules/{id}/run`; events: `schedule_ran` (older transcripts).
 - **Desktop:** Project settings → Automations.
-- **Parity:** Desktop ✅ · Android ☐ (the project settings section and the one-time hint) · swbctl ✅ (`schedule …`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`schedule …`)
 
 ---
 
@@ -2328,7 +2328,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - Remove needs a second click and the server leaves every project.
 - **API / events / tools:** API: `GET /mcp/catalog`, `GET`/`POST /mcp/servers`, `PATCH`/`DELETE /mcp/servers/{id}`, `POST /mcp/servers/{id}/refresh-tools`; events: `mcp_servers`.
 - **Desktop:** Settings → Connections → Connected tools; Add a tool server; Projects' own tools → Open its settings.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`mcp list`, `catalog`, `add`, `rm`, `tools`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`mcp list`, `catalog`, `add`, `rm`, `tools`)
 
 ### MCP-002 · Sign in to a server in the browser
 
@@ -2345,7 +2345,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - an address answering 2xx without a JSON-RPC answer (a docs page) is refused as "answered like a webpage", not taken for a server needing no sign-in; an answer that ends without one (a stream closing) is said as "the server answered but sent no JSON-RPC response";
 - **API / events / tools:** API: `POST /mcp/servers/{id}/auth` `{callback_url}`, `POST /mcp/auth/complete`, `DELETE /mcp/auth/{state}`; events: `mcp_servers`.
 - **Desktop:** Add a tool server → In the browser → Continue → Continue in browser; a row's **Sign in** / **Sign in again**.
-- **Parity:** Desktop ✅ · Android ☐ (paste-the-address sign-in) · swbctl ✅ (`mcp connect`, pasting the address)
+- **Parity:** Desktop ✅ · Android ◐ (paste-the-address sign-in) · swbctl ✅ (`mcp connect`, pasting the address)
 
 ### MCP-003 · Connect with a key or token
 
@@ -2356,7 +2356,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - changing the address asks for the key again ("Enter the key again for the new address").
 - **API / events / tools:** API: `POST /mcp/servers` (`auth: "header"`, `header: {name, scheme, value}`), `PATCH /mcp/servers/{id}` (`header`).
 - **Desktop:** Add a tool server → With a key or token.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`mcp add`: the key asked without echo when stdin and stderr are terminals, else `--key-stdin`; `--header`, `--scheme`; `--client-id ID [--client-secret-stdin]`, the client's secret asked for on a terminal; `--client-secret S` still works, warned)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`mcp add`: the key asked without echo when stdin and stderr are terminals, else `--key-stdin`; `--header`, `--scheme`; `--client-id ID [--client-secret-stdin]`, the client's secret asked for on a terminal; `--client-secret S` still works, warned)
 
 ### MCP-004 · Sign-ins renew themselves
 
@@ -2369,7 +2369,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - a restored backup shows every browser sign-in as "Restored from a backup: sign in again".
 - **API / events / tools:** API: `GET /inbox`, `POST /inbox/{id}/answer` (`dismiss`), `GET /mcp/servers` (`status`, `status_detail`); events: `mcp_auth`, `inbox_resolved`, `mcp_servers`.
 - **Desktop:** Needs you; Settings → Connections → Connected tools.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`mcp list`, `inbox`, `answer … dismiss`, `mcp connect`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`mcp list`, `inbox`, `answer … dismiss`, `mcp connect`)
 
 ### MCP-005 · Switch servers on or off for a project
 
@@ -2383,7 +2383,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - the section follows `project_mcp` and `mcp_servers` events from other devices.
 - **API / events / tools:** API: `GET /projects/{id}/mcp` (`servers[].enabled`, `choice`, `project_id`, `global_on`), `PUT /projects/{id}/mcp/{server}` `{enabled?}`, `DELETE /projects/{id}/mcp/{server}`; events: `project_mcp`, `mcp_servers`.
 - **Desktop:** Project settings (Ctrl+P → Project settings) → Network & tools → Connected tools.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project mcp list`, `on`, `off`, `attach [--off]`, `detach`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`project mcp list`, `on`, `off`, `attach [--off]`, `detach`)
 
 ### MCP-006 · Choose tools: Allow, Ask, Off
 
@@ -2395,7 +2395,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - Off tools are hidden from agents.
 - **API / events / tools:** API: `GET /projects/{id}/mcp` (`tools`: `policy`, `read_only`, `destructive`, `new`, `changed`, `too_large`), `PUT /projects/{id}/mcp/{server}` `{tools}`; events: `project_mcp`.
 - **Desktop:** Project settings → Network & tools → Connected tools → Choose tools.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project mcp policy`, `project mcp list`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`project mcp policy`, `project mcp list`)
 
 ### MCP-007 · Agents look up and call connected tools
 
@@ -2421,7 +2421,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - the card renders every string as plain text.
 - **API / events / tools:** API: `POST /inbox/{id}/answer` `{text: "approve" | "deny", always?}`; events: `approval` (`action: "mcp_call"`), `approval_resolved` (`outcome`: done, failed, stale, declined).
 - **Desktop:** the chat's approval card; Needs you ("Approve Jira: Create an issue").
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`inbox`, `approve [--always]`, `deny`; `log` and `watch` print the call with its arguments)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`inbox`, `approve [--always]`, `deny`; `log` and `watch` print the call with its arguments)
 
 ### MCP-009 · Connected tools follow the network policy
 
@@ -2433,7 +2433,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - a policy change applies to the next call.
 - **API / events / tools:** API: `PATCH /projects/{id}` (`network`), `GET /projects/{id}` (`mcp_reach`, `mcp_hosts`); tools: `switchboard_mcp_call`.
 - **Desktop:** Project settings → Network & tools → Network (the "Also reachable through Switchboard" line, Desktop ✅; see PROJ-001) and Connected tools.
-- **Parity:** Desktop n/a (server) · Android n/a (server) · swbctl n/a (server); the Network line is a client item in PROJ-001 (Desktop ✅ · Android ☐)
+- **Parity:** Desktop n/a (server) · Android n/a (server) · swbctl n/a (server); the Network line is a client item in PROJ-001 (Desktop ✅ · Android ◐)
 
 ### MCP-010 · Connected tools in the transcript
 
@@ -2441,7 +2441,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
 - **Acceptance:** the stage and subject follow the [client contract](client-contract.md#tidy-transcript-and-the-debug-view), also when the input JSON was clipped; `mcp_call` lines show only in the debug view unless their `policy` is `automation`.
 - **API / events / tools:** events: `tool_progress`, `tool_call`, `mcp_call`; API: `GET /mcp/servers` (slug → name).
 - **Desktop:** a chat's work row; the debug view.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`log` and `watch` print each `mcp_call` line)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`log` and `watch` print each `mcp_call` line)
 
 ### MCP-011 · Activity: which chat called which tool
 
@@ -2452,7 +2452,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - paging with `before` returns older rows.
 - **API / events / tools:** API: `GET /projects/{id}/mcp/calls?limit=&before=`; events: `mcp_call`.
 - **Desktop:** Project settings → Network & tools → Connected tools → Choose tools → Activity.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project mcp calls`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`project mcp calls`)
 
 ### MCP-012 · Agents and automation runs use connected tools
 
@@ -2476,7 +2476,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - an ask-mode project still asks.
 - **API / events / tools:** API: `allow_mcp_ask` on `POST`/`PATCH /automations`; events: `automation`, `mcp_call` (`policy: "automation"`).
 - **Desktop:** Automations → editor → Permissions; the list's plug icon.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`automation add`/`set --allow-mcp-ask`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`automation add`/`set --allow-mcp-ask`)
 
 ### MCP-014 · Servers for every project, with an Everywhere switch
 
@@ -2490,7 +2490,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - after the upgrade, every server is global with `global_on` false, and the projects that used it still do.
 - **API / events / tools:** API: `POST /mcp/servers` (`scope: "global"`, `global_on`), `PATCH /mcp/servers/{id}` `{global_on}`, `GET /mcp/servers` (`project_id`, `global_on`, `projects`, `off_in`, `listed`); events: `mcp_servers`.
 - **Desktop:** Settings → Connections → Connected tools: the Everywhere switch on each row; Add a tool server → On for every project.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`mcp add --on`, `mcp on`, `mcp off`, `mcp list` shows the scope)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`mcp add --on`, `mcp on`, `mcp off`, `mcp list` shows the scope)
 
 ### MCP-015 · A project's own tool servers
 
@@ -2502,7 +2502,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - an unknown project in `scope` is refused before the address is checked ("no project …").
 - **API / events / tools:** API: `POST /mcp/servers` (`scope: "project:<id>"`), `DELETE /mcp/servers/{id}`, `GET /projects/{id}/mcp` (`project_id`); events: `project_mcp`, `mcp_servers`.
 - **Desktop:** Project settings → Network & tools → Connected tools → This project's own.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`mcp add --scope project:<id>`, `project mcp on|off`, `mcp rm`)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`mcp add --scope project:<id>`, `project mcp on|off`, `mcp rm`)
 
 ### MCP-016 · What connected tools cost agents' instructions
 
@@ -2513,7 +2513,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - switching a server or a tool off lowers it at once.
 - **API / events / tools:** API: `GET /projects/{id}/mcp` (`context: {servers, tools, chars}`), `GET /mcp/servers` (`listed`).
 - **Desktop:** Project settings → Network & tools → Connected tools (the line at the top); Settings → Connections → Connected tools.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`project mcp list` prints it)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`project mcp list` prints it)
 
 ### MCP-017 · The chat dock's Tools pill shows the connected tools
 
@@ -2543,7 +2543,7 @@ See [The advisor](../concepts/advisor.md).
 - **Acceptance:** an unknown model is refused; the choice survives a restart; every app hears of a change (`advisor`); a model used as the advisor can't be switched off in OpenRouter's list.
 - **API / events / tools:** API: `GET`/`PUT /settings/advisor` (`{"model"}`); events: `advisor`; swbctl: `advisor [set <model> | off]`.
 - **Desktop:** Settings → Models → Advisor (None, or a model; **Use** saves it; follows changes from other apps).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
 
 ### ADV-002 · A project's advisor, or none
 
@@ -2551,7 +2551,7 @@ See [The advisor](../concepts/advisor.md).
 - **Acceptance:** `advisor` is `""`, `"off"` or a model id; an unknown model is refused; off refuses the next call at once; running chats of the project reload their tools and instructions after their current turn (so do those on the server's default when it changes); a removed model means no advisor; the dialog keeps the choice when the server's default arrives after it opened.
 - **API / events / tools:** API: `advisor` on `PATCH /projects/{id}` (and in the project); swbctl: `project set <id> --advisor <model>|off|default`.
 - **Desktop:** Project settings → Models → Advisor (the server's default is named in the first option).
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
 
 ### ADV-003 · Consulting the advisor
 
@@ -2568,7 +2568,7 @@ See [The advisor](../concepts/advisor.md).
   - at most 6 consultations per turn.
 - **API / events / tools:** tools: `advise`; events: `advice`.
 - **Desktop:** an advisor card in the chat.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅ (`log` shows the tool call)
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`log` shows the tool call)
 
 ### ADV-004 · Reminders to consult
 
@@ -2584,7 +2584,7 @@ See [The advisor](../concepts/advisor.md).
 - **Acceptance:** an `advice` event makes one card (not folded into the steps); the advice can be selected and copied; an opened advice card stays open when the transcript is rebuilt or its row is dropped and made again.
 - **API / events / tools:** events: `advice` (`situation`, `question`, `advice`, `model`, `ms`).
 - **Desktop:** chat transcript.
-- **Parity:** Desktop ✅ · Android ☐ · swbctl ✅
+- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
 
 ### ADV-006 · The advisor's review of finished work
 
@@ -2610,7 +2610,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - every app hears of a change (`op_settings`).
 - **API / events / tools:** API: `GET /operator` (`settings`), `PUT /operator/settings`; events: `op_settings` (Operator's stream).
 - **Desktop:** Settings → Operator.
-- **Parity:** Desktop ◐ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
 
 ### OPS-002 · Conversations
 
@@ -2622,7 +2622,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - deleting a project deletes its conversations (the apps get `op_conversation_deleted`); deleting a chat leaves Operator's records that read it as stubs ("Removed: its chat was deleted.").
 - **API / events / tools:** API: `POST /operator/conversations`, `DELETE /operator/conversations[/{id}]`, `GET /operator/conversations/{id}/events`; events: `op_conversation`, `op_conversation_deleted`.
 - **Desktop:** the Operator page (sidebar, Ctrl+O); a chat's menu.
-- **Parity:** Desktop ◐ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
 
 ### OPS-003 · Turns
 
@@ -2638,7 +2638,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - reasoning one vendor wrote isn't sent to another kind of model.
 - **API / events / tools:** API: `POST /operator/conversations/{id}/messages`, `…/stop`; events: `user_message`, `run_started`, `assistant_delta`, `assistant_text`, `reasoning_delta`, `reasoning`, `tool_progress`, `tool_call`, `run_finished`, `error`.
 - **Desktop:** the Operator page.
-- **Parity:** Desktop ◐ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
 
 ### OPS-004 · Operator's tools
 
@@ -2653,7 +2653,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - `health_check` shows the user an `op_health` card written from server data.
 - **API / events / tools:** events: `tool_call` (`kind: "operator"`), `op_health`, `op_feed_post`.
 - **Desktop:** the Operator page (steps, the health card, the feed post card with Undo).
-- **Parity:** Desktop ◐ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
 
 ### OPS-005 · Proposals
 
@@ -2671,7 +2671,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - `tighten_project_permissions` only ever tightens.
 - **API / events / tools:** API: `GET /operator/proposals`, `POST /operator/proposals/{id}/answer`; events: `op_proposal`.
 - **Desktop:** proposal cards on the Operator page; the badge on its entry (waiting proposals).
-- **Parity:** Desktop ◐ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
 
 ### OPS-006 · Links and rendering
 
@@ -2679,7 +2679,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **Acceptance:** the server stores `assistant_text` with every link that isn't a deep link made plain text (its label, then the address in parentheses), images as their alt text, reference definitions literal (in quotes and lists too), email autolinks plain, the tags that load or open something and any tag with an attribute removed, and whatever is still a link's `](` parted (`] (`), code untouched; a deep link to a chat, or a draft for one, stays a link only for a chat the conversation may read (a project conversation: its project's); the apps render the same way as a second net.
 - **API / events / tools:** events: `assistant_text`.
 - **Desktop:** the Operator page.
-- **Parity:** Desktop ◐ · Android ☐ · swbctl n/a
+- **Parity:** Desktop ◐ · Android ◐ · swbctl n/a
 
 ### OPS-007 · Separate from the chats
 
@@ -2718,7 +2718,7 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 - **API / events / tools:** API: `GET/POST /workflows`, `GET/PUT/DELETE /workflows/{id}`, `POST /workflows/validate`; events: `workflow`, `approval` (`workflow_save`); tools: `workflow_list`, `workflow_read`, `workflow_validate`, `workflow_save` (the coordinator's and your chats': a proposal you approve, with what it changes, saved at the rev it read or not at all), `workflow_start`.
 - **Desktop:** Control Room → a workflow → the editor (canvas, inspector; Delete, Ctrl+Z / Ctrl+Shift+Z, Ctrl+S, Esc inside the editor only).
 - **Android:** Control Room → a workflow: name, description and each block's title, model (the server's tool-capable models), role, instructions and gate prompt, checked as you type, saved at the rev it read; outcomes, checks and outputs shown read-only; no graph editor.
-- **Parity:** Desktop ☐ · Android ☐ (graph editing desktop only, by decision) · swbctl ☐
+- **Parity:** Desktop ☐ · Android ✅ (graph editing desktop only, by decision) · swbctl ☐
 
 ### WF-002 · Feature dev preset
 
@@ -2727,7 +2727,7 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 - **API / events / tools:** API: `POST /workflows`.
 - **Desktop:** Control Room → New workflow → Feature dev.
 - **Android:** Control Room → Workflows → New from Feature dev.
-- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ☐ · Android ✅ · swbctl ☐
 
 ### WF-003 · Runs
 
@@ -2736,7 +2736,7 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 - **API / events / tools:** API: `POST /workflows/{id}/runs`, `GET /workflow-runs`, `GET /workflow-runs/{id}`, `POST /workflow-runs/{id}/cancel`; events: `workflow_run`, `workflow_step`; tools: the block's `report` (`outcome`, `headline`, `result`, `outputs`, `issues`, `services`).
 - **Desktop:** the composer's `$` picker; Control Room.
 - **Android:** the composer's `$` picker (at the message's start; Enter or Tab picks on a keyboard); the run opens in the Control Room.
-- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ☐ · Android ◐ (not yet with a real run) · swbctl ☐
 
 ### WF-004 · Control Room and its questions
 
@@ -2745,7 +2745,7 @@ See [Workflows](../concepts/workflows.md) (the guide) and [the workflows contrac
 - **API / events / tools:** API: `GET /control-room`, `POST /workflow-questions/{id}/answer`, `GET /inbox` (All chats; a run question's card, `ask.workflow_question`), `POST /inbox/{id}/answer`; events: `workflow_run`, `workflow_step`, `workflow_question`, `question`, `answer`, `inbox_resolved`.
 - **Desktop:** Operator → Control Room tab; the sidebar entry under Operator. Its lists take Up/Down and Enter (listed in the keyboard help); Esc goes from a run back to the list it was opened from, then out.
 - **Android:** the Control Room screen; back from a run returns to the tab it was opened from.
-- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
+- **Parity:** Desktop ☐ · Android ◐ (not yet with a real run) · swbctl ☐
 
 <!-- source: internal/core/workflowgraph.go, internal/core/workflows.go, internal/core/workflowapi.go, internal/store/workflows.go, internal/api/workflows.go -->
 
