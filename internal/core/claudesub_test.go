@@ -206,9 +206,6 @@ func TestClaudeSubSidePaths(t *testing.T) {
 	}
 }
 
-// A subscription chat runs on OpenCode's Claude Agent provider through the gateway, with Claude
-// Code signed in with the placeholder; the token itself is in neither its config nor its
-// environment. Switchboard makes no calls of its own with it.
 func TestClaudeSubModelsOfThePin(t *testing.T) {
 	names, caps := claudeSubModels()
 	want := map[string]int{"claude-opus-5-6": 400_000, "claude-sonnet-5-6": 400_000, "claude-opus-5-5": 200_000,
@@ -223,6 +220,9 @@ func TestClaudeSubModelsOfThePin(t *testing.T) {
 	}
 }
 
+// A subscription chat runs on OpenCode's Claude Agent provider through the gateway, with Claude
+// Code signed in with the placeholder; the token itself is in neither its config nor its
+// environment. Switchboard makes no calls of its own with it.
 func TestClaudeSubChatConfig(t *testing.T) {
 	e := newTestEngine(t)
 	p, th := claudeSubChat(t, e, "https://api.anthropic.com/v1", "sk-ant-oat01-secret", "open")
