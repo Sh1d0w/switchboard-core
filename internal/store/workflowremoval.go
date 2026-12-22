@@ -13,7 +13,7 @@ var workflowTables = []string{"workflow_events", "workflow_questions", "workflow
 // LeftRun is a workflow run that hadn't ended when the server was updated.
 type LeftRun struct {
 	ProjectID, Name string
-	Host, Title     string // the run's chat (Host "": it was deleted)
+	Host            string // the run's chat ("": it was deleted)
 	Starter         string // the chat that started it ("" the user)
 }
 
@@ -26,7 +26,7 @@ func (s *Store) WorkflowLeftovers() (runs []LeftRun, proposers []string, there b
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='workflow_runs'`).Scan(&n); err != nil || n == 0 {
 		return nil, nil, false, err
 	}
-	rows, err := s.db.Query(`SELECT r.project_id, r.name, COALESCE(h.id,''), COALESCE(h.title,''), r.starter FROM workflow_runs r
+	rows, err := s.db.Query(`SELECT r.project_id, r.name, COALESCE(h.id,''), r.starter FROM workflow_runs r
 		LEFT JOIN threads h ON h.id=r.host_thread WHERE r.status NOT IN ('done','failed','cancelled') ORDER BY r.created, r.id`)
 	if err != nil {
 		return nil, nil, true, err
@@ -34,7 +34,7 @@ func (s *Store) WorkflowLeftovers() (runs []LeftRun, proposers []string, there b
 	defer rows.Close()
 	for rows.Next() {
 		var r LeftRun
-		if err := rows.Scan(&r.ProjectID, &r.Name, &r.Host, &r.Title, &r.Starter); err != nil {
+		if err := rows.Scan(&r.ProjectID, &r.Name, &r.Host, &r.Starter); err != nil {
 			return nil, nil, true, err
 		}
 		runs = append(runs, r)

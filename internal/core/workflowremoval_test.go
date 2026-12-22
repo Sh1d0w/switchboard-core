@@ -147,7 +147,7 @@ func TestRemoveWorkflows(t *testing.T) {
 	if len(feed) != 1 || mail != 1 {
 		t.Fatalf("%d feed notes, %d notes to the chat that started one", len(feed), mail)
 	}
-	if f := feed[0]; !strings.Contains(f.Title, "2 runs") || !strings.Contains(f.Body, host.ID) || !strings.Contains(f.Body, "dark mode") || strings.Contains(f.Body, "tgone") {
+	if f := feed[0]; !strings.Contains(f.Title, "2 runs") || !strings.Contains(f.Body, host.ID) || !strings.Contains(f.Body, starting.ID) || strings.Contains(f.Body, "tgone") {
 		t.Errorf("the note: %s\n%s", f.Title, f.Body)
 	}
 

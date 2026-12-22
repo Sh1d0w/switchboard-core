@@ -33,11 +33,10 @@ func (e *Engine) RemoveWorkflows() error {
 		if name == "" {
 			name = "Untitled"
 		}
-		chat := "its chat was deleted"
+		line := "- " + name + ", its chat was deleted"
 		if r.Host != "" {
-			chat = fmt.Sprintf("chat “%s”, %s", oneLine(e.maskText(r.ProjectID, r.Title), 120), r.Host)
+			line = "- " + name + ", in chat " + r.Host // (the apps show the id as a link with the chat's title)
 		}
-		line := fmt.Sprintf("- %s (%s)", name, chat)
 		add(perProject, &projects, r.ProjectID, line)
 		if r.Starter != "" {
 			add(perChat, &chats, r.Starter, line)
