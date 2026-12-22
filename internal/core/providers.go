@@ -131,6 +131,7 @@ func (e *Engine) RefreshModels(ctx context.Context, providerID string) ([]store.
 	if err != nil {
 		return nil, err
 	}
+	e.lists.due(pv.ID) // (asked now: opening a list of models doesn't ask again right after)
 	names, caps, err := listModels(ctx, pv)
 	if err != nil {
 		return nil, err

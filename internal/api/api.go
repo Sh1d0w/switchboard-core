@@ -224,6 +224,10 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		return nil
 	})
 	h("GET /api/v1/models", func(w http.ResponseWriter, r *http.Request) error {
+		// (asking the vendors is the Owner's, as POST …/refresh is; a paired Device just reads)
+		if d := deviceFrom(r); r.URL.Query().Get("fresh") == "1" && (d == nil || d.IsOwner()) {
+			a.e.FreshenModels()
+		}
 		ms, err := a.e.Models()
 		if err != nil {
 			return err

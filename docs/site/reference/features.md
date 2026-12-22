@@ -1262,9 +1262,9 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### MODEL-001 · Add and remove providers
 
-- **Behaviour:** Self-hosted (URL, optional key), Anthropic, OpenAI, Google (key; link to the vendor's key page); refresh the model list; remove.
-- **Acceptance:** a vendor provider without a key is refused with the server's message.
-- **API / events / tools:** API: `GET`/`POST /providers`, `DELETE /providers/{id}`, `POST /providers/{id}/refresh`.
+- **Behaviour:** Self-hosted (URL, optional key), Anthropic, OpenAI, Google (key; link to the vendor's key page); refresh the model list; remove. The list is the server's: every app shows the current one without a Refresh (it reloads on the `models` event, after a reconnect, and when a view that shows models opens). A model that is set shows as the choice even when an app's list lacks it. See [the contract](client-contract.md#the-list-of-models-is-the-servers).
+- **Acceptance:** a vendor provider without a key is refused with the server's message. A provider refreshed on one device, or a server updated to a newer Claude Code, shows its new models on every other open app with no click; project settings saved on a device whose list is behind keep the project's models.
+- **API / events / tools:** API: `GET`/`POST /providers`, `DELETE /providers/{id}`, `POST /providers/{id}/refresh`, `GET /models?fresh=1`; event `models` `{provider_id}`.
 - **Desktop:** Settings → Models.
 - **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`provider`)
 

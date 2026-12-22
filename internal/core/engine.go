@@ -241,6 +241,7 @@ type Engine struct {
 	web            webSearch   // the SearXNG instance, rate limits and cache (websearch.go)
 	bk             backupState // the backup, check or restore under way (backup.go)
 	mt             modelTests  // capability tests running and queued (modeltest.go)
+	lists          modelLists  // when each provider was last asked for its models (modelfresh.go)
 
 	uploads uploadState // chunked uploads being written or completed (chunkupload.go)
 	room    roomState   // the room promised to files streaming in (blobstream.go)
