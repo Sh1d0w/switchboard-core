@@ -105,6 +105,17 @@ func TestResolveModel(t *testing.T) {
 			t.Errorf("%q: %s, want %s", c.query, got.ID, c.want)
 		}
 	}
+	// a subscription's label is the API account's: the spawning chat's account decides, else it's refused
+	both := []modelChoice{
+		choice("Work", "pv_an", "claude-opus-5-6", "Claude Opus 5.6", &yes),
+		choice("Personal", "pv_sub", "claude-opus-5-6", claudeLabel("claude-opus-5-6"), &yes),
+	}
+	if got, err := resolveModel("Claude Opus 5.6", both, "pv_sub"); err != nil || got.ID != "pv_sub/claude-opus-5-6" {
+		t.Errorf("a subscription's by label: %v, %v", got, err)
+	}
+	if _, err := resolveModel("Claude Opus 5.6", both, ""); err == nil || !strings.Contains(err.Error(), "could be any of") {
+		t.Errorf("one label on two accounts: %v", err)
+	}
 	// the refusals say what to pick from
 	_, err := resolveModel("opus", all, "")
 	if err == nil || !strings.Contains(err.Error(), "pv_or/anthropic/claude-opus-5.5") || !strings.Contains(err.Error(), "pv_an/claude-opus-5-5") {
