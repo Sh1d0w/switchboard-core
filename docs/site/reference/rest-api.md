@@ -190,7 +190,7 @@ curl -s "$SB/api/v1/log?lines=100&grep=image"
 | `DELETE` | `/api/v1/openrouter/auth/{state}` | Forget a sign-in the user gave up on |
 | `POST` | `/api/v1/openrouter/connect` | Finish it: exchange the code for the key |
 | `GET` | `/api/v1/models/resolve` | What a model name resolves to (`?q=`, optional `prefer=` provider id) |
-| `GET` | `/api/v1/models` | All known models |
+| `GET` | `/api/v1/models` | All known models (`?fresh=1` also asks the vendors for new ones) |
 | `PATCH` | `/api/v1/models/{id...}` | Set a model's prices, context size and display name |
 | `POST` | `/api/v1/models/test` | Check that a model answers |
 
@@ -211,6 +211,8 @@ A **model** is `{id, provider_id, name, caps, tested, untested, testing}` (the l
 `label` is the model's display name, the user's own: at most 60 characters after trimming, one line of plain text (no line breaks, tabs, backticks, control or invisible characters: `400` "a display name is one line of plain text, without backticks, control or invisible characters", or "a display name is at most 60 characters (this one has N)"); `""` clears it. It is kept as `caps.label_user` and survives every refresh of the provider's models, and `caps.label` is the name to show: the user's when there is one, else the vendor's (OpenRouter's catalog, Anthropic's list). Everywhere a model is named (the pickers, a chat's header, `@` mentions, the coordinator's list of models) it is by that name.
 
 `POST /api/v1/models/test` takes `{"id": "<model id>"}` and answers the updated model, with the result in `caps.note` (a Claude subscription's models can't be tested: `400`, as they answer agents only). A test of the model already running (the server's own) is joined, not run twice. A failed call (a timeout, a 5xx, an unreachable endpoint) is an error that saves nothing. When the result changes what chats are told, the provider's running chats reload.
+
+`GET /api/v1/models?fresh=1` answers the stored models at once, like the plain route, and has the server ask each provider for its list again in the background, at most once in 10 minutes each (a listing that failed counts). New models are added and what the vendor says of known ones is updated; one the vendor left out stays until `POST …/refresh`. A `models` event follows when something changed. OpenRouter (you choose its models) and a Claude subscription (its models are the pinned Claude Code's) aren't asked. From a paired device that isn't an Owner it is the plain route. Older servers ignore `fresh`.
 
 A model also carries `untested` (`true` for a self-hosted model whose capability test hasn't run: its chats are text-only until it has; left out otherwise) and `testing` (`true` while its test runs; left out otherwise). The server tests untested models in the background. A test beginning or ending sends the transient `models` event, `{provider_id}`.
 

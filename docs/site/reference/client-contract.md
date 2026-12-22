@@ -589,7 +589,7 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 | `resource_shared` | no | a shared item (the machine's VM image); `state` `removed` when it went | Updates the shared items and the totals of the lists showing them. Additive (no level). |
 | `resource_note` | yes | `kind`, `text` | A system line in the chat's transcript, with the kind's icon. Additive (no level). |
 | `resource_notice` | yes | `id`, `machine_id`, `kind`, `cause`, `title`, `text` | An inbox item of kind `resource` arrived (a cause only the user can fix). Additive (no level). |
-| `models` | no | `provider_id` | A model's capability test began or ended (often the server's own, in the background): reload the models (`GET /models`), whose `untested` and `testing` flags change. |
+| `models` | no | `provider_id` | A provider or its models changed: added, removed or listed again (from any device), a capability test began or ended (often the server's own, in the background), or a model's prices, context size or name were set. Reload both lists (`GET /models`, `GET /providers`). It isn't replayed: reload them after a reconnect too. |
 | `mcp_auth` | yes | `id` (inbox item), `server_id`, `server_name`, `reason` | Project-level. Reloads the inbox and the connected tool servers (section 4, "Needs you"). |
 | `mcp_call` | yes | `server` (slug), `server_id`, `server_name`, `tool`, `policy` (`allow`, `ask`, `automation`, `off`), `outcome` (`ok`, `tool_error`, `refused`, `declined`, `failed`, `unknown`, `stale`), `ms`, `approval_id` | Debug: a system line with the plug icon, "Jira · getJiraIssue · 412 ms", plus " · " and the outcome when it isn't `ok` ("the tool reported an error", "refused", "declined", "not run: the tool changed", "no answer in time", "failed"). With `policy` `automation` the line also shows in the tidy view, ending " · ran without asking: this automation may". |
 | `mcp_servers` | no | none | Reloads `GET /mcp/servers` (Settings → Connections → Connected tools, and the names the transcript uses for "Using Jira"); an open project's Connected tools reloads `GET /projects/{id}/mcp` too (a server's Everywhere switch changes what it gets). |
@@ -1478,6 +1478,12 @@ Kinds: `markdown`, `plan` (rendered as markdown), `code` (monospace source), `ht
 - **Settings → Models:** the model's row has a dot and a line: green and "tested … ago" once `tested` is set; yellow and **untested** otherwise, with **Test** beside it; red and "last test: …" when `caps.note` starts "not tested yet:" (a background test that failed: the reason after it, "model call failed:" dropped) or a Test from this visit failed, with **Re-test** beside it, on a line of its own. A failure from this visit is forgotten once `tested` is later than it. A Claude subscription's models have a muted dot and no Test. While `testing` is set, the button is busy.
 - **Model pickers** (chat, project agent model): an **untested** / **testing** chip.
 - The `models` event reloads the models, so all of these follow a test run anywhere.
+
+### The list of models is the server's
+
+- A client holds a copy of `GET /models` and `GET /providers`. It loads them at the start, on every `models` event, after the stream reconnects (the server may have been updated, and its Claude Code with it), and when a view that shows them opens: Settings → Models, project settings, the model picker, an automation's editor, Memory's housekeeping. No timer; a failed load keeps the copy it has.
+- Settings → Models and project settings ask `GET /models?fresh=1`, so the server also asks the vendors again (see the REST reference); a `models` event brings what's new.
+- A model that is set (a project's default, agent, fallback or advisor model, the server's advisor, an automation's or housekeeping's model) always shows as the choice, whether or not the client's copy has it: its label when known, else the id's part after the last `/`, with "(not available)" once the lists have loaded. It is never shown as another model or as none, and saving something else never changes it: `PATCH /projects/{id}` carries a model's key only when the user's choice differs from what the project has.
 
 <!-- source: Sh1d0w/switchboard:src/ChatPane.qml (chatUntestedChip); Sh1d0w/switchboard:src/ModelsPane.qml (untestedChip); Sh1d0w/switchboard:src/ModelPicker.qml; internal/core/modeltest.go -->
 

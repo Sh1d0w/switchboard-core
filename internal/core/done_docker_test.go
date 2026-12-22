@@ -263,9 +263,11 @@ func TestWorkspaceStatusCleansUp(t *testing.T) {
 	if _, err := WorkspaceStatus(ctx, image, work, nil); err == nil {
 		t.Fatal("a hung check succeeded")
 	}
-	if out, _ := testDocker(t, "ps", "-aq", "--filter", "label=switchboard.check="+checkTag); out != "" {
-		t.Errorf("check containers left: %s", out)
-	}
+	// (a container that ends as it's removed is removed by Docker itself, a moment later)
+	eventually(t, "the check's container is gone", func() bool {
+		out, err := testDocker(t, "ps", "-aq", "--filter", "label=switchboard.check="+checkTag)
+		return err == nil && out == ""
+	})
 }
 
 // A chat reopened after its workspace was freed continues from its own published branch

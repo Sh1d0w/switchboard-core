@@ -348,6 +348,7 @@ func (e *Engine) SetEnabledModels(ctx context.Context, providerID string, ids []
 	if err := e.st.SyncModels(pv.ID, names, caps); err != nil {
 		return nil, err
 	}
+	e.modelsChanged(pv.ID)
 	return e.providerModels(pv.ID)
 }
 
@@ -539,16 +540,17 @@ func (e *Engine) CompleteOpenRouterAuth(ctx context.Context, nonce, code, provid
 		if err := e.st.SetProviderKey(pv.ID, key); err != nil {
 			return nil, err
 		}
+		e.modelsChanged(pv.ID)
 		return e.st.Provider(pv.ID)
 	}
-	pv, err = e.st.CreateProvider(name, KindOpenRouter, kinds[KindOpenRouter].baseURL, key)
+	pv, err = e.AddProvider(name, KindOpenRouter, kinds[KindOpenRouter].baseURL, key)
 	if taken := (*store.ErrNameTaken)(nil); errors.As(err, &taken) {
 		// (the default name, or one taken meanwhile: the key is minted, so keep it under the
 		// next free name rather than lose it)
 		if name, err = e.st.FreeProviderName(name); err != nil {
 			return nil, err
 		}
-		pv, err = e.st.CreateProvider(name, KindOpenRouter, kinds[KindOpenRouter].baseURL, key)
+		pv, err = e.AddProvider(name, KindOpenRouter, kinds[KindOpenRouter].baseURL, key)
 	}
 	return pv, err
 }
