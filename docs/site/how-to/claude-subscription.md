@@ -79,7 +79,7 @@ project's default or its agent model as you would any other.
   compaction. Any other subpath, such as `/v1/messages/threads/…`, is refused with `404`;
   each refusal, and each request refused for its body (another model, say), is logged on the
   server (`gateway <chat>: refused POST "…"`). With a custom CA, and with the clock moved past
-  January 6 and past February 16, 2027, the pinned binary still sent nothing but
+  January 6 and past February 16, 2027, Claude Code 2.1.352 still sent nothing but
   `POST /v1/messages` against the mock. These variables
   (`CLAUDE_CODE_*`, `DISABLE_*`, `OPENCODE_CLAUDE_PATH`) are set in every chat while a
   subscription exists and win over a project's own variables of the same name.

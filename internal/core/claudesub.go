@@ -11,11 +11,11 @@ package core
 // (claudeSubAuth), meters the usage and checks the request as it does an API key's.
 //
 // Measured against a mock of Anthropic's API (docs/site/how-to/claude-subscription.md): with
-// CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 the only request Claude Code 2.1.352 makes is
+// CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 the only request Claude Code 2.1.354 makes is
 // POST /v1/messages to that URL; without it, it calls api.anthropic.com directly (feature flags,
-// bootstrap, telemetry) with the placeholder. Still only that with the clock past 2027-01-06,
-// though its changelog announces /v1/messages/ subpaths then (the routes allow the ones the
-// binary names: kinds.go). Not checked live: whether Anthropic takes the token from the
+// bootstrap, telemetry) with the placeholder. 2.1.352 still sent only that with the clock past
+// 2027-01-06, though its changelog announces /v1/messages/ subpaths then (the routes allow the
+// ones the binary names: kinds.go). Not checked live: whether Anthropic takes the token from the
 // server's address, the subpaths it really sends, the plan's limit errors, the model list.
 
 import (
@@ -97,10 +97,15 @@ func notAClaudeToken(kind, key string) error {
 func claudeSubModels() ([]string, map[string]store.Caps) {
 	yes := true
 	all := []string{"low", "medium", "high", "xhigh", "max"}
-	names := []string{"claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"}
+	names := []string{"claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5", "claude-fable-5-2"}
+	long := map[string]bool{"claude-opus-5-6": true, "claude-sonnet-5-6": true} // 1M context (Claude Code 2.1.354's changelog)
 	caps := map[string]store.Caps{}
 	for _, n := range names {
-		caps[n] = store.Caps{Tools: &yes, Vision: &yes, Reason: &yes, Context: 200_000, Efforts: all}
+		c := store.Caps{Tools: &yes, Vision: &yes, Reason: &yes, Context: 200_000, Efforts: all}
+		if long[n] {
+			c.Context = 1_000_000
+		}
+		caps[n] = c
 	}
 	return names, caps
 }

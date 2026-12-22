@@ -75,7 +75,7 @@ func TestClaudeSubGateway(t *testing.T) {
 	tools := `"tools":[{"name":"mcp__opencode__read","input_schema":{"type":"object"}}]`
 	claude := map[string]string{"Authorization": "Bearer " + claudePlaceholder, "X-Api-Key": "planted",
 		"Anthropic-Beta": "claude-code-20250219,oauth-2025-04-20,effort-2025-11-24", "X-App": "cli",
-		"User-Agent": "claude-cli/2.1.352 (external, opencode, agent-sdk/0.3.301)", "X-Claude-Code-Session-Id": "s1"}
+		"User-Agent": "claude-cli/2.1.354 (external, opencode, agent-sdk/0.3.301)", "X-Claude-Code-Session-Id": "s1"}
 	rec := send("POST", "/v1/messages?beta=true", `{"model":"claude-sonnet-5-5",`+tools+`,"messages":[]}`, claude)
 	if rec.Code != 200 || got == nil {
 		t.Fatalf("messages: %d %s", rec.Code, rec.Body)
