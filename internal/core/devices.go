@@ -907,7 +907,7 @@ func (e *Engine) prepareAndroidOn(machineID string, api int, profile string) err
 		})
 		return nil
 	}
-	return e.command(nil, machineID, "resource", map[string]string{"kind": KindAndroid, "action": "prepare", "api": strconv.Itoa(api), "profile": profile})
+	return e.post(machineID, "resource", map[string]string{"kind": KindAndroid, "action": "prepare", "api": strconv.Itoa(api), "profile": profile})
 }
 
 // preparationFailedKind: three failed preparations in a row make a notice.

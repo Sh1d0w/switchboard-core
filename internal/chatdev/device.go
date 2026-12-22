@@ -880,6 +880,9 @@ func (m *Manager) pollRotation(ctx context.Context, thread string, done chan str
 		}
 	}
 	for {
+		if ctx.Err() != nil { // (the wait below may have ended with the viewer's going)
+			return
+		}
 		t0 := time.Now()
 		post("ask=1")
 		// (past the RotationBound the question ends itself in, in the chat: so none of its adb

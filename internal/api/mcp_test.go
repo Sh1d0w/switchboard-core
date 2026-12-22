@@ -19,8 +19,8 @@ func TestMcpRoutes(t *testing.T) {
 		}
 	}
 	code, out = do(t, h, "POST", "/api/v1/mcp/servers", "", `{"name":"x","url":"https://127.0.0.1/mcp","auth":"none"}`)
-	if msg, _ := out["error"].(string); !strings.Contains(msg, "isn't public") {
-		t.Errorf("message: %v", out)
+	if msg, _ := out["error"].(string); code != 400 || !strings.Contains(msg, "isn't public") {
+		t.Errorf("message: %d %v", code, out)
 	}
 	if code, _ := do(t, h, "POST", "/api/v1/mcp/auth/complete", "", `{}`); code != 400 {
 		t.Errorf("complete without state: %d", code)

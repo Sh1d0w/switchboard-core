@@ -761,7 +761,7 @@ func (e *Engine) startChat(threadID string, warm bool) {
 				_ = RemoveTree(filepath.Join(td, "work"), e.images.BaseTag())
 				_ = RemoveTree(filepath.Join(td, "home"), e.images.BaseTag())
 			case home != "" && err == nil:
-				_ = e.command(nil, home, "forget", map[string]string{"thread_id": t.ID})
+				_ = e.post(home, "forget", map[string]string{"thread_id": t.ID})
 			}
 		}
 		if nt, err := e.st.Thread(t.ID); err == nil { // apps show where a chat runs
@@ -1587,7 +1587,7 @@ func (e *Engine) StopContainer(threadID string) {
 	}
 	e.endHostedConsults(threadID, "the container it ran in was stopped", true) // (the consults running in it go with it)
 	if rt := e.liveRuntime(threadID); rt != nil && rt.machine != store.LocalMachine {
-		_ = e.command(nil, rt.machine, "stop", map[string]string{"thread_id": threadID})
+		_ = e.post(rt.machine, "stop", map[string]string{"thread_id": threadID})
 	} else {
 		_ = removeChatContainer(context.Background(), threadID, e.hostLabel(), filepath.Join(e.threadDir(threadID), "work"))
 		if e.vms != nil { // its Docker stops with it, its disk kept (resources.go)

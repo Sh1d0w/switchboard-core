@@ -313,14 +313,14 @@ func (e *Engine) MachineAPI() http.Handler {
 				if p, err := e.st.Project(t.ProjectID); err == nil {
 					if !sent[p.ID] {
 						sent[p.ID] = true
-						_ = e.command(nil, m.ID, "policy", policyPayload(p))
+						_ = e.post(m.ID, "policy", policyPayload(p))
 					}
-					_ = e.command(nil, m.ID, "policy", map[string]any{"project_id": p.ID, "thread_id": t.ID, "policy": e.policyFor(t, p)})
+					_ = e.post(m.ID, "policy", map[string]any{"project_id": p.ID, "thread_id": t.ID, "policy": e.policyFor(t, p)})
 				}
 			}
 		}
-		_ = e.command(nil, m.ID, "resource", noVMPayload(m.DockerNoVM)) // (its Docker without a VM, as the owner set it)
-		_ = e.command(nil, m.ID, "resource", cacheMaxPayload(m.DockerCacheMax))
+		_ = e.post(m.ID, "resource", noVMPayload(m.DockerNoVM)) // (its Docker without a VM, as the owner set it)
+		_ = e.post(m.ID, "resource", cacheMaxPayload(m.DockerCacheMax))
 		e.machineGC(m.ID) // drop what was deleted or finished while it was away
 		e.machinesChanged()
 		if e.ResourceSettings().DockerKeep { // "New machines set it up" (resources.go: a no-op where it's there)

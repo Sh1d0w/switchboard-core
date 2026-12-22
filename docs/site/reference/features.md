@@ -141,7 +141,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** a client at level `api_min - 1` gets 426 on any route but `/health` and `/whoami`, and shows "update the app"; `HEAD /health` answers a too-old client; `/machine/…` never answers 426; the host guard's 421 carries the header; a client without the header is unaffected; swbctl against an older server prints the too-old line and exits 1 without changing anything; swbctl compares nothing against an `api` of 0 or below (`TestClientLevelZeroIsNoLevel`).
 - **API / events / tools:** API: every route (headers), `GET /health`, `GET /whoami`. See [Versions and compatibility](versions.md).
 - **Desktop:** sends `Switchboard-Client-Api: 2` on every request and the stream (`C = 2`, `C_min = 1`, `Backend::compareApi`); a 426 shows the server's text and asks `/whoami` again once; while blocked only `/whoami`, `/health` and `/server/…` (Update server) are sent, and no stream, `/whoami` again every 30 s and when the window comes back, a changed answer reloads everything; a stream 426 while `/whoami` fits waits for `/whoami` to change instead of reconnecting (Android's rule); `app-too-old` and `server-too-old` cover the window (VersionBlock) with what to update, `app-older` is a muted line in Settings → Server. Tests: `apiLevelsCompare` (against the vendored `compat.json`), `tooOldClientAsksWhoami`, `streamWaitsWhileTooOld`, `streamHeldWhileWhoamiFits`.
-- **Parity:** Desktop ✅ · Android ☐ (sends no header yet; compares `api` only) · swbctl ✅
+- **Parity:** Desktop ✅ · Android ✅ (sends `Switchboard-Client-Api`, compares the range since 1.0.0) · swbctl ✅
 
 ### SRV-011 · Update swbctl itself
 

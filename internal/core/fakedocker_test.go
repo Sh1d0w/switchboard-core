@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,6 +23,8 @@ func TestMain(m *testing.M) {
 	if filepath.Base(os.Args[0]) == "docker" {
 		os.Exit(fakeDocker(os.Args[1:]))
 	}
+	flag.Parse()
+	prebuildBase()
 	code := m.Run()
 	dockerHostCleanup()
 	os.Exit(code)

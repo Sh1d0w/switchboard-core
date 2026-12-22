@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -33,8 +34,36 @@ type Download struct {
 // ErrChecksum: a downloaded archive isn't the pinned one.
 var ErrChecksum = errors.New("the download doesn't match its pinned checksum")
 
-// fetchClient is the HTTP client downloads use.
-var fetchClient = &http.Client{Timeout: 0}
+// ErrRedirect: the download was sent to a URL its kind may not use. Not tried again: where a
+// pinned file comes from is policy too, so a host that moves needs its prefix allowed.
+var ErrRedirect = errors.New("refusing the redirect")
+
+// pinnedTransport: Go's defaults (the environment's proxy, HTTP/2, idle limits), with a
+// connection or an answer that doesn't come failing the attempt; no limit on the whole body.
+var pinnedTransport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	t.TLSHandshakeTimeout = 30 * time.Second
+	t.ResponseHeaderTimeout = time.Minute
+	return t
+}()
+
+// PinnedClient is the HTTP client for pinned downloads (sidecars, Claude Code): redirects are
+// followed only to URLs allowed accepts.
+func PinnedClient(allowed func(url string) bool) *http.Client {
+	return &http.Client{Transport: pinnedTransport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if !allowed(req.URL.String()) {
+			return fmt.Errorf("%w to %s", ErrRedirect, req.URL.Redacted())
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}}
+}
+
+// readIdle: how long a download may go without a byte before the attempt fails.
+var readIdle = time.Minute
 
 // Fetch downloads a pinned file to path (resuming path+".part"), reporting bytes done; allowed
 // says whether its URL is one the kind may download from.
@@ -50,12 +79,13 @@ func Fetch(ctx context.Context, a Download, path string, allowed func(url string
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
+	c := PinnedClient(allowed)
 	for attempt := 0; ; attempt++ {
-		err := fetchOnce(ctx, a, part, progress)
+		err := fetchOnce(ctx, c, a, part, progress)
 		if err == nil {
 			break
 		}
-		if ctx.Err() != nil || attempt >= 4 || errors.Is(err, ErrChecksum) {
+		if ctx.Err() != nil || attempt >= 4 || errors.Is(err, ErrChecksum) || errors.Is(err, ErrRedirect) {
 			return err
 		}
 		select { // (a dropped connection: resumed after a pause)
@@ -75,7 +105,9 @@ func Fetch(ctx context.Context, a Download, path string, allowed func(url string
 	return os.Rename(part, path)
 }
 
-func fetchOnce(ctx context.Context, a Download, part string, progress func(done, total int64)) error {
+func fetchOnce(parent context.Context, client *http.Client, a Download, part string, progress func(done, total int64)) error {
+	ctx, cancel := context.WithCancel(parent)
+	defer cancel()
 	f, err := os.OpenFile(part, os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
@@ -101,10 +133,12 @@ func fetchOnce(ctx context.Context, a Download, part string, progress func(done,
 	if have > 0 {
 		req.Header.Set("Range", "bytes="+strconv.FormatInt(have, 10)+"-")
 	}
-	resp, err := fetchClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return err
 	}
+	stalled := time.AfterFunc(readIdle, cancel) // (reset at every byte that comes)
+	defer stalled.Stop()
 	defer resp.Body.Close()
 	switch {
 	case resp.StatusCode == http.StatusPartialContent && have > 0:
@@ -126,6 +160,7 @@ func fetchOnce(ctx context.Context, a Download, part string, progress func(done,
 	for {
 		n, rerr := resp.Body.Read(buf)
 		if n > 0 {
+			stalled.Reset(readIdle)
 			if have+int64(n) > a.Size {
 				return fmt.Errorf("%s: %w (longer than pinned)", filepath.Base(a.URL), ErrChecksum)
 			}
@@ -142,6 +177,9 @@ func fetchOnce(ctx context.Context, a Download, part string, progress func(done,
 			break
 		}
 		if rerr != nil {
+			if ctx.Err() != nil && parent.Err() == nil {
+				return fmt.Errorf("%s: nothing came for %s", filepath.Base(a.URL), readIdle)
+			}
 			return rerr
 		}
 	}
@@ -194,16 +232,21 @@ func unzipTo(zp, dest string) error {
 	if err := os.MkdirAll(dest, 0o755); err != nil {
 		return err
 	}
+	// Writes go through the root, so a link from an earlier entry can't carry a later one outside.
+	root, err := os.OpenRoot(dest)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
 	for _, f := range r.File {
 		name := filepath.FromSlash(f.Name)
 		if !filepath.IsLocal(name) {
 			return fmt.Errorf("the archive's entry %q leaves its folder", f.Name)
 		}
-		p := filepath.Join(dest, name)
 		m := f.Mode()
 		switch {
 		case m.IsDir():
-			if err := os.MkdirAll(p, 0o755); err != nil {
+			if err := root.MkdirAll(name, 0o755); err != nil {
 				return err
 			}
 		case m&os.ModeSymlink != 0:
@@ -220,21 +263,21 @@ func unzipTo(zp, dest string) error {
 			if filepath.IsAbs(target) || !filepath.IsLocal(filepath.Join(filepath.Dir(name), target)) {
 				return fmt.Errorf("the archive's link %q leaves its folder", f.Name)
 			}
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 				return err
 			}
-			if err := os.Symlink(target, p); err != nil {
+			if err := root.Symlink(target, name); err != nil {
 				return err
 			}
 		case m.IsRegular():
-			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			if err := root.MkdirAll(filepath.Dir(name), 0o755); err != nil {
 				return err
 			}
 			perm := os.FileMode(0o644)
 			if m&0o111 != 0 {
 				perm = 0o755
 			}
-			if err := writeEntry(f, p, perm); err != nil {
+			if err := writeEntry(root, f, name, perm); err != nil {
 				return err
 			}
 		default:
@@ -244,13 +287,13 @@ func unzipTo(zp, dest string) error {
 	return nil
 }
 
-func writeEntry(f *zip.File, p string, perm os.FileMode) error {
+func writeEntry(root *os.Root, f *zip.File, name string, perm os.FileMode) error {
 	rc, err := f.Open()
 	if err != nil {
 		return err
 	}
 	defer rc.Close()
-	w, err := os.OpenFile(p, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
+	w, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
 		return err
 	}

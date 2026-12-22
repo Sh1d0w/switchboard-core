@@ -32,7 +32,7 @@ jobs:
   test:
     name: Vet, tests, shell tests, cross-build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45 # (above go test's 30: a hang ends in its stack dump, not a cancelled job)
     steps:
       # Actions are pinned by commit (a tag can be moved); the comment says which release it is.
       # Only actions/* are used. Resolve a new pin with:
@@ -73,15 +73,22 @@ jobs:
       - name: go vet -tags notui
         run: go vet -tags notui ./...
 
+      # Vulnerabilities the code reaches, the toolchain's standard library included (pinned version).
+      - name: govulncheck
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags notui ./...
+
       # Only internal/ui/tui may import Charm (bubbletea, lipgloss, huh, bubbles): the engine, the
       # daemon and the server paths never load it (docs/site/contributing/dependencies.md). go test runs it again below;
       # this step names the rule when it breaks.
       - name: Charm stays in internal/ui/tui
         run: go test -count=1 -run '^TestOnlyTUIImportsCharm$' ./internal/ui
 
-      # Tests that need Docker skip themselves; see docs/TESTING.md.
+      # Tests that need Docker skip themselves; see docs/TESTING.md. (internal/core's ~1,300 tests
+      # take 8-10 minutes on a loaded runner: Go's default 10-minute limit would kill the package)
       - name: go test
-        run: go test ./...
+        run: go test -timeout 30m ./...
 
       # setup-host.sh and the commands swbctl sends over SSH (start, stop) run under whatever sh
       # the server has: dash on Debian and Ubuntu, busybox ash on Alpine, bash elsewhere. Their

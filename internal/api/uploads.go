@@ -11,8 +11,8 @@ import (
 // Large files, uploaded in chunks (core/chunkupload.go): create, PATCH the bytes at the
 // server's offset, complete. The answers are JSON; a refusal is {"error": …} with its status,
 // and a 409 says the offset to go on from. An older server has none of these routes: the apps
-// learn the feature from GET /uploads/limits (404 there). Open to anyone who reaches the
-// server, as the single request is (docs/site/concepts/access-decisions.md).
+// learn the feature from GET /uploads/limits (404 there). Device scope, as the single request
+// is; the upload settings are the owner's (route_scope_golden_test.go).
 func (a *API) uploadRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {
 	h("GET /api/v1/uploads/limits", func(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, 200, a.e.UploadLimits())

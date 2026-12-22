@@ -178,7 +178,7 @@ on your mesh, as the desktop app shows it in **Settings → Server** (like
 
 ## 3. For development: run it from the checkout
 
-Requirements: Go 1.26 or newer (`go.mod`; its `toolchain` line, 1.27.4, is what CI and releases use, and the `go` command fetches it when yours is older), Docker with buildx, and a model
+Requirements: Go 1.26 or newer (`go.mod`; its `toolchain` line, 1.27.5, is what CI and releases use, and the `go` command fetches it when yours is older), Docker with buildx, and a model
 endpoint.
 
 ```sh

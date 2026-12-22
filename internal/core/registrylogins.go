@@ -265,7 +265,7 @@ func (e *Engine) syncRegistryLogins(machineID string) {
 	}
 	s.sentFP, s.sentAt = fp, time.Now()
 	b.mu.Unlock()
-	_ = e.command(nil, machineID, "registry_logins", registryPayload(e.registrySets(want)))
+	_ = e.post(machineID, "registry_logins", registryPayload(e.registrySets(want)))
 }
 
 func registryPayload(sets map[string]chatvm.RegistryLoginSet) map[string]any {

@@ -3,7 +3,9 @@
 A walk through everything the app does, in the order you'd use it. Each step says what you
 should see. It drives the server in this repo through the desktop app, which lives in its own
 repo, [Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard). Automated coverage here:
-`go test ./...` and `scripts/smoke.sh` (32 checks against a real model, including real pushes;
+`go test -timeout 30m ./...` (`make test`; with Docker, `internal/core` builds the base image
+once before its tests, within 15 minutes: outside the tests' own alarm, though go test's
+kill at `-timeout` + 1 minute counts it) and `scripts/smoke.sh` (32 checks against a real model, including real pushes;
 36 with `SMOKE_MACHINE=1`, which adds a second machine). The app's own tests (`bin/test`, the
 transcript benchmark, [pictures of the settings panels](#pictures-of-the-settings-panels)) run
 from its checkout.

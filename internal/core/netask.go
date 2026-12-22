@@ -273,7 +273,7 @@ func (e *Engine) pushChatPolicy(t *store.Thread) {
 	if err != nil {
 		return
 	}
-	_ = e.command(nil, t.MachineID, "policy", map[string]any{
+	_ = e.post(t.MachineID, "policy", map[string]any{
 		"project_id": p.ID, "thread_id": t.ID, "policy": e.policyFor(t, p),
 	})
 }

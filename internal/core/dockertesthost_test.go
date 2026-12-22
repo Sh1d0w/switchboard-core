@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"os/exec"
@@ -202,5 +203,37 @@ func moduleRoot() (string, error) {
 			return "", errors.New("no go.mod above the working directory")
 		}
 		d = filepath.Dir(d)
+	}
+}
+
+// prebuildBase builds the base image before m.Run starts the -timeout alarm: a cold build takes
+// minutes and would otherwise count against whichever Docker test needs it first. go test still
+// kills the binary at -timeout + 1 minute from its start, so the build gets 15 minutes, not more.
+// Only for a full run (no -run, not -short) where Docker answers; otherwise that test builds it.
+func prebuildBase() {
+	if testing.Short() || flag.Lookup("test.run").Value.String() != "" {
+		return
+	}
+	if _, err := exec.LookPath("docker"); err != nil {
+		return
+	}
+	if _, err := probeDocker("info", "--format", "{{.ServerVersion}}"); err != nil {
+		return
+	}
+	images, err := filepath.Abs("../../images")
+	if err != nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Minute)
+	defer cancel()
+	start, last := time.Now(), ""
+	_, _, err = (&ImageBuilder{ImagesDir: images}).Base(ctx, func(s string) {
+		if strings.HasPrefix(s, "building base image") {
+			fmt.Fprintf(os.Stderr, "docker test host: %s (before the tests, within 15 minutes)\n", s)
+		}
+		last = s
+	})
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "docker test host: %v after %s; the tests that need it try again\n%s\n", err, time.Since(start).Round(time.Second), last)
 	}
 }

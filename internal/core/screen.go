@@ -151,7 +151,7 @@ func (e *Engine) screenFromMachine(ctx context.Context, r Resource, id string, c
 	if r.Kind != KindAndroid {
 		cmd["kind"] = r.Kind
 	}
-	if err := e.command(nil, r.MachineID, "screen", cmd); err != nil {
+	if err := e.post(r.MachineID, "screen", cmd); err != nil {
 		return screenUpload{}, ErrScreenUnavailable
 	}
 	var up screenUpload

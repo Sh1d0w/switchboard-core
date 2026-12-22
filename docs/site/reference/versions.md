@@ -39,7 +39,7 @@ Today: `api` 2, `api_min` 1, `protocol` 7, `setup_schema` 1.
 `swbctl version --json` prints them for a binary:
 
 ```json
-{"version":"1.0.0","api":2,"api_min":1,"protocol":3,"setup_schema":1,"go":"go1.27.4","os":"linux","arch":"amd64"}
+{"version":"1.0.0","api":2,"api_min":1,"protocol":3,"setup_schema":1,"go":"go1.27.5","os":"linux","arch":"amd64"}
 ```
 
 `swbctl version` alone prints the build version on one line (the server's updater, a machine's self-update and `setup-host.sh` read it). `swbctl version --compare A B` prints `older`, `same`, `newer` (A against B) or `unknown` (either can't be ordered: `dev`, `none`, anything else) and exits 0; anything but two versions exits 2.
@@ -70,7 +70,7 @@ GET /api/v1/health
 Switchboard-Api: 1-2
 ```
 
-**A client says which level it speaks** in a request header. `swbctl` and the desktop app send it (the desktop on every request and its event stream); the Android app sends it once it compares ranges (its `range_since` in compat.json), and until then sends none (which the server allows):
+**A client says which level it speaks** in a request header. `swbctl` and the desktop app send it (the desktop on every request and its event stream); so does the Android app, since it compares ranges (1.0.0, its `range_since` in compat.json). A request without it is served as before:
 
 ```
 Switchboard-Client-Api: 2
@@ -90,7 +90,7 @@ A request whose level is below `api_min` is refused with **426 Upgrade Required*
 
 ## What a client does with it
 
-This is the rule every client follows once it compares ranges: `swbctl` and the desktop do today; Android still compares only `api`, by equality, until then. A client declares two numbers: `C`, the level it speaks, and `C_min`, the oldest server level it can work with. Against the server's `api_min`..`api`:
+This is the rule every client follows once it compares ranges: `swbctl`, the desktop and Android (since 1.0.0) all do. A client declares two numbers: `C`, the level it speaks, and `C_min`, the oldest server level it can work with. Against the server's `api_min`..`api`:
 
 | Check | Result | What the user sees |
 |---|---|---|
@@ -122,7 +122,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 |---|---|---|---|
 | **Desktop ↔ server** | the `api` range (`Backend::compareApi`: the app speaks `C = 2`, works with servers from `C_min = 1`; it sends `Switchboard-Client-Api: 2` on every request and the stream, and a 426 makes it ask `/whoami` again; `/whoami` goes first, and while blocked only `/whoami`, `/health` and the server's update (`/server/…`) are sent, `/whoami` every 30 s and on focus, and a changed answer reloads everything); for the update offer only, the server's build version against the release of swbctl the app pins (`swbctl.lock`), by SemVer order | the app, on loading the server | `app-too-old`: blocking (the window covered), update the app. `server-too-old`: blocking, with **Update server** only when the app could offer the update anyway (`canUpdateServer`: the server runs a release below the pin and is `updatable`, neither the server's version nor the pin is a development build, the server's version can be ordered (not `0.1.0.r…`), and the pin has hashes); else "update it on its computer". A server release below the pin: **Update server** in Settings → Server and the sidebar's banner ("installed there by a package" when not `updatable`). A server from before the releases (`0.1.0.r…`): "update it once on its computer" (no button: the app can't upload to it). `app-older`: a muted line in Settings → Server. A server at or above the pin with fitting levels: nothing (no downgrade is offered). A `dev` version on either side, an unorderable one, or a pin without hashes: no offer. |
 | **swbctl ↔ server** | the `api` range | `internal/cli/client.go`, and the server's 426 | the table above |
-| **Android ↔ server** | **Today:** `api` against `SERVER_API`, by equality (a server above it says "This app is older than the server"). **Once it compares ranges:** the `api` range (`SERVER_API`, `SERVER_API_MIN`) | on connect, from `/whoami` | once it compares ranges, the same four results and wording as the desktop, and the same rules while blocked (only `/whoami`, `/health` and `/server/…`); fix: update from Play, or update the server from the desktop or swbctl. Android never reads build versions. |
+| **Android ↔ server** | the `api` range (`SERVER_API`, `SERVER_API_MIN`), since 1.0.0 | on connect, from `/whoami` | the same four results and wording as the desktop, and the same rules while blocked (only `/whoami`, `/health` and `/server/…`); fix: update from Play, or update the server from the desktop or swbctl. Android never reads build versions. |
 | **Server ↔ machines** | `core.Version` (runner, images, `protocol`) and the build, both by **equality** | the machine's hello (`internal/core/machineapi.go`) | any difference, older or newer: 409, and the machine downloads the control plane's `swbctl` (`GET /machine/v1/binary`), checks it runs, renames it over its own and re-execs `swbctl machine serve` (the control plane is the truth, so this may be a downgrade). A machine on another CPU: only `core.Version` must match; when it doesn't, it can't update itself, and `GET /api/v1/machines` marks it `outdated` with `self_update: false`: show "outdated: update it by hand". |
 | **Server ↔ runner and images** | none needed: they're embedded; `core.Version` names `<data>/assets/<Version>` | `core.WriteAssets`; an older runner is restarted | can't mismatch in a release; `-repo` (development) is the only way to diverge |
 | **swbctl ↔ the server it sets up** | the same build, by construction | `setup-host.sh`: `swbctl version --compare` | a newer server already there is kept, and the step says so |
@@ -131,7 +131,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 ## Rules for raising a level
 
 - **`api` +1** whenever a client could need to know: a breaking change, and a feature a client must know about before it can ask (an endpoint it can't discover). A feature the server advertises in an answer every client already reads (a field such as `/whoami`'s `feed`, machines' `capability`) is additive: the client gates on that field and the level stays. Additive raises are free once every client compares ranges, because old clients stay inside the range.
-- **Not yet, for an additive change:** the released Android app compares by equality (a server `api` above its own says "This app is older than the server"). So `api` may not exceed a client's `released_api` in `compat.json` until that client has a `range_since`. The contract test enforces it.
+- **Only once every client compares ranges:** `api` may not exceed a client's `released_api` in `compat.json` until that client has a `range_since` (an app comparing by equality would say "This app is older than the server"). Both apps have one (1.0.0); a new client starts without. The contract test enforces it.
 - **`api_min`** rises to the level that removed, renamed or changed the meaning of something, and only once released versions of both apps speak that level (the Play rollout included). The contract test refuses an `api_min` above any client's `released_api`.
 - **`protocol`**: when the control plane and its machines stop understanding each other. An additive field raises nothing: the machine poll's `busy` (the chats whose turn is in progress, which a machine reports so the server can restore a chat's state when it re-reports after a drop-out) is one — a machine that doesn't send it is read as "unknown" and the server falls back, so old and new machines and the control plane still understand each other and `protocol` stays. **Protocol 6** (machine token rotation) is the exception that does raise: a machine token now has a life (90 days) and a rotate-only grace, `hello` carries `rotate_required`, and `POST /machine/v1/token/rotate` exists. A machine on 5 doesn't send `rotate_required` and can't rotate, so the control plane stops understanding it once its token's life runs out — the two understand each other only while the token is fresh, which the bump's self-update (every machine follows its control plane's build) closes at once. **Protocol 7** (Claude Code for a Claude subscription) raises as well: a start carries `claude` and `claude_model` and its answer `image_id`. A machine on 6 would read the start and drop the two fields, so it would start the chat without Claude Code and a subscription model's chat would fail inside the container instead of being refused; a machine on another CPU, which can't update itself, would pass a check by `core.Version` alone. Raising it makes such a machine `outdated` instead.
 - **`setup_schema`**: when an existing event of `swbctl setup --json` changes meaning. New events and fields are additive: a reader ignores what it doesn't know.
@@ -145,7 +145,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 {"api": 2, "api_min": 1, "protocol": 7, "setup_schema": 1,
  "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}],
  "clients": {"desktop": {"released_api": 2, "range_since": "1.0.0"},
-             "android": {"released_api": 2, "range_since": null}},
+             "android": {"released_api": 2, "range_since": "1.0.0"}},
  "keys": {"health": ["api", "api_min", "mode", "ok", "time", "version"],
           "whoami": ["api", "api_min", "arch", "feed", "log", "network", "operator", "restartable", "security", "updatable", "url", "version"]}}
 ```

@@ -238,8 +238,10 @@ func TestGCLeavesWhatCameAfterIt(t *testing.T) {
 	a.queues["gc"] = []core.MachineCommand{} // (a clean-up running: what comes waits)
 	a.enqueue(t.Context(), core.MachineCommand{ID: "g_old", Type: "gc", Payload: []byte(`{"threads":[],"projects":[]}`)})
 	a.enqueue(t.Context(), core.MachineCommand{ID: "c_1", Type: "clean", Payload: []byte(`{"kind":"build_cache"}`)})
-	time.Sleep(5 * time.Millisecond)
 	arrived := a.arrived("g_old")
+	for !time.Now().After(arrived) { // (what comes next arrives strictly after it)
+		time.Sleep(time.Millisecond)
+	}
 
 	// meanwhile a chat of a new project is placed here, runs, writes, and stops
 	a.queues["chat:t_new"] = []core.MachineCommand{} // (its worker busy: the command only queues)
