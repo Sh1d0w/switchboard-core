@@ -38,6 +38,12 @@ func (l *modelLists) due(providerID string) bool {
 	return true
 }
 
+func (l *modelLists) forget(providerID string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	delete(l.asked, providerID)
+}
+
 // FreshenModels lists the models of the providers not asked lately again, in the background; a
 // models event follows for each whose models changed. OpenRouter's are the user's choice, and a
 // Claude subscription's the pinned Claude Code's: neither has anything to ask.

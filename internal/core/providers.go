@@ -110,6 +110,7 @@ func (e *Engine) DeleteProvider(id string) error {
 	if err := e.st.DeleteProvider(id); err != nil {
 		return err
 	}
+	e.lists.forget(id)
 	e.modelsChanged(id)
 	return nil
 }

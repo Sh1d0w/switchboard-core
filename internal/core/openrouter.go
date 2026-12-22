@@ -540,6 +540,7 @@ func (e *Engine) CompleteOpenRouterAuth(ctx context.Context, nonce, code, provid
 		if err := e.st.SetProviderKey(pv.ID, key); err != nil {
 			return nil, err
 		}
+		e.modelsChanged(pv.ID)
 		return e.st.Provider(pv.ID)
 	}
 	pv, err = e.AddProvider(name, KindOpenRouter, kinds[KindOpenRouter].baseURL, key)
