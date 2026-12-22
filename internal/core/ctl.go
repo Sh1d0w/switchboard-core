@@ -617,7 +617,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			rt.nudgeWithheld() // (one pending had no room in this answer)
 		}
 		mails = ij.mails
-		e.unlockInvokedSkills(t, mails) // (a /name mid-turn: listed at the next skill call or prompt)
+		e.unlockInvokedSkills(t, mails) // (a /name mid-turn: listed at the next skill call, as its note says)
 		readState := rt.readStateOf(mails)
 		if len(mails) > 0 {
 			rt.forgetRead(mails)
@@ -817,10 +817,11 @@ func (e *Engine) interjectAnswer(rt *threadRT, t *store.Thread, mails, long []st
 	for {
 		marked := interjectMarked(mails)
 		notes := ""
-		readNote := ""
+		readNote, midTurn := "", ""
 		if len(mails) > 0 { // (once per set of mail: recall remembers what it gave)
 			notes = e.recallNoteFor(marked) + e.questionNoteFor(marked)
 			readNote = rt.readNoteFor(mails)
+			midTurn = skillsMidTurnNote(e.invokedSkills(t, mails))
 		}
 		build := func(entries int, withNotes bool, nudge string) (string, []store.Mail) {
 			text := ""
@@ -844,6 +845,9 @@ func (e *Engine) interjectAnswer(rt *threadRT, t *store.Thread, mails, long []st
 			}
 			if text != "" && withNotes {
 				text += e.followUpTodoNote(t, mails)
+			}
+			if text != "" && midTurn != "" {
+				text += "\n\n" + midTurn
 			}
 			if nudge != "" { // a reminder to consult the advisor, the loop guard's warning (advisor.go)
 				text = strings.TrimLeft(text+"\n\n"+nudge, "\n")

@@ -273,8 +273,10 @@ func (e *Engine) openConsultsOf(id string) []store.Thread {
 // ---------- asking ----------
 
 // consultNote is what the asker reads after the user's message that asked a consult.
+const consultNoteHead = "[Switchboard] The user's message above asked model "
+
 func consultNote(c *store.Thread, label string) string {
-	return fmt.Sprintf("[Switchboard] The user's message above asked model %q, as consult agent `%s`: it works in your container and workspace, "+
+	return fmt.Sprintf(consultNoteHead+"%q, as consult agent `%s`: it works in your container and workspace, "+
 		"alongside you, and reports back to you. Hand it over now: call switchboard_hand_over with consult `%s` and a summary for it "+
 		"(what you were doing, what you tried, where you're stuck, the files that matter; for a review or an investigation, the target the user asked it to work on — the pull request, branch or diff — and what to look at; Switchboard adds the user's words and this chat's facts). "+
 		"Then carry on with your own work: you don't wait for it. Until it reports, don't stage or commit the files it changes (`git add -A` and "+
@@ -333,6 +335,9 @@ func (e *Engine) askConsult(asker *store.Thread, plan *mentionPlan, grant store.
 	e.autoTitle(c, said)
 	e.Emit(c.ProjectID, c.ID, "thread", c, false)
 	body, skill := e.expandSlash(asker.ProjectID, said)
+	if s, err := e.Skill(asker.ProjectID, skill, ""); skill != "" && err == nil {
+		e.unlockSkillTools(c, s) // (the consult does the work: its tools, not the asker's)
+	}
 	body = e.withArtifactRefs(asker.ProjectID, body, said)
 	payload := map[string]any{"text": plan.text, "grant": grant, "mentions": plan.snaps, "consult": c.ID}
 	if len(atts) > 0 {

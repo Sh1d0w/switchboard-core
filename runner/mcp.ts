@@ -273,7 +273,8 @@ async function handle(msg: any) {
         }
         if (r.status === 200) text += await saveFiles(r.json?.files); // files in messages it hands over
         const ok = r.status === 200 && !r.json?.is_error;
-        if (ok && name === "skill") await toolSync.sync(); // (the tools it brings are there from the agent's next step)
+        // (the tools a skill brings, or a /name the wait handed over, are there from the agent's next step)
+        if (ok && (name === "skill" || name === "wait_for_messages")) await toolSync.sync();
         // two copies now: agents edited the file (a PLAN.md) and the artifact the user reads went stale
         if (ok && fromFile) text += ` The user sees the artifact, not ${fromFile}: a later change reaches them only through artifact_update on this artifact.`;
         return reply(id, { content: [{ type: "text", text }], isError: !ok });

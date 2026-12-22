@@ -852,7 +852,7 @@ func (e *Engine) agentKit(t *store.Thread, max int) string {
 		out = "Its rules (from its prompt):\n\n" + strings.TrimSpace(rules) + "\n\n"
 	}
 	out += "Its tools: OpenCode's (shell, read, edit, write, grep, glob, todo list, web fetch), and Switchboard's:"
-	defs := e.toolsFor(t)
+	defs := e.toolsWithSkills(t) // (the skill-gated ones too: it has them once it loads their skill)
 	for i, d := range defs {
 		desc := strings.Join(strings.Fields(d.Description), " ")
 		if i := strings.Index(desc, ". "); i > 0 {

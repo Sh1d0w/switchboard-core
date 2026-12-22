@@ -197,7 +197,7 @@ func skillToolsReachModel(t *testing.T, claude bool) {
 	work := filepath.Join(home, "work")
 	_ = os.MkdirAll(work, 0o755)
 	toolsSock := filepath.Join(home, "tools.sock")
-	env := append(os.Environ(),
+	env := append(slices.DeleteFunc(os.Environ(), func(kv string) bool { return strings.HasPrefix(kv, "SB_") }), // (not this shell's runner: a consult's SB_GUEST)
 		"HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_DATA_HOME="+filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
 		"OPENCODE_DISABLE_MODELS_FETCH=1", "OPENCODE_DISABLE_AUTOUPDATE=1", "NO_COLOR=1")

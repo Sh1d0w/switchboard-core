@@ -10,7 +10,8 @@ import (
 // The tool list's sync (toolsync.ts), run by Node as the MCP server is: nothing is announced
 // before OpenCode's first list, nor when the list stands still; a changed list is announced
 // and the sync (the runner's syncTools over the socket too) ends only once OpenCode has read
-// it again, or after its wait when it never does. Without the MCP server's socket the runner
+// it again, or after its wait when it never does (not waited for again for that list); a sync
+// that throws doesn't break the next one. Without the MCP server's socket the runner
 // goes on at once.
 func TestToolSyncRelist(t *testing.T) {
 	node, err := exec.LookPath("node")
@@ -45,6 +46,16 @@ tools = [{ name: "a" }];
 const t0 = Date.now();
 await ts.sync();
 out.gaveUp = Date.now() - t0 >= 550 && notes === 2;
+const t1 = Date.now();
+await ts.sync();
+out.notAgain = Date.now() - t1 < 300 && notes === 2;
+const broken = new ToolSync(async () => tools, () => { throw new Error("stdout closed"); }, 100);
+await broken.list();
+tools = [{ name: "a" }, { name: "video" }];
+await broken.sync();
+tools = [{ name: "b" }];
+await broken.sync();
+out.survivesThrow = true;
 out.missing = await syncTools(process.argv[1] + ".missing", 300);
 srv.close();
 console.log(JSON.stringify(out));
@@ -55,7 +66,7 @@ process.exit(0);
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	want := `{"beforeList":0,"unchanged":0,"viaSocket":true,"announced":1,"relistedFirst":true,"again":1,"gaveUp":true,"missing":false}`
+	want := `{"beforeList":0,"unchanged":0,"viaSocket":true,"announced":1,"relistedFirst":true,"again":1,"gaveUp":true,"notAgain":true,"survivesThrow":true,"missing":false}`
 	if got := strings.TrimSpace(string(out)); got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}

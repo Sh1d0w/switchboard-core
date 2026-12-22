@@ -74,7 +74,19 @@ func TestSkillGatedTools(t *testing.T) {
 	if offered(e, th, "graphic") {
 		t.Error("an agent's message ran a skill")
 	}
-	e.unlockInvokedSkills(th, []store.Mail{{Kind: "user", Body: "hi"}, {Kind: "user", Body: body}})
+	asked := store.Mail{Kind: "user", Body: body + "\n\n" + consultNote(&store.Thread{ID: "c1"}, "Opus")}
+	if e.invokedSkills(th, []store.Mail{asked}) != nil {
+		t.Error("a /name asked of a consult agent unlocks the asker's tools")
+	}
+	// (mid-turn the agent is told to load it: OpenCode lists it after its next skill call)
+	mid := []store.Mail{{Kind: "user", Body: "hi"}, {Kind: "user", Body: body}}
+	if n := skillsMidTurnNote(e.invokedSkills(th, mid)); !strings.Contains(n, `"graphics" come with switchboard_skill`) {
+		t.Errorf("mid-turn note: %q", n)
+	}
+	e.unlockInvokedSkills(th, mid)
+	if n := skillsMidTurnNote(e.invokedSkills(th, mid)); n != "" {
+		t.Errorf("mid-turn note once its tools are there: %q", n)
+	}
 	if !offered(e, th, "graphic") || offered(e, th, "design_kit") {
 		t.Errorf("after /graphics: %v", toolNames(e.toolsFor(th)))
 	}

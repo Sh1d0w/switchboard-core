@@ -44,20 +44,24 @@ export class ToolSync {
 
   // sync announces a changed list and waits (at most waitMs) for OpenCode to read it; it never fails.
   sync(): Promise<void> {
-    this.syncing = this.syncing.then(async () => {
-      if (this.served === null) return; // (OpenCode hasn't listed yet: it gets the list as it is)
-      const tools = await this.fetch().catch(() => null);
-      if (tools === null || JSON.stringify(tools) === this.served) return;
-      const relisted = new Promise<boolean>((r) => {
-        const timer = setTimeout(() => r(false), this.waitMs);
-        this.waiters.push(() => {
-          clearTimeout(timer);
-          r(true);
+    this.syncing = this.syncing
+      .then(async () => {
+        if (this.served === null) return; // (OpenCode hasn't listed yet: it gets the list as it is)
+        const tools = await this.fetch().catch(() => null);
+        const want = JSON.stringify(tools);
+        if (tools === null || want === this.served) return;
+        const relisted = new Promise<boolean>((r) => {
+          const timer = setTimeout(() => r(false), this.waitMs);
+          this.waiters.push(() => {
+            clearTimeout(timer);
+            r(true);
+          });
         });
-      });
-      this.notify();
-      if (await relisted) await new Promise((r) => setTimeout(r, SETTLE_MS));
-    });
+        this.notify();
+        if (await relisted) await new Promise((r) => setTimeout(r, SETTLE_MS));
+        else this.served = want; // (an OpenCode that doesn't relist isn't waited for again for the same list)
+      })
+      .catch(() => {});
     return this.syncing;
   }
 

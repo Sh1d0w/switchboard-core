@@ -78,6 +78,9 @@ A chat started before your server had this needs a restart to get the `/sb/skill
     hand-drawn callouts, titles and music, makes other formats, delivers a video artifact you
     review with notes, and applies those notes one by one; see
     [Edit videos with an agent](../how-to/edit-videos.md).
+  - `record-flows`, `video-edit`, `motion-video`, `graphics` and `design-canvas` also bring
+    their tools: a chat is offered `record`, `video`, `motion`, `graphic` or `design_kit` once it
+    loads the skill (see [Agent tools](../reference/agent-tools.md#who-can-use-which-tool)).
   - `documents` reads, changes and makes PDF, Word and PowerPoint files and looks at their pages
     before sending them; see [PDF, Word and PowerPoint files](../how-to/documents.md).
   - `graphics` draws store screenshots, feature graphics, social cards, infographics and

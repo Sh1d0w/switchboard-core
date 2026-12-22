@@ -1,6 +1,8 @@
 package core
 
 import (
+	"fmt"
+	"log"
 	"slices"
 	"strings"
 
@@ -36,8 +38,12 @@ func (e *Engine) relistsTools(t *store.Thread) bool { return !isClaudeSub(e.st, 
 
 // unlockedTools: the gated tools the chat's loaded skills brought.
 func (e *Engine) unlockedTools(t *store.Thread) map[string]bool {
+	return splitTools(e.st.Setting(skillToolsKey(t.ID)))
+}
+
+func splitTools(v string) map[string]bool {
 	out := map[string]bool{}
-	for _, n := range strings.Split(e.st.Setting(skillToolsKey(t.ID)), ",") {
+	for _, n := range strings.Split(v, ",") {
 		if n != "" {
 			out[n] = true
 		}
@@ -64,9 +70,17 @@ func toolsOfSkill(s *Skill) []string {
 
 // unlockSkillTools records the gated tools a loaded skill brings; it returns those new to the chat.
 func (e *Engine) unlockSkillTools(t *store.Thread, s *Skill) []string {
+	if leanChat(t) { // (a coordinator never has them)
+		return nil
+	}
 	e.skillToolsMu.Lock()
 	defer e.skillToolsMu.Unlock()
-	have := e.unlockedTools(t)
+	v, err := e.st.SettingErr(skillToolsKey(t.ID))
+	if err != nil {
+		log.Printf("skill tools of %s: %v", t.ID, err)
+		return nil
+	}
+	have := splitTools(v)
 	var added []string
 	for _, n := range toolsOfSkill(s) {
 		if !have[n] {
@@ -82,32 +96,69 @@ func (e *Engine) unlockSkillTools(t *store.Thread, s *Skill) []string {
 		all = append(all, n)
 	}
 	slices.Sort(all)
-	_ = e.st.SetSetting(skillToolsKey(t.ID), strings.Join(all, ","))
+	if err := e.st.SetSetting(skillToolsKey(t.ID), strings.Join(all, ",")); err != nil {
+		log.Printf("skill tools of %s: %v", t.ID, err)
+		return nil
+	}
 	return added
 }
 
 // forgetSkillTools: the chat's context starts again, without the skills it had loaded.
 func (e *Engine) forgetSkillTools(t *store.Thread) {
-	if e.st.Setting(skillToolsKey(t.ID)) != "" {
-		_ = e.st.SetSetting(skillToolsKey(t.ID), "")
+	e.skillToolsMu.Lock()
+	defer e.skillToolsMu.Unlock()
+	if err := e.st.DeleteSettings(skillToolsKey(t.ID)); err != nil {
+		log.Printf("skill tools of %s: %v", t.ID, err)
 	}
 }
 
 var invokedSkillRe = lazyRegexp(`^\[Switchboard\] The user invoked the skill "([a-z0-9][a-z0-9-]{0,39})"`)
 
-// unlockInvokedSkills: a prompt's messages that ran a skill (/name, expandSlash) bring its
-// tools, as the prompt is handed to the runner (after a clear that came between).
+// unlockInvokedSkills: messages handed to the agent that ran a skill (/name, expandSlash)
+// bring its tools (after a clear that came between); it returns the skills that brought new
+// ones. A /name the user asked of a consult agent is the consult's (askConsult).
 func (e *Engine) unlockInvokedSkills(t *store.Thread, mails []store.Mail) {
+	for _, s := range e.invokedSkills(t, mails) {
+		e.unlockSkillTools(t, s)
+	}
+}
+
+// invokedSkills: the skills those messages ran that bring tools the chat lacks.
+func (e *Engine) invokedSkills(t *store.Thread, mails []store.Mail) []*Skill {
+	if leanChat(t) || !e.relistsTools(t) { // (none, or all of them already)
+		return nil
+	}
+	var out []*Skill
+	var have map[string]bool
 	for _, m := range mails {
-		if m.Kind != "user" {
+		if m.Kind != "user" || strings.Contains(m.Body, consultNoteHead) {
 			continue
 		}
-		if sm := invokedSkillRe.FindStringSubmatch(m.Body); sm != nil {
-			if s, err := e.Skill(t.ProjectID, sm[1], ""); err == nil {
-				e.unlockSkillTools(t, s)
-			}
+		sm := invokedSkillRe.FindStringSubmatch(m.Body)
+		if sm == nil {
+			continue
+		}
+		s, err := e.Skill(t.ProjectID, sm[1], "")
+		if err != nil {
+			continue
+		}
+		if have == nil {
+			have = e.unlockedTools(t)
+		}
+		if slices.ContainsFunc(toolsOfSkill(s), func(n string) bool { return !have[n] }) {
+			out = append(out, s)
 		}
 	}
+	return out
+}
+
+// skillsMidTurnNote: OpenCode lists a tool a skill brought mid-turn only after the agent's next
+// switchboard_skill call (runner/mcp.ts), so the agent is told to make it.
+func skillsMidTurnNote(skills []*Skill) string {
+	if len(skills) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("[Switchboard] The tools of the skill %q come with switchboard_skill: call it with that name before you use them.", skills[0].Name)
 }
 
 // skillToolsNote: what the agent hears with a skill that brought tools.
