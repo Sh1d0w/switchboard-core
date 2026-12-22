@@ -1380,14 +1380,13 @@ func opWaitingOnYou(c *opCallCtx, a opArgs) opResult {
 		Kind    string `json:"kind"`
 		Asked   string `json:"asked"`
 		Text    string `json:"text,omitempty"` // a project conversation's only
-		Run     string `json:"workflow_question,omitempty"`
 	}
 	out := []item{}
 	for _, it := range items {
 		if pid != "" && it.ProjectID != pid {
 			continue
 		}
-		v := item{ID: it.ID, Project: it.ProjectID, Chat: it.ThreadID, Kind: it.Kind, Asked: opTime(it.Created), Run: runQuestion(&it)}
+		v := item{ID: it.ID, Project: it.ProjectID, Chat: it.ThreadID, Kind: it.Kind, Asked: opTime(it.Created)}
 		if c.c.Scope != "" {
 			v.Text = clip(oneLine(it.Body, 4*opInboxBody), opInboxBody)
 		}

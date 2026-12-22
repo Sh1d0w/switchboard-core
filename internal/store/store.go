@@ -27,9 +27,6 @@ import (
 var ErrNotFound = errors.New("not found")
 var ErrConflict = errors.New("version conflict")
 
-// ErrSlugTaken: another of the project's workflows is started by that name.
-var ErrSlugTaken = errors.New("slug taken")
-
 const schema = `
 CREATE TABLE IF NOT EXISTS providers(
   id TEXT PRIMARY KEY, name TEXT NOT NULL, base_url TEXT NOT NULL, api_key TEXT NOT NULL DEFAULT '',
@@ -390,9 +387,6 @@ func Open(path string) (*Store, error) {
 	}
 	if _, err := db.Exec(feedSchema); err != nil { // the project's feed (feed.go)
 		return nil, fmt.Errorf("feed schema: %w", err)
-	}
-	if _, err := db.Exec(workflowSchema); err != nil { // workflows, their runs, steps and questions (workflows.go)
-		return nil, fmt.Errorf("workflows schema: %w", err)
 	}
 	if _, err := db.Exec(netGrantSchema); err != nil { // network requests' chat grants and their audit (netgrant.go)
 		return nil, fmt.Errorf("net grants schema: %w", err)

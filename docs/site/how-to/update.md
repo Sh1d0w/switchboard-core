@@ -248,6 +248,26 @@ take it.
 
 <!-- source: internal/setup/setup-host.sh; internal/setup/engine.go; Makefile dist -->
 
+## Updating from 1.14: workflows are removed
+
+Server 1.14 had workflows and a Control Room. Later servers don't, and **the first start of one
+deletes the saved workflows and the run history for good**. Going back to 1.14 doesn't bring them
+back. Stop your running workflows in the Control Room before you update.
+
+A run that is still going is stopped at that first start:
+
+- Its agents end where they are. The run's chat, workspace and branch are kept, uncommitted changes
+  and unpublished commits included, and the pull requests it opened stay open.
+- Its question leaves the inbox, and so does an agent's proposal to save a workflow.
+- One note in each project's feed on the Dashboard lists its runs that were stopped. A chat whose
+  agent started one is told with its next message; no chat is woken.
+- An agent on a machine that is offline is ended when the machine comes back.
+
+Consult agents and everything else in progress carry on. Only `swbctl serve` does this: another
+command that opens the database, such as `swbctl auth`, leaves it as it is.
+
+<!-- source: internal/core/workflowremoval.go; internal/store/workflowremoval.go; internal/daemon/serve.go -->
+
 ## Going back
 
 There is no automatic rollback: a new server may already have moved the database on, and an

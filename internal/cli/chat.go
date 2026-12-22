@@ -502,14 +502,8 @@ func render(e event, live bool) {
 			}
 			break
 		}
-		if s("action") == "workflow_save" { // an agent's workflow: what it changes, a line each
-			verb := map[string]string{"create": "create", "edit": "change"}[s("op")]
-			fmt.Fprintf(cmdOut, "%s   %s? wants to %s the workflow %q (%s) — read it, then swbctl approve %s (or deny)%s\n", who, amber, verb, visible(s("name")), visible(s("reason")), s("id"), reset)
-			changes, _ := p["changes"].([]any)
-			for _, c := range changes {
-				l, _ := c.(string)
-				fmt.Fprintf(cmdOut, "%s     %s│ %s%s\n", who, dim, visible(l), reset)
-			}
+		if s("action") == "workflow_save" { // (a chat from server 1.14)
+			fmt.Fprintf(cmdOut, "%s   %sproposed a workflow (removed feature)%s\n", who, dim, reset)
 			break
 		}
 		if s("action") == "bootstrap_save" { // an agent's bootstrap script: the diff against the current one
