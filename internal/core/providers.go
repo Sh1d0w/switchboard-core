@@ -105,7 +105,27 @@ func (e *Engine) ProviderModels(providerID string) []store.Model {
 	return ms
 }
 
-// RefreshModels reads the provider's model list and syncs the model table.
+// DeleteProvider removes a provider and its models; every app hears of it.
+func (e *Engine) DeleteProvider(id string) error {
+	if err := e.st.DeleteProvider(id); err != nil {
+		return err
+	}
+	e.modelsChanged(id)
+	return nil
+}
+
+// AddProvider saves a new provider; every app hears of it, whether or not its models can be
+// listed next.
+func (e *Engine) AddProvider(name, kind, baseURL, key string) (*store.Provider, error) {
+	p, err := e.st.CreateProvider(name, kind, baseURL, key)
+	if err != nil {
+		return nil, err
+	}
+	e.modelsChanged(p.ID)
+	return p, nil
+}
+
+// RefreshModels reads the provider's model list and syncs the model table; every app hears of it.
 func (e *Engine) RefreshModels(ctx context.Context, providerID string) ([]store.Model, error) {
 	pv, err := e.st.Provider(providerID)
 	if err != nil {
@@ -134,6 +154,7 @@ func (e *Engine) RefreshModels(ctx context.Context, providerID string) ([]store.
 	if err := e.st.SyncModels(pv.ID, names, caps); err != nil {
 		return nil, err
 	}
+	e.modelsChanged(pv.ID)
 	if pv.Kind == KindCompatible { // what the new ones can do (and those not tested before)
 		e.testUntested(pv.ID, true, "")
 	}

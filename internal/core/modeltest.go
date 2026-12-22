@@ -114,8 +114,8 @@ func agentCaps(c store.Caps) string {
 	return b(c.Tools) + b(c.Vision) + b(c.Reason) + strings.Join(c.Efforts, ",")
 }
 
-// modelsChanged tells every app a provider's models changed (a test began or ended, the user
-// changed a price, context size or display name): they list the models again.
+// modelsChanged tells every app a provider or its models changed (added, removed or listed
+// again, a test began or ended, a price, context size or display name): they list both again.
 func (e *Engine) modelsChanged(providerID string) {
 	e.Emit("", "", "models", map[string]string{"provider_id": providerID}, true)
 }

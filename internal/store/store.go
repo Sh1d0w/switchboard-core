@@ -832,8 +832,26 @@ func (s *Store) DeleteProvider(id string) error {
 // SyncModels makes the provider's model list match names. What the endpoint reports about a
 // model (initial) is applied to new and known models alike; test results and prices stay.
 func (s *Store) SyncModels(providerID string, names []string, initial map[string]Caps) error {
+	_, _, err := s.syncModels(providerID, names, initial, true)
+	return err
+}
+
+// AddModels is SyncModels for a listing nobody asked for: a model it leaves out stays (it may be
+// in use, and its server away only for now). It says how many models are new, and whether
+// anything changed; ErrNotFound when the provider went meanwhile.
+func (s *Store) AddModels(providerID string, names []string, initial map[string]Caps) (added int, changed bool, err error) {
+	return s.syncModels(providerID, names, initial, false)
+}
+
+func (s *Store) syncModels(providerID string, names []string, initial map[string]Caps, drop bool) (added int, changed bool, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var there int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM providers WHERE id=?`, providerID).Scan(&there); err != nil {
+		return 0, false, err
+	} else if there == 0 { // (removed while its models were listed)
+		return 0, false, ErrNotFound
+	}
 	keep := map[string]bool{}
 	for _, n := range names {
 		id := providerID + "/" + n
@@ -843,11 +861,12 @@ func (s *Store) SyncModels(providerID string, names []string, initial map[string
 		if errors.Is(err, sql.ErrNoRows) {
 			b, _ := json.Marshal(initial[n])
 			if _, err := s.db.Exec(`INSERT INTO models(id,provider_id,name,caps) VALUES(?,?,?,?)`, id, providerID, n, string(b)); err != nil {
-				return err
+				return added, changed, err
 			}
+			added, changed = added+1, true
 			continue
 		} else if err != nil {
-			return err
+			return added, changed, err
 		}
 		var c Caps
 		_ = json.Unmarshal([]byte(caps), &c)
@@ -870,29 +889,37 @@ func (s *Store) SyncModels(providerID string, names []string, initial map[string
 			c.PriceIn, c.PriceOut, c.PriceCached, c.Priced = in.PriceIn, in.PriceOut, in.PriceCached, true
 		}
 		b, _ := json.Marshal(c)
-		if _, err := s.db.Exec(`UPDATE models SET caps=? WHERE id=?`, string(b), id); err != nil {
-			return err
+		if string(b) == caps {
+			continue
 		}
+		if _, err := s.db.Exec(`UPDATE models SET caps=? WHERE id=?`, string(b), id); err != nil {
+			return added, changed, err
+		}
+		changed = true
+	}
+	if !drop {
+		return added, changed, nil
 	}
 	rows, err := s.db.Query(`SELECT id FROM models WHERE provider_id=?`, providerID)
 	if err != nil {
-		return err
+		return added, changed, err
 	}
-	var drop []string
+	var gone []string
 	for rows.Next() {
 		var id string
 		_ = rows.Scan(&id)
 		if !keep[id] {
-			drop = append(drop, id)
+			gone = append(gone, id)
 		}
 	}
 	rows.Close()
-	for _, id := range drop {
+	for _, id := range gone {
 		if _, err := s.db.Exec(`DELETE FROM models WHERE id=?`, id); err != nil {
-			return err
+			return added, changed, err
 		}
+		changed = true
 	}
-	return nil
+	return added, changed, nil
 }
 
 // UpdateModelTest records a capability test's results: test changes the caps as they are

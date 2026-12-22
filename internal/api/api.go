@@ -116,7 +116,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	h("GET /api/v1/providers", a.listProviders)
 	h("POST /api/v1/providers", a.createProvider)
 	h("DELETE /api/v1/providers/{id}", func(w http.ResponseWriter, r *http.Request) error {
-		return ok(w, a.st.DeleteProvider(r.PathValue("id")))
+		return ok(w, a.e.DeleteProvider(r.PathValue("id")))
 	})
 	h("POST /api/v1/providers/{id}/refresh", func(w http.ResponseWriter, r *http.Request) error {
 		ms, err := a.e.RefreshModels(r.Context(), r.PathValue("id"))
@@ -1301,7 +1301,7 @@ func (a *API) createProvider(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 	}
-	p, err := a.st.CreateProvider(req.Name, kind, base, strings.TrimSpace(req.APIKey))
+	p, err := a.e.AddProvider(req.Name, kind, base, strings.TrimSpace(req.APIKey))
 	if err != nil {
 		return err
 	}
