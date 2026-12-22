@@ -8,12 +8,14 @@ import readline from "node:readline";
 import { ctl, ctlPutFile, saveFiles } from "./ctl.ts";
 import { branchRepos, changedFiles, publishBranches, uncommitted, uncommittedFiles, workspaceChanges } from "./git.ts";
 import { flushRunner } from "./outbox.ts";
+import { ToolSync, toolsSock } from "./toolsync.ts";
 import { GUEST, WRITER } from "./ctl.ts";
 
 // A consult agent's (runner/main.ts): what its tools start (a recording, a browser, a video)
 // gets the chat's usual environment; this process keeps where its runner's flush is.
 const FLUSH = process.env.SB_RUNNER_FLUSH;
-if (process.env.SB_GUEST) for (const k of ["XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "SB_RUNNER_FLUSH"]) delete process.env[k];
+const TOOLS_SOCK = toolsSock();
+if (process.env.SB_GUEST) for (const k of ["XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "SB_RUNNER_FLUSH", "SB_RUNNER_TOOLS"]) delete process.env[k];
 
 // Tools on the chat's own work in a repository (pull requests, pushes): see branch_repos below.
 const REPO_TOOLS = new Set([
@@ -26,6 +28,15 @@ const READS_CALLS = new Set(["report", "advise"]);
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\n");
 const reply = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result });
 const fail = (id: unknown, code: number, message: string) => send({ jsonrpc: "2.0", id, error: { code, message } });
+
+// (a tool comes with a skill: OpenCode is told when the list changes, toolsync.ts)
+const toolSync = new ToolSync(
+  async () => {
+    const r = await ctl("GET", "/tools");
+    return r.status === 200 ? (r.json ?? []) : null;
+  },
+  () => send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }),
+);
 
 function attachable(p: string): string {
   // (the agent's paths say /work; tests point the workspace elsewhere with SB_WORK_DIR)
@@ -58,14 +69,13 @@ async function handle(msg: any) {
       case "initialize":
         return reply(id, {
           protocolVersion: params?.protocolVersion ?? "2025-06-18",
-          capabilities: { tools: {} },
+          capabilities: { tools: { listChanged: true } },
           serverInfo: { name: "switchboard", version: "0.1.0" },
         });
       case "ping":
         return reply(id, {});
       case "tools/list": {
-        const r = await ctl("GET", "/tools");
-        return reply(id, { tools: r.json ?? [] });
+        return reply(id, { tools: await toolSync.list() });
       }
       case "tools/call": {
         const name: string = params?.name;
@@ -263,6 +273,7 @@ async function handle(msg: any) {
         }
         if (r.status === 200) text += await saveFiles(r.json?.files); // files in messages it hands over
         const ok = r.status === 200 && !r.json?.is_error;
+        if (ok && name === "skill") await toolSync.sync(); // (the tools it brings are there from the agent's next step)
         // two copies now: agents edited the file (a PLAN.md) and the artifact the user reads went stale
         if (ok && fromFile) text += ` The user sees the artifact, not ${fromFile}: a later change reaches them only through artifact_update on this artifact.`;
         return reply(id, { content: [{ type: "text", text }], isError: !ok });
@@ -276,6 +287,8 @@ async function handle(msg: any) {
     if (mediaTmp) fs.rmSync(mediaTmp, { recursive: true, force: true });
   }
 }
+
+toolSync.serve(TOOLS_SOCK);
 
 const rl = readline.createInterface({ input: process.stdin });
 rl.on("line", (line) => {

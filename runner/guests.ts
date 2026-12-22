@@ -29,6 +29,7 @@ const guests = new Map<string, Guest>();
 
 export const guestDir = (id: string) => path.join(HOME, ".sbg", id);
 export const guestFlush = (id: string) => path.join(os.tmpdir(), `sb-runner-flush-${id}.sock`);
+export const guestTools = (id: string) => path.join(os.tmpdir(), `sb-runner-tools-${id}.sock`);
 
 const BIN = path.join(path.dirname(new URL(import.meta.url).pathname), "bin");
 
@@ -111,6 +112,7 @@ export async function startGuest(id: string, opts: GuestOpts = {}): Promise<void
     ...process.env,
     SB_GUEST: id,
     SB_RUNNER_FLUSH: guestFlush(id),
+    SB_RUNNER_TOOLS: guestTools(id),
     OPENCODE_CONFIG_DIR: `/sb/cfg/consult/${id}/oc`,
     XDG_DATA_HOME: path.join(dir, "data"),
     XDG_STATE_HOME: path.join(dir, "state"),
@@ -237,7 +239,7 @@ export function sweep(id: string, proc = "/proc", leader = 0): number {
 }
 
 function cleanFiles(id: string) {
-  for (const p of [guestDir(id), guestFlush(id)]) {
+  for (const p of [guestDir(id), guestFlush(id), guestTools(id)]) {
     try {
       fs.rmSync(p, { recursive: true, force: true });
     } catch {}

@@ -216,6 +216,8 @@ type Engine struct {
 	tsVersion string
 	tsAt      time.Time
 
+	skillToolsMu sync.Mutex // a chat's skill-gated tools, read and written whole (skilltools.go)
+
 	statsMu     sync.Mutex
 	stats       map[string]ChatStats // thread id -> its context and speed (stats.go)
 	permissions sync.Map             // inbox item id -> *pendingPermission (permissions.go)

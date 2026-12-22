@@ -430,7 +430,7 @@ func videoReadBack(ar *store.Artifact) string {
 			fmt.Fprintf(&b, "- %s: %s%s\n", c.Name, state, map[bool]string{true: ", " + c.Text, false: ""}[c.Text != ""])
 		}
 	}
-	b.WriteString("\nTo change it, use switchboard_video (its notes action reads the user's review notes); deliver makes the next version.")
+	b.WriteString("\nTo change it, load the video-edit skill and use switchboard_video (its notes action reads the user's review notes); deliver makes the next version.")
 	return b.String()
 }
 

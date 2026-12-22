@@ -153,6 +153,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					for i, m := range mails {
 						ids[i] = m.ID
 					}
+					e.unlockInvokedSkills(t0, mails) // (before the runner syncs its tool list for this prompt: runner/toolsync.ts)
 					files, shown := e.mailFiles(t0, mails, true)
 					rt.userStarts(mails)
 					rt.mu.Lock()

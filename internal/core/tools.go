@@ -251,10 +251,18 @@ func (e *Engine) depth(t *store.Thread) int {
 	return d
 }
 
-func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
+// toolsFor: the tools the chat's agent is offered now.
+func (e *Engine) toolsFor(t *store.Thread) []ToolDef { return e.toolSet(t, false) }
+
+// toolsWithSkills: those, and the ones its skills would bring (skilltools.go): what its
+// instructions may speak of.
+func (e *Engine) toolsWithSkills(t *store.Thread) []ToolDef { return e.toolSet(t, true) }
+
+func (e *Engine) toolSet(t *store.Thread, everySkill bool) []ToolDef {
 	if e.isTidy(t) { // a memory tidy: memory, questions about rules, report (memtidy.go)
 		return tidyTools(allTools)
 	}
+	unlocked := sync.OnceValue(func() map[string]bool { return e.unlockedTools(t) })
 	var out []ToolDef
 	mcpOK := sync.OnceValue(func() bool { return e.mcpAllowed(t) }) // (both connected-tool tools ask; every server is read once)
 	agentWrote := e.agentInitiated(t)                               // (a consult an agent asked for itself: consult.go)
@@ -281,7 +289,7 @@ func (e *Engine) toolsFor(t *store.Thread) []ToolDef {
 				continue
 			}
 		case "wait_for", "design_kit", "record", "motion", "video", "graphic": // (they work in the container: a coordinator has no shell)
-			if e.leanNow(t) {
+			if e.leanNow(t) || skillGated(d.Name) && !everySkill && !unlocked()[d.Name] {
 				continue
 			}
 		case "accept":

@@ -360,8 +360,8 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 	if open, _ := openTodoLines(e.todosOf(t), ""); open != "" {
 		todos = "## Your open todos\n\n" + open
 	}
-	have := map[string]bool{} // the tools this chat gets (toolsFor): its instructions speak of those alone
-	for _, d := range e.toolsFor(t) {
+	have := map[string]bool{} // the tools this chat gets, its skills' included: its instructions speak of those alone (and don't change as it loads one)
+	for _, d := range e.toolsWithSkills(t) {
 		have[d.Name] = true
 	}
 	mcp := ""
