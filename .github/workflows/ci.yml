@@ -73,6 +73,10 @@ jobs:
       - name: go vet -tags notui
         run: go vet -tags notui ./...
 
+      # Vulnerabilities the code reaches, the toolchain's standard library included (pinned version).
+      - name: govulncheck
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
       # Only internal/ui/tui may import Charm (bubbletea, lipgloss, huh, bubbles): the engine, the
       # daemon and the server paths never load it (docs/site/contributing/dependencies.md). go test runs it again below;
       # this step names the rule when it breaks.

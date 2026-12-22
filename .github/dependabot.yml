@@ -1,0 +1,16 @@
+# Keeps the pinned action commits in .github/ current (one grouped PR a month, releases 7 days
+# old). Go modules aren't watched: they're chosen by hand (docs/site/contributing/dependencies.md);
+# govulncheck in CI flags the ones the code reaches.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "chore(ci)"
