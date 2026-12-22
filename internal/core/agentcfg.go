@@ -390,8 +390,6 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 		kind = "consult"
 		if e.advisorGuest(t) {
 			kind = "advisor-guest"
-		} else if e.workflowGuest(t) {
-			kind = "workflow-block"
 		}
 	}
 	common := strings.Replace(prompt("common"), "{{WORKSPACE}}\n", prompt(workspace), 1) // (before r: it has placeholders)

@@ -41,11 +41,6 @@ type Command struct {
 	// Consult: consult_start / consult_end: the consult agent whose runner the host's runner
 	// starts in its container, or ends (consult.go)
 	Consult string `json:"consult,omitempty"`
-	// consult_start of a workflow's block (workflows.go): a write block commits (writer); its
-	// commits carry its block and pass
-	Writer bool   `json:"writer,omitempty"`
-	Block  string `json:"block,omitempty"`
-	Pass   int    `json:"pass,omitempty"`
 }
 
 // threadRT is the live side of a chat: its three unix sockets and wake-up signal.
@@ -1657,7 +1652,6 @@ func (e *Engine) restore(again bool) {
 	}
 	e.removeStrayContainers()
 	threads, _ := e.st.Threads("")
-	defer e.restoreWorkflowRuns()    // (after the consults: a block whose chat ended waits on the user)
 	defer e.restoreConsults(threads) // (after their hosts: consult.go)
 	for _, t := range threads {
 		if isConsult(&t) {
@@ -1900,7 +1894,7 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 	idleFor, busy, working := time.Since(rt.lastWork), rt.busy, time.Now().Before(rt.working)
 	rt.mu.Unlock()
 	pending, _ := e.st.PendingMail(id)
-	if busy || working || pending > 0 || e.runWorking(t) { // (working: a render that outlives its turn, ctl POST /working)
+	if busy || working || pending > 0 { // (working: a render that outlives its turn, ctl POST /working)
 		return
 	}
 	if e.browserHeld(id) { // (a user in control of its browser: its container isn't idled under it)

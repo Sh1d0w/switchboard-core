@@ -362,7 +362,7 @@ func (e *Engine) UserStop(id string, tree bool) error {
 		return err
 	}
 	n, _ := e.st.PendingMail(t.ID)
-	qs := e.stoppableQuestions(t.ID)
+	qs, _ := e.st.OpenQuestions(t.ID)
 	c, tell := e.changeOf(t, changeStopped, false)
 	busy := working(t) || e.busy(t.ID) || n > 0 || len(qs) > 0 || e.hasTimers(t.ID) || c.waiting && t.Status != "stopped"
 	e.markUserStopped(t.ID, tree)

@@ -2,14 +2,15 @@ package store
 
 // Consult agents (core/consult.go): what the store keeps of one ending.
 
+const endConsultSQL = `UPDATE threads SET consult='ended', archived=1, disk='freed', done_by=?, status=?, updated=? WHERE id=?`
+
 // EndConsult records a consult agent as ended: its state "ended", archived, marked done by the
 // chat that asked it with its disk freed (it had none of its own: it ran in that chat's
 // container), and status. Once ended, nothing reopens it.
 func (s *Store) EndConsult(id, by, status string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_, err := s.db.Exec(`UPDATE threads SET consult='ended', archived=1, disk='freed', done_by=?, status=?, updated=? WHERE id=?`,
-		by, status, now(), id)
+	_, err := s.db.Exec(endConsultSQL, by, status, now(), id)
 	return err
 }
 

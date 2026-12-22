@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
@@ -44,9 +43,6 @@ func (e *Engine) closeQuestion(t *store.Thread, id, reason string) (string, erro
 	if isRuleQuestion(it) {
 		return "", fmt.Errorf("%s is a question about one of the user's rules: only the user answers it", it.ID)
 	}
-	if runQuestion(it) != "" {
-		return "", fmt.Errorf("%s is a workflow run's question: only the user answers it, in the inbox or the Control Room", it.ID)
-	}
 	it, err = e.st.CloseQuestion(it.ID)
 	if errors.Is(err, store.ErrConflict) {
 		if it.Answer == "" {
@@ -78,32 +74,19 @@ func isRuleQuestion(it *store.InboxItem) bool {
 	return len(it.Ask) > 0 && json.Unmarshal(it.Ask, &ask) == nil && ask.Rule != ""
 }
 
-// runQuestion: the workflow run question (wq_…) an inbox question stands for, or "". Only the
-// user answers it, and the run closes it (workflows.go): no agent waits on it.
-func runQuestion(it *store.InboxItem) string {
-	var ask Ask
-	if it.Kind != "question" || len(it.Ask) == 0 || json.Unmarshal(it.Ask, &ask) != nil {
-		return ""
-	}
-	return ask.WorkflowQuestion
-}
-
 // closeOpenQuestions closes a chat's questions still waiting for the user (it was stopped or
 // marked done: no one waits for the answer any more). A memory tidy's questions about rules
-// stay: Switchboard applies their answer itself, after the tidy is done; so do a workflow
-// run's, which the run closes.
+// stay: Switchboard applies their answer itself, after the tidy is done.
 func (e *Engine) closeOpenQuestions(threadID string) {
-	for _, it := range e.stoppableQuestions(threadID) {
-		if _, err := e.st.CloseQuestion(it.ID); err == nil {
-			e.Emit("", "", "inbox_resolved", map[string]string{"id": it.ID}, true)
+	open, _ := e.st.OpenQuestions(threadID)
+	for i := range open {
+		if isRuleQuestion(&open[i]) {
+			continue
+		}
+		if _, err := e.st.CloseQuestion(open[i].ID); err == nil {
+			e.Emit("", "", "inbox_resolved", map[string]string{"id": open[i].ID}, true)
 		}
 	}
-}
-
-// stoppableQuestions: a chat's open questions that end with it (not rule or run questions).
-func (e *Engine) stoppableQuestions(threadID string) []store.InboxItem {
-	open, _ := e.st.OpenQuestions(threadID)
-	return slices.DeleteFunc(open, func(it store.InboxItem) bool { return isRuleQuestion(&it) || runQuestion(&it) != "" })
 }
 
 // openQuestionsFor: the questions still waiting for the user that a chat may close: its own
@@ -123,7 +106,7 @@ func (e *Engine) openQuestionsFor(threadID string) []store.InboxItem {
 	all, _ := e.st.OpenQuestions(ids...)
 	var open []store.InboxItem
 	for i := range all {
-		if !isRuleQuestion(&all[i]) && runQuestion(&all[i]) == "" {
+		if !isRuleQuestion(&all[i]) {
 			open = append(open, all[i])
 		}
 	}

@@ -26,7 +26,7 @@ func TestCommitHook(t *testing.T) {
 	out, err := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e",
 		`import { installCommitHooks, commitHookEnv } from "`+gitTS+`"; const d = process.argv[1]; installCommitHooks(d); installCommitHooks(d);
 process.stdout.write(JSON.stringify([commitHookEnv({ GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "a.b", GIT_CONFIG_VALUE_0: "c" }, d),
-  commitHookEnv(commitHookEnv({}, d), d), commitHookEnv({ SB_GUEST: "c1" }, d), commitHookEnv({}, d + "-none"), commitHookEnv({ SB_GUEST: "c1", SB_WRITER: "1" }, d)]))`, hooks).CombinedOutput()
+  commitHookEnv(commitHookEnv({}, d), d), commitHookEnv({ SB_GUEST: "c1" }, d), commitHookEnv({}, d + "-none")]))`, hooks).CombinedOutput()
 	if err != nil {
 		t.Fatalf("node: %v: %s", err, out)
 	}
@@ -46,9 +46,6 @@ process.stdout.write(JSON.stringify([commitHookEnv({ GIT_CONFIG_COUNT: "1", GIT_
 	}
 	if e := envs[3]; len(e) != 0 {
 		t.Errorf("without hooks: %v", e)
-	}
-	if e := envs[4]; e["GIT_CONFIG_VALUE_0"] != hooks {
-		t.Errorf("a workflow's write block: %v", e)
 	}
 	if st, err := os.Stat(filepath.Join(hooks, "prepare-commit-msg")); err != nil || st.Mode().Perm()&0o111 == 0 {
 		t.Fatalf("hook not executable: %v", err)
@@ -114,15 +111,6 @@ process.stdout.write(JSON.stringify([commitHookEnv({ GIT_CONFIG_COUNT: "1", GIT_
 	want("amended by another chat", "HEAD", "c2")
 	sh("c1", "git commit -q --allow-empty --no-verify -m nv")
 	want("--no-verify", "HEAD", "c1")
-	sh("c1", "SB_BLOCK=impl SB_PASS=2 git commit -q --allow-empty -m blk")
-	want("a workflow block's", "HEAD", "c1")
-	if m := msg("HEAD"); !strings.Contains(m, "Sb-Block: impl\nSb-Pass: 2") {
-		t.Errorf("a block's trailers: %q", m)
-	}
-	sh("c1", "SB_BLOCK=impl SB_PASS=3 git commit -q --amend --allow-empty --no-edit")
-	if m := msg("HEAD"); strings.Count(m, "Sb-Pass:") != 1 || !strings.Contains(m, "Sb-Pass: 3") {
-		t.Errorf("amended in a later pass: %q", m)
-	}
 
 	// the repository's own hooks path (husky): its hooks run, in order, and can refuse
 	sh("c1", `mkdir .husky && git config core.hooksPath .husky &&

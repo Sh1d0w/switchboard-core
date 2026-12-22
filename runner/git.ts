@@ -129,8 +129,6 @@ export const COMMIT_HOOK = [
   "grep -v '^#' \"$1\" | grep -q '[^[:space:]]' || exit 0",
   'tmp="$1.sb-chat"',
   "if grep -v '^Switchboard-Chat:' \"$1\" > \"$tmp\" && git interpret-trailers --in-place --if-exists replace --trailer \"Switchboard-Chat: $SB_THREAD\" \"$tmp\" && mv -f \"$tmp\" \"$1\"; then :; else rm -f \"$tmp\"; fi",
-  "# a workflow block's commit names its block and pass too (guests.ts)",
-  'case $SB_BLOCK$SB_PASS in ""|*[!A-Za-z0-9_-]*) ;; *) git interpret-trailers --in-place --if-exists replace --trailer "Sb-Block: $SB_BLOCK" --trailer "Sb-Pass: $SB_PASS" "$1" || : ;; esac',
   "exit 0",
   "",
 ].join("\n");
@@ -151,7 +149,7 @@ export function installCommitHooks(dir = hooksDir()): void {
 // (GIT_CONFIG_COUNT/KEY/VALUE, after any already there), for the agent's processes. A consult
 // agent's is left as it is: its git refuses a hooks path (bin/git), and it never commits.
 export function commitHookEnv(env: NodeJS.ProcessEnv, dir = hooksDir()): NodeJS.ProcessEnv {
-  if ((env.SB_GUEST && !env.SB_WRITER) || !fs.existsSync(path.join(dir, "prepare-commit-msg"))) return env;
+  if (env.SB_GUEST || !fs.existsSync(path.join(dir, "prepare-commit-msg"))) return env;
   const out = { ...env };
   const n = /^\d{1,9}$/.test(out.GIT_CONFIG_COUNT ?? "") ? Number(out.GIT_CONFIG_COUNT) : 0;
   for (let i = 0; i < n; i++) if (out[`GIT_CONFIG_KEY_${i}`] === "core.hooksPath" && out[`GIT_CONFIG_VALUE_${i}`] === dir) return out;
