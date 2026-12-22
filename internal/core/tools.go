@@ -512,7 +512,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				if mails, deferred, err = e.handOver(rt, t.ID); err != nil { // (a grant in one joins the turn's)
 					return "", err
 				}
-				e.unlockInvokedSkills(t, mails) // (runner/mcp.ts relists after this call)
+				e.unlockInvokedSkills(t, mails)                                   // (runner/mcp.ts relists after this call)
 				if len(mails) == 0 && len(deferred) == 0 && rt.isInterrupting() { // (a Send now came first)
 					return "Interrupted by the user. Stop and end your turn.", nil
 				}
