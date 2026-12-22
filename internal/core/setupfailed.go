@@ -107,6 +107,12 @@ func (e *Engine) endFailedSetup(rt *threadRT, f setupFailure) (again func()) {
 	if e.liveRuntime(rt.id) != rt {
 		return nil // (stopped, or deleted, meanwhile)
 	}
+	ctx, end := e.starts.begin(e.bgCtx, rt.id) // (from here on, a Stop or a delete ends it)
+	defer func() {
+		if again == nil {
+			end()
+		}
+	}()
 	t, terr := e.st.Thread(rt.id)
 	if terr != nil {
 		return nil
@@ -119,6 +125,14 @@ func (e *Engine) endFailedSetup(rt *threadRT, f setupFailure) (again func()) {
 			damaged = append(damaged, r.Name)
 		}
 	}
+	stopped := func() bool {
+		cur, err := e.st.Thread(rt.id)
+		return err != nil || cur.Status == "stopped" || ctx.Err() != nil
+	}
+	if stopped() {
+		e.StopContainer(rt.id)
+		return nil
+	}
 	err := f.error()
 	v, _ := startSpans.Load(rt.id)
 	s, _ := v.(startSpan)
@@ -129,7 +143,6 @@ func (e *Engine) endFailedSetup(rt *threadRT, f setupFailure) (again func()) {
 				e.mirrorSuspect.Store(mirrorKey(t.ProjectID, name), true)
 			}
 			e.StopContainer(rt.id)
-			ctx, end := e.starts.begin(e.bgCtx, rt.id) // (from here on, a Stop or a delete ends it)
 			return func() {
 				defer end()
 				if rt.machine != store.LocalMachine { // (it cloned from that machine's copies)
@@ -141,7 +154,7 @@ func (e *Engine) endFailedSetup(rt *threadRT, f setupFailure) (again func()) {
 						}
 					}
 				}
-				if ctx.Err() == nil {
+				if !stopped() {
 					e.startChatIn(ctx, rt.id, s.warm)
 				}
 			}

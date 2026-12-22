@@ -184,23 +184,33 @@ func TestDamagedUpstreamCopyIsClonedAgain(t *testing.T) {
 
 // A chat stopped, or deleted, while its start is tried again after a failed clone stays so.
 func TestStopHoldsDuringTheRetry(t *testing.T) {
-	h := newHealRig(t)
-	th := h.chat("sb/t1", mustGit(t, h.remote, "rev-parse", "main"))
-	h.e.setStatus(th, "starting")
-	rt, err := h.e.runtime(th.ID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	again := h.e.endFailedSetup(rt, setupFailure{Total: 1, Failed: []repoFailure{{Name: "app", Message: "exit code 128"}}})
-	if again == nil {
-		t.Fatal("no second start")
-	}
-	if err := h.e.Stop(th.ID, false); err != nil {
-		t.Fatal(err)
-	}
-	again()
-	if cur, _ := h.e.st.Thread(th.ID); cur.Status != "stopped" || h.e.liveRuntime(th.ID) != nil {
-		t.Errorf("started again: %s", cur.Status)
+	for _, before := range []bool{false, true} {
+		h := newHealRig(t)
+		th := h.chat("sb/t1", mustGit(t, h.remote, "rev-parse", "main"))
+		h.e.setStatus(th, "starting")
+		rt, err := h.e.runtime(th.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stop := func() {
+			if err := h.e.Stop(th.ID, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if before {
+			stop() // (as the runner's report was on its way)
+		}
+		again := h.e.endFailedSetup(rt, setupFailure{Total: 1, Failed: []repoFailure{{Name: "app", Message: "exit code 128"}}})
+		if (again == nil) != before {
+			t.Fatalf("stopped before %v: a second start %v", before, again != nil)
+		}
+		if !before {
+			stop()
+			again()
+		}
+		if cur, _ := h.e.st.Thread(th.ID); cur.Status != "stopped" || h.e.liveRuntime(th.ID) != nil {
+			t.Errorf("stopped before %v: %s", before, cur.Status)
+		}
 	}
 }
 
