@@ -34,17 +34,33 @@ type Download struct {
 // ErrChecksum: a downloaded archive isn't the pinned one.
 var ErrChecksum = errors.New("the download doesn't match its pinned checksum")
 
-// errRedirect: the download was sent to a URL its kind may not use (not tried again).
-var errRedirect = errors.New("refusing the redirect")
+// ErrRedirect: the download was sent to a URL its kind may not use. Not tried again: where a
+// pinned file comes from is policy too, so a host that moves needs its prefix allowed.
+var ErrRedirect = errors.New("refusing the redirect")
 
-// fetchClient is the HTTP client downloads use: no limit on the whole download, but a
-// connection or an answer that doesn't come fails the attempt (Fetch adds the redirect rule).
-var fetchClient = &http.Client{Transport: &http.Transport{
-	Proxy:                 http.ProxyFromEnvironment,
-	DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
-	TLSHandshakeTimeout:   30 * time.Second,
-	ResponseHeaderTimeout: time.Minute,
-}}
+// pinnedTransport: Go's defaults (the environment's proxy, HTTP/2, idle limits), with a
+// connection or an answer that doesn't come failing the attempt; no limit on the whole body.
+var pinnedTransport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	t.TLSHandshakeTimeout = 30 * time.Second
+	t.ResponseHeaderTimeout = time.Minute
+	return t
+}()
+
+// PinnedClient is the HTTP client for pinned downloads (sidecars, Claude Code): redirects are
+// followed only to URLs allowed accepts.
+func PinnedClient(allowed func(url string) bool) *http.Client {
+	return &http.Client{Transport: pinnedTransport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if !allowed(req.URL.String()) {
+			return fmt.Errorf("%w to %s", ErrRedirect, req.URL.Redacted())
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}}
+}
 
 // readIdle: how long a download may go without a byte before the attempt fails.
 var readIdle = time.Minute
@@ -63,22 +79,13 @@ func Fetch(ctx context.Context, a Download, path string, allowed func(url string
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	c := *fetchClient
-	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
-		if !allowed(req.URL.String()) {
-			return fmt.Errorf("%w to %s", errRedirect, req.URL.Redacted())
-		}
-		if len(via) >= 10 {
-			return errors.New("stopped after 10 redirects")
-		}
-		return nil
-	}
+	c := PinnedClient(allowed)
 	for attempt := 0; ; attempt++ {
-		err := fetchOnce(ctx, &c, a, part, progress)
+		err := fetchOnce(ctx, c, a, part, progress)
 		if err == nil {
 			break
 		}
-		if ctx.Err() != nil || attempt >= 4 || errors.Is(err, ErrChecksum) || errors.Is(err, errRedirect) {
+		if ctx.Err() != nil || attempt >= 4 || errors.Is(err, ErrChecksum) || errors.Is(err, ErrRedirect) {
 			return err
 		}
 		select { // (a dropped connection: resumed after a pause)

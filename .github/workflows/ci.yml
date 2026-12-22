@@ -32,7 +32,7 @@ jobs:
   test:
     name: Vet, tests, shell tests, cross-build
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45 # (above go test's 30: a hang ends in its stack dump, not a cancelled job)
     steps:
       # Actions are pinned by commit (a tag can be moved); the comment says which release it is.
       # Only actions/* are used. Resolve a new pin with:
@@ -75,7 +75,9 @@ jobs:
 
       # Vulnerabilities the code reaches, the toolchain's standard library included (pinned version).
       - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags notui ./...
 
       # Only internal/ui/tui may import Charm (bubbletea, lipgloss, huh, bubbles): the engine, the
       # daemon and the server paths never load it (docs/site/contributing/dependencies.md). go test runs it again below;

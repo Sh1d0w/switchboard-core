@@ -20,7 +20,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -29,6 +28,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 //go:embed claude-code.lock
@@ -81,14 +82,8 @@ var ErrNoBuild = errors.New("Claude Code isn't available for this machine's CPU"
 // errRefused: the registry answered 4xx (no such file, or not allowed): not tried again.
 var errRefused = errors.New("refused by the registry")
 
-// fetchClient is the HTTP client downloads use: no limit on the whole download (186 MB), but
-// a connection or an answer that doesn't come fails the attempt.
-var fetchClient = &http.Client{Transport: &http.Transport{
-	Proxy:                 http.ProxyFromEnvironment,
-	DialContext:           (&net.Dialer{Timeout: 30 * time.Second}).DialContext,
-	TLSHandshakeTimeout:   30 * time.Second,
-	ResponseHeaderTimeout: time.Minute,
-}}
+// fetchClient: no limit on the whole download (186 MB), redirects only to an allowed host.
+var fetchClient = sidecar.PinnedClient(func(u string) bool { return allowedHost(u) })
 
 // retryPause is the pause before a download's next attempt (tests set none); readIdle how
 // long a download may go without a byte before the attempt fails (a peer that stays connected
@@ -317,7 +312,7 @@ func (i *Installer) prune() {
 func fetch(ctx context.Context, a Archive, path string, progress func(done, total int64)) error {
 	var err error
 	for attempt := 1; ; attempt++ {
-		if err = fetchOnce(ctx, a, path, progress); err == nil || ctx.Err() != nil || errors.Is(err, ErrChecksum) || errors.Is(err, errRefused) || attempt == 3 {
+		if err = fetchOnce(ctx, a, path, progress); err == nil || ctx.Err() != nil || errors.Is(err, ErrChecksum) || errors.Is(err, errRefused) || errors.Is(err, sidecar.ErrRedirect) || attempt == 3 {
 			break
 		}
 		select { // (a dropped connection: once more after a pause)

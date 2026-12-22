@@ -158,7 +158,7 @@ func TestFetchOnceFailsAStalledBody(t *testing.T) {
 	}))
 	defer srv.Close()
 	part := filepath.Join(t.TempDir(), "a.zip.part")
-	err := fetchOnce(context.Background(), fetchClient, pinned("abcdefghij", srv.URL+"/a.zip"), part, nil)
+	err := fetchOnce(context.Background(), PinnedClient(func(string) bool { return true }), pinned("abcdefghij", srv.URL+"/a.zip"), part, nil)
 	if err == nil || !strings.Contains(err.Error(), "nothing came for") {
 		t.Fatalf("err = %v", err)
 	}
