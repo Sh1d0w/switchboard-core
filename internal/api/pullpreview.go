@@ -13,9 +13,9 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
-// The Ready to merge lane (core/prpreview.go): a request's preview, the media its
-// description shows (through the server: the host's token never reaches the apps), and the
-// merge the user clicks, pinned to the head they saw. All the Owner's, as the list is.
+// The Ready to merge lane (core/prpreview.go): a request's preview and diff, the media its
+// description shows (through the server: the host's token never reaches the apps), the
+// user's comment, and the merge the user clicks, pinned to the head they saw. All the Owner's, as the list is.
 func (a *API) pullPreviewRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {
 	num := func(r *http.Request) (int, error) {
 		n, err := strconv.Atoi(r.PathValue("n"))
@@ -34,6 +34,36 @@ func (a *API) pullPreviewRoutes(h func(string, func(http.ResponseWriter, *http.R
 			return hostErr(w, err)
 		}
 		writeJSON(w, 200, pv)
+		return nil
+	})
+	h("GET /api/v1/projects/{id}/pulls/{repo}/{n}/diff", func(w http.ResponseWriter, r *http.Request) error {
+		n, err := num(r)
+		if err != nil {
+			return err
+		}
+		d, err := a.e.PullDiff(r.Context(), r.PathValue("id"), r.PathValue("repo"), n, r.URL.Query().Get("refresh") == "1")
+		if err != nil {
+			return hostErr(w, err)
+		}
+		writeJSON(w, 200, d)
+		return nil
+	})
+	h("POST /api/v1/projects/{id}/pulls/{repo}/{n}/comments", func(w http.ResponseWriter, r *http.Request) error {
+		n, err := num(r)
+		if err != nil {
+			return err
+		}
+		var in struct {
+			Body string `json:"body"`
+		}
+		if err := json.NewDecoder(io.LimitReader(r.Body, 512<<10)).Decode(&in); err != nil {
+			return fmt.Errorf("bad body: %w", err)
+		}
+		c, err := a.e.CommentPull(r.Context(), r.PathValue("id"), r.PathValue("repo"), n, in.Body)
+		if err != nil {
+			return hostErr(w, err)
+		}
+		writeJSON(w, 201, c)
 		return nil
 	})
 	h("GET /api/v1/projects/{id}/pulls/{repo}/{n}/media", func(w http.ResponseWriter, r *http.Request) error {

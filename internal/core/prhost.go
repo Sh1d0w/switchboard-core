@@ -116,17 +116,21 @@ func githubPreview(ctx context.Context, cloneURL, token string, n int, cached fu
 		}
 	})
 	run(func() {
-		fs, _, _ := hostPages[struct {
+		fs, _, err := hostPages[struct {
 			Filename  string `json:"filename"`
+			Previous  string `json:"previous_filename"`
+			Patch     string `json:"patch"`
 			Status    string `json:"status"`
 			Additions int    `json:"additions"`
 			Deletions int    `json:"deletions"`
 		}](ctx, fmt.Sprintf("%s/pulls/%d/files", base, n), h, prFilesMax/100)
 		out.Files = []PRFile{}
 		for _, f := range fs {
-			out.Files = append(out.Files, PRFile{Path: f.Filename, Status: f.Status, Additions: f.Additions, Deletions: f.Deletions})
+			out.Files = append(out.Files, PRFile{Path: f.Filename, OldPath: f.Previous, Status: f.Status, Additions: f.Additions, Deletions: f.Deletions,
+				patch: f.Patch, tooLarge: f.Patch == "" && f.Additions+f.Deletions > 0})
 		}
 		out.FilesMore = pr.ChangedFiles > len(out.Files)
+		out.filesRead(err)
 	})
 	run(func() { out.Checks = githubChecks(ctx, base, h, pr.Head.SHA) })
 	run(func() {
@@ -150,6 +154,24 @@ func githubPreview(ctx context.Context, cloneURL, token string, n int, cached fu
 		}
 	})
 	run(func() { out.Threads, out.Unresolved, out.ThreadsNote = githubThreads(ctx, base, h, owner, repo, n) })
+	run(func() {
+		cs, more, err := hostPages[struct {
+			Body    string `json:"body"`
+			Created string `json:"created_at"`
+			User    *struct {
+				Login string `json:"login"`
+			} `json:"user"`
+		}](ctx, fmt.Sprintf("%s/issues/%d/comments", base, n), h, 5)
+		out.Comments = []PRComment{}
+		for _, c := range cs {
+			who := "ghost"
+			if c.User != nil {
+				who = c.User.Login
+			}
+			out.Comments = append(out.Comments, PRComment{Author: who, Body: c.Body, At: c.Created})
+		}
+		out.commentsRead(more, err)
+	})
 	wg.Wait()
 	return out, nil
 }
@@ -402,23 +424,26 @@ func gitlabPreview(ctx context.Context, baseURL, cloneURL, token string, iid int
 		}
 	})
 	run(func() {
-		ds, more, _ := hostPages[struct {
-			NewPath string `json:"new_path"`
-			NewFile bool   `json:"new_file"`
-			Renamed bool   `json:"renamed_file"`
-			Deleted bool   `json:"deleted_file"`
-			Diff    string `json:"diff"`
+		ds, more, err := hostPages[struct {
+			OldPath   string `json:"old_path"`
+			NewPath   string `json:"new_path"`
+			NewFile   bool   `json:"new_file"`
+			Renamed   bool   `json:"renamed_file"`
+			Deleted   bool   `json:"deleted_file"`
+			Collapsed bool   `json:"collapsed"`
+			TooLarge  bool   `json:"too_large"`
+			Diff      string `json:"diff"`
 		}](ctx, api+"/diffs", h, prFilesMax/100)
 		out.Files = []PRFile{}
 		for _, d := range ds {
-			f := PRFile{Path: d.NewPath, Status: "modified"}
+			f := PRFile{Path: d.NewPath, Status: "modified", patch: d.Diff, tooLarge: d.Diff == "" && (d.Collapsed || d.TooLarge)}
 			switch {
 			case d.NewFile:
 				f.Status = "added"
 			case d.Deleted:
 				f.Status = "removed"
 			case d.Renamed:
-				f.Status = "renamed"
+				f.Status, f.OldPath = "renamed", d.OldPath
 			}
 			for _, l := range strings.Split(d.Diff, "\n") {
 				switch {
@@ -438,6 +463,7 @@ func gitlabPreview(ctx context.Context, baseURL, cloneURL, token string, iid int
 			out.ChangedFiles = n
 		}
 		out.FilesMore = more || strings.HasSuffix(mr.ChangesCount, "+")
+		out.filesRead(err)
 	})
 	run(func() { out.Checks = gitlabChecks(ctx, proj, h, mr.HeadPipeline, mr.SHA) })
 	run(func() {
@@ -471,13 +497,20 @@ func gitlabPreview(ctx context.Context, baseURL, cloneURL, token string, iid int
 				} `json:"position"`
 			} `json:"notes"`
 		}](ctx, api+"/discussions", h, 5)
-		out.Threads = []PRThread{}
+		out.Threads, out.Comments = []PRThread{}, []PRComment{}
+		out.commentsRead(more, err)
 		if err != nil || more {
 			out.ThreadsNote = "discussions couldn't be read"
 			return
 		}
 		for _, d := range ds {
-			if len(d.Notes) == 0 || d.Notes[0].System || !d.Notes[0].Resolvable {
+			if len(d.Notes) == 0 || d.Notes[0].System {
+				continue
+			}
+			if !d.Notes[0].Resolvable {
+				for _, nt := range d.Notes {
+					out.Comments = append(out.Comments, PRComment{Author: nt.Author.Username, Body: nt.Body, At: nt.Created})
+				}
 				continue
 			}
 			th := PRThread{Resolved: d.Notes[0].Resolved, Comments: []PRComment{}}
