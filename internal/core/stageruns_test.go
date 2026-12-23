@@ -279,6 +279,14 @@ func TestStageStates(t *testing.T) {
 			id := s.run(t, stageTester, "pass")
 			_ = s.e.st.DeleteSettings(consultKey(id))
 		}, "tester passed"},
+		{"stages set after its report hold its next work", "", func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.e.stagesReported(s.agent)
+			s.set(t, stageTester)
+			s.check(t, "")
+			s.say(s.lead.ID)
+			s.edit(s.agent.ID, "app/other.go")
+		}, "tester missing"},
 		{"more work after the report is tested again", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "pass")

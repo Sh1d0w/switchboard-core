@@ -559,9 +559,10 @@ func stagesLine(states []stageState) string {
 	return "Stages: " + strings.Join(parts, ", ") + "."
 }
 
-// stagesReported: the chat's report went: work asked of it after this is new (stagesOf).
+// stagesReported: the chat's report went: work asked of it after this is new (stagesOf), and
+// held to the stages set by then, also when the project had none before.
 func (e *Engine) stagesReported(t *store.Thread) {
-	if _, there, err := e.stageRec(t.ID); err != nil || !there {
+	if !e.stageGated(t) {
 		return
 	}
 	at, err := e.lastEvent(t.ID)
