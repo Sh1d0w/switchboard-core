@@ -15,6 +15,7 @@ package core
 // consults: an ended consult's chat can be deleted, its verdict must not go with it.
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,7 +34,7 @@ const (
 	verdictPass = "pass"
 	verdictFail = "fail"
 
-	maxStageRuns  = 3 // runs of a stage that gave no pass, a task
+	maxStageRuns  = 3 // runs of a stage since its last pass, a task
 	maxStageFails = 2 // runs in a row that ended without a verdict
 )
 
@@ -87,6 +88,8 @@ type stageRun struct {
 	Start   int64  `json:"start"`
 	End     int64  `json:"end,omitempty"`
 	Tested  string `json:"tested,omitempty"` // a reviewer's: the tester's run it followed
+	Was     string `json:"was,omitempty"`    // the branch's code (branchCode) when it started
+	Is      string `json:"is,omitempty"`     // ... and when it reported
 	Verdict string `json:"verdict,omitempty"`
 	Acked   bool   `json:"acked,omitempty"`
 	Outcome string `json:"outcome,omitempty"`
@@ -97,15 +100,43 @@ type stageRun struct {
 func (r stageRun) over() bool     { return r.Outcome != "" || r.reported() }
 func (r stageRun) reported() bool { return r.Verdict != "" }
 
-// stageRecord is what's kept of a chat's stages.
+// stageRecord is what's kept of a chat's stages. Code, Base and Delivered are the branch's code
+// as branchCode names it ("" not known).
 type stageRecord struct {
-	Slots    []string   `json:"slots"` // set when its task (or the follow-up it is on) came: one set later waits for the next
-	Since    int64      `json:"since,omitempty"`
-	Runs     []stageRun `json:"runs,omitempty"`
-	Changed  int64      `json:"changed,omitempty"`   // its newest known code change
-	DiffAt   int64      `json:"diff_at,omitempty"`   // when the runner last listed the branch's files
-	DiffCode bool       `json:"diff_code,omitempty"` // ... and whether they held code
-	Reported int64      `json:"reported,omitempty"`  // its newest event when it last reported
+	Slots     []string   `json:"slots"` // set when its task (or the follow-up it is on) came: one set later waits for the next
+	Since     int64      `json:"since,omitempty"`
+	Base      string     `json:"base,omitempty"` // the code that follow-up started from (a first task starts from none)
+	Runs      []stageRun `json:"runs,omitempty"`
+	Changed   int64      `json:"changed,omitempty"` // its newest code change among its steps
+	Code      string     `json:"code,omitempty"`    // the code when its runner last told, at CodeAt
+	CodeAt    int64      `json:"code_at,omitempty"`
+	Reported  int64      `json:"reported,omitempty"`  // its newest event when it last reported
+	Delivered string     `json:"delivered,omitempty"` // the code it reported, with what it fixed since without being asked for more
+	FollowUp  bool       `json:"follow_up,omitempty"` // more work was already waiting for it then
+	Reminded  bool       `json:"reminded,omitempty"`  // of the planner, in this task
+}
+
+const noCode = "none"
+
+// branchCode names the code a chat's branch changed, as its runner lists it (branch_files, each
+// file with its content's id): the same name, the same code. noCode when it changed none; "" when
+// the runner couldn't tell (or is an older one).
+func branchCode(a map[string]any) string {
+	files, ok := a["branch_files"].(map[string]any)
+	if unread, _ := a["branch_unread"].([]any); !ok || len(unread) > 0 {
+		return ""
+	}
+	var code []string
+	for f, id := range files {
+		if changesCode(f) {
+			code = append(code, fmt.Sprintf("%s\x00%v", f, id))
+		}
+	}
+	if len(code) == 0 {
+		return noCode
+	}
+	slices.Sort(code)
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(code, "\x00"))))
 }
 
 // stageState is how one stage stands, as the refusals, the report's line and the apps say it.
@@ -212,7 +243,7 @@ func (e *Engine) syncStages(id string) (stageRecord, error) {
 		}
 		was := r.over()
 		if cr.Report != 0 {
-			r.Verdict = cr.Verdict
+			r.Verdict, r.Is = cr.Verdict, cr.Is
 			if r.Verdict == "" { // (a planner's report has none)
 				r.Verdict = verdictPass
 			}
@@ -227,7 +258,7 @@ func (e *Engine) syncStages(id string) (stageRecord, error) {
 	}
 	return e.updateStages(id, func(rec *stageRecord) {
 		for i, r := range rec.Runs {
-			if n, ok := now[r.Consult]; ok && r.Consult != "" && open(r) {
+			if n, ok := now[r.Consult]; ok && r.Consult != "" && open(r) && (n.over() || !r.over()) { // (never back: another reader may have been first)
 				rec.Runs[i] = n
 			}
 		}
@@ -264,10 +295,9 @@ type stageMsg struct {
 	user bool
 }
 
-// stagesOf reads a chat's stages. files: the branch's changed files as the runner lists them
-// (listed), which settle whether there's code to test; without them the last such answer holds
-// until the next change, else the chat's own steps say.
-func (e *Engine) stagesOf(t *store.Thread, files []string, listed bool) (*stageView, error) {
+// stagesOf reads a chat's stages. code: the branch's code as its runner tells it now ("" not
+// told); without it what was last told holds until the next change.
+func (e *Engine) stagesOf(t *store.Thread, code string) (*stageView, error) {
 	p, err := e.st.Project(t.ProjectID)
 	if err != nil {
 		return nil, err
@@ -280,7 +310,7 @@ func (e *Engine) stagesOf(t *store.Thread, files []string, listed bool) (*stageV
 	for _, s := range setStages(p) {
 		v.slots[s] = stageModel(p, s)
 	}
-	if len(v.slots) == 0 {
+	if len(v.slots) == 0 && rec.Reported == 0 {
 		return v, nil
 	}
 	if v.said, err = e.stageMsgs(t); err != nil {
@@ -289,41 +319,64 @@ func (e *Engine) stagesOf(t *store.Thread, files []string, listed bool) (*stageV
 	if v.led, err = e.ledgerRead(t, e.taskStart(t)); err != nil {
 		return nil, err
 	}
-	next := rec
-	if n := len(v.led.changes); n > 0 {
-		next.Changed = max(next.Changed, v.led.changes[n-1].id)
-	}
-	// more work asked after its report is a task of its own once it changes code: the passes from
-	// before don't cover it
-	if rec.Reported > 0 && next.Changed > rec.Reported {
-		if i := slices.IndexFunc(v.said, func(m stageMsg) bool { return m.id > rec.Reported }); i >= 0 && next.Changed > v.said[i].id {
-			next.Since, next.Reported, next.Slots = v.said[i].id, 0, setStages(p)
-		}
-	}
 	at, err := e.lastEvent(t.ID)
 	if err != nil {
 		return nil, err
 	}
-	if listed {
-		next.DiffAt, next.DiffCode = max(at, 1), slices.ContainsFunc(files, changesCode)
-	}
-	v.code = next.Changed > next.Since
-	if v.code && next.DiffAt >= next.Changed {
-		v.code = next.DiffCode
-	}
-	if v.gated && (next.Changed != rec.Changed || next.Since != rec.Since || listed && (next.DiffCode != rec.DiffCode || next.DiffAt != rec.DiffAt)) {
-		if rec, err = e.updateStages(t.ID, func(r *stageRecord) {
-			r.Changed, r.DiffAt, r.DiffCode = next.Changed, next.DiffAt, next.DiffCode
-			if next.Since != r.Since {
-				r.Since, r.Reported, r.Slots = next.Since, next.Reported, next.Slots
+	turn := func(r *stageRecord) {
+		if n := len(v.led.changes); n > 0 {
+			r.Changed = max(r.Changed, v.led.changes[n-1].id)
+		}
+		if code != "" && at >= r.CodeAt {
+			r.Code, r.CodeAt = code, max(at, 1)
+		}
+		if r.Reported == 0 {
+			return
+		}
+		// more work asked after its report is a task of its own once it changes code: the passes
+		// from before don't cover it
+		since := int64(0)
+		if r.FollowUp {
+			since = r.Reported
+		} else if i := slices.IndexFunc(v.said, func(m stageMsg) bool { return m.id > r.Reported }); i >= 0 {
+			since = v.said[i].id
+		}
+		switch {
+		case since == 0:
+			if code != "" && r.codeKnown() {
+				r.Delivered = r.Code
 			}
-		}); err != nil {
+		case r.changedFrom(r.Delivered, since):
+			r.Since, r.Base, r.Slots = since, r.Delivered, setStages(p)
+			r.Reported, r.Delivered, r.FollowUp = 0, "", false
+		}
+	}
+	next := rec
+	turn(&next)
+	if v.gated && (next.Changed != rec.Changed || next.Code != rec.Code || next.CodeAt != rec.CodeAt || next.Since != rec.Since || next.Delivered != rec.Delivered) {
+		if next, err = e.updateStages(t.ID, turn); err != nil {
 			return nil, err
 		}
-		next = rec
 	}
 	v.rec = next
+	base := next.Base
+	if next.Since == 0 {
+		base = noCode
+	}
+	v.code = next.changedFrom(base, next.Since)
 	return v, nil
+}
+
+// codeKnown: what the runner last told of the branch's code still holds.
+func (r *stageRecord) codeKnown() bool { return r.Code != "" && r.CodeAt >= r.Changed }
+
+// changedFrom: the code isn't base any more; where that isn't known, a step changed code after
+// the event since.
+func (r *stageRecord) changedFrom(base string, since int64) bool {
+	if r.codeKnown() && base != "" {
+		return r.Code != base
+	}
+	return r.Changed > since
 }
 
 // runs: a stage's runs in the task the chat is on.
@@ -338,7 +391,7 @@ func (v *stageView) runs(stage string) []stageRun {
 }
 
 // spent: a stage's runs without a pass and the latest ones without a verdict, on its model now.
-// A message from the user after a run starts both counts afresh.
+// A pass, or a message from the user after a run, starts both counts afresh.
 func (v *stageView) spent(stage string) (runs, fails int, last stageRun) {
 	for _, r := range v.runs(stage) {
 		if r.Model != v.slots[stage] || r.Cut || !r.over() {
@@ -349,6 +402,9 @@ func (v *stageView) spent(stage string) (runs, fails int, last stageRun) {
 		}
 		last = r
 		switch {
+		case r.Verdict == verdictPass:
+			runs, fails = 0, 0
+			continue
 		case r.Outcome == outcomeCancelled:
 			continue
 		case !r.reported():
@@ -393,7 +449,8 @@ func (v *stageView) stale(r stageRun) bool {
 		}
 		return true
 	}
-	return false
+	// (what no step of its own shows: a branch merged, a script's or an installer's output)
+	return r.Is != "" && v.rec.codeKnown() && v.rec.Code != r.Is && v.rec.Code != r.Was
 }
 
 func (v *stageView) reviewed(tester string) bool {
@@ -475,12 +532,12 @@ func (v *stageView) states() []stageState {
 }
 
 // stageStates is the one answer to how a chat's stages stand: report, ready for review and the
-// request's gates all read it.
-func (e *Engine) stageStates(t *store.Thread, files []string, listed bool) ([]stageState, error) {
+// request's gates all read it. code: branchCode of the call that asks ("" none).
+func (e *Engine) stageStates(t *store.Thread, code string) ([]stageState, error) {
 	if !e.stageGated(t) {
 		return nil, nil
 	}
-	v, err := e.stagesOf(t, files, listed)
+	v, err := e.stagesOf(t, code)
 	if err != nil {
 		return nil, err
 	}
@@ -493,26 +550,10 @@ func (e *Engine) stageStates(t *store.Thread, files []string, listed bool) ([]st
 	return out, nil
 }
 
-// listedFiles: the files a call's runner says the branch changed, and whether it said.
-func listedFiles(a map[string]any) ([]string, bool) {
-	l, ok := a["changed_files"].([]any)
-	if !ok {
-		return nil, false
-	}
-	var out []string
-	for _, f := range l {
-		if s, ok := f.(string); ok {
-			out = append(out, s)
-		}
-	}
-	return out, true
-}
-
 // stageGate refuses what hands a change over (then: "report", "mark it ready") while a stage it
 // needs hasn't passed. There's no way round it, and no count after which it gives way.
 func (e *Engine) stageGate(t *store.Thread, a map[string]any, then string) ([]stageState, error) {
-	files, listed := listedFiles(a)
-	states, err := e.stageStates(t, files, listed)
+	states, err := e.stageStates(t, branchCode(a))
 	if err != nil {
 		return nil, fmt.Errorf("Switchboard couldn't read how this chat's stages stand (%v): try again", err)
 	}
@@ -569,7 +610,19 @@ func (e *Engine) stagesReported(t *store.Thread) {
 	if err != nil {
 		return
 	}
-	_, _ = e.updateStages(t.ID, func(r *stageRecord) { r.Reported = at })
+	mail, _ := e.st.WaitingMail(t.ID)
+	more := slices.ContainsFunc(mail, func(m store.Mail) bool { return m.Kind == "user" || m.FromThread == t.ParentID })
+	_, _ = e.updateStages(t.ID, func(r *stageRecord) {
+		r.Reported, r.Delivered, r.FollowUp, r.Reminded = at, "", more, false
+		if r.codeKnown() {
+			r.Delivered = r.Code
+		}
+	})
+	if rt := e.liveRuntime(t.ID); rt != nil {
+		rt.mu.Lock()
+		rt.stage.planned = false
+		rt.mu.Unlock()
+	}
 }
 
 // ---------- starting one ----------
@@ -594,8 +647,8 @@ func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map
 	l := e.lock("consultreq:" + t.ID)
 	l.Lock()
 	defer l.Unlock()
-	files, listed := listedFiles(a)
-	v, err := e.stagesOf(t, files, listed)
+	code := branchCode(a)
+	v, err := e.stagesOf(t, code)
 	if err != nil {
 		return "", fmt.Errorf("not started: Switchboard couldn't read how this chat's stages stand (%v): try again", err)
 	}
@@ -611,7 +664,7 @@ func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map
 	if err != nil {
 		return "", fmt.Errorf("not started: %w", err)
 	}
-	run := stageRun{Stage: stage, Model: model, Start: at, Tested: tested}
+	run := stageRun{Stage: stage, Model: model, Start: at, Tested: tested, Was: code}
 	host, m, err := e.stageHost(t, model)
 	if err != nil { // (it counts as a run that failed: twice, and the stage is blocked)
 		run.End, run.Outcome, run.Why = at, outcomeFailed, err.Error()
@@ -623,14 +676,15 @@ func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map
 	c := &store.Thread{ID: store.NewID("t"), ProjectID: t.ProjectID, ParentID: t.ID, Kind: "sub", Role: stage, Title: fallbackTitle(stage, task),
 		ModelID: model, Effort: e.stageEffort(t.ProjectID, stage, m), Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID}
 	run.Consult = c.ID
-	// its record and its run before its chat: neither is ever without the other after a crash
+	// its record, with the run, before its chat: a run a crash kept from the asker's record is
+	// taken from there (keepStageRun)
 	e.updateConsult(c.ID, func(r *consultRecord) {
-		r.Asker, r.Task, r.Asked, r.Initiator, r.Stage, r.Change = t.ID, task, time.Now().UnixMilli(), "agent", stage, v.rec.Changed
+		r.Asker, r.Task, r.Asked, r.Initiator, r.Stage, r.Run = t.ID, task, time.Now().UnixMilli(), "agent", stage, &run
 	})
 	if err := e.st.CreateThread(c); err != nil {
 		return "", err
 	}
-	if _, err := e.updateStages(t.ID, func(r *stageRecord) { r.Runs = append(r.Runs, run) }); err != nil {
+	if err := e.keepStageRun(t.ID, run); err != nil {
 		e.endConsult(c.ID, outcomeFailed, "its start didn't go through")
 		return "", fmt.Errorf("the %s couldn't start (the store failed): try again", stage)
 	}
@@ -651,6 +705,16 @@ func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map
 	return fmt.Sprintf("Started the %s, consult agent %s on %s, in your container and workspace. Don't change files while it works. "+
 		"Wait for its report (switchboard_wait_for_messages, or end your turn: it wakes you), act on it, then call switchboard_ack_consult.",
 		stage, c.ID, e.modelName(model)), nil
+}
+
+// keepStageRun adds a run to its asker's record, once.
+func (e *Engine) keepStageRun(asker string, run stageRun) error {
+	_, err := e.updateStages(asker, func(r *stageRecord) {
+		if !slices.ContainsFunc(r.Runs, func(o stageRun) bool { return o.Consult == run.Consult }) {
+			r.Runs = append(r.Runs, run)
+		}
+	})
+	return err
 }
 
 // stageHost: the chat a stage's consult runs in, once its model can run there.
@@ -692,6 +756,9 @@ func (v *stageView) mayStart(stage string) (tested string, err error) {
 		}
 	}
 	if why, again := v.blocked(stage); !again {
+		if !v.gated {
+			return "", fmt.Errorf("not started: %s. Tell the user, who can fix or change the %s's model in the project's settings; you may go on without it, and say so", why, stage)
+		}
 		s.State, s.Detail = stageBlocked, why
 		return "", errors.New(stageAsk(s, "start it"))
 	}
@@ -735,12 +802,19 @@ func (e *Engine) stageVerdict(t *store.Thread, a map[string]any) (string, error)
 		if !led.exercised {
 			return "", errors.New("a pass needs the change exercised: you ran nothing that does more than build or lint it. Run its tests and the change itself, then report")
 		}
-		if len(led.wrote) > 0 {
+		if len(led.wrote) > 0 && !e.stagePutBack(t, branchCode(a)) {
 			return "", fmt.Errorf("a tester doesn't pass its own fix: you changed %s. Report verdict \"fail\" and say what was wrong and what you changed: "+
 				"the agent takes the fix over and has it tested again", fileList(led.wrote))
 		}
 	}
 	return v, nil
+}
+
+// stagePutBack: the code is what it was when the stage started: what it changed to try something
+// is undone.
+func (e *Engine) stagePutBack(c *store.Thread, code string) bool {
+	run := e.consultRec(c.ID).Run
+	return run != nil && run.Was != "" && run.Was == code
 }
 
 // stageEndHandled: consultTurnEnded asks this stage for its report or ends it, so its asker
@@ -772,7 +846,8 @@ func (e *Engine) stageTurnEnded(c *store.Thread, rec consultRecord) {
 
 // ---------- telling the agent ----------
 
-// stageNudges is a chat's planner reminder, for its current turn (on its runtime).
+// stageNudges is a chat's planner reminder, for its current task (on its runtime; a started
+// agent's outlives that in its record).
 type stageNudges struct {
 	planned bool // the planner ran, or the chat was reminded of it
 }
@@ -819,7 +894,10 @@ func (e *Engine) plannerWatch(rt *threadRT, t *store.Thread, typ string, payload
 	if err != nil {
 		return
 	}
-	ran := slices.ContainsFunc(rec.Runs, func(r stageRun) bool { return r.Stage == stagePlanner && r.Start >= rec.Since })
+	ran := rec.Reminded || slices.ContainsFunc(rec.Runs, func(r stageRun) bool { return r.Stage == stagePlanner && r.Start >= max(rec.Since, rec.Reported) })
+	if !ran && e.stageGated(t) {
+		_, _ = e.updateStages(t.ID, func(r *stageRecord) { r.Reminded = true })
+	}
 	rt.mu.Lock()
 	defer rt.mu.Unlock()
 	rt.stage.planned = true

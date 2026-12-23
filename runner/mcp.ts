@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import { ctl, ctlPutFile, saveFiles } from "./ctl.ts";
-import { branchRepos, changedFiles, publishBranches, uncommitted, uncommittedFiles, workspaceChanges } from "./git.ts";
+import { branchFiles, branchRepos, publishBranches, uncommitted, workspaceChanges } from "./git.ts";
 import { flushRunner } from "./outbox.ts";
 import { ToolSync, toolsSock } from "./toolsync.ts";
 import { GUEST } from "./ctl.ts";
@@ -23,7 +23,7 @@ const REPO_TOOLS = new Set([
   "read_pull_request", "list_pull_requests", "comment_pull_request", "merge_pull_request",
 ]);
 
-const READS_CALLS = new Set(["report", "advise", "request_consult", "open_pull_request"]);
+const READS_CALLS = new Set(["report", "advise", "request_consult", "open_pull_request", "push_branch"]);
 
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\n");
 const reply = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result });
@@ -38,16 +38,13 @@ const toolSync = new ToolSync(
   () => send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }),
 );
 
-// The files the chat's branch changed, with those not committed; undefined when git couldn't say
-// (the server then goes by the chat's steps: an empty list would read as "nothing changed").
-async function workFiles(withUncommitted: boolean): Promise<string[] | undefined> {
-  try {
-    const out = await changedFiles();
-    if (withUncommitted) out.push(...(await uncommittedFiles()));
-    return out;
-  } catch {
-    return undefined;
-  }
+// What the chat's branch changed, for the server's checks: the paths (changed_files), and with
+// the files' ids what the project's stages go by (branch_files, branch_unread).
+async function addWorkFiles(args: any, withUncommitted: boolean): Promise<void> {
+  const { files, unread } = await branchFiles(withUncommitted);
+  args.changed_files = Object.keys(files);
+  args.branch_files = files;
+  args.branch_unread = unread;
 }
 
 function attachable(p: string): string {
@@ -94,6 +91,7 @@ async function handle(msg: any) {
         const args: Record<string, unknown> = { ...(params?.arguments ?? {}) };
         // Helpers start from, pushes/PRs carry, a report points to and marking done checks, our latest commits.
         const refuse = (text: string) => reply(id, { content: [{ type: "text", text: `Error: ${text}` }], isError: true });
+        delete args.changed_files, delete args.branch_files, delete args.branch_unread; // (only the runner fills them in: addWorkFiles)
         if (name === "wait_for") {
           // answered here, in the container (waitfor.ts); a message for the agent ends the wait
           const { waitFor } = await import("./waitfor.ts");
@@ -164,7 +162,9 @@ async function handle(msg: any) {
         if (name === "report" && GUEST) {
           // a consult agent leaves its changes uncommitted, always (the chat that asked it keeps
           // them): no commit check, nothing published; the server lists what it changed
-          delete args.workspace_changes, delete args.uncommitted, delete args.changed_files;
+          delete args.workspace_changes, delete args.uncommitted;
+          await addWorkFiles(args, true); // (a stage's verdict is about the work as it is now)
+          delete args.changed_files;
         } else if (name === "report") {
           // what's merged is what's committed: work left uncommitted would be lost
           const dirty = await uncommitted();
@@ -178,18 +178,16 @@ async function handle(msg: any) {
           // left uncommitted on purpose (a task that says not to commit): the changes go with the report
           if (dirty.length) args.workspace_changes = await workspaceChanges(12_000).catch((e: any) => `(couldn't read: ${e?.message ?? e})`);
           else delete args.uncommitted;
-          args.changed_files = await workFiles(dirty.length > 0); // (the server checks a UI change was shown, and the project's stages)
+          await addWorkFiles(args, dirty.length > 0); // (the server checks a UI change was shown, and the project's stages)
         }
         // marking a request ready: an agent's own goes to review as committed and checked (the
         // server reads the tool calls, refuses uncommitted work and pushes the branch)
-        if (name === "request_consult") {
-          delete args.changed_files; // (only the runner fills it in)
-          if (args.stage) args.changed_files = await workFiles(true);
-        }
+        if (name === "request_consult" && args.stage) await addWorkFiles(args, true);
+        if (name === "push_branch" || name === "open_pull_request") await addWorkFiles(args, false);
         const ready = name === "set_pull_request_state" && String(args.state ?? "").trim() === "ready"; // (as the server reads it)
-        if (name === "set_pull_request_state") delete args.changed_files, delete args.uncommitted_files; // (only the runner fills them in)
+        if (name === "set_pull_request_state") delete args.uncommitted_files; // (only the runner fills it in)
         if (ready) {
-          args.changed_files = await workFiles(false);
+          await addWorkFiles(args, false);
           args.uncommitted_files = await uncommitted().catch(() => []);
         }
         if (!GUEST && (ready || ["spawn_agent", "push_branch", "open_pull_request", "report", "mark_done"].includes(name))) {

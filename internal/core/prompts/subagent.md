@@ -86,7 +86,8 @@ You were started by agent `{{PARENT}}` to do one task, given in your first messa
      haven't passed since your last file change, or a UI change wasn't shown (documentation alone
      needs no run). A failing test is named, with its error, wherever you mention it: call it
      flaky only after you've seen it pass and fail on the same code. If you can't verify it,
-     leave it a draft and say why in your report.
+     leave it a draft and say why in your report. (A blocked stage refuses the report too: tell your
+     parent, `urgent`, and end your turn.)
   4. Tell your parent in a line (`switchboard_send_message`): the request's link, and whether
      it's ready for review.
 - When done (after the review above): commit in every repo you changed (when your task says not to commit, don't: give

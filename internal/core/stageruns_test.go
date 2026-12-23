@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 
@@ -13,6 +14,8 @@ import (
 
 // stageRig is an agent of a project with the given stages set, with its task and one code change.
 type stageRig struct {
+	branch      map[string]any // the branch's files as its runner lists them (nil: it can't tell)
+	edits       int
 	e           *Engine
 	model       string
 	lead, agent *store.Thread
@@ -23,7 +26,7 @@ func newStageRig(t *testing.T, stages ...string) *stageRig {
 	t.Helper()
 	e, model, lead, agent := consultSetup(t)
 	e.consultSeams = &consultSeams{start: func(string) {}} // (no container here: the test plays the stage)
-	s := &stageRig{e: e, model: model, lead: lead, agent: agent, rt: &threadRT{id: agent.ID, ch: make(chan struct{})}}
+	s := &stageRig{branch: map[string]any{}, e: e, model: model, lead: lead, agent: agent, rt: &threadRT{id: agent.ID, ch: make(chan struct{})}}
 	s.set(t, stages...)
 	if err := e.stagesAtStart(agent); err != nil {
 		t.Fatal(err)
@@ -60,7 +63,28 @@ func (s *stageRig) step(id string, p map[string]any) {
 	s.e.Emit(s.agent.ProjectID, id, "tool_call", p, false)
 }
 
+// changed puts new content in a file of the branch, with no step that says so.
+func (s *stageRig) changed(file string) {
+	if s.edits++; s.branch != nil {
+		s.branch[file] = fmt.Sprint(s.edits)
+	}
+}
+
+// args are a call's, with what the runner adds.
+func (s *stageRig) args(a map[string]any) map[string]any {
+	if s.branch != nil {
+		a["branch_files"], a["branch_unread"] = maps.Clone(s.branch), []any{}
+	}
+	return a
+}
+
+func (s *stageRig) call(th *store.Thread, name string, a map[string]any) (string, error) {
+	b, _ := json.Marshal(s.args(a))
+	return s.e.callTool(context.Background(), s.rt, th, name, b)
+}
+
 func (s *stageRig) edit(id, file string) {
+	s.changed(file)
 	s.step(id, map[string]any{"title": file, "kind": "edit", "input": `{"filePath":"/work/` + file + `"}`})
 }
 
@@ -78,7 +102,7 @@ func (s *stageRig) ask(stage string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := s.e.callTool(context.Background(), s.rt, th, "request_consult", json.RawMessage(`{"stage":"`+stage+`","task":"look at the change","changed_files":["app/main.go"]}`))
+	out, err := s.call(th, "request_consult", map[string]any{"stage": stage, "task": "look at the change"})
 	if err != nil {
 		return "", err
 	}
@@ -106,7 +130,7 @@ func (s *stageRig) report(id, verdict string) error {
 	} else {
 		s.step(id, map[string]any{"title": "go test ./...", "kind": "execute", "exit": 0})
 	}
-	_, err = s.e.callTool(context.Background(), nil, c, "report", json.RawMessage(`{"result":"looked at it","verdict":"`+verdict+`"}`))
+	_, err = s.call(c, "report", map[string]any{"result": "looked at it", "verdict": verdict})
 	return err
 }
 
@@ -132,8 +156,7 @@ func (s *stageRig) fail(t *testing.T, stage string) {
 // check asks the three callers how the stages stand and has them agree on want ("" none).
 func (s *stageRig) check(t *testing.T, want string) {
 	t.Helper()
-	files := map[string]any{"changed_files": []any{"app/main.go"}}
-	states, err := s.e.stageStates(s.agent, []string{"app/main.go"}, true)
+	states, err := s.e.stageStates(s.agent, branchCode(s.args(map[string]any{})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,7 +169,7 @@ func (s *stageRig) check(t *testing.T, want string) {
 	if g := strings.Join(got, ", "); g != want {
 		t.Errorf("stages: %q, want %q", g, want)
 	}
-	if _, err := s.e.stageGate(s.agent, files, "report"); (err == nil) != allOK {
+	if _, err := s.e.stageGate(s.agent, s.args(map[string]any{}), "report"); (err == nil) != allOK {
 		t.Errorf("report: %v, the stages ok: %v", err, allOK)
 	}
 	pv := &PullPreview{State: "open"}
@@ -174,111 +197,119 @@ func (s *stageRig) check(t *testing.T, want string) {
 // Every state a chat's stages can be in, as report, ready for review and the request's gates
 // see it.
 func TestStageStates(t *testing.T) {
+	sh := func(s *stageRig, title string, files ...string) { // a command, and what it left on the branch
+		s.step(s.agent.ID, map[string]any{"title": "ls", "kind": "execute", "exit": 0, "tree": fmt.Sprint("a", s.edits), "head": "h1"})
+		for _, f := range files {
+			s.changed(f)
+		}
+		s.step(s.agent.ID, map[string]any{"title": title, "kind": "execute", "exit": 0, "tree": fmt.Sprint("a", s.edits), "head": "h2", "tree_changed": files})
+	}
 	const both = stageTester + " " + stageReviewer
 	for _, c := range []struct {
 		name, set string
 		do        func(t *testing.T, s *stageRig)
 		want      string
+		listed    bool // only the branch's files tell
 	}{
-		{"none set", "", func(t *testing.T, s *stageRig) { s.edit(s.agent.ID, "app/main.go") }, ""},
-		{"code changed, nothing run", both, func(t *testing.T, s *stageRig) { s.edit(s.agent.ID, "app/main.go") }, "tester missing, reviewer waiting"},
-		{"no change", both, func(t *testing.T, s *stageRig) {}, "tester not_needed, reviewer not_needed"},
-		{"documentation alone", both, func(t *testing.T, s *stageRig) { s.edit(s.agent.ID, "app/README.md") }, "tester not_needed, reviewer not_needed"},
+		{"none set", "", func(t *testing.T, s *stageRig) { s.edit(s.agent.ID, "app/main.go") }, "", false},
+		{"code changed, nothing run", both, func(t *testing.T, s *stageRig) { s.edit(s.agent.ID, "app/main.go") }, "tester missing, reviewer waiting", false},
+		{"no change", both, func(t *testing.T, s *stageRig) {}, "tester not_needed, reviewer not_needed", false},
+		{"documentation alone", both, func(t *testing.T, s *stageRig) { s.edit(s.agent.ID, "app/README.md") }, "tester not_needed, reviewer not_needed", false},
 		{"tester at work", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.mustAsk(t, stageTester)
-		}, "tester running, reviewer waiting"},
+		}, "tester running, reviewer waiting", false},
 		{"tester's report unread", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			if err := s.report(s.mustAsk(t, stageTester), "pass"); err != nil {
 				t.Fatal(err)
 			}
-		}, "tester unread, reviewer waiting"},
+		}, "tester unread, reviewer waiting", false},
 		{"tester failed it", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "fail")
-		}, "tester failed, reviewer waiting"},
+		}, "tester failed, reviewer waiting", false},
 		{"tester passed", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "pass")
-		}, "tester passed, reviewer missing"},
+		}, "tester passed, reviewer missing", false},
 		{"changed after the tester", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "pass")
 			s.edit(s.agent.ID, "app/main.go")
-		}, "tester stale, reviewer waiting"},
+		}, "tester stale, reviewer waiting", false},
 		{"documentation after the tester", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "pass")
 			s.edit(s.agent.ID, "app/README.md")
-		}, "tester passed, reviewer missing"},
+		}, "tester passed, reviewer missing", false},
 		{"both passed, then the review's fixes", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "pass")
 			s.run(t, stageReviewer, "pass")
 			s.edit(s.agent.ID, "app/main.go")
-		}, "tester passed, reviewer passed"},
+		}, "tester passed, reviewer passed", false},
 		{"reviewer failed it, fixed", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "pass")
 			s.run(t, stageReviewer, "fail")
 			s.edit(s.agent.ID, "app/main.go")
-		}, "tester passed, reviewer failed"},
+		}, "tester passed, reviewer failed", false},
 		{"a review that never ran doesn't keep the tester's pass", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "pass")
 			s.fail(t, stageReviewer)
 			s.edit(s.agent.ID, "app/main.go")
-		}, "tester stale, reviewer waiting"},
+		}, "tester stale, reviewer waiting", false},
 		{"the model failed once", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.fail(t, stageTester)
-		}, "tester missing, reviewer waiting"},
+		}, "tester missing, reviewer waiting", false},
 		{"the model failed twice", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.fail(t, stageTester)
 			s.fail(t, stageTester)
-		}, "tester blocked, reviewer waiting"},
+		}, "tester blocked, reviewer waiting", false},
 		{"failed three rounds", stageTester, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			for i := 0; i < maxStageRuns; i++ {
 				s.run(t, stageTester, "fail")
 			}
-		}, "tester blocked"},
+		}, "tester blocked", false},
 		{"the user ended it", stageTester, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			if err := s.e.EndConsult(s.mustAsk(t, stageTester)); err != nil {
 				t.Fatal(err)
 			}
-		}, "tester blocked"},
+		}, "tester blocked", false},
 		{"its container stopped, twice", stageTester, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			for i := 0; i < 2; i++ {
-				s.e.endConsultIn(s.mustAsk(t, stageTester), outcomeFailed, "the container it ran in stopped", true)
+				s.e.cutConsult(s.mustAsk(t, stageTester), "the container it ran in stopped", true)
 			}
-		}, "tester missing"},
+		}, "tester missing", false},
 		{"reviewer alone", stageReviewer, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageReviewer, "pass")
-		}, "reviewer passed"},
-		{"planner never called", stagePlanner, func(t *testing.T, s *stageRig) { s.edit(s.agent.ID, "app/main.go") }, "planner skipped"},
+		}, "reviewer passed", false},
+		{"planner never called", stagePlanner, func(t *testing.T, s *stageRig) { s.edit(s.agent.ID, "app/main.go") }, "planner skipped", false},
 		{"planner called", stagePlanner, func(t *testing.T, s *stageRig) {
 			s.run(t, stagePlanner, "")
 			s.edit(s.agent.ID, "app/main.go")
-		}, "planner passed"},
+		}, "planner passed", false},
 		{"a stage set mid-task waits for the next task", stageTester, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.set(t, stageTester, stageReviewer)
-		}, "tester missing"},
+		}, "tester missing", false},
 		{"a stage unset mid-task isn't asked for", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.set(t, stageReviewer)
-		}, "reviewer missing"},
+		}, "reviewer missing", false},
 		{"the verdict outlives the consult's chat", stageTester, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			id := s.run(t, stageTester, "pass")
 			_ = s.e.st.DeleteSettings(consultKey(id))
-		}, "tester passed"},
+		}, "tester passed", false},
 		{"stages set after its report hold its next work", "", func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.e.stagesReported(s.agent)
@@ -286,7 +317,7 @@ func TestStageStates(t *testing.T) {
 			s.check(t, "")
 			s.say(s.lead.ID)
 			s.edit(s.agent.ID, "app/other.go")
-		}, "tester missing"},
+		}, "tester missing", false},
 		{"more work after the report is tested again", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "pass")
@@ -297,13 +328,97 @@ func TestStageStates(t *testing.T) {
 			s.say(s.lead.ID)
 			s.check(t, "tester passed, reviewer passed")
 			s.edit(s.agent.ID, "app/other.go")
-		}, "tester missing, reviewer waiting"},
+		}, "tester missing, reviewer waiting", false},
+		{"a dependency installed", both, func(t *testing.T, s *stageRig) {
+			sh(s, "npm install lodash@5", "app/package.json", "app/package-lock.json")
+		}, "tester missing, reviewer waiting", true},
+		{"a script of the repository's rewrote code", both, func(t *testing.T, s *stageRig) {
+			sh(s, "python3 tools/codemod.py", "app/main.go")
+		}, "tester missing, reviewer waiting", true},
+		{"another branch pulled in", both, func(t *testing.T, s *stageRig) {
+			sh(s, "git pull origin sb/child", "app/main.go")
+		}, "tester missing, reviewer waiting", true},
+		{"a dependency installed after the tester", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.run(t, stageTester, "pass")
+			sh(s, "npm install lodash@5", "app/package.json")
+		}, "tester stale, reviewer waiting", true},
+		{"every change undone", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.edit(s.agent.ID, "app/main.go")
+			s.branch = map[string]any{}
+		}, "tester not_needed, reviewer not_needed", true},
+		{"more work that changes no code", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.run(t, stageTester, "pass")
+			s.run(t, stageReviewer, "pass")
+			s.check(t, "tester passed, reviewer passed")
+			s.e.stagesReported(s.agent)
+			s.say(s.lead.ID)
+			s.edit(s.agent.ID, "app/README.md")
+		}, "tester passed, reviewer passed", false},
+		{"more work a script does", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.run(t, stageTester, "pass")
+			s.run(t, stageReviewer, "pass")
+			s.check(t, "tester passed, reviewer passed")
+			s.e.stagesReported(s.agent)
+			s.say(s.lead.ID)
+			sh(s, "python3 tools/codemod.py", "app/other.go")
+		}, "tester missing, reviewer waiting", true},
+		{"more work asked while it reported", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.run(t, stageTester, "pass")
+			s.run(t, stageReviewer, "pass")
+			s.check(t, "tester passed, reviewer passed")
+			s.say(s.lead.ID)
+			if err := s.e.st.PutMail(&store.Mail{ThreadID: s.agent.ID, FromThread: s.lead.ID, Kind: "agent", Body: "also the other one"}); err != nil {
+				t.Fatal(err)
+			}
+			s.e.stagesReported(s.agent)
+			s.check(t, "tester passed, reviewer passed")
+			s.edit(s.agent.ID, "app/other.go")
+		}, "tester missing, reviewer waiting", false},
+		{"tested early and often", stageTester, func(t *testing.T, s *stageRig) {
+			for i := 0; i <= maxStageRuns; i++ {
+				s.edit(s.agent.ID, "app/main.go")
+				s.run(t, stageTester, "pass")
+			}
+			s.edit(s.agent.ID, "app/main.go")
+		}, "tester stale", false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			s := newStageRig(t, strings.Fields(c.set)...)
 			c.do(t, s)
 			s.check(t, c.want)
 		})
+		if c.listed {
+			continue
+		}
+		t.Run(c.name+", by its steps alone", func(t *testing.T) { // (an older runner, a repository git can't read)
+			s := newStageRig(t, strings.Fields(c.set)...)
+			s.branch = nil
+			c.do(t, s)
+			s.check(t, c.want)
+		})
+	}
+}
+
+// A crash between a stage's chat and its run in the asker's record: the restart puts it there.
+func TestStageRunAfterCrash(t *testing.T) {
+	s := newStageRig(t, stageTester)
+	s.edit(s.agent.ID, "app/main.go")
+	id := s.mustAsk(t, stageTester)
+	if _, err := s.e.updateStages(s.agent.ID, func(r *stageRecord) { r.Runs = nil }); err != nil {
+		t.Fatal(err)
+	}
+	s.check(t, "tester missing")
+	c, _ := s.e.st.Thread(id)
+	for i := 0; i < 2; i++ {
+		s.e.restoreConsults([]store.Thread{*c})
+	}
+	if rec, _, _ := s.e.stageRec(s.agent.ID); len(rec.Runs) != 1 || rec.Runs[0].Consult != id {
+		t.Errorf("its runs: %+v", rec.Runs)
 	}
 }
 
@@ -327,7 +442,7 @@ func TestStageStarts(t *testing.T) {
 	}
 	id := s.mustAsk(t, stageTester)
 	c, _ := s.e.st.Thread(id)
-	if rec := s.e.consultRec(id); c.Role != stageTester || c.ModelID != s.model || rec.Stage != stageTester || rec.Change == 0 || rec.Initiator != "agent" {
+	if rec := s.e.consultRec(id); c.Role != stageTester || c.ModelID != s.model || rec.Stage != stageTester || rec.Run == nil || rec.Initiator != "agent" {
 		t.Errorf("the tester: %+v %+v", c, rec)
 	}
 	if ms, _ := s.e.st.TakeMail(id, 10, false); len(ms) != 1 || !strings.Contains(ms[0].Body, "this project's tester") || !strings.Contains(ms[0].Body, "look at the change") {
@@ -443,6 +558,12 @@ func TestStageVerdict(t *testing.T) {
 			t.Error("the tester's report doesn't ask for the verdict")
 		}
 	}
+	was := s.branch["app/main.go"]
+	s.edit(id, "app/main.go")
+	if err := s.report(id, "pass"); err == nil || !strings.Contains(err.Error(), "its own fix") {
+		t.Errorf("a pass on its own fix: %v", err)
+	}
+	s.branch["app/main.go"] = was // (broken to see a test fail, and put back)
 	if err := s.report(id, "pass"); err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +591,7 @@ func TestStagesWhoFor(t *testing.T) {
 		held bool
 	}{{s.agent, true, true}, {plain, true, false}, {s.lead, false, false}} {
 		s.edit(c.th.ID, "app/main.go")
-		if states, err := s.e.stageStates(c.th, nil, false); err != nil || (len(states) > 0) != c.held {
+		if states, err := s.e.stageStates(c.th, ""); err != nil || (len(states) > 0) != c.held {
 			t.Errorf("%s held: %v %v", c.th.Kind, states, err)
 		}
 		if got := s.e.stagesSection(p, c.th) != ""; got != c.told {

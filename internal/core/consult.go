@@ -103,26 +103,27 @@ var (
 
 // consultRecord is what's kept of a consult beyond its chat (settings, consult:<id>).
 type consultRecord struct {
-	Asker     string `json:"asker"`
-	Task      string `json:"task"`                // the request, as the consult reads it (the user's words, or the agent's instructions)
-	Asked     int64  `json:"asked"`               // when (ms)
-	Initiator string `json:"initiator,omitempty"` // "agent" when the asker's agent asked it (request_consult); "advisor" its advice (advisorguest.go); "" the user (@model)
-	Advice    string `json:"advice,omitempty"`    // an advisor's guest: its answer
-	Mail      int64  `json:"mail"`                // the user's message to the asker (its request to hand over)
-	Summary   bool   `json:"summary"`             // the asker handed over
-	Launched  int64  `json:"launched"`            // when its runner was asked to start (ms; 0: not yet)
-	Seen      bool   `json:"seen"`                // its runner called in
-	Report    int64  `json:"report"`              // its report's mail to the asker (0: none yet)
-	Acked     bool   `json:"acked"`
-	Reminded  int    `json:"reminded"` // the asker's turns reminded to acknowledge it
-	Outcome   string `json:"outcome,omitempty"`
-	Why       string `json:"why,omitempty"`
-	Stage     string `json:"stage,omitempty"`    // the project's stage it runs (stages.go)
-	Verdict   string `json:"verdict,omitempty"`  // a stage's: pass or fail
-	Change    int64  `json:"change,omitempty"`   // a stage's: the asker's newest code change when it started (event id)
-	Cut       bool   `json:"cut,omitempty"`      // its container or this server stopped under it
-	Prompted  bool   `json:"prompted,omitempty"` // a stage's: asked for the report it ended its turn without
-	Left      int    `json:"left,omitempty"`     // processes its end had to kill after its runner (-1: not confirmed)
+	Asker     string    `json:"asker"`
+	Task      string    `json:"task"`                // the request, as the consult reads it (the user's words, or the agent's instructions)
+	Asked     int64     `json:"asked"`               // when (ms)
+	Initiator string    `json:"initiator,omitempty"` // "agent" when the asker's agent asked it (request_consult); "advisor" its advice (advisorguest.go); "" the user (@model)
+	Advice    string    `json:"advice,omitempty"`    // an advisor's guest: its answer
+	Mail      int64     `json:"mail"`                // the user's message to the asker (its request to hand over)
+	Summary   bool      `json:"summary"`             // the asker handed over
+	Launched  int64     `json:"launched"`            // when its runner was asked to start (ms; 0: not yet)
+	Seen      bool      `json:"seen"`                // its runner called in
+	Report    int64     `json:"report"`              // its report's mail to the asker (0: none yet)
+	Acked     bool      `json:"acked"`
+	Reminded  int       `json:"reminded"` // the asker's turns reminded to acknowledge it
+	Outcome   string    `json:"outcome,omitempty"`
+	Why       string    `json:"why,omitempty"`
+	Stage     string    `json:"stage,omitempty"`    // the project's stage it runs (stages.go)
+	Verdict   string    `json:"verdict,omitempty"`  // a stage's: pass or fail
+	Run       *stageRun `json:"run,omitempty"`      // a stage's: its run as the asker's record starts it
+	Is        string    `json:"is,omitempty"`       // a stage's: the branch's code as it reported (branchCode)
+	Cut       bool      `json:"cut,omitempty"`      // its container or this server stopped under it
+	Prompted  bool      `json:"prompted,omitempty"` // a stage's: asked for the report it ended its turn without
+	Left      int       `json:"left,omitempty"`     // processes its end had to kill after its runner (-1: not confirmed)
 }
 
 // The caps on consults an agent asks for itself (request_consult): at most 3 a turn and 2 at a
@@ -999,11 +1000,11 @@ func (e *Engine) startGuest(id string) {
 	if rt.isOld() { // (an update since the container started: its runner may not know consults)
 		const old = "the chat's container runs an older runner (Switchboard was updated since it started), and it can't be restarted "
 		if len(e.runningConsults(host.ID)) > 0 {
-			e.endConsult(id, outcomeFailed, old+"while other consult agents work in it: ask again when they have ended")
+			e.cutConsult(id, old+"while other consult agents work in it: ask again when they have ended", false)
 			return
 		}
 		if rt.isBusy() {
-			e.endConsult(id, outcomeFailed, old+"while the chat works: ask again when its turn ends")
+			e.cutConsult(id, old+"while the chat works: ask again when its turn ends", false)
 			return
 		}
 		e.startRenewal(rt, "a consult agent", "an older runner")
@@ -1297,11 +1298,17 @@ func (e *Engine) EndConsult(id string) error {
 }
 
 // endConsult ends a consult for good (once): its own consults first, then everything it had.
-func (e *Engine) endConsult(id, outcome, why string) { e.endConsultIn(id, outcome, why, false) }
+func (e *Engine) endConsult(id, outcome, why string) { e.endConsultIn(id, outcome, why, false, false) }
+
+// cutConsult ends a consult whose container, machine or server stopped, or was due a restart: it
+// failed, by no fault of its own (a stage's run cut off doesn't count: stages.go).
+func (e *Engine) cutConsult(id, why string, gone bool) {
+	e.endConsultIn(id, outcomeFailed, why, gone, true)
+}
 
 // endConsultIn is endConsult; gone: its host's container is known to be gone (or being
-// removed), and its runner and processes with it.
-func (e *Engine) endConsultIn(id, outcome, why string, gone bool) {
+// removed), and its runner and processes with it. cut: cutConsult.
+func (e *Engine) endConsultIn(id, outcome, why string, gone, cut bool) {
 	l := e.lock("consult:" + id)
 	l.Lock()
 	defer l.Unlock()
@@ -1310,13 +1317,13 @@ func (e *Engine) endConsultIn(id, outcome, why string, gone bool) {
 		return
 	}
 	for _, k := range e.openConsultsOf(id) {
-		e.endConsultIn(k.ID, outcomeCancelled, "the consult agent that asked it ended", gone)
+		e.endConsultIn(k.ID, outcomeCancelled, "the consult agent that asked it ended", gone, cut)
 	}
 	if err := e.st.EndConsult(id, c.ParentID, consultStatus[outcome]); err != nil {
 		log.Printf("consult %s: ending it: %v", id, err)
 		return
 	}
-	e.finishEnd(c, outcome, why, gone)
+	e.finishEnd(c, outcome, why, gone, cut)
 }
 
 // whyAskerDone: the chat it worked for was marked done (MarkDone; its chat isn't told).
@@ -1336,7 +1343,7 @@ func consultOutcome(status string) string {
 
 // finishEnd: what follows the chat's end (endConsultIn; restoreConsults, for an end a crash cut
 // short), under the consult's lock: its runner stopped, its record and the chats told.
-func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone bool) {
+func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone, cut bool) {
 	id := c.ID
 	// nothing reaches it any more, and nothing it waited on stays
 	e.starts.giveUp(id)
@@ -1361,7 +1368,7 @@ func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone bool) {
 	}
 	edited, ran := e.consultChanges(c)
 	rec := e.updateConsult(id, func(r *consultRecord) {
-		r.Outcome, r.Why, r.Left, r.Cut = outcome, why, left, outcome == outcomeFailed && (gone || cutOff(why))
+		r.Outcome, r.Why, r.Left, r.Cut = outcome, why, left, cut
 	})
 	asker, aerr := e.st.Thread(c.ParentID)
 	if aerr == nil && rec.Stage != "" {
@@ -1386,11 +1393,6 @@ func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone bool) {
 	if nt, err := e.st.Thread(id); err == nil {
 		e.Emit(nt.ProjectID, nt.ID, "thread", nt, false)
 	}
-}
-
-// cutOff: a consult ended because its container, its machine or this server stopped or was due a restart.
-func cutOff(why string) bool {
-	return strings.HasPrefix(why, "the container it ran in stopped") || strings.HasPrefix(why, "the chat's container") || strings.HasPrefix(why, "the server restarted") || strings.HasPrefix(why, "its machine was offline") || strings.HasPrefix(why, "Switchboard restarted")
 }
 
 // tellAskerEnded: a consult ended without its report (failed, ended by the user): the asker
@@ -1476,8 +1478,8 @@ func (e *Engine) consultChangesEvent(asker, c *store.Thread, edited, ran []strin
 
 // consultReported: a consult's report reached its asker (mail id): it ends when its turn
 // does; its changes count for the asker's verify gate now.
-func (e *Engine) consultReported(c, asker *store.Thread, mail int64, verdict string, edited, ran []string) {
-	rec := e.updateConsult(c.ID, func(r *consultRecord) { r.Report, r.Verdict = mail, verdict })
+func (e *Engine) consultReported(c, asker *store.Thread, mail int64, verdict, code string, edited, ran []string) {
+	rec := e.updateConsult(c.ID, func(r *consultRecord) { r.Report, r.Verdict, r.Is = mail, verdict, code })
 	e.consultChangesEvent(asker, c, edited, ran)
 	if rec.Stage != "" {
 		_, _ = e.syncStages(asker.ID)
@@ -1598,7 +1600,7 @@ func (e *Engine) consultAckCheck(t *store.Thread, stopReason string) {
 // end.
 func (e *Engine) endHostedConsults(hostID, why string, gone bool) {
 	for _, c := range e.runningConsults(hostID) {
-		e.endConsultIn(c.ID, outcomeFailed, why, gone)
+		e.cutConsult(c.ID, why, gone)
 	}
 }
 
@@ -1690,11 +1692,11 @@ func (e *Engine) sweepGuests(running map[string]bool) {
 		}
 		switch e.guestHost(g, e.liveRuntime(g.host), running) {
 		case hostGone:
-			e.goBG(func() { e.endConsultIn(g.id, outcomeFailed, "the container it ran in stopped", true) })
+			e.goBG(func() { e.cutConsult(g.id, "the container it ran in stopped", true) })
 			continue
 		case hostOffline:
 			e.goBG(func() {
-				e.endConsult(g.id, outcomeFailed, fmt.Sprintf("its machine was offline for %d minutes", int(consultMachineGrace.get().Minutes())))
+				e.cutConsult(g.id, fmt.Sprintf("its machine was offline for %d minutes", int(consultMachineGrace.get().Minutes())), false)
 			})
 			continue
 		case hostWait:
@@ -1769,6 +1771,9 @@ func (e *Engine) restoreConsults(threads []store.Thread) {
 		if !isConsult(&t) {
 			continue
 		}
+		if rec := e.consultRec(t.ID); t.Consult != consultEnded && rec.Run != nil { // (the crash may have come before its asker's record had it)
+			_ = e.keepStageRun(rec.Asker, *rec.Run)
+		}
 		if t.Consult != consultEnded && e.consultRec(t.ID).Initiator == advisorInitiator { // (the call that waited for its advice ended with the server)
 			e.goBG(func() {
 				e.endConsult(t.ID, outcomeCancelled, "Switchboard restarted: nothing waits for its advice any more")
@@ -1788,7 +1793,7 @@ func (e *Engine) restoreConsults(threads []store.Thread) {
 						if rec.Initiator == workflowInitiator { // (workflowremoval.go)
 							why = "workflows were removed from Switchboard"
 						}
-						e.finishEnd(c, consultOutcome(c.Status), why, false)
+						e.finishEnd(c, consultOutcome(c.Status), why, false, c.Status == consultStatus[outcomeFailed])
 					}
 				})
 				continue
@@ -1806,14 +1811,14 @@ func (e *Engine) restoreConsults(threads []store.Thread) {
 				e.goBG(func() {
 					if !e.launchConsult(t.ID, "", "") {
 						if c, err := e.st.Thread(t.ID); err == nil && c.Consult == consultHandover {
-							e.endConsult(t.ID, outcomeFailed, "the server restarted before its start went through")
+							e.cutConsult(t.ID, "the server restarted before its start went through", false)
 						}
 					}
 				})
 			case rec.Task == "" && rec.Asked == 0: // (no record at all: the restart cut the start before it was written — no task to start it with and no handover can come: end it, so nothing waits on it)
 				e.goBG(func() {
 					if c, err := e.st.Thread(t.ID); err == nil && c.Consult == consultHandover {
-						e.endConsult(t.ID, outcomeFailed, "the server restarted before its start went through")
+						e.cutConsult(t.ID, "the server restarted before its start went through", false)
 					}
 				})
 			default:
@@ -1844,7 +1849,7 @@ func (e *Engine) restoreConsults(threads []store.Thread) {
 			default:
 				gone := err != nil || !remote // (restore found no container of its host's here)
 				e.goBG(func() {
-					e.endConsultIn(t.ID, outcomeFailed, "the container it ran in stopped while Switchboard restarted", gone)
+					e.cutConsult(t.ID, "the container it ran in stopped while Switchboard restarted", gone)
 				})
 			}
 		}

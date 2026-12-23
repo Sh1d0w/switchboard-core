@@ -314,7 +314,7 @@ func (e *Engine) previewLocal(out *PullPreview, pr *store.PullRequest, p *store.
 		default:
 			out.advisorSet = a != "none"
 		}
-		if out.Agent.Stages, err = e.stageStates(t, nil, false); err != nil { // (not read: closed, not open)
+		if out.Agent.Stages, err = e.stageStates(t, ""); err != nil { // (not read: closed, not open)
 			out.Agent.Stages = []stageState{{Stage: stageReviewer, State: stageMissing, Detail: "Switchboard couldn't read how its stages stand"}}
 		}
 	}
@@ -367,7 +367,7 @@ func (e *Engine) advisorReview(t *store.Thread, head time.Time) string {
 			continue
 		}
 		rec, err := e.consultRecErr(k.ID)
-		if err != nil || rec.Initiator == advisorInitiator {
+		if err != nil || rec.Initiator == advisorInitiator || rec.Stage != "" { // (a stage has its own gate)
 			continue
 		}
 		if k.Status == "running" || k.Status == "starting" {

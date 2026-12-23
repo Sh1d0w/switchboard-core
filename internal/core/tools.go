@@ -659,14 +659,16 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			}
 			// review first: its fixes are what the checks and the proof must then show
 			led := e.ledgerOf(t)
-			if err := e.reviewGate(t, led, a); err != nil { // (code changed, the code-review skill never run on it)
-				return refused(err)
-			}
-			if err := e.verifyGate(t, led, a); err != nil { // (nothing run after its last change, or a check failing)
-				return refused(err)
-			}
-			if err := e.proofGate(t, led, a); err != nil { // (a UI change never shown, or shown before its last change)
-				return refused(err)
+			if consultStage(t) == "" { // (a stage judges a change, it hands none over: a probe it wrote isn't work to review, and a check that fails is its finding)
+				if err := e.reviewGate(t, led, a); err != nil { // (code changed, the code-review skill never run on it)
+					return refused(err)
+				}
+				if err := e.verifyGate(t, led, a); err != nil { // (nothing run after its last change, or a check failing)
+					return refused(err)
+				}
+				if err := e.proofGate(t, led, a); err != nil { // (a UI change never shown, or shown before its last change)
+					return refused(err)
+				}
 			}
 			if verdict, err = e.stageVerdict(t, a); err != nil {
 				return refused(err)
@@ -711,7 +713,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		}
 		stored := reportStored(parent.ID, reportMail, reportBytes)
 		if isConsult(t) {
-			e.consultReported(t, parent, reportMail, verdict, edited, ran)
+			e.consultReported(t, parent, reportMail, verdict, branchCode(a), edited, ran)
 			e.logWork(t, e.maskText(t.ProjectID, s("result")))
 			e.tickReportTodos(t)
 			e.reportStatus(t, "done")
@@ -914,6 +916,11 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		return e.Accept(ctx, t, s("chat"), strings.ToLower(s("commit")))
 
 	case "push_branch", "open_pull_request":
+		if code := branchCode(a); code != "" && e.stageGated(t) { // (a fix pushed after its report is part of what it delivered)
+			if _, err := e.stagesOf(t, code); err != nil {
+				return "", fmt.Errorf("Switchboard couldn't read how this chat's stages stand (%v): try again", err)
+			}
+		}
 		draft := "false"
 		if v, ok := a["draft"].(bool); (ok && v) || (!ok && e.prsOwnWork(t)) { // (a helper's: a draft unless it says otherwise)
 			draft = "true"

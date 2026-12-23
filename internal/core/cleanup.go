@@ -362,6 +362,8 @@ func (e *Engine) deleteLocked(id string, all []*store.Thread, guard func(all []*
 	}
 	e.mu.Unlock()
 	for _, c := range all {
+		e.locks.Delete("stages:" + c.ID)
+		e.locks.Delete("consultreq:" + c.ID)
 		e.locks.Delete("fallback:" + c.ID) // (start: and run: stay: lockStarts holds them through the deletion)
 		e.forgetChatMemos(c.ID)
 		_ = e.st.DeleteSettings(userStoppedKey(c.ID))

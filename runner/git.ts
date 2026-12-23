@@ -1,6 +1,7 @@
 // Workspace git runs here, inside the container: mirrors and workspaces are
 // agent-writable, so the host never runs git in them.
 import { execFile } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { ctl } from "./ctl.ts";
@@ -47,11 +48,15 @@ export class GitError extends Error {
   }
 }
 
-function git(args: string[], cwd = WORK, timeout = 120_000): Promise<string> {
+async function git(args: string[], cwd = WORK, timeout = 120_000): Promise<string> {
+  return (await gitRaw(args, cwd, timeout)).trim();
+}
+
+function gitRaw(args: string[], cwd = WORK, timeout = 120_000): Promise<string> {
   const t0 = Date.now();
   return new Promise((resolve, reject) =>
     execFile("git", args, { cwd, timeout, maxBuffer: 4 << 20 }, (err, stdout, stderr) =>
-      err ? reject(new GitError(args, err, String(stderr).trim(), Date.now() - t0, timeout)) : resolve(stdout.trim()),
+      err ? reject(new GitError(args, err, String(stderr).trim(), Date.now() - t0, timeout)) : resolve(stdout),
     ),
   );
 }
@@ -344,42 +349,64 @@ export async function uncommitted(): Promise<string[]> {
   return dirty;
 }
 
-// The files changed and not committed, as "repo/path" (a report left uncommitted on purpose:
-// the proof check reads them with the branch's).
-export async function uncommittedFiles(): Promise<string[]> {
-  const out: string[] = [];
+// BranchFiles: what the chat's branch changed.
+export type BranchFiles = {
+  files: Record<string, string>; // "repo/path" → its content's git id ("" deleted)
+  unread: string[]; // the repositories git couldn't tell of: their files may be missing
+};
+
+// The files the chat's branch changed, against where it started (its base, or the default
+// branch), and with uncommitted those not committed yet: a report's proof check and the
+// project's stages read them. The chat's own branch, whatever is checked out: that's what is
+// published.
+export async function branchFiles(withUncommitted: boolean): Promise<BranchFiles> {
+  const files: Record<string, string> = {};
+  const unread: string[] = [];
+  let repos = 0;
   for (const r of REPOS) {
     const dir = path.join(WORK, r.name);
     if (!fs.existsSync(path.join(dir, ".git"))) continue;
+    repos++;
     try {
-      const status = await git(["status", "--porcelain", "--untracked-files=all", "--no-renames"], dir);
-      for (const line of status.split("\n")) if (line.length > 3) out.push(`${r.name}/${line.slice(3).replace(/^"(.*)"$/, "$1")}`);
-    } catch (e: any) {
-      throw new Error(`git status failed in ${r.name}: ${e?.message ?? e}`); // (not "nothing changed")
+      const mine = `refs/heads/${BRANCH}`;
+      const own = BRANCH !== "" && (await verify(mine, dir));
+      const base = await baseOf(r, dir);
+      if (!own || !base || (r.base && base !== r.base && base !== `origin/${r.base}`)) unread.push(r.name);
+      if (base) {
+        const f = (await git(["diff", "--raw", "-z", "--no-abbrev", "--no-renames", `${base}...${own ? mine : "HEAD"}`], dir)).split("\0");
+        for (let i = 0; i + 1 < f.length; i += 2) files[`${r.name}/${f[i + 1]}`] = f[i].endsWith(" D") ? "" : f[i].split(" ")[3];
+      }
+      if (withUncommitted) for (const [name, id] of await uncommittedIn(dir)) files[`${r.name}/${name}`] = id;
+    } catch {
+      if (!unread.includes(r.name)) unread.push(r.name);
     }
   }
-  return out;
+  if (!repos) unread.push(WORK); // (nothing git could say anything of)
+  return { files, unread };
 }
 
-// The files the chat's branch changed, as "repo/path", against where it started (its base,
-// or the default branch): the report's proof check reads them (a UI change is shown on
-// screen). A repository whose base can't be found is left out.
-export async function changedFiles(): Promise<string[]> {
-  const out: string[] = [];
-  for (const r of REPOS) {
-    const dir = path.join(WORK, r.name);
-    if (!fs.existsSync(path.join(dir, ".git"))) continue;
-    const base = await baseOf(r, dir);
-    if (!base) continue;
-    try {
-      const names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`], dir);
-      for (const n of names.split("\n")) if (n) out.push(`${r.name}/${n}`);
-    } catch (e: any) {
-      throw new Error(`git diff failed in ${r.name}: ${e?.message ?? e}`); // (not "nothing changed")
-    }
+// The files of a repository changed and not committed, each with its content's git id: the one
+// it has once committed as it is.
+async function uncommittedIn(dir: string): Promise<[string, string][]> {
+  // (untrimmed: the first line can start with a space)
+  const status = await gitRaw(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"], dir);
+  const names = status.split("\0").filter((l) => l.length > 3).map((l) => l.slice(3));
+  const ids = new Map<string, string>();
+  const regular: string[] = [];
+  for (const n of names) {
+    const st = fs.lstatSync(path.join(dir, n), { throwIfNoEntry: false });
+    if (st?.isFile()) regular.push(n);
+    else ids.set(n, st?.isSymbolicLink() ? blobId(fs.readlinkSync(path.join(dir, n))) : st ? "dir" : "");
   }
-  return out;
+  for (let i = 0; i < regular.length; i += 200) {
+    const some = regular.slice(i, i + 200);
+    const out = (await git(["hash-object", "--", ...some], dir)).split("\n");
+    some.forEach((n, j) => ids.set(n, out[j]));
+  }
+  return [...ids];
 }
+
+const blobId = (s: string) => createHash("sha1").update(`blob ${Buffer.byteLength(s)}\0${s}`).digest("hex");
 
 // Where the chat's branch started (its base, or the default branch); "" when none is found.
 async function baseOf(r: (typeof REPOS)[number], dir: string): Promise<string> {

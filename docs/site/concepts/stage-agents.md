@@ -48,7 +48,7 @@ model and effort you set, with the stage's own instructions. A tester and a revi
    it's recorded as skipped.
 2. **Tester:** once the code is committed and the agent's own checks pass. It runs and exercises the
    change. A pass that rests on a build or linter alone is refused, and so is one where the tester
-   changed the product's code itself.
+   left the product's code changed.
 3. **Reviewer:** after the tester's pass. It must load the `code-review` skill, and covers the whole
    codebase, not only the diff.
 
@@ -74,15 +74,16 @@ same check:
 - **Fixes to the review's findings don't need another test run.** After a failed review the agent
   fixes and starts the reviewer again; after a pass, it fixes what's left and hands over.
 - **When a stage can't run, the work waits.** Two runs in a row without a verdict (its model is down
-  or rate-limited, or was removed), three runs without settling the work, or a run you ended: the
+  or rate-limited, or was removed), three runs since its last pass without settling the work, or a run you ended: the
   stage is blocked, and the agent tells its coordinator. Nothing goes out with the stage left out.
   A message from the coordinator lets it try once more; a message from you, or another model for the
   stage, starts the count afresh. Clearing the stage lifts it. A run cut off by a restart doesn't count.
-- **Switchboard decides what isn't needed,** from the files it saw change. An agent can't declare a
-  stage unnecessary.
+- **Switchboard decides what isn't needed,** from what the agent's branch holds against where it
+  started, whoever or whatever put it there (an installer, a script, a merged branch); where git
+  can't tell, from the agent's steps. An agent can't declare a stage unnecessary.
 - **A stage you set applies to tasks given after it;** one you clear stops applying at once.
-- **More work after a report** is tested and reviewed again once it changes code. A fix for a
-  failing check or a merge conflict on the request isn't.
+- **More work after a report** is tested and reviewed again once it changes code, also when it was asked for
+  while the agent was reporting. A fix for a failing check or a merge conflict on the request isn't.
 - **Plain chats** get the instructions and the reminder, never a refusal. **The coordinator** has no
   stages: it delegates. An agent too deep to start another (three levels) isn't held to them: the
   agent that started it runs them on what it takes over.
