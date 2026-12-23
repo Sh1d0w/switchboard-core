@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -29,6 +30,31 @@ func canvasBrowser(t *testing.T) string {
 	}
 	t.Skip("no chromium or google-chrome on PATH")
 	return ""
+}
+
+// dumpDOM: the page's DOM once its scripts have run, and what the browser said on stderr.
+func dumpDOM(t *testing.T, browser, file string) ([]byte, string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), cdpStart+2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+		"--user-data-dir="+filepath.Join(filepath.Dir(file), "profile"), "--virtual-time-budget=8000", "--dump-dom", "file://"+file)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+	cmd.WaitDelay = 5 * time.Second
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	dom, err := cmd.Output()
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // (what a crash left behind)
+	}
+	if ctx.Err() != nil {
+		t.Fatalf("%s: no DOM in %s\n%s", browser, cdpStart+2*time.Minute, stderr.String())
+	}
+	if err != nil {
+		t.Fatalf("%s: %v\n%s", browser, err, stderr.String())
+	}
+	return dom, stderr.String()
 }
 
 // canvasProbe runs in the page once it has settled and writes, per artboard, what the browser
@@ -93,19 +119,10 @@ func TestCanvasArtboardsDontInheritTheAppTheme(t *testing.T) {
 			if err := os.WriteFile(file, []byte(head+page), 0o600); err != nil {
 				t.Fatal(err)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-			defer cancel()
-			cmd := exec.CommandContext(ctx, browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-				"--user-data-dir="+filepath.Join(dir, "profile"), "--virtual-time-budget=8000", "--dump-dom", "file://"+file)
-			var stderr strings.Builder
-			cmd.Stderr = &stderr
-			dom, err := cmd.Output()
-			if err != nil {
-				t.Fatalf("%s: %v\n%s", browser, err, stderr.String())
-			}
+			dom, stderr := dumpDOM(t, browser, file)
 			m := canvasProbeRe.FindSubmatch(dom)
 			if m == nil {
-				t.Fatalf("the page's probe didn't run: %d bytes of DOM\n%s", len(dom), stderr.String())
+				t.Fatalf("the page's probe didn't run: %d bytes of DOM\n%s", len(dom), stderr)
 			}
 			var got probe
 			if err := json.Unmarshal([]byte(html.UnescapeString(string(m[1]))), &got); err != nil {
@@ -180,19 +197,10 @@ section.artboard[data-artboard="B"] p{font-size:23px}</style></head><body>
 	if err := os.WriteFile(file, []byte(page), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, browser, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
-		"--user-data-dir="+filepath.Join(dir, "profile"), "--virtual-time-budget=8000", "--dump-dom", "file://"+file)
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	dom, err := cmd.Output()
-	if err != nil {
-		t.Fatalf("%s: %v\n%s", browser, err, stderr.String())
-	}
+	dom, stderr := dumpDOM(t, browser, file)
 	m := canvasProbeRe.FindSubmatch(dom)
 	if m == nil {
-		t.Fatalf("the page's probe didn't run: %d bytes of DOM\n%s", len(dom), stderr.String())
+		t.Fatalf("the page's probe didn't run: %d bytes of DOM\n%s", len(dom), stderr)
 	}
 	type board struct {
 		Family, Size, Color, Background, Page string

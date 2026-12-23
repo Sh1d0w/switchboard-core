@@ -286,7 +286,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** every widget follows the scope except Today and Machines, which are server-wide; a failed automation stays marked failed in Moving now; a chat waiting on you is in Needs you, not Moving now, unless its task list is under way; a chat's row opens it; the counts match the sidebar's states; on the desktop exactly one row is lit, the one under the pointer, and it stays lit, without dropping out or fading back in, while chats, the inbox, plans and requests update (rows are matched by id, so one that stays is never remade).
 - **API / events / tools:** API: `GET /threads`, `GET /threads/{id}` (todos), `GET /inbox`, `GET /automations`, `GET /machines`, `GET /machines/{id}/usage`, `GET /usage?days=1` (read again when a chat changes and every 30 s), `GET /projects/{id}/pulls`; events: `todo_update`.
 - **Desktop:** sidebar entry above Automations; Ctrl+D. Row hover as above.
-- **Android:** drawer entry above Automations; one column; the time chip reloads.
+- **Android:** drawer entry above Automations; one column, led by Needs you, which is hidden while nothing waits; the time chip reloads.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ### CHAT-012 · The chat dock
