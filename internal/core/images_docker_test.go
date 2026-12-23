@@ -12,12 +12,13 @@ import (
 // apt's own error lines, as docker build prints them, and nothing else.
 func TestAptError(t *testing.T) {
 	for line, want := range map[string]string{
-		"#7 3.512 E: Unable to locate package qml6-module-qtquick-effects": "E: Unable to locate package qml6-module-qtquick-effects",
-		"#7 0.9 E: Package 'x' has no installation candidate\r":            "E: Package 'x' has no installation candidate",
-		"#7 3.512 W: Some index files failed to download":                  "",
-		"#7 3.512 Setting up E: fake":                                      "",
-		"E: not from a build step":                                         "",
-		"#7 DONE 3.6s":                                                     "",
+		"#7 3.512 E: Unable to locate package qml6-module-qtquick-effects":   "E: Unable to locate package qml6-module-qtquick-effects",
+		"#7 0.9 E: Package 'x' has no installation candidate\r":              "E: Package 'x' has no installation candidate",
+		"#7 0.336 Reading state information...E: Unable to locate package x": "E: Unable to locate package x",
+		"#7 3.512 W: Some index files failed to download":                    "",
+		"#7 3.512 Setting up E: fake":                                        "",
+		"E: not from a build step":                                           "",
+		"#7 DONE 3.6s":                                                       "",
 	} {
 		if got := aptError(line); got != want {
 			t.Errorf("%q: %q, want %q", line, got, want)
