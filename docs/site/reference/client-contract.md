@@ -188,7 +188,7 @@ Servers older than the network modes answer without `network`: hide the section.
 
 <!-- source: internal/api/api.go (whoami); internal/api/network.go (Network.Summary); internal/listen/status.go; internal/api/update.go:70-73; Sh1d0w/switchboard:src/ServerPane.qml -->
 
-The desktop compares API levels, not versions (`Backend::compareApi`): it speaks `C = 2` and works with servers from `C_min = 1` on, against the server's `api_min`..`api` from `/whoami` (no `api_min`: `api_min = api`, while a present `api_min` of 0 is taken as given; no `api`, or one ≤ 0: no comparison):
+The desktop compares API levels, not versions (`Backend::compareApi`): it speaks `C = 2` (3 once the swbctl it pins speaks it) and works with servers from `C_min = 1` on, against the server's `api_min`..`api` from `/whoami` (no `api_min`: `api_min = api`, while a present `api_min` of 0 is taken as given; no `api`, or one ≤ 0: no comparison):
 
 - `C < api_min`: `app-too-old`. `api < C_min`: `server-too-old`.
 - `C < api`: `app-older`. `api < C`: `server-older`. Equal: `same`.
@@ -1463,12 +1463,12 @@ Kinds: `markdown`, `plan` (rendered as markdown), `code` (monospace source), `ht
 
 ### Model picker
 
-One list names and lays out models the same way wherever one is chosen: the chat's model chip, Project settings (default, agent, fallback and advisor model), Settings → Models (default advisor, memory search), an automation's editor, Memory's housekeeping and Operator.
+One list names and lays out models the same way wherever one is chosen: the chat's model chip, Project settings (default, agent and fallback model, the stage agents), Settings → Models (memory search), an automation's editor, Memory's housekeeping and Operator.
 
 - **A model's name:** the user's own (`caps.label_user`) exactly as typed. Else a Claude model's id tidied: `claude-opus-5-6` is "Opus 5.6", `claude-3-5-sonnet-20241022` is "Sonnet 3.5" (a vendor's path before the last `/` is dropped; an id with a suffix such as `:batch` isn't tidied). Else the vendor's `caps.label` without "Vendor: " and "Claude " in front. Else the id after its last `/`. Two models of one account that read the same show their ids instead (never in place of the user's own name).
 - **The account** (the provider's name) shows only when another account has a model of that name.
 - **Closed** (the chip, a setting's field): "Opus 5.6 · Claude Personal", the account muted. Short of room, the account shortens and then goes; the name stays whole. The desktop's tooltip has what was left out.
-- **Open:** a search field ("Search models or accounts") with the number of models, then the setting's own choices ("None", "Server default", "Off for this project"…), then the models under a header per account (the provider kind's icon, its name, "subscription" or "API key"), which stays on top while its models scroll. Claude accounts list the newest version first; others keep the server's order. The chosen model has a check.
+- **Open:** a search field ("Search models or accounts") with the number of models, then the setting's own choices ("None", "Wait and retry"…), then the models under a header per account (the provider kind's icon, its name, "subscription" or "API key"), which stays on top while its models scroll. Claude accounts list the newest version first; others keep the server's order. The chosen model has a check.
 - **Older models fold** under "N older models" at the end of their account: a family's versions below its highest (`claude-opus-4-8` beside `claude-opus-5-6`). A date in the id (`gpt-5-2025-08-07`) is no version, and a four-digit stamp (`mistral-large-2411`) only orders models of the same version. The chosen model never folds, nor does a name without a version.
 - **Searching** gives one flat list: every word typed must be in the model's name, id or account, in any case. Most words in the name first, then the newest version, then the accounts' order. Each row names its account, the matches are marked, and older models are included.
 - **A row** has the context size (`caps.context_user`, else `caps.context`: "400k", "1M", "1.5M", in thousands and millions, not 1024s, with a dot in every language) and only the exceptions: **chat only** (yellow, the row dimmed; it can still be picked for a chat) when `caps.tools` is `false`; **untested** (yellow, `circle-alert`) when the model has `untested`: a self-hosted model whose capability test hasn't run, so its chats can't see images; **testing** (`loader`) while `testing` is set. Tools, vision and reasoning are in Settings → Models.
@@ -1476,6 +1476,21 @@ One list names and lays out models the same way wherever one is chosen: the chat
 - **The chat's picker** opens from the composer's model chip, the one place the chat's model shows (desktop: a click, or Ctrl+P → Switch model; Android: a tap opens the sheet), with the effort in effect after the name and its effort row under the list. Picking another model sends `PATCH /threads/{id}` `{model_id}`. The note says: "Switching writes a handoff summary and starts a new session. Files and branch stay as they are." (Android: "Switching starts a new session with a handoff summary.")
 
 <!-- source: Sh1d0w/switchboard:src/modelnames.cpp; Sh1d0w/switchboard:src/ModelList.qml, ModelSelect.qml, ModelText.qml, ModelPicker.qml, ModelChip.qml; Sh1d0w/switchboard-android:core/src/main/java/app/switchboard/core/model/ModelNames.kt; internal/core/claudesub.go (the labels) -->
+
+### Stage agents
+
+Project settings → **Stage agents** ([what they are](../concepts/stage-agents.md)), after Models: one row per stage, in this order, saved with the rest of the form.
+
+| Stage | Description |
+|---|---|
+| **Planner** | Plans a feature or fix once the agent has researched it, before it implements. |
+| **Advisor** | Gives a second opinion when an agent is stuck or unsure. |
+| **Tester** | Builds, runs and exercises the finished work, and passes or fails it. |
+| **Reviewer** | Code-reviews the work once the tester passes. |
+
+- **The model** is the model picker above, its first choice "None". Planner, tester and reviewer list only models that can run agents (`caps.tools` isn't `false`, and not an embedding model); the advisor lists every model.
+- **The effort** has "Default" and the picked model's `caps.efforts`, in their order; it's disabled when there is no model or the model has none. A stored effort the model doesn't list still shows as the choice. Picking another model keeps the effort when that model has it, else goes back to Default.
+- **Below API level 3** (`whoami.api`): no Stage agents section. The advisor stays where it was: in Project settings → Models ("Server default", "Off for this project" or a model, sent as `advisor`) and Settings → Models (`/settings/advisor`). From level 3 on neither is shown, and a client sends `stages`, never `advisor`.
 
 ### Untested models
 
@@ -1489,7 +1504,7 @@ One list names and lays out models the same way wherever one is chosen: the chat
 
 - A client holds a copy of `GET /models` and `GET /providers`. It loads them at the start, on every `models` event, after the stream reconnects (the server may have been updated, and its Claude Code with it), and when a view that shows them opens: Settings → Models, project settings, the model picker, an automation's editor, Memory's housekeeping. No timer; a failed load keeps the copy it has.
 - Settings → Models and project settings ask `GET /models?fresh=1`, so the server also asks the vendors again (see the REST reference); a `models` event brings what's new.
-- A model that is set (a project's default, agent, fallback or advisor model, the server's advisor, an automation's or housekeeping's model) always shows as the choice, whether or not the client's copy has it: its name when known, else the id's part after the last `/` (a Claude id tidied), with "not available" in the account's place once the lists have loaded. It is never shown as another model or as none, and saving something else never changes it: `PATCH /projects/{id}` carries a model's key only when the user's choice differs from what the project has.
+- A model that is set (a project's default, agent or fallback model, a stage agent, an automation's or housekeeping's model) always shows as the choice, whether or not the client's copy has it: its name when known, else the id's part after the last `/` (a Claude id tidied), with "not available" in the account's place once the lists have loaded. It is never shown as another model or as none, and saving something else never changes it: `PATCH /projects/{id}` carries a model's key only when the user's choice differs from what the project has, and in `stages` only the stages that differ.
 
 <!-- source: Sh1d0w/switchboard:src/ChatPane.qml (chatUntestedChip); Sh1d0w/switchboard:src/ModelsPane.qml (untestedChip); Sh1d0w/switchboard:src/ModelPicker.qml; internal/core/modeltest.go -->
 
@@ -1505,7 +1520,7 @@ One list names and lays out models the same way wherever one is chosen: the chat
   - **The token's form, checked before sending:** strip every space and line break from the pasted token (a terminal wraps it). A setup-token (`sk-ant-oat…`) is taken only for `claude-subscription`, and only a setup-token is: an API key there is refused, and a setup-token pasted as another kind's key is refused with "add it as a Claude subscription". The server refuses both with `400` all the same.
   - **A server without the kind** (before 1.10) answers `400` "unknown provider kind": show "This server doesn't offer Claude subscriptions yet: update it, then add it again." rather than the raw error.
   - **Typed keys don't linger:** the token or key field is cleared when the kind changes and when the page or dialog closes.
-  - Its models can't be Operator's model or be tested: the server refuses each with a message to show. They can be the advisor (server or project: the advice runs as a read-only guest agent); a server from before that refuses it with `400` and a message to show. Advisor pickers list every model of every provider; the memory-search picker keeps its own list (no subscription models).
+  - Its models can't be Operator's model or be tested: the server refuses each with a message to show. They can be stage agents, the advisor included (its advice runs as a read-only guest agent); a server from before that refuses it with `400` and a message to show. Advisor pickers list every model of every provider; the memory-search picker keeps its own list (no subscription models).
 - **Every provider card: Rename** in place (`PATCH /providers/{id}` `{name}`): 1 to 60 characters, unique whatever the case; a `409` keeps the field open with the server's error. Other clients hear the transient `provider` event and reload names (model picker groups, mention rows, tokens' account part).
 
 <!-- source: internal/api/api.go (PATCH /providers/{id}, PATCH /threads/{id}); internal/core/effort.go; internal/core/providers.go -->

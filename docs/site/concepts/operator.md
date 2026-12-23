@@ -101,7 +101,7 @@ plain text, never clickable.
 
 When a change would help, Operator proposes it as a card. The card is the server's, written from
 the change itself: what it changes (shown as a diff, before in red, after in green), what that
-does, and a red line when the change sends a project's data somewhere new (a model or advisor on
+does, and a red line when the change sends a project's data somewhere new (a model or stage agent on
 a provider outside your network). Operator's own words are one line at the bottom.
 
 Operator can propose:
@@ -109,17 +109,16 @@ Operator can propose:
 | Change | Applies as |
 |---|---|
 | A model's display name, prices or context size | Settings → Models |
-| A project's models (default, agents', fallback), default effort, advisor, Docker or Android for agents, machine labels | Project settings |
+| A project's models (default, agents', fallback), default effort, stage agents, Docker or Android for agents, machine labels | Project settings |
 | Tighter project permissions: Ask instead of Auto, a stricter network, fewer allowed domains | Project settings (only ever stricter) |
 | A machine's capacity or image cache | Settings → Machines |
 | Turning an automation off | Automations |
-| The server's default advisor | Settings → Models → Advisor |
 | Stopping a chat (and its agents), restarting it, or retrying a start that failed | The chat's own Stop, and a fresh start |
 | Sending a message to an agent (a project's orchestrator, or any chat) | Your own message in that chat |
 | The project's bootstrap script (`project_bootstrap_save`) | The chat's approval card: the image is built from the script first, and it is saved only if that build succeeds |
 
 A project conversation proposes changes to its own project: its settings, automations and
-chats. Models, machines and the server's default advisor are shared by every project, so
+chats. Models and machines are shared by every project, so
 Operator proposes those from a **server** conversation only.
 
 The bootstrap script is the one change that isn't an Operator proposal card: it goes through

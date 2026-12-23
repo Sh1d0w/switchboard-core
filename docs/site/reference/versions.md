@@ -34,7 +34,7 @@ Only those two shapes count as development builds: a development machine takes i
 | `protocol` | `core.ProtocolVersion` | inside `core.Version`, which a machine sends on hello | the control plane and its machines stop understanding each other |
 | `setup_schema` | `core.SetupSchema` | the `hello` line of `swbctl setup … --json` | an existing event of that stream changes meaning |
 
-Today: `api` 2, `api_min` 1, `protocol` 7, `setup_schema` 1.
+Today: `api` 3, `api_min` 1, `protocol` 7, `setup_schema` 1.
 
 `swbctl version --json` prints them for a binary:
 
@@ -50,6 +50,7 @@ Today: `api` 2, `api_min` 1, `protocol` 7, `setup_schema` 1.
 |---|---|---|
 | 1 | 0.1.0 | (the first level) |
 | 2 | 0.1.0.r976 | `@model` in a chat other than the coordinator asks a consult agent instead of switching the chat's model: threads' `consult`, the consult events, `POST /threads/{id}/end-consult` |
+| 3 | 1.19.0 | A project's [stage agents](../concepts/stage-agents.md): `stages` on projects and `PATCH /projects/{id}` (a client shows its Stage agents section from this level on). `advisor` stays as the advisor stage's model: `"off"` for none, and `""` now sets none. The server's default advisor is gone: `GET /settings/advisor` answers none, `PUT` refuses a model, and the `advisor` event isn't sent |
 
 Version 1.0.0 adds `api_min` and the two headers below. They are additive, so they raise nothing.
 
@@ -142,8 +143,8 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 ## compat.json
 
 ```json
-{"api": 2, "api_min": 1, "protocol": 7, "setup_schema": 1,
- "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}],
+{"api": 3, "api_min": 1, "protocol": 7, "setup_schema": 1,
+ "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}, {"api": 3, "since": "1.19.0", "what": "…"}],
  "clients": {"desktop": {"released_api": 2, "range_since": "1.0.0"},
              "android": {"released_api": 2, "range_since": "1.0.0"}},
  "keys": {"health": ["api", "api_min", "mode", "ok", "time", "version"],

@@ -111,13 +111,12 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 | `set_model_context` | model | Context size |
 | `set_project_models` | project | Default model, agent model, fallback model |
 | `set_project_effort` | project | Default effort |
-| `set_project_advisor` | project | Advisor |
+| `set_project_stage` | project | Planner, Advisor, Tester or Reviewer (one a proposal): its model and effort |
 | `set_project_resources` | project | Docker for agents, Android devices, Browser for agents |
 | `set_project_machines` | project | Machines (labels) |
 | `tighten_project_permissions` | project | Permission mode, network, allowed domains (only ever stricter) |
 | `set_machine_limits` | machine | Capacity, image cache |
 | `disable_automation` | automation | On |
-| `set_advisor_model` | server | Server's advisor |
 | `send_message` | chat | Message: the text, sent to the chat as the user's own message when approved ([below](#send_message)) |
 | `stop_chat`, `restart_chat`, `retry_start` | chat | State (a chat in another state than when proposed, or archived or taken out of the archive since, is `stale`). A restart or a retry isn't proposed for an archived chat, and an archived chat makes its card `stale` when approved: either would take it out of the archive. |
 

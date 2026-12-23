@@ -127,7 +127,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 2, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 3, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
  "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
@@ -147,7 +147,7 @@ as the server has it now; absent for an unpaired caller).
 
 `updatable` is true when the server can restart itself and may write the folder its binary is in. A server installed by a package can't replace its own binary, so it reports `false`. `restartable` is true when it can restart itself at all.
 
-`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "api": 2, "api_min": 1, "time": "<RFC 3339 time, UTC>"}`.
+`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "api": 3, "api_min": 1, "time": "<RFC 3339 time, UTC>"}`.
 
 `api` is the client API level this server speaks, `api_min` the oldest it still serves (the same two numbers as the `Switchboard-Api` header).
 
@@ -261,7 +261,8 @@ A **project** has these fields:
 | `default_model` | Model id for new chats |
 | `default_agent_model` | Model agents start on unless one is named (`""`: the model of the chat that starts them); a model that can't use tools is refused |
 | `fallback_model` | Model chats switch to when their provider keeps limiting requests (`""`: wait) |
-| `advisor` | The model its agents and plain chats consult (`""`: the server's default, `"off"`: none, or a model id) |
+| `stages` | Its [stage agents](../concepts/stage-agents.md): `{"planner": {"model", "effort"}, "advisor": {…}, "tester": {…}, "reviewer": {…}}`, always all four (`"model": ""`: none; `"effort": ""`: the default). A write may name some of them: one left out stays, one given is replaced whole (`model` required), `null` clears it. Refused: an unknown stage or model, an effort the model doesn't take, and for any but the advisor a model that can't run agents (API level 3) |
+| `advisor` | The advisor stage's model alone, for clients before level 3: a model id, or `"off"` for none (`""` clears it too). Setting it keeps the stage's effort when the new model takes it; ignored when `stages` has `advisor` |
 | `default_effort` | The reasoning effort its chats use when they set none, for models that take that level (`""`: the model's default). Any of `minimal`, `low`, `medium`, `high`, `xhigh`, `max` |
 | `network` | `open`, `restricted` or `none` |
 | `allow` | For `restricted`: domains, `*.` wildcards or `@presets` |
@@ -505,8 +506,8 @@ curl -s -X POST "$SB/api/v1/threads/<thread id>/attachments?name=error.png" \
 | --- | --- | --- |
 | `POST` | `/api/v1/threads/{id}/done` | Mark a chat done: archive it and its agents, free their disk |
 | `POST` | `/api/v1/projects/{id}/archive/delete` | Delete archived chats |
-| `GET` | `/api/v1/settings/advisor` | The server's default advisor: `{"model"}` (`""`: none) |
-| `PUT` | `/api/v1/settings/advisor` | Set it (`{"model"}`; an unknown model is `400`) |
+| `GET` | `/api/v1/settings/advisor` | For clients before level 3: always `{"model": ""}`. The server has no default advisor (see `stages` on a project) |
+| `PUT` | `/api/v1/settings/advisor` | For clients before level 3: a model is refused (`400`), `""` accepted |
 | `GET` | `/api/v1/settings/retention` | How long archived chats are kept |
 | `PUT` | `/api/v1/settings/retention` | Change it |
 

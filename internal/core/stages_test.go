@@ -101,6 +101,9 @@ func TestStageModelGone(t *testing.T) {
 	if _, err := patchStages(t, e, p.ID, `{"stages":{"tester":{"model":"`+id("able")+`"}}}`); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := e.PatchProject(context.Background(), p.ID, ProjectPatch{DefaultModel: ptr(id("plain"))}); err != nil {
+		t.Fatal(err)
+	}
 	if use := e.modelInUse(id("able")); use != "project Harbor Lights (its tester)" {
 		t.Errorf("a tester's model is in use by %q", use)
 	}
@@ -117,7 +120,7 @@ func TestStageModelGone(t *testing.T) {
 // Running chats reload when any slot changes, and not when a patch changes none.
 func TestStageChangeReloadsChats(t *testing.T) {
 	a := newAdvisorSetup(t)
-	rt := &threadRT{id: a.helper.ID, ch: make(chan struct{})}
+	rt := &threadRT{id: a.helper.ID, ch: make(chan struct{}), machine: store.LocalMachine}
 	a.e.mu.Lock()
 	a.e.rts[a.helper.ID] = rt
 	a.e.mu.Unlock()

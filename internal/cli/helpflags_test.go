@@ -81,7 +81,7 @@ func commandPaths() [][]string {
 	}
 	// written as "pause|resume|run|rm|runs <id>" or only in an error's usage
 	for _, p := range []string{"automation pause", "automation resume", "automation run", "automation rm",
-		"schedule add", "schedule list", "schedule run", "schedule rm", "advisor off"} {
+		"schedule add", "schedule list", "schedule run", "schedule rm"} {
 		add(strings.Fields(p))
 	}
 	return out
