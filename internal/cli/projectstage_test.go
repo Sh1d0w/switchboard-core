@@ -12,7 +12,7 @@ import (
 // model of its own when the server has it.
 func TestProjectSetStage(t *testing.T) {
 	var sent string
-	fakeServer(t, "1-3", "", func(w http.ResponseWriter, r *http.Request) {
+	fakeServer(t, "1-3", `{"api":3,"api_min":1}`, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v1") {
 		case "GET /models":
 			_, _ = io.WriteString(w, `[{"id":"pv/a"},{"id":"pv/a:free"}]`)
@@ -55,9 +55,12 @@ func TestProjectSetStage(t *testing.T) {
 
 // A server below level 3 would ignore the field and answer as if it were saved: refused first.
 func TestProjectSetStageOnAnOlderServer(t *testing.T) {
-	patched := false
+	patched, sent := false, ""
 	fakeServer(t, "1-2", `{"api":2,"api_min":1,"version":"1.18.0"}`, func(w http.ResponseWriter, r *http.Request) {
-		patched = patched || r.Method == "PATCH"
+		if r.Method == "PATCH" {
+			b, _ := io.ReadAll(r.Body)
+			patched, sent = true, string(b)
+		}
 		_, _ = io.WriteString(w, `{}`)
 	})
 	if err := projectCmd([]string{"set", "pj", "--stage", "tester=pv/a"}); err == nil || patched {
@@ -65,5 +68,20 @@ func TestProjectSetStageOnAnOlderServer(t *testing.T) {
 	}
 	if err := projectCmd([]string{"set", "pj", "--advisor", "off"}); err != nil || !patched {
 		t.Errorf("--advisor on level 2: %v, patched %v", err, patched)
+	}
+	if err := projectCmd([]string{"set", "pj", "--advisor", "default"}); err != nil || strings.TrimSpace(sent) != `{"advisor":""}` {
+		t.Errorf("--advisor default on level 2: %v, sent %s", err, sent)
+	}
+}
+
+// Nor is --stage sent to a server that doesn't say its level.
+func TestProjectSetStageOnAnUnknownLevel(t *testing.T) {
+	patched := false
+	fakeServer(t, "", "", func(w http.ResponseWriter, r *http.Request) {
+		patched = patched || r.Method == "PATCH"
+		_, _ = io.WriteString(w, `{}`)
+	})
+	if err := projectCmd([]string{"set", "pj", "--stage", "tester=pv/a"}); err == nil || patched {
+		t.Errorf("--stage on an unknown level: %v, patched %v", err, patched)
 	}
 }

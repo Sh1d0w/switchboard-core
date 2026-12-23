@@ -69,7 +69,15 @@ func projectBody(fs *flag.FlagSet, bootstrap, hook, model, network, allow *strin
 		body["default_agent_model"] = fs.Lookup("agent-model").Value.String()
 	}
 	if set["advisor"] { // (the advisor slot's model alone: a model id, or off)
-		body["advisor"] = fs.Lookup("advisor").Value.String()
+		v := fs.Lookup("advisor").Value.String()
+		if v == "default" { // (a server below level 3 has a default one, asked for with "")
+			if have, err := serverLevel(); err != nil {
+				return nil, err
+			} else if have > 0 && have < 3 {
+				v = ""
+			}
+		}
+		body["advisor"] = v
 	}
 	if set["stage"] {
 		if err := needLevel(3, "stage agents"); err != nil {

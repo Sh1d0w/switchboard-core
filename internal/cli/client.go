@@ -146,17 +146,32 @@ func orUnknown(s string) string {
 	return s
 }
 
-// needLevel refuses a flag a server below level doesn't know: it would ignore the field and
-// answer as if it were saved.
-func needLevel(level int, what string) error {
+// serverLevel is the server's level, 0 when it didn't say one.
+func serverLevel() (int, error) {
 	if err := checkLevels(nil); err != nil {
-		return err
+		return 0, err
 	}
 	s := &serverLevels
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.known && s.max < level {
-		return fmt.Errorf("this server (level %d) has no %s: swbctl server update", s.max, what)
+	if !s.known {
+		return 0, nil
+	}
+	return s.max, nil
+}
+
+// needLevel refuses a flag a server below level doesn't know: it would ignore the field and
+// answer as if it were saved.
+func needLevel(level int, what string) error {
+	have, err := serverLevel()
+	if err != nil {
+		return err
+	}
+	if have == 0 {
+		return fmt.Errorf("couldn't read this server's API level, which %s need (%d or later): try again, or run swbctl server update", what, level)
+	}
+	if have < level {
+		return fmt.Errorf("this server (level %d) has no %s: swbctl server update", have, what)
 	}
 	return nil
 }
