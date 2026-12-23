@@ -22,6 +22,7 @@ type stageRig struct {
 func newStageRig(t *testing.T, stages ...string) *stageRig {
 	t.Helper()
 	e, model, lead, agent := consultSetup(t)
+	e.consultSeams = &consultSeams{start: func(string) {}} // (no container here: the test plays the stage)
 	s := &stageRig{e: e, model: model, lead: lead, agent: agent, rt: &threadRT{id: agent.ID, ch: make(chan struct{})}}
 	s.set(t, stages...)
 	if err := e.stagesAtStart(agent); err != nil {
@@ -568,7 +569,7 @@ func TestStageGateStoreFails(t *testing.T) {
 	s := newStageRig(t, stageTester)
 	s.edit(s.agent.ID, "app/main.go")
 	s.mustAsk(t, stageTester)
-	s.e.consultSeams = &consultSeams{record: func(string) (string, error) { return "", errors.New("disk") }}
+	s.e.consultSeams.record = func(string) (string, error) { return "", errors.New("disk") }
 	if _, err := s.e.stageGate(s.agent, nil, "report"); err == nil || !strings.Contains(err.Error(), "try again") {
 		t.Errorf("the gate with the store failing: %v", err)
 	}

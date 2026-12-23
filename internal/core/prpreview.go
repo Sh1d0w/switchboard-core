@@ -425,7 +425,7 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 	}
 	for _, s := range p.Agent.Stages {
 		if s.Stage != stagePlanner {
-			g = append(g, PRGate{Key: s.Stage, OK: s.ok(), Label: stageLabel(s), Detail: s.Detail, State: s.State})
+			g = append(g, stageGateOf(s))
 		}
 	}
 	g = append(g, []PRGate{

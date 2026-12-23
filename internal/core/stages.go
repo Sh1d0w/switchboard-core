@@ -453,7 +453,7 @@ func (v *stageView) state(stage string) stageState {
 	case last.Verdict == verdictPass:
 		return set(stageStale, "code changed after it began")
 	case last.Verdict == verdictFail:
-		return set(stageFailed, map[string]string{stageTester: "the tester failed this work", stageReviewer: "the reviewer failed this work"}[stage])
+		return set(stageFailed, "it found something to fix")
 	case len(runs) > 0:
 		return set(stageMissing, "it didn't finish: "+strings.TrimSuffix(runs[len(runs)-1].Why, "."))
 	}
@@ -535,7 +535,7 @@ func stageAsk(s stageState, then string) string {
 	case stageUnread:
 		return fmt.Sprintf("not yet: the %s's report (%s) isn't acknowledged. Act on it, call switchboard_ack_consult, then %s.", s.Stage, s.Consult, then)
 	case stageFailed:
-		return fmt.Sprintf("not yet: %s. Fix what its report says, commit, run your checks again, then %s again, and %s once it passes.", s.Detail, start, then)
+		return fmt.Sprintf("not yet: the %s failed this work. Fix what its report says, commit, run your checks again, then %s again, and %s once it passes.", s.Stage, start, then)
 	case stageStale:
 		return fmt.Sprintf("not yet: you changed code after the tester began, so its pass doesn't cover this work. Commit, run your checks, then %s again, and %s once it passes.", start, then)
 	case stageBlocked:
@@ -896,10 +896,20 @@ var stageWhen = map[string]string{
 		"on a fail, start it again after the fixes. Small fixes after a pass need no second round.",
 }
 
-// stageLabel: a stage's gate on a request, as the apps show it.
+func stageName(stage string) string { return strings.ToUpper(stage[:1]) + stage[1:] }
+
+// stageGateOf is a stage's gate on a request. Its detail stands alone: apps that don't know the
+// key show it by itself.
+func stageGateOf(s stageState) PRGate {
+	g := PRGate{Key: s.Stage, OK: s.ok(), Label: stageLabel(s), State: s.State}
+	if s.Detail != "" {
+		g.Detail = stageName(s.Stage) + ": " + s.Detail
+	}
+	return g
+}
+
 func stageLabel(s stageState) string {
-	name := strings.ToUpper(s.Stage[:1]) + s.Stage[1:]
-	return name + map[string]string{stagePassed: " passed", stageNotNeeded: " not needed", stageRunning: " running", stageUnread: " passed, not taken in yet",
+	return stageName(s.Stage) + map[string]string{stagePassed: " passed", stageNotNeeded: " not needed", stageRunning: " running", stageUnread: " passed, not taken in yet",
 		stageFailed: " failed", stageStale: " pass is out of date", stageWaiting: " waits for the tester", stageBlocked: " can't run"}[s.State] +
 		map[bool]string{true: " hasn't passed"}[s.State == stageMissing]
 }

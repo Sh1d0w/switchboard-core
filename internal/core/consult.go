@@ -922,6 +922,7 @@ func (e *Engine) takeBackGuest(host *threadRT, id string) (*threadRT, error) {
 
 // consultSeams stand in, in tests, for what needs Docker or a machine.
 type consultSeams struct {
+	start        func(id string)                        // startGuest
 	hostUp       func(hostID string) (bool, error)      // a local host's container runs (err: Docker couldn't tell)
 	sweep        func(hostID, id string) (int, error)   // sweepGuest
 	config       func(id string, remove bool) error     // writeConsultConfig, removeConsultConfig
@@ -966,6 +967,10 @@ func (e *Engine) hostRunning(rt *threadRT) bool {
 // isn't running), its config, then its runtime and consult_start (launchGuest). It must call
 // in within consultStartWait.
 func (e *Engine) startGuest(id string) {
+	if s := e.consultSeams; s != nil && s.start != nil {
+		s.start(id)
+		return
+	}
 	if _, on := e.consultWatch.LoadOrStore("start:"+id, true); on {
 		return // (one start at a time: restore ran again)
 	}
