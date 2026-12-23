@@ -1207,11 +1207,18 @@ func (e *Engine) helpersAtWork(t *store.Thread) ([]store.Thread, bool) {
 	}
 	pending, _ := e.st.PendingMailCounts() // (one query, not one per agent: this runs on every wake of a wait)
 	for _, k := range kids {
-		if e.busy(k.ID) || working(&k) || (pending[k.ID] > 0 && k.Status != "error") || e.busyHelpers(k.ID, 1) || e.ModelWaitOf(k.ID) != nil { // (waiting for its model, it carries on by itself: modelwait.go)
+		if e.busy(k.ID) || working(&k) || (pending[k.ID] > 0 && k.Status != "error") || e.busyHelpers(k.ID, 1) || e.consultEnding(&k) || e.ModelWaitOf(k.ID) != nil { // (waiting for its model, it carries on by itself: modelwait.go)
 			return kids, true
 		}
 	}
 	return kids, false
+}
+
+// consultEnding: the word that this consult ended is on its way: it's being shut down, or it's a
+// stage whose turn ended (consultTurnEnded asks it for its report or ends it).
+func (e *Engine) consultEnding(k *store.Thread) bool {
+	closing := k.Consult == consultEnded && time.Since(time.UnixMilli(k.Updated)) < time.Minute
+	return (closing || k.Consult == consultWorking && consultStage(k) != "") && e.consultRec(k.ID).Outcome == ""
 }
 
 // sayIdleNow: wait_for_messages may answer at once that no helper is at work, unless it just

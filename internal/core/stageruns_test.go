@@ -565,11 +565,18 @@ func TestStageTurnWithoutReport(t *testing.T) {
 	if ms, _ := s.e.st.TakeMail(id, 10, false); len(ms) != 1 || !strings.Contains(ms[0].Body, "verdict") {
 		t.Fatalf("not asked for its report: %+v", ms)
 	}
+	s.e.setStatus(c, "error")
+	if _, busy := s.e.helpersAtWork(s.agent); !busy {
+		t.Error("its asker is told nothing is on its way while the stage is being ended")
+	}
 	s.e.stageTurnEnded(c, s.e.consultRec(id))
 	waitFor(t, func() bool {
 		c, _ := s.e.st.Thread(id)
 		return c.Consult == consultEnded && s.e.consultRec(id).Outcome != ""
 	})
+	if _, busy := s.e.helpersAtWork(s.agent); busy {
+		t.Error("an ended stage still counts as at work")
+	}
 	s.check(t, "tester missing")
 }
 
