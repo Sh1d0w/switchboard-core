@@ -28,7 +28,10 @@ shows progress). Hover one to remove it; removing deletes it from the server at 
 Send with or without text. In the chat, images show as a grid (one alone as a thumbnail) and
 other files as cards (click to open or save), also after a restart. Click a picture to see it
 full size: the viewer steps through that message's pictures (arrows or Left/Right), shows
-"2 / 5" and each picture's caption, and zooms with the wheel or a double-click.
+"2 / 5" and each picture's caption. A long screenshot opens fitted to the window: double-click it
+to read it, drag to move down it, and double-click again to see it whole. The wheel, the buttons
+at the top and [the keys](../reference/keyboard-shortcuts.md#in-the-picture-viewer) zoom too. On
+Android pinch or double-tap, and drag or fling; the buttons are at the bottom.
 
 To keep a picture, hover it and click the **download** button in its corner, or click
 **Download** beside the viewer's close button. You get the original file, not the smaller copy
