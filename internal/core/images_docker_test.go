@@ -39,15 +39,17 @@ func TestBootstrapBuildFailsOnAptErrors(t *testing.T) {
 			_ = exec.Command("docker", "rmi", "-f", id).Run()
 		}
 	})
-	script := "apt-get update -qq && apt-get install -y --no-install-recommends no-such-package-sb && rm -rf /var/lib/apt/lists/*\necho went on"
+	// (no apt-get update: a package that isn't there fails the same without lists, and a mirror's bad moment can't fail the test)
+	script := "apt-get install -y --no-install-recommends no-such-package-sb && rm -rf /var/lib/apt/lists/*\necho went on"
 	_, err := b.Project(context.Background(), ImageRequest{ProjectID: pid, Bootstrap: script}, func(string) {})
 	if err == nil || !strings.Contains(err.Error(), "Unable to locate package no-such-package-sb") || !strings.Contains(err.Error(), "&&") {
 		t.Fatalf("a failed install built: %v", err)
 	}
 	// a script that handles apt's errors itself says so, and builds
-	handled := "# " + aptErrorsHandled + "\napt-get update -qq\napt-get install -y no-such-package-sb || echo 'falling back'"
-	if _, err := b.Project(context.Background(), ImageRequest{ProjectID: pid, Bootstrap: handled}, func(string) {}); err != nil {
-		t.Errorf("a script that handles apt's errors: %v", err)
+	handled := "# " + aptErrorsHandled + "\napt-get install -y no-such-package-sb || echo 'falling back'"
+	var said strings.Builder
+	if _, err := b.Project(context.Background(), ImageRequest{ProjectID: pid, Bootstrap: handled}, func(l string) { said.WriteString(l + "\n") }); err != nil {
+		t.Errorf("a script that handles apt's errors: %v\n%s", err, said.String())
 	}
 	// Rebuild: the script runs again (no cached layer), so what it does shows in the log
 	stamp := "date +%s%N > /sb/stamp"
