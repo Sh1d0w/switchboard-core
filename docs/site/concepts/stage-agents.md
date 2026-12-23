@@ -17,7 +17,8 @@ A project can give four stages of its agents' work a model of their own:
 | **Reviewer** | Code-reviews the work once the tester passes. | Any that can run agents |
 
 **Every stage is none until you set it, and nothing stands in for an unset one.** There is no
-server-wide default.
+server-wide default, and one stage never does another's work: with an advisor but no reviewer,
+nobody but the agent itself reviews its work.
 
 Each stage call is a chat of its own, shown under the agent's and counted in **Usage**, so every
 stage you set adds time and cost to the tasks it applies to.
