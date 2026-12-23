@@ -528,6 +528,14 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 ---
 
+### TRANS-016 · Zoom and pan in the picture viewer
+
+- **Behaviour:** A picture opened from a chat or the composer (every picture of the apps' own opens in the one viewer) shows fitted; zooming in shows its own pixels, so a long screenshot can be read from its first line to its last. Desktop: the wheel at the pointer, a touchpad pinch, the buttons (out, the percentage, in, fit), + and −, 0 (fit), 1 (100%), a double-click to a readable size and back; a drag, the arrows, PgUp/PgDn and Home/End move. Android: a pinch at the fingers, a double tap, the same buttons at the bottom, a drag or a fling. The picture never leaves the view. One that won't load says so. The rules are in the client contract, "The viewer".
+- **Acceptance:** a 1000×12000 screenshot is legible at 100% and pans to its last line, clear of the bars: desktop `lightboxReadsALongPicture`, Android `PicturesScreenshotTest.viewerReadsALongPicture`, `PictureZoomTest`, `FullPictureTest`; closing the viewer leaves the chat where it was; Android: a picture waiting in the composer opens once it's uploaded (`composerPicturesOpenInTheViewer`; on desktop at once).
+- **API / events / tools:** API: `GET /blobs/{sha}`.
+- **Desktop:** Sh1d0w/switchboard:src/Lightbox.qml. **Android:** switchboard-android app/src/main/java/app/switchboard/ui/PictureZoom.kt, ui/Dialogs.kt `Lightbox`.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
+
 ## HELP: coordinator and agents
 
 ### HELP-001 · The lean coordinator

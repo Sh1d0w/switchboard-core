@@ -99,6 +99,19 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 
 <!-- source: Sh1d0w/switchboard:src/ArtifactsBrowser.qml:265-268,419-424 -->
 
+## In the picture viewer
+
+| Keys | Action |
+|---|---|
+| **←** / **→** | Previous / next picture |
+| **+** / **-** | Zoom in / out |
+| **0** | Fit the window |
+| **1** | Actual size (100%) |
+| **↑** / **↓**, **PgUp** / **PgDn**, **Home** / **End** | Move over a zoomed picture |
+| **Esc** | Close |
+
+<!-- source: Sh1d0w/switchboard:src/Lightbox.qml (Keys) -->
+
 ## In the video viewer
 
 Not while you type in the note field, except **Esc** and **Ctrl+Enter**. See
