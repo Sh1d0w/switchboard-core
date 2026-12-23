@@ -1297,7 +1297,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Behaviour:** Set a model's context size and its input, cached and output prices.
 - **Acceptance:** values outside the server's ranges are refused and saved values show on the model's row.
 - **API / events / tools:** API: `PATCH /models/{id}`.
-- **Desktop:** Settings → Models → a row's ⋯ menu → **Name, prices and context**. The provider's header says once what all its models share (tools, vision, reasoning, and the smallest context); a row adds only what differs (a larger or unknown context, a capability the others lack). Older versions of a family fold under the newest ("N older models"); the default, the advisor and a failing model never fold.
+- **Desktop:** Settings → Models → a row's ⋯ menu → **Name, prices and context**. The provider's header says once what all its models share (tools, vision, reasoning, and the smallest context); a row adds only what differs (a larger or unknown context, a capability the others lack). Older versions of a family fold under the newest ("N older models"); the default and a failing model never fold.
 - **Parity:** Desktop ✅ · Android ✅ (the same shared line, ⋯ menu and fold) · swbctl ☐
 
 ### MODEL-004 · Rate-limit fallback

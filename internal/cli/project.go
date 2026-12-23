@@ -69,13 +69,24 @@ func projectBody(fs *flag.FlagSet, bootstrap, hook, model, network, allow *strin
 		body["default_agent_model"] = fs.Lookup("agent-model").Value.String()
 	}
 	if set["advisor"] { // (the advisor slot's model alone: a model id, or off)
-		body["advisor"] = fs.Lookup("advisor").Value.String()
+		v := fs.Lookup("advisor").Value.String()
+		if v == "default" { // (a server below level 3 has a default one, asked for with "")
+			if have, err := serverLevel(); err != nil {
+				return nil, err
+			} else if have > 0 && have < 3 {
+				v = ""
+			}
+		}
+		body["advisor"] = v
 	}
 	if set["stage"] {
+		if err := needLevel(3, "stage agents"); err != nil {
+			return nil, err
+		}
 		stages := map[string]any{}
 		for _, s := range *fs.Lookup("stage").Value.(*multi) {
 			name, v, ok := strings.Cut(s, "=")
-			if !ok || !slices.Contains(store.StageNames, name) {
+			if !ok || v == "" || !slices.Contains(store.StageNames, name) {
 				return nil, fmt.Errorf("--stage wants SLOT=MODEL[:EFFORT] or SLOT=none (slots: %s), got %q", strings.Join(store.StageNames, ", "), s)
 			}
 			model, effort, err := stageValue(v)

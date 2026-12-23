@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -188,6 +189,8 @@ func (req ProjectPatch) apply(p *store.Project, st *store.Store) error {
 		v := strings.TrimSpace(*req.Advisor)
 		if v == "off" {
 			v = ""
+		} else if v == "default" { // (what swbctl took for the server's)
+			return errors.New("there is no server-wide advisor any more: name a model, or off for none")
 		}
 		slot := StagePatch{Model: &v}
 		if m, err := st.Model(v); err == nil && m.Caps.HasEffort(p.Stages.Advisor.Effort) {

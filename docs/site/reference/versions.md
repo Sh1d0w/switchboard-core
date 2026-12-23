@@ -16,7 +16,7 @@ Each kind has one job.
 | Kind | Example | Says | Compared by |
 |---|---|---|---|
 | **Build version** (`core.Build`) | `1.0.0`, `1.0.1-dev.5+g1a2b3c4`; before 1.0.0, `0.1.0.r976.g97a78e4` | which build this is, and orders builds of **one** repository | the server and its machines (equality), the desktop's update offer, `setup-host.sh` ("a newer install is kept") |
-| **Levels** | `api` 2, `api_min` 1, `protocol` 7, `setup_schema` 1 | what two programs can say to each other | every client and server, machines |
+| **Levels** | `api` 3, `api_min` 1, `protocol` 7, `setup_schema` 1 | what two programs can say to each other | every client and server, machines |
 | **Hashes** | `core.Version`, `RunnerVersion` | exactly these embedded files (runner, base image, protocol) | the server and its machines, chat containers |
 
 No program decides compatibility from another repository's build version. The Android app never reads it.
