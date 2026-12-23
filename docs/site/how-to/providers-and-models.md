@@ -130,7 +130,9 @@ API: `PATCH /api/v1/models/{id}` with `price_in`, `price_cached`, `price_out` an
 
 ## Switch a chat's model
 
-Click the model chip in the composer, or press **Ctrl+P** → Switch model on the desktop, and pick another model. The chip shows the model and, for a
+Click the model chip in the composer, or press **Ctrl+P** → Switch model on the desktop, and pick another model. The list
+groups models by account, with older versions folded under **older models**; type to search by model or account
+("opus work"). The chip shows the model (with its account when more than one has it) and, for a
 model with effort levels, the level in effect; the picker sets both (see
 [Reasoning effort](agent-model.md#reasoning-effort)).
 
