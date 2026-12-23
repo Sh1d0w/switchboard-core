@@ -10,7 +10,7 @@ defaults:
   run:
     shell: bash
 env:
-  T: '^TestCanvasArtboardsLookAsTheirPages$'
+  T: '^TestCanvasArtboards(LookAsTheirPages|DontInheritTheAppTheme)$|^TestCanvasArtboardRulesHold$'
 jobs:
   slowdisk:
     runs-on: ubuntu-latest
@@ -19,7 +19,8 @@ jobs:
       fail-fast: false
       matrix:
         code: [old, new]
-        rate: [1M, 2M, 4M]
+        rate: [2M, 4M]
+        test: [TestCanvasArtboardsLookAsTheirPages, TestCanvasArtboardRulesHold]
     steps:
       - &co
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -40,7 +41,7 @@ jobs:
           go test -c -o /dev/shm/core.test ./internal/core; cd internal/core
           sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
           time sudo systemd-run --scope -q -p "IOReadBandwidthMax=/ ${{ matrix.rate }}" --uid="$(id -u)" --gid="$(id -g)" \
-            env HOME="$HOME" PATH="$PATH" GITHUB_ACTIONS=true /dev/shm/core.test -test.run "$T" -test.v 2>&1 | tail -60
+            env HOME="$HOME" PATH="$PATH" GITHUB_ACTIONS=true /dev/shm/core.test -test.run "^${{ matrix.test }}\$" -test.v 2>&1 | tail -60
   fresh:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -48,7 +49,7 @@ jobs:
       fail-fast: false
       matrix:
         load: [tests, hogs]
-        n: [1, 2, 3, 4, 5, 6]
+        n: [1, 2, 3]
     steps:
       - *co
       - *go
@@ -58,4 +59,4 @@ jobs:
           go test -c -o /tmp/core.test ./internal/core
           if [ ${{ matrix.load }} = hogs ]; then for i in $(seq 16); do (while :; do :; done) & done
           else go test -timeout 30m ./... > /tmp/load.txt 2>&1 & fi
-          cd internal/core; time /tmp/core.test -test.run "$T" -test.v -test.count 15 -test.timeout 35m
+          cd internal/core; time /tmp/core.test -test.run "$T" -test.v -test.count 10 -test.timeout 35m
