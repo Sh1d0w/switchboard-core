@@ -563,9 +563,6 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			days = 30
 		}
 		rep, err := a.e.UsageReport(core.UsageQuery{Days: days, Bucket: q.Get("bucket"), Providers: q["provider"], Models: q["model"]})
-		if errors.Is(err, core.ErrUsageBucket) {
-			return err
-		}
 		if err != nil {
 			return err
 		}
