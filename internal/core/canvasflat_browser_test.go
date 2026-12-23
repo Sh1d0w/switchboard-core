@@ -54,8 +54,8 @@ type cdpMsg struct {
 	SessionID string `json:"sessionId"`
 }
 
-// A browser's first start on a machine reads it from the disk, on the thread that answers: a fresh
-// GitHub runner took 7 to 32 s beside other tests, and once over a command's 60 s.
+// A browser's first start on a machine reads it from the disk, on the thread that answers: 7 to
+// 32 s on fresh GitHub runners, over a command's 60 s on a slow disk.
 const (
 	cdpStart  = 5 * time.Minute
 	cdpAnswer = 60 * time.Second
@@ -77,8 +77,8 @@ func startCDP(t *testing.T, browser string) *cdp {
 		"--hide-scrollbars", "--force-device-scale-factor=1", "--font-render-hinting=none", "--disable-lcd-text",
 		"--user-data-dir="+filepath.Join(dir, "profile"), "--remote-debugging-pipe", "about:blank")
 	cmd.ExtraFiles = []*os.File{inR, outW}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}  // (killed with its helpers)
-	stderr, err := os.Create(filepath.Join(dir, "stderr")) // (a file: a helper that holds it open can't hold up Wait)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}  // killed with its helpers
+	stderr, err := os.Create(filepath.Join(dir, "stderr")) // a file: a helper holding it open can't hold up Wait
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,9 +130,9 @@ func startCDP(t *testing.T, browser string) *cdp {
 		select {
 		case <-c.exited:
 		case <-time.After(10 * time.Second):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			<-c.exited
 		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // (and what a crash left behind)
+		<-c.exited
 		inW.Close()
 		outR.Close()
 	})
@@ -163,6 +163,14 @@ func (c *cdp) ready(by time.Time) error {
 // has read, and the end of what it said on stderr.
 func (c *cdp) state(stderr string) string {
 	var b strings.Builder
+	select {
+	case <-c.done: // (its pipe closes just before its exit is known)
+		select {
+		case <-c.exited:
+		case <-time.After(time.Second):
+		}
+	default:
+	}
 	select {
 	case <-c.exited:
 		fmt.Fprintf(&b, "the browser ended: %s\n", c.cmd.ProcessState)
