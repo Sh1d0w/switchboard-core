@@ -228,7 +228,7 @@ func TestRequestConsultModelChain(t *testing.T) {
 	if id, err := e.consultModel(h, ""); err != nil || id != opus {
 		t.Errorf("the default agent model: id=%q err=%v", id, err)
 	}
-	p.Advisor = opus
+	p.Stages.Advisor.Model = opus
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
@@ -236,7 +236,7 @@ func TestRequestConsultModelChain(t *testing.T) {
 		t.Errorf("the advisor: id=%q err=%v", id, err)
 	}
 	// (the advisor over the default agent model: point it at another model)
-	p.Advisor = ""
+	p.Stages.Advisor.Model = ""
 	other := strings.TrimSuffix(opus, "claude-opus-5-5") + "claude-sonnet-5-5"
 	p.DefaultAgentModel = other
 	if err := e.st.UpdateProject(p); err != nil {
@@ -246,7 +246,7 @@ func TestRequestConsultModelChain(t *testing.T) {
 		t.Errorf("the default agent model again: id=%q err=%v", id, err)
 	}
 	// a no-tools advisor falls through to the default agent model
-	p.Advisor = strings.TrimSuffix(opus, "claude-opus-5-5") + "text-embed-3"
+	p.Stages.Advisor.Model = strings.TrimSuffix(opus, "claude-opus-5-5") + "text-embed-3"
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestRequestConsultModelChain(t *testing.T) {
 		t.Errorf("a no-tools advisor didn't fall through: id=%q err=%v", id, err)
 	}
 	// the one named wins over all of it
-	p.Advisor = ""
+	p.Stages.Advisor.Model = ""
 	p.DefaultAgentModel = ""
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)

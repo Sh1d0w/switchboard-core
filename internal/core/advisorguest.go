@@ -68,7 +68,7 @@ func (e *Engine) adviseByGuest(ctx context.Context, t *store.Thread, m *store.Mo
 		return "", fmt.Errorf("%w: %v", errNoGuest, err)
 	}
 	c := &store.Thread{ID: store.NewID("t"), ProjectID: t.ProjectID, ParentID: t.ID, Kind: "sub", Role: "consult", Title: "Advisor: " + stateLine(question, 70),
-		ModelID: m.ID, Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID}
+		ModelID: m.ID, Effort: e.stageEffort(t.ProjectID, "advisor", m), Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID}
 	// its record first: a chat that exists is never without it (advisorGuest, restoreConsults)
 	e.updateConsult(c.ID, func(r *consultRecord) {
 		r.Asker, r.Task, r.Asked, r.Initiator = t.ID, advisorSystem+advisorReads+"\n\n"+brief, time.Now().UnixMilli(), advisorInitiator

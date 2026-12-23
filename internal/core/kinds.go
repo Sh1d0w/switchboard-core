@@ -362,11 +362,12 @@ func contains(xs []string, x string) bool {
 // complete asks a model for a short answer (helper titles, model checks).
 // complete asks a model for one answer, and returns its text and the tokens it cost.
 func complete(ctx context.Context, pv *store.Provider, model, system, user string) (string, tokenUsage, error) {
-	return completeWith(ctx, pv, model, system, user, 0)
+	return completeWith(ctx, pv, model, "", system, user, 0)
 }
 
-// completeWith is complete with a budget of output tokens (0: the short one titles use).
-func completeWith(ctx context.Context, pv *store.Provider, model, system, user string, maxTokens int) (string, tokenUsage, error) {
+// completeWith is complete at an effort the model takes ("" its default), with a budget of
+// output tokens (0: the short one titles use).
+func completeWith(ctx context.Context, pv *store.Provider, model, effort, system, user string, maxTokens int) (string, tokenUsage, error) {
 	budget := func(short int) int {
 		if maxTokens > 0 {
 			return maxTokens
@@ -379,10 +380,11 @@ func completeWith(ctx context.Context, pv *store.Provider, model, system, user s
 	case KindAnthropic:
 		c := llm.AnthropicClient(providerOf(pv), clientFor(ctx))
 		msg, err := c.Messages.New(ctx, anthropic.MessageNewParams{
-			Model:     model,
-			MaxTokens: int64(budget(1024)),
-			System:    []anthropic.TextBlockParam{{Text: system}},
-			Messages:  []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(user))},
+			Model:        model,
+			MaxTokens:    int64(budget(1024)),
+			System:       []anthropic.TextBlockParam{{Text: system}},
+			Messages:     []anthropic.MessageParam{anthropic.NewUserMessage(anthropic.NewTextBlock(user))},
+			OutputConfig: anthropic.OutputConfigParam{Effort: anthropic.OutputConfigEffort(effort)},
 		})
 		if err != nil {
 			return "", tokenUsage{}, err
@@ -447,11 +449,17 @@ func completeWith(ctx context.Context, pv *store.Provider, model, system, user s
 		}
 		return out.String(), bodyUsage(b), nil
 	default: // self-hosted OpenAI-compatible servers, OpenRouter
-		b, err := providerRequest(ctx, pv, "POST", "/chat/completions", map[string]any{
+		body := map[string]any{
 			"model":      model,
 			"max_tokens": budget(600), // local reasoning models think first
 			"messages":   []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": user}},
-		})
+		}
+		if effort != "" && pv.Kind == KindOpenRouter {
+			body["reasoning"] = map[string]string{"effort": effort}
+		} else if effort != "" {
+			body["reasoning_effort"] = effort
+		}
+		b, err := providerRequest(ctx, pv, "POST", "/chat/completions", body)
 		if err != nil {
 			return "", tokenUsage{}, err
 		}

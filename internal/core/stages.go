@@ -64,25 +64,14 @@ func consultStage(t *store.Thread) string {
 	return ""
 }
 
-// stageSlot is a project's setting for a stage: its model ("" none) and effort.
-func stageSlot(p *store.Project, stage string) (model, effort string) {
-	var s store.StageSlot
-	switch stage {
-	case stagePlanner:
-		s = p.Stages.Planner
-	case stageTester:
-		s = p.Stages.Tester
-	case stageReviewer:
-		s = p.Stages.Reviewer
-	}
-	return s.Model, s.Effort
-}
+// stageModel is the model a project sets for a stage ("" none).
+func stageModel(p *store.Project, stage string) string { return p.Stages.Slot(stage).Model }
 
 // setStages: the stages a project has a model for.
 func setStages(p *store.Project) []string {
 	var out []string
 	for _, s := range consultStages {
-		if m, _ := stageSlot(p, s); m != "" {
+		if stageModel(p, s) != "" {
 			out = append(out, s)
 		}
 	}
@@ -289,7 +278,7 @@ func (e *Engine) stagesOf(t *store.Thread, files []string, listed bool) (*stageV
 	}
 	v := &stageView{rec: rec, slots: map[string]string{}, gated: e.stageGated(t)}
 	for _, s := range setStages(p) {
-		v.slots[s], _ = stageSlot(p, s)
+		v.slots[s] = stageModel(p, s)
 	}
 	if len(v.slots) == 0 {
 		return v, nil
@@ -624,7 +613,7 @@ func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map
 		return "", fmt.Errorf("not started: %w", err)
 	}
 	run := stageRun{Stage: stage, Model: model, Start: at, Tested: tested}
-	host, err := e.stageHost(t, model)
+	host, m, err := e.stageHost(t, model)
 	if err != nil { // (it counts as a run that failed: twice, and the stage is blocked)
 		run.End, run.Outcome, run.Why = at, outcomeFailed, err.Error()
 		if _, serr := e.updateStages(t.ID, func(r *stageRecord) { r.Runs = append(r.Runs, run) }); serr != nil {
@@ -632,16 +621,8 @@ func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map
 		}
 		return "", fmt.Errorf("the %s couldn't start: %w", stage, err)
 	}
-	p, err := e.st.Project(t.ProjectID)
-	if err != nil {
-		return "", err
-	}
-	_, effort := stageSlot(p, stage)
-	if e.CheckEffort(model, effort) != nil { // (a level the model lost since it was set)
-		effort = ""
-	}
 	c := &store.Thread{ID: store.NewID("t"), ProjectID: t.ProjectID, ParentID: t.ID, Kind: "sub", Role: stage, Title: fallbackTitle(stage, task),
-		ModelID: model, Effort: effort, Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID}
+		ModelID: model, Effort: e.stageEffort(t.ProjectID, stage, m), Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID}
 	run.Consult = c.ID
 	// its record and its run before its chat: neither is ever without the other after a crash
 	e.updateConsult(c.ID, func(r *consultRecord) {
@@ -671,19 +652,19 @@ func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map
 }
 
 // stageHost: the chat a stage's consult runs in, once its model can run there.
-func (e *Engine) stageHost(t *store.Thread, model string) (*store.Thread, error) {
+func (e *Engine) stageHost(t *store.Thread, model string) (*store.Thread, *store.Model, error) {
 	m, err := e.st.Model(model)
 	if err != nil {
-		return nil, fmt.Errorf("its model (%s) isn't there any more", model)
+		return nil, nil, fmt.Errorf("its model (%s) isn't there any more", model)
 	}
 	if !CanRunAgents(*m) {
-		return nil, fmt.Errorf("its model (%s) can't run agents", e.modelName(model))
+		return nil, nil, fmt.Errorf("its model (%s) can't run agents", e.modelName(model))
 	}
 	host, err := e.consultChecks(t)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	return host, e.claudeForConsult(host, model)
+	return host, m, e.claudeForConsult(host, model)
 }
 
 // mayStart: whether a stage may run now; for a reviewer, the tester's run it follows.
@@ -820,7 +801,7 @@ func (e *Engine) plannerWatch(rt *threadRT, t *store.Thread, typ string, payload
 	if err != nil {
 		return
 	}
-	if m, _ := stageSlot(p, stagePlanner); m == "" {
+	if stageModel(p, stagePlanner) == "" {
 		return
 	}
 	rec, err := e.syncStages(t.ID)
@@ -897,8 +878,7 @@ func (e *Engine) stagesSection(p *store.Project, t *store.Thread) string {
 		"(no `model`: the project sets it), with what to look at as the `task`. It works in your workspace and reports to you; act on its report, then acknowledge it with " +
 		"`switchboard_ack_consult`. One at a time, and don't change files while it works.\n\n")
 	for _, s := range set {
-		m, _ := stageSlot(p, s)
-		fmt.Fprintf(&b, "- %s (%s). %s\n", map[string]string{stagePlanner: "**Planner**", stageTester: "**Tester**", stageReviewer: "**Reviewer**"}[s], e.modelName(m), stageWhen[s])
+		fmt.Fprintf(&b, "- %s (%s). %s\n", map[string]string{stagePlanner: "**Planner**", stageTester: "**Tester**", stageReviewer: "**Reviewer**"}[s], e.modelName(stageModel(p, s)), stageWhen[s])
 	}
 	if t.Kind == "sub" && (slices.Contains(set, stageTester) || slices.Contains(set, stageReviewer)) {
 		b.WriteString("\nYour report and marking your request ready are refused until the tester and reviewer this project sets have passed your code change. You can't skip them, and a change to " +

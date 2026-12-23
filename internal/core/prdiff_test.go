@@ -215,7 +215,7 @@ func TestGitLabDiffAndComment(t *testing.T) {
 	if err := e.st.PutConnection(conn); err != nil {
 		t.Fatal(err)
 	}
-	p := &store.Project{Name: "demo", Advisor: advisorOff, Repos: []store.Repo{{Name: "app", URL: conn.BaseURL + "/g/app.git", Conn: conn.ID}}}
+	p := &store.Project{Name: "demo", Repos: []store.Repo{{Name: "app", URL: conn.BaseURL + "/g/app.git", Conn: conn.ID}}}
 	if err := e.st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}

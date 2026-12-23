@@ -175,17 +175,25 @@ var opKinds = map[string]*opKind{
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Chats that set no effort use it from their next request"}
 		}},
-	"set_project_advisor": {target: "project", verb: "Change", help: "value: a model id, \"off\", or \"\" for the server's default",
-		fields: []opField{{name: "advisor", label: "Advisor", show: opShowAdvisor}},
-		read:   opReadProject,
+	"set_project_stage": {target: "project", verb: "Change", help: "value: {\"stage\": \"planner\"|\"advisor\"|\"tester\"|\"reviewer\", \"model\": a model id (\"\" for none), \"effort\": one the model takes (left out: the default)}; one stage a proposal",
+		fields: []opField{{name: "planner", label: "Planner", show: opShowStage}, {name: "advisor", label: "Advisor", show: opShowStage},
+			{name: "tester", label: "Tester", show: opShowStage}, {name: "reviewer", label: "Reviewer", show: opShowStage}},
+		read: opReadProject,
 		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
-			return map[string]string{"advisor": opText(v)}, nil
+			m, err := opStrings(opJSON(v), "stage", "model", "effort")
+			if err != nil {
+				return nil, err
+			}
+			if _, ok := m["model"]; !ok || !slices.Contains(store.StageNames, m["stage"]) {
+				return nil, fmt.Errorf("value needs a stage (%s) and a model (\"\" for none)", strings.Join(store.StageNames, ", "))
+			}
+			return map[string]string{m["stage"]: opStage(store.StageAgent{Model: m["model"], Effort: m["effort"]})}, nil
 		},
 		check: opCheckProject, apply: opApplyProject,
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Running chats learn of it after their current turn"}
 		},
-		warning: opModelWarning("advisor")},
+		warning: opModelWarning(store.StageNames...)},
 	"set_project_resources": {target: "project", verb: "Change", help: "value: {\"docker\": \"on\"|\"off\", \"android\": \"on\"|\"off\", \"browser\": \"on\"|\"off\"}, any of them",
 		fields: []opField{{name: "docker", label: "Docker for agents"}, {name: "android", label: "Android devices"}, {name: "browser", label: "Browser for agents"}},
 		read:   opReadProject,
@@ -267,33 +275,6 @@ var opKinds = map[string]*opKind{
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"It doesn't run again until it's switched back on", "A run under way finishes"}
 		}},
-	"set_advisor_model": {target: "server", verb: "Change", help: "target: \"server\"; value: a model id, or \"\" for none",
-		fields: []opField{{name: "advisor_model", label: "Server's advisor", show: opShowModel("none")}},
-		read: func(e *Engine, _ string) (opNow, error) {
-			return opNow{name: "Server", values: map[string]string{"advisor_model": e.AdvisorModel()}}, nil
-		},
-		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
-			return map[string]string{"advisor_model": opText(v)}, nil
-		},
-		check: func(_ context.Context, e *Engine, _ string, after map[string]string) error {
-			if id := after["advisor_model"]; id != "" {
-				if _, err := e.st.Model(id); err != nil {
-					return fmt.Errorf("unknown model %q", id)
-				}
-				if err := CheckAdvisor(e.st, id); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-		apply: func(_ context.Context, e *Engine, _ string, after map[string]string) error {
-			_, err := e.ChangeAdvisorModel(after["advisor_model"])
-			return err
-		},
-		effects: func(*Engine, opNow, map[string]string) []string {
-			return []string{"Projects on the server's default advisor use it; running chats learn of it after their current turn"}
-		},
-		warning: opModelWarning("advisor_model")},
 	"stop_chat": {target: "chat", verb: "Stop", help: "no value: stops the chat and its agents, as the user's Stop",
 		fields: []opField{{name: "status", label: "State"}},
 		read:   opReadChat,
@@ -453,10 +434,14 @@ func opReadProject(e *Engine, id string) (opNow, error) {
 	if err != nil {
 		return opNow{}, fmt.Errorf("no project %q", id)
 	}
-	return opNow{name: p.Name, project: p.ID, values: map[string]string{"default_model": p.DefaultModel, "default_agent_model": p.DefaultAgentModel,
-		"fallback_model": p.FallbackModel, "default_effort": p.DefaultEffort, "advisor": p.Advisor, "docker": cmp.Or(p.Docker, "on"),
+	now := opNow{name: p.Name, project: p.ID, values: map[string]string{"default_model": p.DefaultModel, "default_agent_model": p.DefaultAgentModel,
+		"fallback_model": p.FallbackModel, "default_effort": p.DefaultEffort, "docker": cmp.Or(p.Docker, "on"),
 		"android": cmp.Or(p.Android, "off"), "browser": onOff(browserOn(p)), "machines": strings.Join(p.MachineLabels, ", "), "permission": p.Permission,
-		"network": p.Network, "allow": strings.Join(p.Allow, ", ")}}, nil
+		"network": p.Network, "allow": strings.Join(p.Allow, ", ")}}
+	for _, name := range store.StageNames {
+		now.values[name] = opStage(*p.Stages.Slot(name))
+	}
+	return now, nil
 }
 
 func opReadMachine(e *Engine, id string) (opNow, error) {
@@ -738,7 +723,16 @@ func opProjectPatch(after map[string]string) ProjectPatch {
 		return nil
 	}
 	p.DefaultModel, p.DefaultAgentModel, p.FallbackModel = set("default_model"), set("default_agent_model"), set("fallback_model")
-	p.DefaultEffort, p.Advisor, p.Docker, p.Android = set("default_effort"), set("advisor"), set("docker"), set("android")
+	p.DefaultEffort, p.Docker, p.Android = set("default_effort"), set("docker"), set("android")
+	for _, name := range store.StageNames {
+		if v, ok := after[name]; ok {
+			if p.Stages == nil {
+				p.Stages = map[string]*StagePatch{}
+			}
+			a := opStageAgent(v)
+			p.Stages[name] = &StagePatch{Model: &a.Model, Effort: a.Effort}
+		}
+	}
 	p.Browser = set("browser")
 	p.Permission, p.Network = set("permission"), set("network")
 	if v, ok := after["machines"]; ok {
@@ -870,14 +864,27 @@ func opShowModel(empty string) func(*Engine, string) string {
 	}
 }
 
-func opShowAdvisor(e *Engine, v string) string {
-	switch v {
-	case "":
-		return "the server's default"
-	case advisorOff:
-		return "off"
+// opStage is a stage slot as one field's value ("" none), and opStageAgent reads it back.
+func opStage(a store.StageAgent) string {
+	if a == (store.StageAgent{}) {
+		return ""
 	}
-	return opShowModel("")(e, v)
+	b, _ := json.Marshal(a)
+	return string(b)
+}
+
+func opStageAgent(v string) (a store.StageAgent) {
+	_ = json.Unmarshal([]byte(v), &a)
+	return a
+}
+
+func opShowStage(e *Engine, v string) string {
+	a := opStageAgent(v)
+	out := opShowModel("none")(e, a.Model)
+	if a.Effort != "" {
+		out += ", " + a.Effort + " effort"
+	}
+	return out
 }
 
 func (f opField) display(e *Engine, v string) string {
@@ -887,20 +894,20 @@ func (f opField) display(e *Engine, v string) string {
 	return cmp.Or(v, "(none)")
 }
 
-// opModelWarning warns when a change of these model fields sends a project's data (or, for the
-// server's advisor, any project's) to a provider it didn't go to, off this computer and network.
+// opModelWarning warns when a change of these model fields sends a project's data to a provider
+// it didn't go to, off this computer and network.
 func opModelWarning(fields ...string) func(*Engine, opNow, map[string]string) string {
 	return func(e *Engine, now opNow, after map[string]string) string {
-		var places []string                  // (every provider the change adds, not only the first field's)
-		model := func(f, id string) string { // (a project's advisor left to the server's default is that model)
-			if f == "advisor" && id == "" {
-				return e.AdvisorModel()
+		var places []string                 // (every provider the change adds, not only the first field's)
+		model := func(f, v string) string { // (a stage's field holds its effort too)
+			if slices.Contains(store.StageNames, f) {
+				return opStageAgent(v).Model
 			}
-			return id
+			return v
 		}
 		for _, f := range fields {
-			id, ok := after[f]
-			if id = model(f, id); !ok || id == "" || id == advisorOff {
+			id := model(f, after[f])
+			if id == "" {
 				continue
 			}
 			m, err := e.st.Model(id)
@@ -921,11 +928,7 @@ func opModelWarning(fields ...string) func(*Engine, opNow, map[string]string) st
 		if len(places) == 0 {
 			return ""
 		}
-		whose := "Chats of " + now.name
-		if now.project == "" {
-			whose = "Agents that consult the server's advisor"
-		}
-		return whose + " will send their conversations, code and files to " + strings.Join(places, " and ") + ", which is outside this computer and your network."
+		return "Chats of " + now.name + " will send their conversations, code and files to " + strings.Join(places, " and ") + ", which is outside this computer and your network."
 	}
 }
 
@@ -975,23 +978,16 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 	if note == "" {
 		return nil, errors.New("a note is required: why, in one line")
 	}
-	if k.target == "server" {
-		target = "server"
-	}
 	now, err := k.read(e, target)
 	if err != nil {
 		return nil, err
 	}
 	// A project conversation, which reads what the project's agents wrote, proposes changes to
 	// that project only: not to another, and not to what every project shares (a model, a
-	// machine, the server's advisor), which a Server conversation proposes.
+	// machine), which a Server conversation proposes.
 	switch {
 	case c.Scope != "" && now.project == "":
-		what := "a " + k.target
-		if k.target == "server" {
-			what = "this setting"
-		}
-		return nil, fmt.Errorf("%s is shared by every project, and this conversation is about %s only: the user opens a Server conversation to change it, or changes it in Settings", what, e.projectLabel(c.Scope))
+		return nil, fmt.Errorf("a %s is shared by every project, and this conversation is about %s only: the user opens a Server conversation to change it, or changes it in Settings", k.target, e.projectLabel(c.Scope))
 	case c.Scope != "" && now.project != c.Scope:
 		return nil, fmt.Errorf("this conversation is about %s only: for another project, the user opens a conversation there", e.projectLabel(c.Scope))
 	}
