@@ -217,14 +217,10 @@ func plainText(line string) string {
 // or code), trimmed.
 func entryLines(text string) []string {
 	var out []string
-	fenced := false
+	fence, code := "", false
 	for _, l := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "~~~") {
-			fenced = !fenced
-			continue
-		}
-		if fenced || t == "" || headingLevel(t) > 0 {
+		if fence, code = fenceStep(fence, t); code || t == "" || headingLevel(t) > 0 {
 			continue
 		}
 		out = append(out, t)
@@ -402,7 +398,7 @@ var memoryDeleteTool = ToolDef{"memory_delete", "Delete a notes file from projec
 // user's own message started, never by a memory tidy, and nothing but rules goes there
 // (checkRules); MEMORY.md gets no rules heading (rules are RULES.md's). A memory tidy keeps
 // every fact as it was when it started, but for those it moved to a note or the archive
-// (checkTidyFacts), and takes nothing out of the notes memory relies on (checkTidyNote). No
+// (checkTidyFacts), and loses nothing the notes memory relies on say (checkTidyNote). No
 // agent writes a control or invisible character (checkOddCharacters), and a note one of the
 // rules points to only grows outside the user's turn (checkRuleNote). All of that even with
 // force; and unless force, no near-duplicates.
@@ -532,6 +528,10 @@ func checkRules(cur, next string, mayChange bool, hint string) error {
 // a new fact line replaces an old one when they share at least this much (stemmed words)
 const factUpdate = 0.5
 
+// retireHint is how a tidy retires a fact: two calls, archive first.
+const retireHint = "To retire a fact, archive it first, then remove it: (1) memory_edit on archive/<year>.md with `old` left out and `new` the line, word for word; " +
+	"(2) memory_edit here with `old` that same line and `new` empty"
+
 // checkTidyFacts is what a memory tidy may do to MEMORY.md's facts, whatever it asks for. A
 // fact that was there may go only when:
 //   - the same line, or one saying the same (a near-duplicate), stays; or
@@ -631,8 +631,7 @@ func checkTidyFacts(base, cur, next string, moved func(line, next string) bool) 
 			continue // (c) moved to a note
 		}
 		return fmt.Errorf("Not saved: facts can only be updated, not dropped: this edit removes %q. "+
-			"Leave it, or replace it with a corrected version of the same fact, or retire it: add its line word for word "+
-			"to archive/<year>.md (memory_edit with old empty, or memory_write), then remove it here", cut(g, 200))
+			"Leave it, or replace it with a corrected version of the same fact, or retire it. %s", cut(g, 200), retireHint)
 	}
 	for a, olds := range replaces {
 		for i := range olds {
@@ -717,17 +716,26 @@ func (e *Engine) keptNote(projectID, threadID, base, rel string) bool {
 }
 
 // checkTidyNote is what a memory tidy may do to a notes file that memory relies on
-// (keptNote): add to it; every line it holds stays.
+// (keptNote): add to it, amend its lines and remove repeats; what each line says stays, or is
+// in the archive word for word (lostNoteLines).
 func (e *Engine) checkTidyNote(projectID, threadID, base, rel, cur, next string) error {
 	if !strings.HasPrefix(memRel(rel), "notes/") || !e.keptNote(projectID, threadID, base, rel) {
 		return nil
 	}
-	_, added := addedEntries(next, cur) // (cur's lines that next doesn't keep)
-	if len(added) > 0 {
-		return fmt.Errorf("Not saved: %s is a note memory relies on (MEMORY.md points to it, or you moved facts into it), "+
-			"so a tidy only adds to it: this would take out %q", memRel(rel), cut(added[0], 200))
+	lost := lostNoteLines(cur, next, e.archivedLines(projectID))
+	if len(lost) == 0 {
+		return nil
 	}
-	return nil
+	more := ""
+	if n := len(lost) - maxLostShown; n > 0 {
+		lost, more = lost[:maxLostShown], fmt.Sprintf("\n(and %d more)", n)
+	}
+	for i, l := range lost {
+		lost[i] = cut(l, 200)
+	}
+	return fmt.Errorf("Not saved: %s is a note memory relies on (MEMORY.md points to it, or you moved facts into it). "+
+		"A tidy may add to it, amend a line that keeps all it says, and remove repeats, but nothing else in the note or the archive holds these lines:\n%s%s\n"+
+		"Keep them. %s", memRel(rel), strings.Join(lost, "\n"), more, retireHint)
 }
 
 func slicesContains(xs []string, s string) bool {

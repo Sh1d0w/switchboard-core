@@ -170,6 +170,9 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
   it (≥ 0.5 of its stemmed words; one new line for several only if those were
   near-duplicates), or when it moved in full to a note the tidy wrote this run and
   `MEMORY.md` points to that note. Force doesn't bypass it.
+- **And the notes memory relies on (`lostNoteLines`, memnotes.go):** a line goes only when a
+  copy stays, a line or paragraph still says all of it (its words in order), or the archive
+  holds it word for word. The refusal lists the lines lost.
 - **Triggers:** weekly by default, or monthly, at a minute per project between 01:00 and 05:00
   (its own sweep, `RunMemoryTidies`; skipped when memory is unchanged since the last tidy);
   on its own past 8 KB (and past its size after the last tidy or revert) or after 20 agent

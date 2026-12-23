@@ -591,17 +591,18 @@ func (e *Engine) reconcileBootstrapApprovals() {
 	log.Printf("settled %d bootstrap approvals the server's stop cut", len(items))
 }
 
+// diffLines are a text's lines, blank ones at its end included, without its final line break.
+func diffLines(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return strings.Split(strings.TrimSuffix(s, "\n"), "\n")
+}
+
 // lineDiff is a unified diff of two texts by line (@@ hunks with ctx lines of context). Very
 // long texts, where the table would be too big, show as all removed and all added.
 func lineDiff(a, b string, ctx int) string {
-	split := func(s string) []string {
-		s = strings.TrimRight(s, "\n")
-		if s == "" {
-			return nil
-		}
-		return strings.Split(s, "\n")
-	}
-	x, y := split(a), split(b)
+	x, y := diffLines(a), diffLines(b)
 	type op struct {
 		kind byte // ' ', '-', '+'
 		text string

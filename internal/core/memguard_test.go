@@ -174,7 +174,7 @@ func TestTidyNegationIsNoUpdate(t *testing.T) {
 	}
 }
 
-// A tidy deletes only notes nothing relies on, and only adds to the ones memory relies on:
+// A tidy deletes only notes nothing relies on, and takes nothing out of the ones memory relies on:
 // one MEMORY.md points to, or one it moved facts into this run.
 func TestTidyKeepsTheNotesMemoryRelies(t *testing.T) {
 	e := newTestEngine(t)

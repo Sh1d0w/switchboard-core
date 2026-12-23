@@ -820,7 +820,8 @@ func (e *Engine) MemoryWrite(projectID, threadID, rel, content, reason string) e
 
 // MemoryEdit changes one memory file in place under the memory lock, so agents saving at
 // the same time never overwrite each other's entries: old (which must occur exactly once)
-// becomes new, or with old empty, new is appended as a line (creating the file).
+// becomes new (empty: old is removed), or with old empty, new is appended as a line
+// (creating the file).
 // It isn't checked (agents' edits go through AgentMemoryEdit); the user's answer to a
 // memory tidy's question about a rule is applied with it.
 func (e *Engine) MemoryEdit(projectID, threadID, rel, old, new, reason string) error {
@@ -921,42 +922,91 @@ func (e *Engine) agentMemoryChange(projectID, threadID, rel, reason string, forc
 	if err != nil {
 		return "", err
 	}
+	if next == cur {
+		if !existed {
+			return "", fmt.Errorf("Not saved: %s would be a new, empty file. Nothing was written", memRel(rel))
+		}
+		return "", fmt.Errorf("Not saved: nothing would change in %s. Nothing was written", memRel(rel))
+	}
 	if check != nil {
 		if err := check(cur, next); err != nil {
-			return "", err
+			return "", withAttempt(err, rel, cur, next, existed)
 		}
 	}
 	if threadID != "" {
 		if err := e.checkMemoryWrite(tidy, projectID, threadID, rel, cur, next, existed, force); err != nil {
-			return "", err
+			return "", withAttempt(err, rel, cur, next, existed)
 		}
 	}
 	if err := e.memoryWriteLocked(projectID, threadID, rel, next, reason); err != nil {
-		return "", err
+		return "", withAttempt(e.undoUncommitted(projectID, rel, cur, next, existed, err), rel, cur, next, existed)
 	}
 	return memDiffSummary(rel, cur, next, existed), nil
 }
 
+// undoUncommitted puts an agent's change back when it was written but git didn't commit it (err),
+// so that "Not saved" is true and the same call can be made again. (The work log's writes stay:
+// the next commit takes them along.)
+func (e *Engine) undoUncommitted(projectID, rel, cur, next string, existed bool, err error) error {
+	p, perr := e.safeMemPath(projectID, rel)
+	if perr != nil {
+		return err
+	}
+	if got, rerr := os.ReadFile(p); rerr != nil || string(got) != next {
+		return err // (commitMemory rolled it back itself)
+	}
+	if rerr := e.restoreMemoryFile(p, []byte(cur), existed); rerr != nil {
+		return fmt.Errorf("%s was written but not committed (%v), and restoring its previous state failed too (%v). Read the file before you go on", memRel(rel), err, rerr)
+	}
+	_, _ = git(e.memoryDir(projectID), "reset", "-q")
+	e.indexMemoryFile(projectID, memRel(rel))
+	e.memoryChanged(projectID)
+	return fmt.Errorf("Not saved: %s could not be committed (%v). Rolled back to its previous state", memRel(rel), err)
+}
+
 // applyMemoryEdit is MemoryEdit's change to a file's text: old (exactly once) becomes new,
-// or with old empty, new is appended as a line.
+// or with old empty, new is appended as a line. A line break at old's or new's end neither
+// joins the lines around the change nor adds a blank one.
 func applyMemoryEdit(rel, cur, old, new string) (string, error) {
 	switch n := strings.Count(cur, old); {
+	case old == "" && strings.TrimSpace(new) == "":
+		return "", fmt.Errorf("Not saved: `old` and `new` are both empty, so there's nothing to append or remove. "+
+			"To remove text, give it exactly as `old`, with `new` empty; to append a line, give it as `new`, with `old` left out. Nothing was written to %s", rel)
 	case old == "":
 		if cur != "" && !strings.HasSuffix(cur, "\n") {
 			cur += "\n"
 		}
-		return cur + strings.TrimRight(new, "\n") + "\n", nil
+		return cur + strings.Trim(new, "\n") + "\n", nil
+	case strings.TrimSpace(old) == "":
+		return "", fmt.Errorf("Not saved: `old` is only whitespace. To remove blank lines, include the text around them in `old` "+
+			"and give the same text without them as `new`. Nothing was written to %s", rel)
 	case n == 0:
-		return "", fmt.Errorf("the text to replace isn't in %s (read it again: it may have changed)", rel)
+		return "", fmt.Errorf("Not saved: the text in `old` isn't in %s (read it again: it may have changed). Nothing was written", rel)
 	case n > 1:
-		return "", fmt.Errorf("the text to replace occurs %d times in %s: include more of the surrounding text", n, rel)
+		return "", fmt.Errorf("Not saved: the text in `old` occurs %d times in %s: include more of the surrounding text. Nothing was written", n, rel)
 	default:
 		i := strings.Index(cur, old)
-		end := i + len(old)
-		if new == "" && (i == 0 || cur[i-1] == '\n') && strings.HasPrefix(cur[end:], "\n") {
-			end++ // a whole line removed: its line break goes too
+		pre, post := cur[:i], cur[i+len(old):]
+		startsLine, endsLine := pre == "" || strings.HasSuffix(pre, "\n"), post == "" || strings.HasPrefix(post, "\n")
+		if strings.HasSuffix(new, "\n") && !strings.HasSuffix(old, "\n") && strings.HasPrefix(post, "\n") {
+			new = strings.TrimSuffix(new, "\n")
 		}
-		return cur[:i] + new + cur[end:], nil
+		switch {
+		case new == "" && startsLine && !strings.HasSuffix(old, "\n"):
+			post = strings.TrimPrefix(post, "\n") // a whole line removed: its line break goes too
+		case new == "":
+			if !startsLine && !endsLine && (strings.HasPrefix(old, "\n") || strings.HasSuffix(old, "\n")) {
+				new = "\n"
+			}
+		default:
+			if strings.HasPrefix(old, "\n") && !strings.HasPrefix(new, "\n") && pre != "" {
+				new = "\n" + new
+			}
+			if strings.HasSuffix(old, "\n") && !strings.HasSuffix(new, "\n") {
+				new += "\n"
+			}
+		}
+		return pre + new + post, nil
 	}
 }
 

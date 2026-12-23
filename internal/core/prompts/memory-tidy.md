@@ -16,6 +16,16 @@ Memory keeps three things apart: the user's rules (`RULES.md`), facts (`MEMORY.m
 `notes/`) and the log of finished work (`work/`, Switchboard's: leave it alone, and don't read
 it). `archive/` holds facts retired by earlier tidies.
 
+`switchboard_memory_edit` does one of three things:
+
+- **append** a line: leave `old` out, `new` is the line;
+- **replace** text: `old` is the exact text (it occurs once), `new` what takes its place;
+- **remove** text: `old` is the exact text, `new` is empty.
+
+Leaving out `old` with an empty `new` removes nothing: it's refused. To remove stray blank
+lines, give the text around them as `old`, and the same text without them as `new`. A refusal
+shows the change it attempted, and nothing was written.
+
 ### The user's rules
 
 `RULES.md` holds the user's decisions. Leave every one of them exactly as it is: don't
@@ -76,14 +86,17 @@ goes to the archive, with the reason in your report.
    refuses, or nothing can check a fact, keep it and mark it unverified in your report rather
    than guessing.
 4. **Archive what's history.** For each fact to retire: first add it, word for word, as a
-   line of `archive/<year>.md` (`memory_edit` with `old` empty; the file is created if
-   missing), then remove its line from `MEMORY.md` (`old`: the line exactly, `new`: empty).
+   line of `archive/<year>.md` (`memory_edit` with `old` left out, `new`: the line; the file
+   is created if missing), then remove its line from `MEMORY.md` (`old`: the line exactly,
+   `new`: empty).
 5. **Keep `MEMORY.md` lean.** A fact longer than about two lines moves to `notes/<topic>.md`:
    first write the note with the fact's full text in it (`memory_write` for a new note,
    `memory_edit` to add to one), then replace the fact's line with one line: the gist and
    `(details: notes/<topic>.md)`. A notes file nothing in memory points to: if it still holds
    something true and useful, add a pointer line for it to `MEMORY.md`; otherwise delete it
-   with `memory_delete`.
+   with `memory_delete`. In a note `MEMORY.md` points to, you may add lines, amend a line
+   (the new one keeps all the old one says, word for word) and remove repeats. Anything else,
+   a value you correct included, goes to the archive first, as in step 4.
 6. Don't add new facts of your own.
 
 ### Finish
