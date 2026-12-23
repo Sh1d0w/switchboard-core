@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -40,7 +41,8 @@ type cdp struct {
 	id     int
 	wait   map[int]chan cdpMsg
 	events chan cdpMsg
-	done   chan struct{}
+	done   chan struct{} // its answers ended
+	exited chan struct{} // its process ended
 }
 
 type cdpMsg struct {
@@ -52,6 +54,14 @@ type cdpMsg struct {
 	SessionID string `json:"sessionId"`
 }
 
+// A browser's first start on a machine reads it from the disk, on the thread that answers: 7 to
+// 32 s on fresh GitHub runners, over a command's 60 s on a slow disk.
+const (
+	cdpStart  = 5 * time.Minute
+	cdpAnswer = 60 * time.Second
+)
+
+// startCDP starts the browser and returns once it runs a page's script.
 func startCDP(t *testing.T, browser string) *cdp {
 	t.Helper()
 	inR, inW, err := os.Pipe() // the browser reads commands from fd 3
@@ -67,12 +77,20 @@ func startCDP(t *testing.T, browser string) *cdp {
 		"--hide-scrollbars", "--force-device-scale-factor=1", "--font-render-hinting=none", "--disable-lcd-text",
 		"--user-data-dir="+filepath.Join(dir, "profile"), "--remote-debugging-pipe", "about:blank")
 	cmd.ExtraFiles = []*os.File{inR, outW}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}  // killed with its helpers
+	stderr, err := os.Create(filepath.Join(dir, "stderr")) // a file: a helper holding it open can't hold up Wait
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderr.Close()
+	cmd.Stderr = stderr
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
 	inR.Close()
 	outW.Close()
-	c := &cdp{cmd: cmd, w: inW, wait: map[int]chan cdpMsg{}, events: make(chan cdpMsg, 4096), done: make(chan struct{})}
+	c := &cdp{cmd: cmd, w: inW, wait: map[int]chan cdpMsg{}, events: make(chan cdpMsg, 4096), done: make(chan struct{}), exited: make(chan struct{})}
+	go func() { _ = cmd.Wait(); close(c.exited) }()
 	go func() {
 		defer close(c.done)
 		r := bufio.NewReaderSize(outR, 1<<20)
@@ -105,19 +123,72 @@ func startCDP(t *testing.T, browser string) *cdp {
 	// is still writing to the profile when the test's directory is removed. Killed only if it
 	// doesn't.
 	t.Cleanup(func() {
-		gone := make(chan struct{})
-		go func() { _ = cmd.Wait(); close(gone) }()
+		if t.Failed() {
+			t.Log(c.state(stderr.Name()))
+		}
 		_ = c.send(map[string]any{"id": 1 << 30, "method": "Browser.close"})
 		select {
-		case <-gone:
+		case <-c.exited:
 		case <-time.After(10 * time.Second):
-			_ = cmd.Process.Kill()
-			<-gone
 		}
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // (and what a crash left behind)
+		<-c.exited
 		inW.Close()
 		outR.Close()
 	})
+	t0 := time.Now()
+	if err := c.ready(t0.Add(cdpStart)); err != nil {
+		t.Fatalf("%s didn't start: %v (after %s)", browser, err, time.Since(t0).Round(time.Second))
+	}
 	return c
+}
+
+// ready opens a tab, runs a script in it and closes it.
+func (c *cdp) ready(by time.Time) error {
+	var tgt struct{ TargetID string }
+	if err := c.callIn(time.Until(by), "", "Target.createTarget", map[string]any{"url": "about:blank"}, &tgt); err != nil {
+		return err
+	}
+	var att struct{ SessionID string }
+	if err := c.callIn(time.Until(by), "", "Target.attachToTarget", map[string]any{"targetId": tgt.TargetID, "flatten": true}, &att); err != nil {
+		return err
+	}
+	if err := c.callIn(time.Until(by), att.SessionID, "Runtime.evaluate", map[string]any{"expression": "1"}, nil); err != nil {
+		return err
+	}
+	return c.callIn(time.Until(by), "", "Target.closeTarget", map[string]any{"targetId": tgt.TargetID}, nil)
+}
+
+// state: what the browser's process is doing (a main thread in D waits for the disk), how much it
+// has read, and the end of what it said on stderr.
+func (c *cdp) state(stderr string) string {
+	var b strings.Builder
+	select {
+	case <-c.done: // (its pipe closes just before its exit is known)
+		select {
+		case <-c.exited:
+		case <-time.After(time.Second):
+		}
+	default:
+	}
+	select {
+	case <-c.exited:
+		fmt.Fprintf(&b, "the browser ended: %s\n", c.cmd.ProcessState)
+	default:
+		p := fmt.Sprintf("/proc/%d/", c.cmd.Process.Pid)
+		status, _ := os.ReadFile(p + "status")
+		wchan, _ := os.ReadFile(p + "wchan")
+		io, _ := os.ReadFile(p + "io")
+		fmt.Fprintf(&b, "the browser is running, its main thread in %s\n", wchan)
+		for line := range strings.Lines(string(status) + string(io)) {
+			if strings.HasPrefix(line, "State:") || strings.HasPrefix(line, "read_bytes:") {
+				b.WriteString(line)
+			}
+		}
+	}
+	said, _ := os.ReadFile(stderr)
+	fmt.Fprintf(&b, "its stderr:\n%s", said[max(0, len(said)-8<<10):])
+	return b.String()
 }
 
 func (c *cdp) send(msg map[string]any) error {
@@ -129,6 +200,10 @@ func (c *cdp) send(msg map[string]any) error {
 }
 
 func (c *cdp) call(session, method string, params any, out any) error {
+	return c.callIn(cdpAnswer, session, method, params, out)
+}
+
+func (c *cdp) callIn(d time.Duration, session, method string, params any, out any) error {
 	c.mu.Lock()
 	c.id++
 	id := c.id
@@ -151,10 +226,12 @@ func (c *cdp) call(session, method string, params any, out any) error {
 			return json.Unmarshal(m.Result, out)
 		}
 		return nil
-	case <-time.After(60 * time.Second):
+	case <-time.After(d):
 		return fmt.Errorf("%s: no answer", method)
 	case <-c.done:
 		return fmt.Errorf("%s: the browser went away", method)
+	case <-c.exited:
+		return fmt.Errorf("%s: the browser ended", method)
 	}
 }
 
@@ -171,6 +248,8 @@ func (c *cdp) waitEvent(session, method string, d time.Duration) error {
 			return fmt.Errorf("no %s", method)
 		case <-c.done:
 			return fmt.Errorf("%s: the browser went away", method)
+		case <-c.exited:
+			return fmt.Errorf("%s: the browser ended", method)
 		}
 	}
 }
