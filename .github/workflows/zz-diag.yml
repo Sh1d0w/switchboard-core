@@ -1,0 +1,43 @@
+name: Browser start diagnosis (temporary)
+on:
+  pull_request:
+permissions:
+  contents: read
+concurrency:
+  group: zz-diag-${{ github.ref }}
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [tests, cold, hogs]
+        n: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: launch
+        env:
+          LOAD: ${{ matrix.load }}
+        run: |
+          google-chrome --version; file "$(readlink -f "$(command -v google-chrome)")"; command -v chromium chromium-browser || true; nproc
+          env | grep -iE 'dbus|xdg|^home|display' || true
+          go test -c -o /tmp/core.test ./internal/core
+          case $LOAD in
+            hogs) for i in $(seq 16); do (while :; do :; done) & done ;;
+            *) go test -timeout 30m ./... > /tmp/load.txt 2>&1 & ;;
+          esac
+          [ "$LOAD" != cold ] || export DIAG_COLD=1
+          cd internal/core
+          DIAG_N=150 /tmp/core.test -test.run '^TestDiagLaunch$' -test.v -test.timeout 28m | tee /tmp/diag.txt || true
+          grep -E 'STALL|stalls=|exited' /tmp/diag.txt >> "$GITHUB_STEP_SUMMARY" || true
