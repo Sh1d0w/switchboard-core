@@ -516,7 +516,11 @@ func TestPlannerNudge(t *testing.T) {
 		})
 	}
 	s := newStageRig(t, stagePlanner)
+	s.e.advisorWatch(s.rt, s.agent, "todo_update", todos, nil)
 	s.run(t, stagePlanner, "")
+	if n := s.rt.takeNudge(); n != "" {
+		t.Errorf("reminded of a planner just started: %q", n)
+	}
 	s.rt.stage = stageNudges{} // (a restart)
 	s.e.advisorWatch(s.rt, s.agent, "tool_call", edit, nil)
 	if n := s.rt.takeNudge(); n != "" {

@@ -637,7 +637,10 @@ func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map
 	}
 	if rt != nil {
 		rt.mu.Lock()
-		rt.stage.planned = rt.stage.planned || stage == stagePlanner
+		if stage == stagePlanner {
+			rt.stage.planned = true
+			rt.advisor.nudge = strings.TrimSpace(strings.Replace(rt.advisor.nudge, plannerNudge, "", 1)) // (not told yet, and out of date)
+		}
 		rt.mu.Unlock()
 	}
 	e.autoTitle(c, task)
@@ -769,6 +772,9 @@ type stageNudges struct {
 	planned bool // the planner ran, or the chat was reminded of it
 }
 
+const plannerNudge = "[Switchboard] This project has a planner, and you haven't called it. If this work is big or unclear, " +
+	"finish your research, then have it plan before you go on (switchboard_request_consult, stage \"planner\"). If it's small and clear, carry on: Switchboard records the planner as skipped."
+
 // plannerWatch reminds a chat of the planner at its first todo list or first file change, once a
 // task. The planner is never forced: not called, it's recorded as skipped.
 func (e *Engine) plannerWatch(rt *threadRT, t *store.Thread, typ string, payload json.RawMessage, prevTodos []byte) {
@@ -813,8 +819,7 @@ func (e *Engine) plannerWatch(rt *threadRT, t *store.Thread, typ string, payload
 	defer rt.mu.Unlock()
 	rt.stage.planned = true
 	if !ran {
-		rt.advisor.nudge = strings.TrimSpace(rt.advisor.nudge + "\n\n[Switchboard] This project has a planner, and you haven't called it. If this work is big or unclear, " +
-			"finish your research, then have it plan before you go on (switchboard_request_consult, stage \"planner\"). If it's small and clear, carry on: Switchboard records the planner as skipped.")
+		rt.advisor.nudge = strings.TrimSpace(rt.advisor.nudge + "\n\n" + plannerNudge)
 	}
 }
 
