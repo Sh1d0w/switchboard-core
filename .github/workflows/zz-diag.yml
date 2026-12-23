@@ -9,35 +9,53 @@ concurrency:
 defaults:
   run:
     shell: bash
+env:
+  T: '^TestCanvasArtboardsLookAsTheirPages$'
 jobs:
-  launch:
+  slowdisk:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        load: [tests, cold, hogs]
-        n: [1, 2, 3, 4, 5, 6]
+        code: [old, new]
+        rate: [1M, 2M, 4M]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &co
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - &go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-      - name: launch
-        env:
-          LOAD: ${{ matrix.load }}
+      - &time
+        name: time the commands
+        run: sed -i 's|^func (c \*cdp) callIn(.*{$|&\n\tdefer func(t0 time.Time) { if d := time.Since(t0); d > 2*time.Second { println("DIAG", method, d.String()) } }(time.Now())|' internal/core/canvasflat_browser_test.go && git diff --stat
+      - name: run on a slow disk
         run: |
-          google-chrome --version; file "$(readlink -f "$(command -v google-chrome)")"; command -v chromium chromium-browser || true; nproc
-          env | grep -iE 'dbus|xdg|^home|display' || true
+          git worktree add -q /tmp/old e1775032
+          [ ${{ matrix.code }} = new ] || cd /tmp/old
+          go test -c -o /dev/shm/core.test ./internal/core; cd internal/core
+          sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+          time sudo systemd-run --scope -q -p "IOReadBandwidthMax=/ ${{ matrix.rate }}" --uid="$(id -u)" --gid="$(id -g)" \
+            env HOME="$HOME" PATH="$PATH" GITHUB_ACTIONS=true /dev/shm/core.test -test.run "$T" -test.v 2>&1 | tail -60
+  fresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        load: [tests, hogs]
+        n: [1, 2, 3, 4, 5, 6]
+    steps:
+      - *co
+      - *go
+      - *time
+      - name: run beside a load
+        run: |
           go test -c -o /tmp/core.test ./internal/core
-          case $LOAD in
-            hogs) for i in $(seq 16); do (while :; do :; done) & done ;;
-            *) go test -timeout 30m ./... > /tmp/load.txt 2>&1 & ;;
-          esac
-          [ "$LOAD" != cold ] || export DIAG_COLD=1
-          cd internal/core
-          DIAG_N=150 /tmp/core.test -test.run '^TestDiagLaunch$' -test.v -test.timeout 28m | tee /tmp/diag.txt || true
-          grep -E 'STALL|stalls=|exited' /tmp/diag.txt >> "$GITHUB_STEP_SUMMARY" || true
+          if [ ${{ matrix.load }} = hogs ]; then for i in $(seq 16); do (while :; do :; done) & done
+          else go test -timeout 30m ./... > /tmp/load.txt 2>&1 & fi
+          cd internal/core; time /tmp/core.test -test.run "$T" -test.v -test.count 15 -test.timeout 35m
