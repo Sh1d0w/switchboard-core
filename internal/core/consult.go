@@ -1383,9 +1383,9 @@ func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone bool) {
 	}
 }
 
-// cutOff: a consult ended because its container, machine or this server stopped.
+// cutOff: a consult ended because its container, its machine or this server stopped or was due a restart.
 func cutOff(why string) bool {
-	return strings.HasPrefix(why, "the container it ran in stopped") || strings.HasPrefix(why, "the server restarted") || strings.HasPrefix(why, "its machine was offline")
+	return strings.HasPrefix(why, "the container it ran in stopped") || strings.HasPrefix(why, "the chat's container") || strings.HasPrefix(why, "the server restarted") || strings.HasPrefix(why, "its machine was offline") || strings.HasPrefix(why, "Switchboard restarted")
 }
 
 // tellAskerEnded: a consult ended without its report (failed, ended by the user): the asker

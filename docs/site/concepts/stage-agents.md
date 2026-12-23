@@ -38,14 +38,57 @@ no model until you pick another, and the setting shows it as not available.
 
 ## How the stages are used
 
-- **Only where they apply.** The planner is for a feature or fix that needs a plan, the tester
-  and the reviewer for changed code. A stage that doesn't apply is recorded as skipped, not forced.
-- **The planner is a reminder,** never a block: an agent that skips it says so, and the skip shows.
-- **A set tester and reviewer hold the handover of a started agent.** When one of them can't run
-  (its model is down or rate-limited, or it failed twice), the report and "ready for review" stay
-  refused until it has run; nothing goes out with the stage left out.
-- **Plain chats** get the instructions and reminders only. **The coordinator** has no stages: it
-  delegates.
+The agent doing the work starts a stage itself, with `switchboard_request_consult` and its `stage`.
+It runs as a [consult agent](consult-agents.md) in that agent's container and workspace, on the
+model and effort you set, with the stage's own instructions. A tester and a reviewer end with a
+**verdict**, pass or fail.
+
+1. **Planner:** for big or unclear work, after the research and before the first change. It's a
+   reminder, once, at the agent's first todo list or first code change; never a block. Not called,
+   it's recorded as skipped.
+2. **Tester:** once the code is committed and the agent's own checks pass. It runs and exercises the
+   change. A pass that rests on a build or linter alone is refused, and so is one where the tester
+   changed the product's code itself.
+3. **Reviewer:** after the tester's pass. It must load the `code-review` skill, and covers the whole
+   codebase, not only the diff.
+
+## What holds an agent's handover
+
+For an agent the coordinator (or a chat) started, `report`, marking its request ready for review and
+opening one that isn't a draft are refused until every tester and reviewer you set has passed its
+code change. The refusal names the stage and what to do. The request's gates in the apps read the
+same check:
+
+| State | What it means | Holds the handover |
+|---|---|---|
+| Passed | Its verdict was a pass, and the agent acknowledged the report. | no |
+| Not needed | No code changed (documentation alone, or nothing). | no |
+| Hasn't passed (`missing`) | It hasn't run, or its latest run ended without a verdict. | yes |
+| Running | It's at work. | yes |
+| Passed, not taken in yet (`unread`) | Its report isn't acknowledged. | yes |
+| Failed | Its verdict was a fail. | yes |
+| Out of date (`stale`) | Code changed after the tester began and before a review began. | yes |
+| Waits for the tester (`waiting`) | The reviewer, before the tester's pass. | yes |
+| Can't run (`blocked`) | See below. | yes |
+
+- **Fixes to the review's findings don't need another test run.** After a failed review the agent
+  fixes and starts the reviewer again; after a pass, it fixes what's left and hands over.
+- **When a stage can't run, the work waits.** Two runs in a row without a verdict (its model is down
+  or rate-limited, or was removed), three runs without settling the work, or a run you ended: the
+  stage is blocked, and the agent tells its coordinator. Nothing goes out with the stage left out.
+  A message from the coordinator lets it try once more; a message from you, or another model for the
+  stage, starts the count afresh. Clearing the stage lifts it. A run cut off by a restart doesn't count.
+- **Switchboard decides what isn't needed,** from the files it saw change. An agent can't declare a
+  stage unnecessary.
+- **A stage you set applies to tasks given after it;** one you clear stops applying at once.
+- **More work after a report** is tested and reviewed again once it changes code. A fix for a
+  failing check or a merge conflict on the request isn't.
+- **Plain chats** get the instructions and the reminder, never a refusal. **The coordinator** has no
+  stages: it delegates. An agent too deep to start another (three levels) isn't held to them: the
+  agent that started it runs them on what it takes over.
+
+The agent's report carries a line on how each stage stands ("Stages: planner skipped (the agent
+didn't call it), tester passed, reviewer passed.").
 
 ## Updating from a server with a default advisor
 
@@ -53,4 +96,4 @@ Before client API level 3, a project without an advisor of its own used the serv
 (Settings → Models). That setting is gone: such a project now has **no advisor** until you choose
 one. A project's own advisor moves to its advisor stage as it is.
 
-<!-- source: internal/store/stages.go, internal/core/projectpatch.go (StagePatch), internal/core/advisor.go (advisorFor, stageEffort), internal/core/openrouter.go (modelInUse), internal/cli/project.go (stageValue), Sh1d0w/switchboard:src/ProjectDialog.qml, switchboard-android feature/project AgentsSections.kt -->
+<!-- source: internal/store/stages.go, internal/core/projectpatch.go (StagePatch), internal/core/stages.go (stageStates, stageGate, requestStage, stageVerdict), internal/core/prompts/stage-*.md, internal/core/advisor.go (advisorFor, stageEffort), internal/core/openrouter.go (modelInUse), internal/cli/project.go (stageValue), Sh1d0w/switchboard:src/ProjectDialog.qml, switchboard-android feature/project AgentsSections.kt -->

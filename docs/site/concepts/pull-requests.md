@@ -24,12 +24,12 @@ otherwise, that's how every agent's code work lands.
    - A draft of the agent's own branch needs **no permission**.
    - Pushing that branch while its request is open needs none either.
 3. **Self-review, then ready for review.** When the work is done, the agent:
-   - reads its whole diff, runs the tests and linters, and fixes what it finds (consulting the
-     [advisor](advisor.md) if the project has one);
+   - reads its whole diff, runs the tests and linters, and fixes what it finds, then has the
+     project's tester and reviewer pass it, when they're set ([Stage agents](stage-agents.md));
    - brings the description up to date (Summary, Changes, Testing; screenshots for a UI change);
    - marks the request ready with `set_pull_request_state` (`ready`). Switchboard pushes the
      agent's latest commits first, and refuses while its checks haven't passed since its last
-     file change, while files are uncommitted, or while a UI change was never shown. Work it can't
+     file change, while files are uncommitted, while a UI change was never shown, or while a tester or reviewer the project sets hasn't passed. Work it can't
      verify stays a draft, and its report says why.
 
    It tells its coordinator the link. Merging stays yours, as does ready for review of any other
@@ -130,7 +130,7 @@ A new app gets both from the start.
   screenshots and videos, commits, files, checks (a failing one with its annotations, or on
   GitLab the end of its log), reviews and threads, the chat that opened it, and its sibling
   requests in the order to merge them. The gate strip says what a merge needs: checks
-  passing, no conflicts, out of draft, the advisor's review when the project has an advisor,
+  passing, no conflicts, out of draft, the tester's and the reviewer's pass when the project sets them,
   no changes requested and every thread resolved. **Merge** works only when all hold, and
   only at the commit you saw: when the agent pushes again, the app asks you to review the new
   commit first. Nothing merges without your click.

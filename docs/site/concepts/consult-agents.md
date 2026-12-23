@@ -65,6 +65,11 @@ The difference from your `@`:
   one it asked works (a plain chat has no report tool) — wait for the report (or end the turn: it
   wakes the chat), act on it, acknowledge it, then report.
 
+With `stage`, the call starts one of the project's [stage agents](stage-agents.md) (planner, tester,
+reviewer) instead: its model and instructions come from the project's settings, it has its own
+limit of runs per task in place of the cap above, and the tester's and reviewer's report carries a
+verdict.
+
 Everything else is the same consult: same container and rights, same `git` wrapper, no agent
 slot, freed completely once it reports.
 

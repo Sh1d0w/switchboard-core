@@ -308,7 +308,7 @@ func (e *Engine) stagesOf(t *store.Thread, files []string, listed bool) (*stageV
 		next.DiffAt, next.DiffCode = max(at, 1), slices.ContainsFunc(files, changesCode)
 	}
 	v.code = next.Changed > next.Since
-	if v.code && next.DiffAt > next.Changed {
+	if v.code && next.DiffAt >= next.Changed {
 		v.code = next.DiffCode
 	}
 	if v.gated && (next.Changed != rec.Changed || next.Since != rec.Since || listed && (next.DiffCode != rec.DiffCode || next.DiffAt != rec.DiffAt)) {

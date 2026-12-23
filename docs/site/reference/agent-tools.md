@@ -447,6 +447,9 @@ An agent's final action: delivers its result to the chat that started it. Agents
 | `not_shown` | string | no | Only for a change to the user interface it couldn't show on screen: exactly why (the error output, the missing tool). |
 | `not_verified` | string | no | Only when it changed files and couldn't run its checks after its last change (or one still fails and it isn't its own): exactly why. |
 | `uncommitted` | string | no | Only when its task says not to commit and it changed files: says so. |
+| `verdict` | `pass`, `fail` | a tester's or reviewer's: yes | Only in a [stage agent](../concepts/stage-agents.md)'s report: whether the work passes. |
+
+Refused while a tester or reviewer the project sets hasn't passed the agent's code change ([Stage agents](../concepts/stage-agents.md#what-holds-an-agents-handover)); how each stands follows the run line.
 
 **Uncommitted changes.** The agent's MCP server refuses a report while a repository has uncommitted changes: "uncommitted changes in app. Commit them …, then report. If your task says not to commit, don't: call report again with uncommitted saying so, and your changes go to the agent that started you with your report." With `uncommitted`, the report goes through and the runner adds the workspace's changes (each repository's `git status`, diff summary and diff, new small files as they are; about 12,000 characters at most): the parent reads "Left uncommitted (the agent's reason): …" and "The uncommitted changes:" after the agent's text, with the project's secrets masked (untracked files are shown as they are, a `.env` included). Agents told not to commit were refused and 6 of 8 then committed against their task. Only the runner fills in the changes, and only for a reason in words (`uncommitted: true` is dropped); without uncommitted changes `uncommitted` is dropped. The files left uncommitted count for the proof check too (a user-interface change is shown either way). When neither the agent's task nor the messages it was sent say not to commit ("Do NOT commit", "don't commit or push", "without committing", "no commits", "read-only"…), the first such report is refused: "Your task doesn't say not to commit, and your changes aren't committed. Commit them…, then report. If you were told not to commit in words Switchboard missed, call report again with uncommitted quoting them"; the next goes through. The workspace itself stays: `mark_done` still refuses while it has unsaved work.
 
@@ -487,12 +490,13 @@ Required for every consult report: until then the chat's own `report` is refused
 
 ### `switchboard_request_consult`
 
-A consult agent the chat asks for itself, with instructions of its own: it starts at once in the chat's container and workspace (no handover to wait for) and reports back. Offered to plain chats, agents and consults below the last level (not the coordinator, where a mention starts an agent) — the tool a chat's advisor review runs on (ADV-006), and the way a chat gets a second pair of eyes on work in place.
+A consult agent the chat asks for itself, with instructions of its own: it starts at once in the chat's container and workspace (no handover to wait for) and reports back. Offered to plain chats, agents and consults below the last level (not the coordinator, where a mention starts an agent) — the way a chat starts the project's [stage agents](../concepts/stage-agents.md) (STAGE-003), and gets a second pair of eyes on work in place.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `task` | string | yes | What the consult agent should do: the goal, the files and the branch it should look at, what to check and what counts as done. For a review: name the target (the branch, the diff, the files) and that it should load the `code-review` skill and go wide, not just your diff. |
-| `model` | string | no | A model id or name. Left out, the chain picks: the project's advisor when it can run agents, else the project's default agent model, else the asking chat's own model. A named one resolves against the project's models and the chat's allowed ones; a name that matches none is refused (`default` isn't a name here — leave it out for the chain). |
+| `model` | string | no | A model id or name. Left out, the chain picks: the project's advisor when it can run agents, else the project's default agent model, else the asking chat's own model. A named one resolves against the project's models and the chat's allowed ones; a name that matches none is refused (`default` isn't a name here — leave it out for the chain). Refused with `stage`. |
+| `stage` | `planner`, `tester`, `reviewer` | no | Only in a project that sets one, and only those it sets: run that stage agent, on its model and effort, with its standing instructions before `task`. |
 
 **Returns** `Started consult agent <id> on <model>: …`, and the consult starts at once: its first message is the task, framed as the agent's instructions, with Switchboard's record of the chat (branch, open todos, artifacts, latest steps) as for a `@`-asked consult (`handover: agent` on the `consult` event). An agent asking chat's own `report` is refused while one it asked works (`consultLiveGate`; a plain chat has no report tool): wait for the report (or end the turn: it wakes the chat), act on it, acknowledge it with `ack_consult`, then report.
 
@@ -502,6 +506,7 @@ A consult agent the chat asks for itself, with instructions of its own: it start
 - The model chain: the one named, else the project's advisor when it can run agents, else the project's default agent model, else the asking chat's own. A no-tools advisor falls through to the next link.
 - The guest is a consult like any other (same container, workspace, `git` wrapper, rights; no agent slot; freed when it reports), with one thing more left out: an agent-asked consult has no `comment_pull_request` (decision 5 — the only tool taken; its other tools stay). Its report carries the findings; the asking chat decides what to post.
 - Levels are as for `@`-asked consults (three at most): an agent's guest is the last level and gets no consult tools of its own; a plain chat's guest may ask one.
+- With `stage`: one stage at a time, outside the caps above. Refused while no code changed (tester, reviewer), before the tester's pass (reviewer), when it passed and nothing changed since, and when the stage is blocked (two runs in a row without a verdict, three runs that didn't settle the work, or one the user ended).
 - Refused: an empty `task`; a chat at the last level or the coordinator (no workspace); the asking chat's container's machine offline; the caps above.
 
 <!-- source: internal/core/tools.go (hand_over, ack_consult, request_consult, consultOff), internal/core/consult.go (handOverTool, requestConsult, agentConsultCap, consultModel, consultLiveGate, ackConsult, consultAckGate), runner/mcp.ts (report in a guest) -->
@@ -1023,7 +1028,7 @@ Pushes the branch and opens a pull request (GitHub) or merge request (GitLab) fo
 
 ### `switchboard_advise`
 
-Consults the [advisor](../concepts/advisor.md), a model chosen for the project, for a second opinion. Only for these situations: right after writing a plan, when stuck, or when the user asks.
+Consults the [advisor](../concepts/advisor.md), a model chosen for the project, for a second opinion. Only for these situations: when stuck, when unsure of a choice that matters (`plan`), or when the user asks.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
