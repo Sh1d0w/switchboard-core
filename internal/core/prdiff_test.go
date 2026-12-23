@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -88,8 +89,36 @@ func TestPullDiff(t *testing.T) {
 		t.Errorf("files that can't be read: %v %+v", err, got)
 	}
 	d.files = `[{"filename":"a.go","status":"modified","patch":"@@ -1 +1 @@"}]`
-	if got, err = e.PullDiff(context.Background(), p.ID, "app", 9, false); err != nil || got.Note != "" || len(got.Files) != 1 {
-		t.Errorf("a failed read was kept: %v %+v", err, got)
+	// (the 30 s poll must not repeat a read that keeps failing; Try again does)
+	if got, err = e.PullDiff(context.Background(), p.ID, "app", 9, false); err != nil || got.Note == "" {
+		t.Errorf("a failed read was repeated at once: %v %+v", err, got)
+	}
+	if got, err = e.PullDiff(context.Background(), p.ID, "app", 9, true); err != nil || got.Note != "" || len(got.Files) != 1 {
+		t.Errorf("read again: %v %+v", err, got)
+	}
+}
+
+func TestPreviewsKeptAreFew(t *testing.T) {
+	for i := 0; i < prPreviewsMax+5; i++ {
+		k := fmt.Sprintf("cap/app/%d", i)
+		prPreviews.Store(k, prPreviewEntry{p: &PullPreview{}, at: time.Now().Add(time.Duration(i) * time.Second)})
+		t.Cleanup(func() { prPreviews.Delete(k) })
+	}
+	prunePreviews()
+	n := 0
+	prPreviews.Range(func(_, _ any) bool { n++; return true })
+	_, first := prPreviews.Load("cap/app/0")
+	_, last := prPreviews.Load(fmt.Sprintf("cap/app/%d", prPreviewsMax+4))
+	if n != prPreviewsMax || first || !last {
+		t.Errorf("%d kept, the oldest %v, the newest %v", n, first, last)
+	}
+}
+
+func TestGitLabMergeCommand(t *testing.T) {
+	for body, want := range map[string]bool{"/merge": true, "Looks good\n /MERGE now": true, "run /merge later": false, "/merged/file.go is odd": false, "/assign me": false} {
+		if gitlabMergeCommand.MatchString(body) != want {
+			t.Errorf("%q: want %v", body, want)
+		}
 	}
 }
 

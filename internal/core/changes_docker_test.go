@@ -12,7 +12,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// The Changes panel reads a mirror agents write. Nothing in that mirror's config, attributes
+// A chat's changes are read from a mirror agents write. Nothing in that mirror's config, attributes
 // or refs may run a program or change what the user is shown: a gpg.program run for a
 // signed commit (log.showSignature), "-diff" in info/attributes, a replace ref.
 func TestChangesIgnoresTheMirrorsConfig(t *testing.T) {

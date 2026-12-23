@@ -161,6 +161,7 @@ const (
 	prLogTailLines = 200
 	prFilesMax     = 300
 	prPatchesMax   = 4 << 20 // all of a request's patches together
+	prPreviewsMax  = 16      // requests kept in memory
 )
 
 type prPreviewEntry struct {
@@ -261,6 +262,19 @@ func prunePreviews() {
 		}
 		return true
 	})
+	for { // (each holds its patches)
+		n, oldest, at := 0, any(nil), time.Time{}
+		prPreviews.Range(func(k, v any) bool {
+			if n++; oldest == nil || v.(prPreviewEntry).at.Before(at) {
+				oldest, at = k, v.(prPreviewEntry).at
+			}
+			return true
+		})
+		if n <= prPreviewsMax {
+			break
+		}
+		prPreviews.Delete(oldest)
+	}
 	prSigned.Range(func(k, v any) bool {
 		if _, ok := prPreviews.Load(k); !ok && time.Now().After(v.(prSignedSet).until) {
 			prSigned.Delete(k)

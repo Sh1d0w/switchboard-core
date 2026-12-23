@@ -33,8 +33,18 @@ func pullPreviewAPI(t *testing.T, media mediaRT) (http.Handler, string) {
 			_, _ = w.Write([]byte(`{"total_count":0,"statuses":[]}`))
 		case r.URL.Path == "/graphql":
 			_, _ = w.Write([]byte(`{"data":{"repository":{"pullRequest":{"reviewThreads":{"nodes":[]}}}}}`))
+		case r.URL.Path == "/repos/me/app/pulls/9/files":
+			_, _ = w.Write([]byte(`[{"filename":"a.go","status":"modified","additions":1,"patch":"@@ -1 +1 @@\n+y"}]`))
 		case r.Method == "GET":
 			_, _ = w.Write([]byte(`[]`))
+		case r.URL.Path == "/repos/me/app/issues/9/comments":
+			if b, _ := io.ReadAll(r.Body); strings.Contains(string(b), "locked") {
+				w.WriteHeader(403)
+				_, _ = w.Write([]byte(`{"message":"This conversation is locked"}`))
+				return
+			}
+			w.WriteHeader(201)
+			_, _ = w.Write([]byte(`{}`))
 		default:
 			w.WriteHeader(500) // (no merge reaches the host in these tests)
 		}
@@ -112,6 +122,30 @@ func TestPullMediaRoute(t *testing.T) {
 	}
 	if w := get("10", "https://github.com/user-attachments/assets/img", ""); w.Code != 404 {
 		t.Fatalf("an untracked request: %d %s", w.Code, w.Body)
+	}
+}
+
+// The diff, and a comment: 201 with what was posted, 502 with the host's words when it
+// refuses, 400 for a bad body, 404 for a request no chat opened.
+func TestPullDiffAndCommentRoutes(t *testing.T) {
+	h, pid := pullPreviewAPI(t, nil)
+	at := "/api/v1/projects/" + pid + "/pulls/app/"
+	code, out := do(t, h, "GET", at+"9/diff", "", "")
+	files, _ := out["files"].([]any)
+	if code != 200 || out["head_sha"] != "abc123" || len(files) != 1 || files[0].(map[string]any)["patch"] != "@@ -1 +1 @@\n+y" {
+		t.Fatalf("diff: %d %v", code, out)
+	}
+	if code, out = do(t, h, "POST", at+"9/comments", "", `{"body":"Ship it"}`); code != 201 || out["body"] != "Ship it" || out["author"] != "me" {
+		t.Fatalf("comment: %d %v", code, out)
+	}
+	if code, out = do(t, h, "POST", at+"9/comments", "", `{"body":"locked"}`); code != 502 || !strings.Contains(out["error"].(string), "This conversation is locked") {
+		t.Fatalf("the host's refusal: %d %v", code, out)
+	}
+	if code, out = do(t, h, "POST", at+"9/comments", "", `{"body":`); code != 400 {
+		t.Fatalf("a bad body: %d %v", code, out)
+	}
+	if code, out = do(t, h, "POST", at+"10/comments", "", `{"body":"hi"}`); code != 404 {
+		t.Fatalf("an untracked request: %d %v", code, out)
 	}
 }
 

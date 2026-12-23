@@ -305,7 +305,7 @@ computer on your tailnet:
    and a machine token to paste there.)
 3. Within seconds it shows up online in Settings → Machines with its CPUs and memory.
 4. Turn **Runs chats** off on **This machine** and start a chat: the header says **on <machine>**, and the
-   machine's load reads 1 of N. Commit something in that chat: Changes shows it.
+   machine's load reads 1 of N. Commit something in that chat: its Pull requests list shows the branch.
 5. Give a project **Runs on** = `big`: its chats only start on machines labelled `big`;
    with none online the chat says so.
 6. **Remove** the machine while a chat runs there: it shows "removing when idle", takes no
@@ -332,7 +332,7 @@ an answered card keeps your choice highlighted.
    wait 10 minutes: its folder under `threads/` is gone (and on its machine); reopening it and
    sending a message starts it again from its branch.
 2. Hover the archived chat → **×**, click again: it disappears with its agents; its branch
-   is gone from Changes of other chats' views and `git show-ref` in the project's mirror.
+   is gone: `git show-ref` in the project's mirror.
 3. Project settings → Danger zone → **Delete project** → confirm: `~/.local/share/switchboard/projects/<id>`
    and `docker images switchboard/p-<id>` are gone.
 

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -60,7 +61,6 @@ func (e *Engine) PullDiff(ctx context.Context, projectID, repo string, n int, fr
 func (p *PullPreview) filesRead(err error) {
 	if err != nil {
 		p.FilesNote = "the changed files couldn't be read"
-		p.uncacheable = true
 	}
 	total := 0
 	for i := range p.Files {
@@ -92,6 +92,9 @@ func commentAs(c *store.Connection) string {
 	return c.Account
 }
 
+// a line GitLab runs as a quick action, past the gates of MergePull
+var gitlabMergeCommand = regexp.MustCompile(`(?im)^\s*/merge\b`)
+
 const prCommentMax = 60000 // characters (GitHub takes 65,536)
 
 // CommentPull posts the user's comment on a request's conversation, with the connection's
@@ -111,6 +114,9 @@ func (e *Engine) CommentPull(ctx context.Context, projectID, repo string, n int,
 	c, token, err := e.hostToken(ctx, r)
 	if err != nil {
 		return nil, err
+	}
+	if c.Kind == "gitlab" && gitlabMergeCommand.MatchString(body) {
+		return nil, errors.New("GitLab would run /merge from a comment, without the checks here: use Merge instead")
 	}
 	out := &PRComment{Author: commentAs(c), Body: body, At: time.Now().UTC().Format(time.RFC3339)}
 	in := map[string]any{"body": body}

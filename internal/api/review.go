@@ -9,7 +9,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// Code review on a chat's diff (the Changes panel): comments on lines, saved as drafts or
+// Code review on a chat's diff: comments on lines, saved as drafts or
 // sent at once; a review sends the drafts to the chat's agent as one message.
 func (a *API) reviewRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {
 	// The comments on the chat's diff (drafts too), oldest first, each with its replies:

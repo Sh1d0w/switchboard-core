@@ -186,7 +186,7 @@ own copy.
 Each repository row has a **Branch** field. Empty, the project works on the repository's
 default branch, as GitHub or GitLab names it. Type another branch, `develop` say, when that's
 where your team's work goes: agents then start from it, their pull requests go into it (unless
-an agent names another base), and **Changes** compares with it. Saving refuses a branch the
+an agent names another base), and what a chat has on its branch is compared with it. Saving refuses a branch the
 repository doesn't have. See [Branches and the project base](../concepts/branches-and-base.md#the-repositorys-branch).
 
 You can also add any repository **by URL**. Don't put credentials in the URL (Switchboard

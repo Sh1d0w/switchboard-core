@@ -137,7 +137,7 @@ another (Project settings → General → Repositories → **Branch**; `repos[].
   `upstream/develop`;
 - `sb/main` is made from `develop`;
 - a pull request goes into `develop` unless the agent names another base, and the approval's
-  diff and **Changes** compare with `develop`;
+  diff and the chat's branch in **Pull requests** compare with `develop`;
 - the agents' instructions name the branch beside the repository.
 
 Saving refuses a branch the repository doesn't have (when the server has its copy; a
@@ -271,4 +271,4 @@ exactly what approving publishes, whatever the agent did to its branch since.
 <!-- source: internal/core/changes.go (changesScript) -->
 
 <!-- source: internal/core/changes.go; internal/api/api.go:383 (GET /threads/{id}/changes) -->
-<!-- screenshot needed: Changes panel showing an agent's committed files with a diff -->
+<!-- screenshot needed: a request's Changes tab with a file's diff -->
