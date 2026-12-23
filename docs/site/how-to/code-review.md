@@ -18,9 +18,9 @@ To have an agent review a change instead, ask it ("review PR #42") or run
 
 ## Comment on a line
 
-1. Open the chat and its **Changes** panel (Ctrl+P → Changes). Pick the repository and the file.
-   Each repository's chip shows how many files the agent changed there, and the panel opens
-   on the first repository with changes.
+1. Open the chat's **Pull requests** (its pill, or Ctrl+P → Pull requests), then the request, and
+   its **Changes** tab. Pick the file. Work with no request yet is under the list, "On this
+   chat's branch".
 2. Hover a line: a comment button appears next to its number. Click it, or press on a line
    number and drag over several lines for a range (Shift+click extends one). A range keeps
    to one side: the new code, or the removed lines.
@@ -29,7 +29,7 @@ To have an agent review a change instead, ask it ("review PR #42") or run
 4. Choose:
    - **Add to review** (Ctrl+Enter, "Start a review" for the first one): it waits as an amber
      **Draft** with the others.
-   - **Send now** (Ctrl+Shift+Enter): just this comment goes to the agent at once.
+   - **Send to agent** (Ctrl+Shift+Enter): just this comment goes to the agent at once.
    - **Cancel** (Esc; twice when there's text).
 
 From the keyboard, with the diff focused: ↑/↓ move a line cursor, Shift+↑/↓ select lines,
@@ -40,14 +40,14 @@ From the keyboard, with the diff focused: ↑/↓ move a line cursor, Shift+↑/
 ## Send the review
 
 While you have drafts, a bar floats at the bottom of the diff: **N comments in your
-review**, an optional overall message, **Discard** (asks once) and **Send review** (or
+review**, an optional overall message, **Discard** (asks once) and **Send to agent** (or
 Ctrl+Enter in the message). Clicking the count takes you to each draft in turn.
 
 ![The review bar with one draft](../assets/review-bar.png)
 
 Drafts are kept on the server: close the panel, switch files or chats, even restart the app,
 and they're still there. Each file keeps its own open comment box and its text. If a box
-still has text, or a draft edit isn't saved, **Send review** asks once ("Send without
+still has text, or a draft edit isn't saved, **Send to agent** asks once ("Send without
 greet.py:8?") before sending without it.
 
 The review reaches the agent as **one message in your own words**: for each comment, the
@@ -64,7 +64,7 @@ your agent … on `greet.py`"), not the code.
 ## Follow the answers
 
 - The chat shows your review as a **Code review** card. Each comment has a file:line chip
-  with its state; click it to open Changes at that line.
+  with its state; click it to open the request's Changes at that line.
 - The agent commits its changes and answers each comment with `switchboard_review_reply`.
   The answer appears in the thread on the line, and as a **Replied on** row in the chat;
   "Resolved" when the agent says it's done.

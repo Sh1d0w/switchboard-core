@@ -46,14 +46,13 @@ with its next turn, and the agent asks it for anything only it can do.
 
 Under the chat's header, the **dock** shows a pill for each of the chat's views, with its
 state. Click one to open that view large over the window; Esc, a click outside or its key
-again closes it, and another view switches to that one. The first two are this chat's
+again closes it, and another view switches to that one. The first is this chat's
 work, the rest the project's:
 
-- **Changes** (Ctrl+P → Changes): what this chat committed on its branch, per repository and file;
-  the pill shows how many files and lines; it opens with the files beside the diff, to read
-  and review it. The coordinator changes no code, so it has no Changes.
 - **Pull request** (Ctrl+P → Pull requests): the request this chat opened, its number and how it stands
-  (a draft, failing checks, a conflict). In the coordinator: its agents' open requests only.
+  (a draft, failing checks, a conflict). Open it
+  to read its changes file by file, comment, or tell the agent what to change; what the chat
+  committed without a request yet is listed there too. In the coordinator: its agents' open requests only.
 - **Artifacts** (Ctrl+P → Artifacts): documents agents wrote, such as plans and reports.
 - **Memory** (Ctrl+P → Memory): the project's memory files.
 - **Skills** (Ctrl+P → Skills): the project's skills, to run with `/name`.

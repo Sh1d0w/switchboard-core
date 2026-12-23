@@ -50,8 +50,7 @@ tags: [reference, glossary]
 
 - **Compaction**: The agent summarising its conversation as it nears the model's context limit.
 
-- **Dock**: The row of pills under a chat's header: Changes (not in the coordinator), Pull
-  request(s), Artifacts, Memory, Skills and Tools (the project's connected tools), each with
+- **Dock**: The row of pills under a chat's header: Pull request(s), Artifacts, Memory, Skills and Tools (the project's connected tools), each with
   its state. On the desktop a pill opens its view large over the window (not in a side panel);
   Tools lists the connected tools under itself. The header's **•••** menu reaches the same views.
 

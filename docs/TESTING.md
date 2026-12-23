@@ -105,7 +105,7 @@ from the GitLab list.
 ## 4a. The chat header
 
 One row: the title, the status pill (the state's word; hover it for what it's doing), the
-speed ("58 tok/s"; hover it for the context panel), the views' icon pills (Changes, Pull
+speed ("58 tok/s"; hover it for the context panel), the views' icon pills (Pull
 requests, Artifacts), then the timers chip, the gear and **•••**. The model and effort are in
 the composer's chip, not the header.
 
@@ -138,11 +138,10 @@ chat under it.
 - **Ctrl+Shift+B** (or the panel icon by the Switchboard name) hides the projects sidebar; the
   icon at the chat's top-left corner brings it back (with a dot while something needs you).
   It reopens hidden or shown as you left it, on the project that was open.
-- **Changes** (Ctrl+Shift+D): what the open chat committed on its branch, per repository and
-  file, compared with the default branch, the files beside the diff. It updates after each
-  turn. Comment on lines and use the review bar there; Esc (after a comment box and the line
-  cursor) or × closes it, and it opens again on the file you were reading. The coordinator has
-  none (Ctrl+Shift+D says why); its Pull requests (Ctrl+Shift+P) are "Open pull requests" only.
+- **Pull requests** (its pill, or Ctrl+P): open a request. **Overview**, **Changes** (every file,
+  the diff scrolls, and switching tabs keeps its place) and **Comments** (post one on the host, send
+  one to the agent; the text survives switching tabs and closing). What a chat committed with no
+  request is under the list, "On this chat's branch". The coordinator's are "Open pull requests" only.
 - **Artifacts** (Ctrl+Shift+A): the project's artifacts on the left, the one you pick on the
   right (an unsaved edit keeps you on it; the full-window button hides the list). HTML artifacts
   and mermaid diagrams render in a sandbox with no network (`</>` shows the source). If a
@@ -174,7 +173,7 @@ chat under it.
 
 ## 4d. Code review on the diff
 
-Open a chat that committed something (an agent is the usual case) and open **Changes**.
+Open an agent's chat, its pull request, and **Changes** (or its branch under the list).
 
 1. Hover a line: a blue comment button appears next to its number. Click it, or press on a
    line number and drag over several, to open a comment box under the last line. With the
@@ -183,7 +182,7 @@ Open a chat that committed something (an agent is the usual case) and open **Cha
 2. Write (Markdown; the eye icon previews it). **Ctrl+Enter** adds it to your review,
    **Ctrl+Shift+Enter** sends just this comment now, **Esc** cancels (twice when it has text).
 3. Drafts show as amber threads and gather in a bar at the bottom: "2 comments in your review",
-   an optional overall message, **Send review** (Ctrl+Enter in the message) and **Discard**.
+   an optional overall message, **Send to agent** (Ctrl+Enter in the message) and **Discard**.
    They're kept on the server: close the panel or switch chats and they're still there.
 4. After sending, the chat shows a **Code review** card; its file:line chips open Changes at
    that line. The agent amends, commits and answers each comment: the reply shows in the
