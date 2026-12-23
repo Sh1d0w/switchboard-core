@@ -38,7 +38,8 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 		`DELETE FROM grants WHERE thread_id IN ` + in,
 		`DELETE FROM grant_mail WHERE thread_id IN ` + in,
 		`DELETE FROM grant_base WHERE thread_id IN ` + in,
-		`DELETE FROM net_grants WHERE thread_id IN ` + in, // the chat's network leave ends with it (netgrant.go)
+		`DELETE FROM usage_models WHERE thread_id IN ` + in, // (FoldUsage; what was spent stays)
+		`DELETE FROM net_grants WHERE thread_id IN ` + in,   // the chat's network leave ends with it (netgrant.go)
 		`DELETE FROM inbox WHERE thread_id IN ` + in,
 		`DELETE FROM mcp_calls WHERE thread_id IN ` + in,              // (the call log follows its chat)
 		`DELETE FROM pull_requests WHERE thread_id IN ` + in,          // (pulls.go: the request itself stays on its host)
@@ -104,6 +105,7 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		`DELETE FROM grants WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM grant_mail WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM grant_base WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
+		`DELETE FROM usage_models WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM net_grants WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`, // (netgrant.go; the audit log stays)
 		`DELETE FROM threads WHERE project_id=?`,
 		`DELETE FROM events WHERE project_id=?`,

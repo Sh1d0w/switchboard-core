@@ -802,10 +802,10 @@ An item that was already answered gets `409`.
 
 - Times are unix milliseconds. Buckets follow the server's clock and calendar, and `local` is a bucket's start on it: label by that, not by the client's time zone. A bucket that is still to come has no rows.
 - `rows` are those of `GET /usage`, one per bucket (its index in `buckets`), project and model. `today` is since midnight.
-- `previous` is the same stretch just before, up to the same time of its last day. When `complete` is false the server has no usage from its start: don't compare with it.
-- `plans` has every Claude subscription (of the `provider`s asked for; `model` doesn't matter, as a plan's limits count them all). `windows` are what Anthropic's last reply to one of its chats reported, at `read_at`; a window it didn't name isn't there (some plans have no 5-hour one). `limited` is true on the window that made it refuse the last request. `read_at` 0: nothing reported yet, or not since the token was replaced. `tokens_5h` and `tokens_7d` are what Switchboard counted, never a share of the limit. The percentages are Anthropic's: nothing here is an estimate.
+- `previous` is the same stretch just before, up to the same time of its last day. When `complete` is false the server has no usage from its start: don't compare with it. For a year it never is, as totals are kept for one.
+- `plans` has every Claude subscription (of the `provider`s asked for; `model` doesn't matter, as a plan's limits count them all). `windows` are what Anthropic's last reply to one of its chats reported, at `read_at`; a window it didn't name isn't there (some plans have no 5-hour one). `limited` is true on the window that made it refuse the last request. A refusal may name only the window that is used up: the other keeps its figures, and `read_at` is then the older reading's. `read_at` 0: nothing reported yet, or not since the token was replaced. `tokens_5h` and `tokens_7d` are what Switchboard counted, never a share of the limit. The percentages are Anthropic's: nothing here is an estimate.
 
-**What is kept.** Requests are kept one by one for 30 days, then as one total per day, project and model for a year; older totals are deleted. So past 30 days there are no hours, and a chat's requests (`GET /threads/{id}/usage`, an export) are gone. A sweep does this in the background.
+**What is kept.** Requests are kept one by one for 30 days, then as one total per day, project and model for a year; older totals are deleted. So past 30 days there are no hours, and a chat's requests (`GET /threads/{id}/usage`, an export) are gone; which models it used is kept with the chat. A sweep does this in the background.
 
 Per-chat stats (context used, tokens per second, time to first token) are in `GET /api/v1/threads/{id}` and the `chat_stats` event.
 
@@ -853,9 +853,9 @@ chats/<project>/<yyyy-mm-dd>-<title>-<chat-id>/events.jsonl
 
 | `record` | Fields |
 | --- | --- |
-| `chat` | The first line: `id`, `project_id`, `project`, `parent_id`, `kind`, `role`, `title`, `model_id`, `models` (every model it used), `effort`, `status`, `archived`, `created`, `last_active`, `events`, `requests` |
+| `chat` | The first line: `id`, `project_id`, `project`, `parent_id`, `kind`, `role`, `title`, `model_id`, `models` (every model it used), `effort`, `status`, `archived`, `created`, `last_active`, `events`, `requests` (of the last 30 days) |
 | `event` | One stored event, as [`GET /threads/{id}/events`](#events-and-the-stream) gives it: `id`, `ts`, `type`, `payload`. Every type the chat has, in id order: messages, assistant text, `reasoning`, `tool_call` (input, output, status), `agent_message`, `handoff` (model changes), `context_compacted` (with its summary), `context_cleared`, `run_started` / `run_finished` (stop reason, usage), `error`, `warning`, `rate_limited`, `egress_blocked`, `advice`, todos, status changes and the rest. A payload that isn't valid JSON is given as a string in `payload_raw` instead |
-| `usage` | One model request as the gateway metered it: `id`, `ts`, `model_id`, `input`, `output`, `cached`, `cache_write`, `cost` (as in [usage](#usage)) |
+| `usage` | One model request of the last 30 days (older ones aren't [kept one by one](#usage)), as the gateway metered it: `id`, `ts`, `model_id`, `input`, `output`, `cached`, `cache_write`, `cost` (as in [usage](#usage)) |
 
 Lines are in time order: the `usage` lines are merged into the events by `ts`, after the events of the same millisecond. Times are unix milliseconds. Only stored events are there (streaming deltas the server never stores aren't). The events are written as stored: secret values were masked when they were recorded, and nothing else is removed. Chat titles (in the `chat` line, the manifest and paths) are masked with the project's current secrets. If the export fails after the answer has begun, the connection is cut, so a client never takes a short zip for a whole one. Tool input and output are as clipped as the chat shows them.
 

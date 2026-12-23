@@ -3,6 +3,7 @@ package store
 import (
 	"math"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -63,5 +64,51 @@ func TestUsageTokensCountTheCache(t *testing.T) {
 	}
 	if api.ModelID != "oa/gpt-5.2" || api.Tokens != 40*(3200+9000+650) || api.Requests != 40 {
 		t.Errorf("API key row %+v", api)
+	}
+}
+
+// A chat keeps the models it used past the fold, so an export picked by one still has it; they
+// go with the chat, and what was spent stays.
+func TestFoldKeepsAChatsModels(t *testing.T) {
+	s := testStore(t)
+	p := &Project{Name: "p"}
+	if err := s.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &Thread{ProjectID: p.ID, Kind: "chat", ModelID: "a/new"}
+	if err := s.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddUsage(Usage{ProjectID: p.ID, ThreadID: th.ID, ModelID: "a/old", Input: 5}); err != nil {
+		t.Fatal(err)
+	}
+	picked := func() int {
+		t.Helper()
+		cs, err := s.ExportChats(ExportFilter{To: math.MaxInt64, Models: []string{"a/old"}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range cs {
+			if !slices.Equal(c.Models, []string{"a/new", "a/old"}) {
+				t.Errorf("models %v", c.Models)
+			}
+		}
+		return len(cs)
+	}
+	if n := picked(); n != 1 {
+		t.Fatalf("%d chats before the fold", n)
+	}
+	if err := s.FoldUsage(Span{0, math.MaxInt64}); err != nil {
+		t.Fatal(err)
+	}
+	if n := picked(); n != 1 {
+		t.Errorf("%d chats after the fold, want 1", n)
+	}
+	if _, err := s.DeleteThreads([]string{th.ID}); err != nil {
+		t.Fatal(err)
+	}
+	var models, days int
+	if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM usage_models), (SELECT COUNT(*) FROM usage_daily)`).Scan(&models, &days); err != nil || models != 0 || days != 1 {
+		t.Errorf("deleted: %d models, %d totals (%v)", models, days, err)
 	}
 }

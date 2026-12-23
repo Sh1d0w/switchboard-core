@@ -317,6 +317,8 @@ ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""
 	{`CREATE TABLE usage_daily(day INTEGER NOT NULL, project_id TEXT NOT NULL, model_id TEXT NOT NULL, operator INTEGER NOT NULL,
 		input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL, cache_write INTEGER NOT NULL,
 		cost REAL NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(day, project_id, model_id, operator)) WITHOUT ROWID`, ""},
+	// the models a chat's folded requests used (an export picks chats by them)
+	{`CREATE TABLE usage_models(thread_id TEXT NOT NULL, model_id TEXT NOT NULL, PRIMARY KEY(thread_id, model_id)) WITHOUT ROWID`, ""},
 }
 
 type Store struct {
@@ -1758,7 +1760,8 @@ func (s *Store) FirstRequest() (int64, error) {
 	return ts, err
 }
 
-// FoldUsage puts a day's total per project and model in its requests' place.
+// FoldUsage puts a day's total per project and model in its requests' place. A day without
+// requests is an error: whoever folds day by day would otherwise never get past it.
 func (s *Store) FoldUsage(day Span) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1774,8 +1777,16 @@ func (s *Store) FoldUsage(day Span) error {
 			cache_write=cache_write+excluded.cache_write, cost=cost+excluded.cost, requests=requests+excluded.requests`, day.From, day.From, day.To); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`DELETE FROM usage WHERE ts >= ? AND ts < ?`, day.From, day.To); err != nil {
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO usage_models SELECT DISTINCT thread_id, model_id FROM usage
+		WHERE ts >= ? AND ts < ? AND model_id != '' AND thread_id IN (SELECT id FROM threads)`, day.From, day.To); err != nil {
 		return err
+	}
+	res, err := tx.Exec(`DELETE FROM usage WHERE ts >= ? AND ts < ?`, day.From, day.To)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return cmp.Or(err, fmt.Errorf("no usage to fold between %d and %d", day.From, day.To))
 	}
 	return tx.Commit()
 }

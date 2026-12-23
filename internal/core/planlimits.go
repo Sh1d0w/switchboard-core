@@ -26,6 +26,9 @@ var planWindows = []struct {
 	{"7d", "seven_day", 7 * 24 * time.Hour},
 }
 
+// More used than this isn't a fraction (a limit may be overshot, but not by so much).
+const maxUsed = 2
+
 // planReading reads a reply's plan limits: ok is false when it reports none. partial: the reply
 // only says which window refused it, nothing about the others.
 func planReading(status int, h http.Header, now time.Time) (r store.PlanReading, partial, ok bool) {
@@ -39,7 +42,7 @@ func planReading(status int, h http.Header, now time.Time) (r store.PlanReading,
 		limited := refused == w.claim
 		used, err := strconv.ParseFloat(strings.TrimSpace(h.Get(planHeader+w.key+"-Utilization")), 64)
 		reset, resetOK := planReset(h.Get(planHeader+w.key+"-Reset"), now, w.length)
-		if err == nil && used >= 0 && !math.IsInf(used, 0) && resetOK { // (NaN isn't >= 0)
+		if err == nil && used >= 0 && used <= maxUsed && resetOK { // (NaN isn't >= 0)
 			partial = false
 		} else if reset, resetOK = planReset(h.Get(planHeader+"Reset"), now, w.length); limited && resetOK {
 			used = 1
@@ -61,17 +64,20 @@ func planReset(v string, now time.Time, length time.Duration) (int64, bool) {
 	return int64(secs * 1000), true
 }
 
-// notePlanLimits keeps the plan limits a subscription's reply reports.
-func (e *Engine) notePlanLimits(pv *store.Provider, resp *http.Response) {
+// planLimitsOf is what keeps the plan limits a subscription's reply reports (nil: none), for
+// the caller to run beside the reply: the database may be busy.
+func (e *Engine) planLimitsOf(pv *store.Provider, resp *http.Response) func() {
 	if pv.Kind != KindClaudeSub {
-		return
+		return nil
 	}
 	r, partial, ok := planReading(resp.StatusCode, resp.Header, time.Now())
 	if !ok {
-		return
+		return nil
 	}
-	if err := e.st.SetPlanReading(pv.ID, pv.KeySet, r, partial); err != nil {
-		log.Printf("plan limits of %s: %v", pv.ID, err)
+	return func() {
+		if err := e.st.SetPlanReading(pv.ID, pv.KeySet, r, partial); err != nil {
+			log.Printf("plan limits of %s: %v", pv.ID, err)
+		}
 	}
 }
 

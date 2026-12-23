@@ -199,3 +199,51 @@ func TestTidyUsage(t *testing.T) {
 		t.Error("30 days have 30 before them to compare with, a year hasn't")
 	}
 }
+
+// Every moment of a year is in its own day, and the days follow on each other, where the
+// clock changes at midnight too: a request outside its day would never be folded.
+func TestDayStart(t *testing.T) {
+	for _, zone := range []string{"UTC", "Europe/Sofia", "America/Santiago", "America/Havana", "Atlantic/Azores"} {
+		loc, err := time.LoadLocation(zone)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for at := time.Date(2026, 1, 1, 0, 0, 0, 0, loc); at.Year() == 2026; at = at.Add(30 * time.Minute) {
+			y, mo, d := at.Date()
+			from, to := dayStart(y, mo, d, loc), dayStart(y, mo, d+1, loc)
+			if at.Before(from) || !at.Before(to) || from.Day() != d {
+				t.Fatalf("%v isn't in %v … %v", at, from, to)
+			}
+		}
+	}
+}
+
+// The last hour before a night without a midnight is folded like any other, and a day that
+// folds nothing ends the fold.
+func TestTidyUsageWithoutAMidnight(t *testing.T) {
+	e := newTestEngine(t)
+	db, err := sql.Open("sqlite", filepath.Join(e.cfg.DataDir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	loc, err := time.LoadLocation("America/Santiago")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ts := range []time.Time{time.Date(2026, 9, 5, 23, 30, 0, 0, loc), time.Date(2026, 9, 6, 1, 30, 0, 0, loc)} {
+		if _, err := db.Exec(`INSERT INTO usage(project_id,thread_id,model_id,input,output,cached,cache_write,cost,ts) VALUES('p','t','a/x',1,1,1,1,0,?)`, ts.UnixMilli()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := e.tidyUsage(time.Date(2026, 12, 23, 14, 0, 0, 0, loc)); err != nil {
+		t.Fatal(err)
+	}
+	var left, days int
+	if err := db.QueryRow(`SELECT (SELECT COUNT(*) FROM usage), (SELECT COUNT(*) FROM usage_daily)`).Scan(&left, &days); err != nil || left != 0 || days != 2 {
+		t.Errorf("%d requests left, %d days (%v); want 0 and 2", left, days, err)
+	}
+	if err := e.st.FoldUsage(store.Span{From: 1, To: 2}); err == nil {
+		t.Error("a day without requests folds as if it had some")
+	}
+}

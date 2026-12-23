@@ -17,7 +17,8 @@ type PlanWindow struct {
 }
 
 // PlanReading is a Claude subscription's limits as Anthropic last reported them, with the
-// windows it named (some plans have no 5-hour one). ReadAt 0: nothing reported yet.
+// windows it named (some plans have no 5-hour one). ReadAt 0: nothing reported yet; windows
+// read at different times have the oldest's.
 type PlanReading struct {
 	ReadAt  int64        `json:"read_at"` // unix ms
 	Windows []PlanWindow `json:"windows"`
@@ -44,7 +45,7 @@ func (s *Store) SetPlanReading(id string, keySet int64, r PlanReading, merge boo
 	if merge {
 		for _, w := range old.Windows {
 			if !r.has(w.Key) {
-				r.Windows = append(r.Windows, w)
+				r.Windows, r.ReadAt = append(r.Windows, w), old.ReadAt
 			}
 		}
 	}

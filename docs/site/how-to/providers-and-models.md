@@ -119,13 +119,14 @@ cached input and output. **Settings → Usage** then shows what they cost, with 
 model had when it was used. The gateway reads usage from every response, streamed or not.
 
 The page covers today, 7 days, 30 days or 1 year: the tokens (the cache included) against the
-period before, today so far, the API cost and the top model, then a chart, and the split by
+period before (not for a year), today so far, the API cost and the top model, then a chart, and the split by
 account, model and project. Press a project to see its models. Pick accounts and models at the
 top, or press one in the lists, to see only those. A Claude subscription also shows
 [its plan's limits](claude-subscription.md#your-plans-limits).
 
 Requests are kept one by one for 30 days, then as one total per day, project and model for a
-year. After that they're deleted.
+year. After that they're deleted. An [export](../reference/rest-api.md#export) has the single requests
+of the last 30 days only.
 
 ![Settings → Usage](../assets/settings-usage.png)
 

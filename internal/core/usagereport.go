@@ -104,7 +104,7 @@ func (e *Engine) usageReport(q UsageQuery, now time.Time) (*UsageReport, error) 
 		}
 	}
 	y, mo, d := now.Date()
-	today := store.Span{From: time.Date(y, mo, d, 0, 0, 0, 0, now.Location()).UnixMilli(), To: end.UnixMilli()}
+	today := store.Span{From: dayStart(y, mo, d, now.Location()).UnixMilli(), To: end.UnixMilli()}
 	if rows, err = e.st.UsageIn([]store.Span{today, before}); err != nil {
 		return nil, err
 	}
@@ -127,12 +127,28 @@ func (e *Engine) usageReport(q UsageQuery, now time.Time) (*UsageReport, error) 
 	return r, err
 }
 
+// dayStart is a date's first moment. Where the clock changes at midnight that isn't always
+// 00:00: time.Date answers 23:00 of the evening before when there is no midnight, and one of
+// the two when it comes twice.
+func dayStart(y int, mo time.Month, d int, loc *time.Location) time.Time {
+	const step = 15 * time.Minute // (clocks change by a multiple of it)
+	day := time.Date(y, mo, d, 12, 0, 0, 0, loc).Day()
+	t := time.Date(y, mo, d, 0, 0, 0, 0, loc)
+	for t.Day() != day {
+		t = t.Add(step)
+	}
+	for t.Add(-step).Day() == day {
+		t = t.Add(-step)
+	}
+	return t
+}
+
 // usageSpans is when each bucket of the last days days starts and the last one ends, on now's
 // clock and calendar (a day of 23 or 25 hours has that many), and the period before. Months are
 // whole: 365 days are this month and the 11 before.
 func usageSpans(now time.Time, days int, bucket string) (starts []time.Time, end time.Time, before store.Span, err error) {
 	y, mo, d := now.Date()
-	at := func(mo time.Month, d int) time.Time { return time.Date(y, mo, d, 0, 0, 0, 0, now.Location()) }
+	at := func(mo time.Month, d int) time.Time { return dayStart(y, mo, d, now.Location()) }
 	since, until := at(mo, d-2*days+1), now.AddDate(0, 0, -days)
 	switch bucket {
 	case "hour":
@@ -168,8 +184,8 @@ func usageSpans(now time.Time, days int, bucket string) (starts []time.Time, end
 // write), and deletes the totals past theirs. The sweep runs it.
 func (e *Engine) tidyUsage(now time.Time) error {
 	y, mo, d := now.Date()
-	at := func(y int, mo time.Month, d int) time.Time { return time.Date(y, mo, d, 0, 0, 0, 0, now.Location()) }
-	keep := at(y, mo, d-usageDetailDays)
+	loc := now.Location()
+	keep := dayStart(y, mo, d-usageDetailDays, loc)
 	for e.bgCtx.Err() == nil {
 		first, err := e.st.FirstRequest()
 		if err != nil {
@@ -178,10 +194,10 @@ func (e *Engine) tidyUsage(now time.Time) error {
 		if first == 0 || first >= keep.UnixMilli() {
 			break
 		}
-		fy, fm, fd := time.UnixMilli(first).In(now.Location()).Date()
-		if err := e.st.FoldUsage(store.Span{From: at(fy, fm, fd).UnixMilli(), To: at(fy, fm, fd+1).UnixMilli()}); err != nil {
+		fy, fm, fd := time.UnixMilli(first).In(loc).Date()
+		if err := e.st.FoldUsage(store.Span{From: dayStart(fy, fm, fd, loc).UnixMilli(), To: dayStart(fy, fm, fd+1, loc).UnixMilli()}); err != nil {
 			return err
 		}
 	}
-	return e.st.PurgeUsage(at(y, mo, d-usageDays).UnixMilli())
+	return e.st.PurgeUsage(dayStart(y, mo, d-usageDays, loc).UnixMilli())
 }

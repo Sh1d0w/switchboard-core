@@ -39,7 +39,8 @@ func (s *Store) ExportChats(f ExportFilter) ([]ExportChat, error) {
 	}
 	if len(f.Models) > 0 {
 		q += ` AND (` + colIn("model_id", f.Models, &args) +
-			` OR EXISTS (SELECT 1 FROM usage u WHERE u.thread_id=threads.id AND ` + colIn("u.model_id", f.Models, &args) + `))`
+			` OR EXISTS (SELECT 1 FROM usage u WHERE u.thread_id=threads.id AND ` + colIn("u.model_id", f.Models, &args) + `)` +
+			` OR EXISTS (SELECT 1 FROM usage_models u WHERE u.thread_id=threads.id AND ` + colIn("u.model_id", f.Models, &args) + `))`
 	}
 	rows, err := s.db.Query(q+` ORDER BY created`, args...)
 	if err != nil {
@@ -74,7 +75,7 @@ func (s *Store) ExportChats(f ExportFilter) ([]ExportChat, error) {
 		if c.ModelID != "" {
 			c.Models = append(c.Models, c.ModelID)
 		}
-		mr, err := s.db.Query(`SELECT DISTINCT model_id FROM usage WHERE thread_id=? AND model_id!='' ORDER BY model_id`, c.ID)
+		mr, err := s.db.Query(`SELECT model_id FROM usage WHERE thread_id=? AND model_id!='' UNION SELECT model_id FROM usage_models WHERE thread_id=? ORDER BY model_id`, c.ID, c.ID)
 		if err != nil {
 			return nil, err
 		}

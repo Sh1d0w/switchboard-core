@@ -45,6 +45,7 @@ func TestPlanReading(t *testing.T) {
 		{"none", 200, nil, nil, true},
 		{"not a number", 200, with(map[string]string{"5h-utilization": "soon"}), []store.PlanWindow{week}, false},
 		{"NaN and Inf", 200, with(map[string]string{"5h-utilization": "NaN", "7d-utilization": "Inf"}), nil, true},
+		{"a percentage, not a fraction", 200, with(map[string]string{"5h-utilization": "42"}), []store.PlanWindow{week}, false},
 		{"negative", 200, with(map[string]string{"5h-utilization": "-0.1"}), []store.PlanWindow{week}, false},
 		{"a reset that can't be", 200, with(map[string]string{"5h-reset": "17"}), []store.PlanWindow{week}, false},
 		{"a reset that isn't a time", 200, with(map[string]string{"5h-reset": "later"}), []store.PlanWindow{week}, false},
@@ -87,7 +88,7 @@ func TestGatewayKeepsPlanLimits(t *testing.T) {
 	t.Cleanup(func() { claudeSubAddress = AtVendor })
 	_, th := claudeSubChat(t, e, srv.URL+"/v1", "sk-ant-oat01-real", "none")
 	gw := newGateway(e, th.ID)
-	send := func(code int, h map[string]string) Plan {
+	send := func(code int, h map[string]string, kept func(Plan) bool) (p Plan) {
 		t.Helper()
 		status, headers = code, h
 		rec := httptest.NewRecorder()
@@ -95,31 +96,40 @@ func TestGatewayKeepsPlanLimits(t *testing.T) {
 		if rec.Code != code || !strings.Contains(rec.Body.String(), `"input_tokens":10`) {
 			t.Fatalf("the reply changed on its way: %d %s", rec.Code, rec.Body)
 		}
-		r, err := e.UsageReport(UsageQuery{Days: 1})
-		if err != nil || len(r.Plans) != 1 {
-			t.Fatalf("%+v %v", r, err)
+		for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(5 * time.Millisecond) { // (kept beside the reply)
+			r, err := e.UsageReport(UsageQuery{Days: 1})
+			if err != nil || len(r.Plans) != 1 {
+				t.Fatalf("%+v %v", r, err)
+			}
+			if p = r.Plans[0]; kept(p) || time.Now().After(deadline) {
+				return p
+			}
 		}
-		return r.Plans[0]
 	}
+	any := func(Plan) bool { return true }
+	windows := func(n int) func(Plan) bool { return func(p Plan) bool { return len(p.Windows) == n } }
 	in := func(d time.Duration) string { return strconv.FormatInt(time.Now().Add(d).Unix(), 10) }
 
-	if p := send(200, nil); p.ReadAt != 0 || len(p.Windows) != 0 || p.Tokens5h != 12 {
+	if p := send(200, nil, any); p.ReadAt != 0 || len(p.Windows) != 0 || p.Tokens5h != 12 {
 		t.Errorf("no headers: %+v", p)
 	}
-	p := send(200, map[string]string{"5h-utilization": "0.42", "5h-reset": in(time.Hour), "7d-utilization": "0.63", "7d-reset": in(48 * time.Hour)})
+	p := send(200, map[string]string{"5h-utilization": "0.42", "5h-reset": in(time.Hour), "7d-utilization": "0.63", "7d-reset": in(48 * time.Hour)}, windows(2))
 	if len(p.Windows) != 2 || p.Windows[0].UsedPercent != 42 || p.Windows[1].UsedPercent != 63 || time.Since(time.UnixMilli(p.ReadAt)) > time.Minute {
 		t.Errorf("a reading: %+v", p)
 	}
-	if p = send(200, map[string]string{"5h-utilization": "?"}); len(p.Windows) != 2 {
+	if p = send(200, map[string]string{"5h-utilization": "?"}, any); len(p.Windows) != 2 {
 		t.Errorf("headers that don't read keep the last reading: %+v", p)
 	}
-	// refused, naming the window only: that one is full, the week stays as it was
-	p = send(429, map[string]string{"status": "rejected", "representative-claim": "five_hour", "reset": in(time.Hour)})
-	if len(p.Windows) != 2 || !p.Windows[0].Limited || p.Windows[0].UsedPercent != 100 || p.Windows[1].UsedPercent != 63 {
+	// refused, naming the window only: that one is full, the week stays as it was, and the
+	// card's time is the week's
+	read := p.ReadAt
+	time.Sleep(2 * time.Millisecond)
+	p = send(429, map[string]string{"status": "rejected", "representative-claim": "five_hour", "reset": in(time.Hour)}, func(p Plan) bool { return p.Windows[0].Limited })
+	if len(p.Windows) != 2 || p.ReadAt != read || !p.Windows[0].Limited || p.Windows[0].UsedPercent != 100 || p.Windows[1].UsedPercent != 63 {
 		t.Errorf("refused: %+v", p)
 	}
 	// let through again, on a plan without the 5-hour window by now
-	if p = send(200, map[string]string{"7d-utilization": "0.64", "7d-reset": in(48 * time.Hour)}); len(p.Windows) != 1 || p.Windows[0].Key != "7d" || p.Windows[0].Limited {
+	if p = send(200, map[string]string{"7d-utilization": "0.64", "7d-reset": in(48 * time.Hour)}, windows(1)); len(p.Windows) != 1 || p.Windows[0].Key != "7d" || p.Windows[0].Limited {
 		t.Errorf("the 5-hour window lifted: %+v", p)
 	}
 
@@ -133,15 +143,14 @@ func TestGatewayKeepsPlanLimits(t *testing.T) {
 	if err := e.st.SetProviderKey(old.ID, "sk-ant-oat01-other"); err != nil {
 		t.Fatal(err)
 	}
-	e.notePlanLimits(old, &http.Response{StatusCode: 200, Header: http.Header{
-		"Anthropic-Ratelimit-Unified-7d-Utilization": {"0.9"}, "Anthropic-Ratelimit-Unified-7d-Reset": {in(time.Hour)}}})
-	if p = send(200, nil); p.ReadAt != 0 {
+	reply := &http.Response{StatusCode: 200, Header: http.Header{
+		"Anthropic-Ratelimit-Unified-7d-Utilization": {"0.9"}, "Anthropic-Ratelimit-Unified-7d-Reset": {in(time.Hour)}}}
+	e.planLimitsOf(old, reply)()
+	if p = send(200, nil, any); p.ReadAt != 0 {
 		t.Errorf("the old token's limits: %+v", p)
 	}
 
-	api := &store.Provider{ID: old.ID, Kind: KindAnthropic, KeySet: old.KeySet}
-	e.notePlanLimits(api, &http.Response{StatusCode: 200, Header: http.Header{"Anthropic-Ratelimit-Unified-7d-Utilization": {"0.9"}}})
-	if ps, _ := e.st.Plans(KindClaudeSub); ps[0].ReadAt != 0 {
+	if e.planLimitsOf(&store.Provider{ID: old.ID, Kind: KindAnthropic, KeySet: old.KeySet}, reply) != nil {
 		t.Error("an API key's reply was read as a plan's")
 	}
 }
