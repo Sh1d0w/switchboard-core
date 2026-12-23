@@ -93,7 +93,7 @@ func (a *Agent) syncProject(ctx context.Context, pid string, repos []string, pro
 			what, err := repo, a.syncUpstream(ctx, pid, repo, count) // (the control plane gone: named by the repository)
 			// (the control plane not answering: the copy would wait out the same)
 			if up := err; !errors.As(up, &ue) {
-				what, err = repo, a.syncRepo(ctx, pid, repo, mirror, skip, up == nil, count)
+				what, err = repo, a.syncCopy(ctx, pid, repo, mirror, skip, up == nil, count)
 				if err == nil && up != nil {
 					what, err = repo+" upstream", up
 				}
@@ -126,19 +126,39 @@ func (a *Agent) syncProject(ctx context.Context, pid string, repos []string, pro
 // syncers bounds a project's repositories syncing at once.
 const syncers = 4
 
+// syncCopy is syncRepo, done again for everything when the copy turned out to lack history it
+// was thought to have.
+func (a *Agent) syncCopy(ctx context.Context, pid, repo, mirror string, skip []string, seed bool, count *syncCount) error {
+	skipped, err := a.syncRepo(ctx, pid, repo, mirror, skip, seed, false, count)
+	if err != nil || len(skipped) == 0 {
+		return err
+	}
+	log.Printf("project %s: %s: its copy lacks the commits of %s: taking everything again", pid, repo, strings.Join(skipped, ", "))
+	a.sound.Delete(pid + "/" + repo)
+	if skipped, err = a.syncRepo(ctx, pid, repo, mirror, skip, false, true, count); err != nil || len(skipped) == 0 {
+		return err
+	}
+	return fmt.Errorf("the server's copy lacks the commits of %s", strings.Join(skipped, ", "))
+}
+
 // syncRepo brings the copy of a repository up to the control plane's; seed: the upstream
-// copy is up to date, so the copy can take the history they share from it first.
-func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []string, seed bool, count *syncCount) (err error) {
+// copy is up to date, so the copy can take the history they share from it first; whole: the
+// control plane sends everything, whatever the copy has. skipped are the branches that
+// couldn't move: their commits didn't come.
+func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []string, seed, whole bool, count *syncCount) (skipped []string, err error) {
 	in, err := os.MkdirTemp(a.spool(), "sync-")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer os.RemoveAll(in)
 	if err := core.ChatOwns(core.ProjectOwner(mirror), in); err != nil { // (git reads it as the chats' user: core/chatuser.go)
-		return err
+		return nil, err
 	}
 	local := core.ReadRefs(filepath.Join(mirror, repo+".git"))
 	haves := maps.Clone(local)
+	if whole {
+		clear(haves)
+	}
 	if seed {
 		have, sig := a.seed(ctx, pid, repo, mirror, local)
 		for i, sha := range have {
@@ -154,7 +174,7 @@ func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []s
 	}
 	refs, def, err := a.fetchBundle(ctx, "/machine/v1/p/"+pid+"/repos/"+repo+"/bundle", haves, filepath.Join(in, "x.bundle"), count)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// The copy's HEAD follows the control plane's: a new copy's is git's default (master), and
 	// a checkout of HEAD (a chat with no base branch) failed where the default branch is main.
@@ -172,23 +192,28 @@ func (a *Agent) syncRepo(ctx context.Context, pid, repo, mirror string, skip []s
 	}
 	defer a.cpTips.Store(pid+"/"+repo, tips)
 	if !moved && (head == "" || core.ReadHead(filepath.Join(mirror, repo+".git")) == head) {
-		return nil
+		return nil, nil
 	}
 	image, err := a.syncImage(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(in, "refs"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(in, "skip"), []byte(strings.Join(skip, "\n")+"\n"), 0o644); err != nil {
-		return err
+		return nil, err
 	}
 	if err := os.WriteFile(filepath.Join(in, "head"), []byte(head), 0o644); err != nil {
-		return err
+		return nil, err
 	}
-	_, err = core.GitContainer(ctx, image, mirror, true, in, "/in:ro", core.MachineImportScript, repo)
-	return err
+	out, err := core.GitContainer(ctx, image, mirror, true, in, "/in:ro", core.MachineImportScript, repo)
+	for line := range strings.SplitSeq(out, "\n") {
+		if ref, ok := strings.CutPrefix(line, "SKIPPED "); ok {
+			skipped = append(skipped, strings.TrimPrefix(ref, "refs/heads/"))
+		}
+	}
+	return skipped, err
 }
 
 // syncImage is the image the sync's git runs in (repositories syncing together: one pull or

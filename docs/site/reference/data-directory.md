@@ -46,13 +46,13 @@ On start, both directories must be real directories owned by the user running Sw
 │       ├── skills/                    project skills: one <name>.md each, a git repository
 │       ├── repos/
 │       │   ├── <name>.git             bare mirror every chat clones and publishes to
-│       │   └── <name>.git.damaged-<t> a mirror found damaged and set aside
+│       │   └── <name>.git.damaged-<t> a mirror an earlier version found damaged and set aside
 │       ├── upstream/
 │       │   └── <name>.git             host-only copy of the real remote
 │       ├── stage/
 │       │   └── <name>.git             host-only staging repository pushes go from
 │       └── removed/
-│           └── <name>.git[.damaged-<t>] a removed repository's mirror, kept out of
+│           └── <name>.git[.damaged-<t>] a removed or replaced mirror, kept out of
 │                                      every container's reach until you delete the project
 ├── threads/
 │   └── <chat id>/
@@ -93,10 +93,10 @@ On start, both directories must be real directories owned by the user running Sw
 | `projects/<id>/memory/` | The project's memory: Markdown files under git, so it has a history. Agents change it only through their memory tools, which the control plane carries out. | Control plane | No (read-only mount at `/sb/memory`) | **Yes** (it isn't in the database) |
 | `projects/<id>/skills/` | The project's skills: one Markdown file per skill under git, which records who changed each one. Read by the control plane only and served to agents through their skill tool. | Control plane (your edits, and agents' proposals once you approve them) | No (never mounted) | **Yes** (it isn't in the database) |
 | `projects/<id>/repos/` | One bare mirror per repository, shared by all the project's chats. Each chat's committed branch `sb/<chat id>` is published here after every turn, and `sb/main` is the coordinator's base. Host git never runs inside it. | Containers (agents and throwaway git containers) | **Yes** — each mirror at `/sb/repos/<name>.git`, mounted one by one, never the directory | Yes, for work not pushed yet |
-| `projects/<id>/repos/<name>.git.damaged-<t>` | A mirror that lost its `HEAD`, moved aside rather than repaired. The first and the latest are kept. | Control plane | Yes (it was a mirror) | Optional |
+| `projects/<id>/repos/<name>.git.damaged-<t>` | A mirror an earlier version found damaged and moved aside. Now a damaged mirror is repaired in place, what was damaged kept in its `sb-damaged/`. | Control plane | Yes (it was a mirror) | Optional |
 | `projects/<id>/upstream/` | A host-only bare clone of each repository that has a URL, made with your credentials. | Control plane | No — each copy at `/sb/upstream/<name>.git`, mounted one by one, read-only, never the directory | No, cloned again |
 | `projects/<id>/stage/` | A host-only staging repository per repository. A chat's branch is imported here, with object checks, and pushed from here. | Control plane | No (never mounted) | No |
-| `projects/<id>/removed/` | The mirror of a repository that left the project, moved out of `repos/` (and of its damaged copies): kept because it may hold branches agents published but never pushed, and no container mounts it. Gone when the project is deleted. | Control plane | No (never mounted) | No (backups leave it out, like `upstream/` and `stage/`) |
+| `projects/<id>/removed/` | The mirror of a repository that left the project, or one beyond repair that was made again, moved out of `repos/` (and of its damaged copies): kept because it may hold branches agents published but never pushed, and no container mounts it. Of one repository's replaced mirrors (`<name>.git.damaged-<t>`) the first and the latest are kept. Gone when the project is deleted. | Control plane | No (never mounted) | No (backups leave it out, like `upstream/` and `stage/`) |
 | `threads/<id>/work/` | The chat's workspace: one checkout per repository plus `.attachments/` and the agent's `.scratch/`. Uncommitted work lives here. | Agent | **Yes** (`/work`) | Yes, for uncommitted work |
 | `threads/<id>/work-before-lean/` | Checkouts a project's main chat had before it became a lean coordinator. Nothing is deleted. `work.lean` next to it marks the move as done and lists the checkouts that had work not committed or not published. | Control plane (moved once) | No | Optional |
 | `threads/<id>/home/` | The agent's home directory, including its OpenCode session. Places where OpenCode would read configuration (`.opencode`, `.claude/skills`, `.claude/CLAUDE.md`, `.agents/skills`, `.config/opencode`) are covered by read-only mounts. | Agent | **Yes** (`/home/sb`) | Optional |
@@ -159,7 +159,7 @@ Chat containers run with no network, as your user, with all capabilities dropped
 - `projects/<id>/repos`: the project's shared mirrors,
 - the chat's folders in the runtime directory (`t/<id>` and `s/<id>`, below).
 
-The host treats all of these as untrusted. Host git never runs in or under a mirror. A damaged mirror is set aside rather than repaired. Pushes go through a host-only staging repository. Config files are written to the host-only `cfg/` folder and mounted read-only, never into the agent's home. Every place in the workspace or home where OpenCode would pick up configuration, commands, skills or instructions is covered by a read-only stand-in, so a file an agent plants there has no effect. The tips of `sb/main` and of each chat's published branch are recorded in the database; a mirror branch changed outside Switchboard is put back. Files the agent leaves in its home are opened through a guarded root, so a symlink can't send host writes elsewhere.
+The host treats all of these as untrusted. Host git never runs in or under a mirror. A damaged mirror is repaired in a throwaway container with no network that sees that mirror only. Pushes go through a host-only staging repository. Config files are written to the host-only `cfg/` folder and mounted read-only, never into the agent's home. Every place in the workspace or home where OpenCode would pick up configuration, commands, skills or instructions is covered by a read-only stand-in, so a file an agent plants there has no effect. The tips of `sb/main` and of each chat's published branch are recorded in the database; a mirror branch changed outside Switchboard is put back. Files the agent leaves in its home are opened through a guarded root, so a symlink can't send host writes elsewhere.
 
 <!-- source: internal/core/runtime.go:445-466, internal/core/runtime.go:493-511, internal/core/shadow.go:11-59, internal/core/base.go:19-24, internal/core/env.go:341-346, internal/core/upstream.go:1-20, internal/core/agentcfg.go:26-28 -->
 

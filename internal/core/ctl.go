@@ -83,6 +83,25 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			"files": promptFiles(sent)})
 	})
 
+	// POST /setup-failed: a repository of the chat has no checkout: the start fails (setupfailed.go).
+	mux.HandleFunc("POST /setup-failed", func(w http.ResponseWriter, r *http.Request) {
+		var f setupFailure
+		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&f); err != nil || len(f.Failed) == 0 {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if rt.host != "" || rt.prepared.Load() { // (a consult agent prepares no workspace)
+			http.Error(w, "no workspace is being prepared", http.StatusConflict)
+			return
+		}
+		if f.Failed = e.ownFailures(rt.id, f.Failed); len(f.Failed) == 0 {
+			http.Error(w, "none of the project's repositories", http.StatusBadRequest)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		e.goBG(func() { e.setupFailed(rt, f) }) // (it stops the container that is asking)
+	})
+
 	// GET /brief: a summary of the transcript, for continuing when the agent's session is lost.
 	mux.HandleFunc("GET /brief", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]string{"brief": e.handoffBrief(rt.id)})
@@ -483,7 +502,12 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				}
 				rt.mu.Unlock()
 			}
+			if ev.Type == "run_started" {
+				rt.prepared.Store(true) // (a runner from before this server's start said "ready" to the last one)
+			}
 			if ev.Type == "runner" && runnerState(ev.Payload) == "ready" {
+				rt.prepared.Store(true)
+				e.cloneRetried.Delete(t.ID)
 				var show bool
 				if ev.Payload, show = withStartSpan(t.ID, ev.Payload); !show {
 					continue

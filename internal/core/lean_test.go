@@ -373,7 +373,7 @@ func baseProjectWith(t *testing.T, names ...string) (e *Engine, p *store.Project
 	if err := e.st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
 	lead = &store.Thread{ProjectID: p.ID, Kind: "orchestrator"}
@@ -501,7 +501,7 @@ func TestRunnerKeepsAndNeverRewritesAPublishedBranch(t *testing.T) {
 	work := t.TempDir()
 	out := runnerGit(t, e, work, e.reposDir(p.ID), h1.Branch, mainBranch,
 		`console.log(JSON.stringify(await prepareWorkspace()), JSON.stringify(await publishBranches()));`)
-	if strings.TrimSpace(out) != "[] []" || mustGit(t, filepath.Join(work, "app"), "rev-parse", "HEAD") != tip {
+	if strings.TrimSpace(out) != `{"problems":[],"failed":[],"ok":1} []` || mustGit(t, filepath.Join(work, "app"), "rev-parse", "HEAD") != tip {
 		t.Fatalf("restart: %s", out)
 	}
 	if mustGit(t, mirror, "rev-parse", h1.Branch) != tip {

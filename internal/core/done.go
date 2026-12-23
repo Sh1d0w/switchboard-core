@@ -919,7 +919,7 @@ for d in /work/* /work/.[!.]* /work/..?*; do
   [ -e "$d" ] || [ -L "$d" ] || continue
   name=${d#/work/}
   case "$name" in
-    ` + scratchName + `) # throwaway output (the prompts say so): nothing to keep
+    ` + scratchName + `|.sb-cloning) # throwaway output (the prompts say so), and the runner's unfinished clones: nothing to keep
       if [ -d "$d" ] && [ ! -L "$d" ]; then continue; fi ;;
     # a process's log or pid file (a server started with "> app.log &"): output, not work
     *.log|*.pid|nohup.out)

@@ -134,6 +134,9 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 		return nil, err
 	}
 	defer claimed() // (its container is made by then)
+	if err := a.healCopies(ctx, spec.ProjectID, spec.Repos, false); err != nil {
+		return nil, err
+	}
 	if err := a.syncProject(ctx, spec.ProjectID, spec.Repos, prog); err != nil {
 		return nil, err
 	}

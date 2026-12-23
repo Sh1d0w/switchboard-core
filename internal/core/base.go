@@ -300,7 +300,7 @@ func (e *Engine) Accept(ctx context.Context, lead *store.Thread, chatID, commit 
 	if err != nil {
 		return "", err
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(ctx, p); err != nil {
 		return "", err
 	}
 	if err := e.ensureBase(ctx, p); err != nil {

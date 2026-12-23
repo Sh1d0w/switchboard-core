@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -237,6 +238,9 @@ func (e *Engine) deleteRepoData(p *store.Project, name string) (deleted bool) {
 		return true
 	})
 	baseAhead.Delete(p.ID + "/" + name)
+	for _, m := range []*sync.Map{&e.mirrorPrints, &e.mirrorSuspect, &e.mirrorStates} {
+		m.Delete(mirrorKey(p.ID, name))
+	}
 	// The recorded tips and the base tip: dead once the repository is gone, and stale ones
 	// would cry "tampered" at a fresh copy if the repository comes back. Scoped to this
 	// project's chats: another project can have the same repository name. The settings go by
@@ -270,7 +274,7 @@ func (e *Engine) setAside(projectID, entry string) (string, error) {
 	}
 	dest := filepath.Join(dir, entry)
 	if _, err := os.Lstat(dest); err == nil {
-		dest = filepath.Join(dir, fmt.Sprintf("%s.%d", entry, time.Now().Unix()))
+		dest = filepath.Join(dir, fmt.Sprintf("%s.%d", entry, time.Now().UnixNano()))
 	}
 	if err := os.Rename(filepath.Join(e.reposDir(projectID), entry), dest); err != nil {
 		return "", err

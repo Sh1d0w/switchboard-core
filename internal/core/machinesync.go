@@ -184,6 +184,10 @@ func (e *Engine) serveBundle(w http.ResponseWriter, r *http.Request, p *store.Pr
 			def = defaultBranch(dir) // host-only copy: git is fine here
 		}
 	} else { // (agents write this one: its HEAD is read as a file)
+		if !mirrorWhole(dir) { // (an empty branch list would pass for a repository with nothing in it)
+			http.Error(w, "the server's shared copy of "+repo+" is missing or damaged: resync it in Project settings", http.StatusConflict)
+			return
+		}
 		def = strings.TrimPrefix(ReadHead(dir), "refs/heads/")
 	}
 	refs := ReadRefs(dir)
@@ -335,7 +339,8 @@ $G update-ref "$ref" "$tip"`
 	// MachineImportScript is the machine's side of a sync: the bundle's commits, then each
 	// branch tip listed in /in/refs ("sha ref" lines, checked by the machine), except the
 	// branches in /in/skip (its running chats' own, which it owns while they run), and the
-	// default branch in /in/head (checked by the machine; empty: HEAD stays).
+	// default branch in /in/head (checked by the machine; empty: HEAD stays). "SKIPPED <ref>":
+	// a tip whose commit neither the bundle nor the copy has.
 	MachineImportScript = `set -e
 repo="$1"
 mkdir -p /sb/repos && cd /sb/repos
@@ -349,7 +354,7 @@ if [ -s /in/x.bundle ]; then
 fi
 while read -r sha ref; do
   grep -qxF "$ref" /in/skip && continue
-  $G cat-file -e "$sha^{commit}" 2>/dev/null && $G update-ref "$ref" "$sha" || true
+  if $G cat-file -e "$sha^{commit}" 2>/dev/null; then $G update-ref "$ref" "$sha" || true; else echo "SKIPPED $ref"; fi
 done < /in/refs
 [ ! -s /in/head ] || $G symbolic-ref HEAD "$(cat /in/head)" || true
 $G for-each-ref --format='%(refname)' refs/sb-sync | while read -r r; do $G update-ref -d "$r"; done`
@@ -388,14 +393,17 @@ func (e *Engine) importBranch(ctx context.Context, t *store.Thread, repo, tip st
 	if err != nil {
 		return err
 	}
-	if _, err := e.projectRepo(p, repo); err != nil {
+	r, err := e.projectRepo(p, repo)
+	if err != nil {
 		return err
 	}
 	ref := "refs/heads/" + t.Branch
 	if !ValidSHA(tip) || !ValidRef(ref) {
 		return fmt.Errorf("bad branch tip")
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	one := *p // (another repository's damage doesn't keep this one's work out)
+	one.Repos = []store.Repo{r}
+	if err := e.ensureMirrors(ctx, &one); err != nil {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
@@ -456,15 +464,51 @@ func GitContainerMounts(ctx context.Context, image string, reposDir string, rw b
 	if rw {
 		mode = ""
 	}
+	return gitContainer(ctx, image, reposDir, append([]string{reposDir + ":/sb/repos" + mode}, mounts...), script, args...)
+}
+
+// gitContainerFor is GitContainerMounts, writable, with one repository's mirror the only one
+// there: a link an agent planted in it leads to no other.
+func gitContainerFor(ctx context.Context, image, reposDir, repo, mount, script string, args ...string) (string, error) {
+	return gitContainer(ctx, image, reposDir, []string{filepath.Join(reposDir, repo+".git") + ":/sb/repos/" + repo + ".git", mount}, script, args...)
+}
+
+func gitContainer(ctx context.Context, image, reposDir string, mounts []string, script string, args ...string) (string, error) {
 	owner, done := gitRuns(reposDir) // (as the project's chats: chatuser.go)
 	defer done()
-	cmd := []string{"run", "--rm", "--pull=never", "--network", "none", "--user", owner.RunAs(),
+	name := "switchboard-git-" + randomHex(8)
+	cmd := []string{"run", "--rm", "--name", name, "--pull=never", "--network", "none", "--user", owner.RunAs(),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "256", "--memory", "1g",
-		"--label", "switchboard=1", "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-e", "GIT_NO_LAZY_FETCH=1",
-		"-v", reposDir + ":/sb/repos" + mode}
+		"--label", "switchboard=1", "-e", "HOME=/tmp", "-e", "GIT_ALLOW_PROTOCOL=", "-e", "GIT_NO_LAZY_FETCH=1"}
 	for _, m := range mounts {
 		cmd = append(cmd, "-v", m)
 	}
 	cmd = append(cmd, image, "sh", "-c", script, "sh")
-	return docker(ctx, append(cmd, args...)...)
+	// Given up, its container goes too, before the caller's locks do: killing "docker run" alone
+	// would leave it writing. (Removed until the command ends: it may only be on its way.)
+	run, kill := context.WithCancel(context.WithoutCancel(ctx))
+	defer kill()
+	ended := make(chan struct{})
+	go func() {
+		select {
+		case <-ended:
+			return
+		case <-ctx.Done():
+		}
+		for range 60 {
+			_, _ = docker(run, "rm", "-f", name)
+			select {
+			case <-ended:
+				return
+			case <-time.After(500 * time.Millisecond):
+			}
+		}
+		kill() // (Docker doesn't answer)
+	}()
+	out, err := docker(run, append(cmd, args...)...)
+	close(ended)
+	if err != nil && ctx.Err() != nil {
+		return out, context.Cause(ctx)
+	}
+	return out, err
 }

@@ -106,6 +106,7 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/projects/{id}/memory-tidy", "/api/v1/projects/{id}/memory/revert",
 			// a merge from the Ready to merge lane: the user's click, gated (core/prpreview.go)
 			"/api/v1/projects/{id}/pulls/{repo}/{n}/merge",
+			"/api/v1/projects/{id}/repos/{repo}/resync",
 			"/api/v1/projects/{id}/schedules", "/api/v1/projects/{id}/skill-imports",
 			"/api/v1/projects/{id}/skill-imports/{iid}/install",
 			"/api/v1/providers/{id}/refresh", "/api/v1/resources/setup", "/api/v1/schedules/{id}/run",

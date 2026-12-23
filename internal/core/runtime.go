@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
@@ -60,6 +61,7 @@ type threadRT struct {
 	lastLimit     time.Time   // last rate-limit notice shown
 	limits        []time.Time // recent rate-limited responses (usage.go, rateLimited)
 	startMu       sync.Mutex
+	prepared      atomic.Bool // its workspace is ready: a setup-failed comes too late (setupfailed.go)
 
 	machine string       // where the container runs: store.LocalMachine or a machine id
 	started time.Time    // when its runtime was made (a machine may take a while to report it)
@@ -647,7 +649,10 @@ func (e *Engine) ensureRunning(threadID string) { e.startChat(threadID, false) }
 
 // startChat is ensureRunning; warm: ahead of any message (WarmUp), so a failure is only logged
 // and the chat's status doesn't change.
-func (e *Engine) startChat(threadID string, warm bool) {
+func (e *Engine) startChat(threadID string, warm bool) { e.startChatIn(e.bgCtx, threadID, warm) }
+
+// startChatIn is startChat, given up with ctx too.
+func (e *Engine) startChatIn(ctx context.Context, threadID string, warm bool) {
 	if t, err := e.st.Thread(threadID); err == nil && isConsult(t) {
 		return // its runner runs in its host's container, started once (startGuest): nothing starts it again
 	}
@@ -668,7 +673,7 @@ func (e *Engine) startChat(threadID string, warm bool) {
 	defer l.Unlock()
 	// A delete, the user's Stop or Done give the start up (e.starts): they'd wait for all of it
 	// otherwise, image builds and an offline machine included. Then it fails silently.
-	ctx, end := e.starts.begin(e.bgCtx, threadID)
+	ctx, end := e.starts.begin(ctx, threadID)
 	defer end()
 	defer e.dropStaleStart(threadID)
 	if ctx.Err() != nil {
@@ -813,6 +818,11 @@ func (e *Engine) diedMidTurn(t *store.Thread, wake bool) {
 }
 
 func (e *Engine) fail(threadID string, err error) {
+	e.failWith(threadID, err, map[string]any{"message": err.Error()})
+}
+
+// failWith is fail with the error event's payload.
+func (e *Engine) failWith(threadID string, err error, payload map[string]any) {
 	if e.bgCtx.Err() != nil {
 		return // cut short by Close: the chat didn't fail
 	}
@@ -821,7 +831,7 @@ func (e *Engine) fail(threadID string, err error) {
 	if terr != nil {
 		return
 	}
-	e.Emit(t.ProjectID, t.ID, "error", map[string]string{"message": err.Error()}, false)
+	e.Emit(t.ProjectID, t.ID, "error", payload, false)
 	e.setStatus(t, "error")
 	if t.ParentID != "" && !e.isTidy(t) && !e.reportedSinceTask(t) { // its coordinator no longer waits in a loop: it must hear of it
 		e.tellParent(t, fmt.Sprintf("[Switchboard] Your agent %s couldn't run: %s. Tell the user, and start it again or another one if the work still needs doing.",
@@ -1551,7 +1561,7 @@ func (e *Engine) prepareProject(ctx context.Context, t *store.Thread, p *store.P
 	if leanChat(t) {
 		e.goLean(ctx, t, p) // (once: an orchestrator from before hands over its branch)
 	} else {
-		if err := e.ensureMirrors(p); err != nil {
+		if err := e.ensureMirrors(ctx, p); err != nil {
 			return err
 		}
 		e.refreshUpstream(ctx, p, t.ID)

@@ -205,6 +205,7 @@ Projects
                                                        (a key file: --username _json_key)
   swbctl project registry-login <id> [rm <host>]       list the project's registry logins, or remove one
   swbctl project build <id> [--force]
+  swbctl project resync <id> [<repository>]           check the server's shared copy of a repository (or of all) thoroughly and repair it
   swbctl project cache-clear <id>                     empty the project's shared package caches on this server (Go, npm, pip…)
   swbctl project rm <id>                              delete a project with everything in it
   swbctl project mcp list|on|off|attach|detach|policy|calls <project> …   a project's connected tools

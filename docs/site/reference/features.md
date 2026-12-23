@@ -1256,6 +1256,14 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Parity:** server-side.
 
 
+### PROJ-008 · Shared copies that repair themselves, and Resync
+
+- **Behaviour:** Before a chat starts, the server's shared copy of every repository is checked and, when it's missing or damaged, repaired without losing recorded work; if that isn't possible, or a repository still can't be checked out, the chat's start ends in an error that names the repository and git's words, and no turn begins. Project settings shows a copy that's missing or damaged on its repository's row, with **Resync** to check and repair it on request.
+- **Acceptance:** a missing copy is made again and a damaged one repaired by the next start, once however many chats start together; accepted work that exists nowhere else blocks the start and is named; Resync shows the server's own answer, with what went wrong beside it as a warning.
+- **API / events / tools:** API: `POST /projects/{id}/repos/{repo}/resync`, `GET /projects/{id}` (`repo_mirrors`); events: `error` (`repositories`), `runner` `ready` (`repos_ok`); `swbctl project resync <id> [<repository>]`.
+- **Desktop:** Project settings → General → Repositories.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅
+
 ---
 
 ## MODEL: providers and models

@@ -77,6 +77,43 @@ took over 3 s; the container's log notes how long each checkout took.
 
 <!-- source: internal/core/upstream.go (refreshUpstream, refreshOneUpstream, fetchUpstream); internal/core/runtime.go (prepareProject); runner/git.ts (prepareWorkspace) -->
 
+### When a mirror is missing or damaged
+
+Before a chat starts, and before an agent's work is accepted, Switchboard makes sure every
+mirror of the project can be cloned:
+
+- **Checked first.** A mirror that changed since the last check is looked at: its `HEAD`, its
+  branches, and that their commits and files are there. One that didn't change isn't looked at
+  again. Chats starting together share one check and one repair.
+- **Repaired in place.** Objects that are damaged or gone come back from the upstream copy,
+  `HEAD` names the default branch again, `sb/main` and the chats' branches go back to their
+  recorded tips, and links, hooks and settings written into the mirror go. A branch whose newest
+  commits are gone goes back to its recorded tip, and the message names it. The directory stays, so
+  running chats keep publishing to the same mirror. What was damaged is kept inside it, in
+  `sb-damaged/`.
+- **Made again only as a last resort**, when the mirror is gone or a repair in place isn't
+  possible. The old one is kept in `projects/<id>/removed/` (the first one replaced and the latest).
+  A check or repair that was cut short, or ran out of memory, never leads to it. A mirror a running chat uses isn't
+  replaced: the start fails and says so.
+- **Never at the cost of work.** If `sb/main` or a chat's branch has commits that are neither in
+  the mirror any more nor upstream, nothing is replaced: the start fails and names the
+  branches. Restore the repository from a [backup](../how-to/backup-restore.md), or remove it from the
+  project and add it again to go on without that work.
+
+**A chat never starts with a repository missing.** If a repository still can't be checked out,
+the chat's start ends in an error with the repository, the mirror, and git's exit code and
+output, which are also in the server's log. When git refused the clone, the mirror is first
+read in full and repaired, with the server's copy of the remote (cloned again when that's the
+damaged one), and the start tried once more. A first checkout may take 20 minutes.
+
+**Resync** does the thorough check, every object read, when you ask: the button on the
+repository's row in Project settings → General, `swbctl project resync <id> [<repository>]`, or
+`POST /api/v1/projects/{id}/repos/{repo}/resync`. It fetches the remote first, uses the same
+repair, and has every online machine check its own copy. What went wrong beside it (the remote
+didn't answer, a machine's copy couldn't be repaired) comes with the answer.
+
+<!-- source: internal/core/mirrorheal.go; internal/core/setupfailed.go; internal/machine/heal.go; runner/git.ts (prepareWorkspace) -->
+
 ## A chat's branch
 
 Each chat gets the branch `sb/<chat id>` in every repository of the project. When its

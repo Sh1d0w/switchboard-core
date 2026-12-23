@@ -268,6 +268,16 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	})
 	h("POST /api/v1/projects", a.createProject)
 	h("GET /api/v1/projects/{id}", a.getProject)
+	// checks the server's shared copy of a repository thoroughly and repairs it; answers when
+	// that's done (minutes for a large one)
+	h("POST /api/v1/projects/{id}/repos/{repo}/resync", func(w http.ResponseWriter, r *http.Request) error {
+		s, err := a.e.ResyncRepo(r.Context(), r.PathValue("id"), r.PathValue("repo"))
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, s)
+		return nil
+	})
 	// a chat's model requests one by one (input, cached, output…), oldest first: what each
 	// request cost, and whether the prompt cache held (?limit=, default 500, at most 5000)
 	h("GET /api/v1/threads/{id}/usage", func(w http.ResponseWriter, r *http.Request) error {
@@ -1347,6 +1357,7 @@ func (a *API) getProject(w http.ResponseWriter, r *http.Request) error {
 	// registry_logins: its registry logins for the image cache (host and username)
 	// repo_problems: the repositories the repository policy doesn't allow (name → message);
 	// the project's chats won't start until they're allowed or changed
+	// repo_mirrors: the server's shared copy of each repository, as last checked
 	// mcp_hosts / mcp_reach: what its chats reach through Switchboard's connected tools (the
 	// Network section says so)
 	reach := a.e.McpHosts(p.ID)
@@ -1355,7 +1366,7 @@ func (a *API) getProject(w http.ResponseWriter, r *http.Request) error {
 		hosts = append(hosts, x.Host)
 	}
 	writeJSON(w, 200, map[string]any{"project": p, "secrets": secs, "registry_logins": a.e.RegistryLogins(p.ID),
-		"repo_problems": a.e.RepoProblems(r.Context(), p), "mcp_hosts": hosts, "mcp_reach": reach})
+		"repo_problems": a.e.RepoProblems(r.Context(), p), "repo_mirrors": a.e.MirrorStates(p), "mcp_hosts": hosts, "mcp_reach": reach})
 	return nil
 }
 

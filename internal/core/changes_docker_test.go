@@ -198,7 +198,7 @@ func TestChangesSeesThroughAForgedObject(t *testing.T) {
 		if err := e.st.CreateProject(p); err != nil {
 			t.Fatal(err)
 		}
-		if err := e.ensureMirrors(p); err != nil {
+		if err := e.ensureMirrors(t.Context(), p); err != nil {
 			t.Fatal(err)
 		}
 		th := &store.Thread{ProjectID: p.ID, Kind: "sub", Branch: "sb/t1"}

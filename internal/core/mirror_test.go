@@ -8,15 +8,17 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// An agent can write the shared mirrors. One that deletes HEAD and plants hooks must not get
-// the host to run git there (a hook would run outside the sandbox).
-func TestDamagedMirrorIsNeverRepairedInPlace(t *testing.T) {
+// An agent can write the shared mirrors. One that deletes HEAD and plants hooks gets nothing
+// to run them, also for a repository with no remote, whose mirror is all there is.
+func TestDamagedMirrorWithoutRemoteIsRepaired(t *testing.T) {
+	installFakeDocker(t)
+	t.Setenv("FAKE_DOCKER_SCRIPTS", "1")
 	e := newTestEngine(t)
 	p := &store.Project{Name: "demo"}
 	if err := e.st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
 	repo := ProjectRepos(p)[0].Name
@@ -31,17 +33,17 @@ func TestDamagedMirrorIsNeverRepairedInPlace(t *testing.T) {
 	if err := os.Remove(filepath.Join(m, "HEAD")); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ensureMirrors(p); err != nil {
+	if err := e.ensureMirrors(t.Context(), p); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(proof); err == nil {
-		t.Fatal("a planted hook ran on the host")
+		t.Fatal("a planted hook ran")
 	}
 	if _, err := os.Stat(filepath.Join(m, "HEAD")); err != nil {
-		t.Fatal("the mirror wasn't made again")
+		t.Fatal("the mirror wasn't repaired")
 	}
 	if _, err := os.Stat(filepath.Join(m, "hooks", "pre-receive")); err == nil {
-		t.Fatal("the new mirror kept the planted hooks")
+		t.Fatal("the repaired mirror kept the planted hooks")
 	}
 }
 
@@ -59,7 +61,7 @@ func TestMirrorsMadeOnceWhenHelpersStartTogether(t *testing.T) {
 	}
 	errs := make(chan error, 4)
 	for range 4 {
-		go func() { errs <- e.ensureMirrors(p) }()
+		go func() { errs <- e.ensureMirrors(t.Context(), p) }()
 	}
 	for range 4 {
 		if err := <-errs; err != nil {

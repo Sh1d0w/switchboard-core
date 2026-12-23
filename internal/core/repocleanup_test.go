@@ -103,7 +103,7 @@ func (f *removalFixture) mountsOf(t *testing.T, th *store.Thread) map[string]str
 func (f *removalFixture) setRepoData(t *testing.T, name string) {
 	t.Helper()
 	e, p := f.e, f.p
-	if err := e.ensureMirrors(p); err != nil { // also clones the upstream copy
+	if err := e.ensureMirrors(t.Context(), p); err != nil { // also clones the upstream copy
 		t.Fatal(err)
 	}
 	mirror := e.mirrorPath(p.ID, name)
@@ -387,7 +387,7 @@ func TestRemovedReposImplicitRepoKept(t *testing.T) {
 	if err := e.st.CreateProject(implicit); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.ensureMirrors(implicit); err != nil {
+	if err := e.ensureMirrors(t.Context(), implicit); err != nil {
 		t.Fatal(err)
 	}
 	mirror := e.mirrorPath(implicit.ID, "solo")
@@ -578,7 +578,7 @@ func TestRemovedReposStaleSnapshotDoesNotRecreate(t *testing.T) {
 	f.dropRepo(t, "beta")
 	e.SweepRemovedRepos(f.ctx) // the mirror and the copy are gone
 
-	if err := e.ensureMirrors(stale); err != nil {
+	if err := e.ensureMirrors(t.Context(), stale); err != nil {
 		t.Fatal(err)
 	}
 	if exists(e.mirrorPath(p.ID, "beta")) {
@@ -652,7 +652,7 @@ func TestRemovedReposNoURLHeldAndMoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.p = cur
-	if err := e.ensureMirrors(cur); err != nil { // seeds local's mirror; there is no upstream copy
+	if err := e.ensureMirrors(t.Context(), cur); err != nil { // seeds local's mirror; there is no upstream copy
 		t.Fatal(err)
 	}
 	if exists(e.upstreamPath(p.ID, "local")) {
