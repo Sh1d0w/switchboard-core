@@ -1742,7 +1742,8 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
 ## Usage
 
 swbctl has no usage command. Token usage and cost are in the desktop app and at
-`GET /api/v1/usage?days=N` (30 days by default, up to 366).
+`GET /api/v1/usage?days=N` (30 days by default, up to 366); over time, at
+[`GET /api/v1/usage/report`](rest-api.md#usage).
 
 <!-- source: internal/api/api.go:345-356 -->
 

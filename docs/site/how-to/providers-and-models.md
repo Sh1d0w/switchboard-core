@@ -115,18 +115,25 @@ chats' agents after their current turn, keeping the conversation.
 ## Prices and usage
 
 Press the price tag next to a model to set its prices in USD per million tokens: input,
-cached input and output. **Settings → Usage** then shows tokens per project and model for
-today, 7 or 30 days (it opens on today, as the dashboard): the period's total tokens, the
-cache included, and the totals (cost, input, cached and output tokens) first, then a row per
-project and model, most tokens first, with costs for priced models. Costs use the prices a model had when it
-was used. The gateway reads usage from every response, streamed or not.
+cached input and output. **Settings → Usage** then shows what they cost, with the prices a
+model had when it was used. The gateway reads usage from every response, streamed or not.
+
+The page covers today, 7 days, 30 days or 1 year: the tokens (the cache included) against the
+period before (not for a year), today so far, the API cost and the top model, then a chart, and the split by
+account, model and project. Press a project to see its models. Pick accounts and models at the
+top, or press one in the lists, to see only those. A Claude subscription also shows
+[its plan's limits](claude-subscription.md#your-plans-limits).
+
+Requests are kept one by one for 30 days, then as one total per day, project and model for a
+year. After that they're deleted. An [export](../reference/rest-api.md#export) has the single requests
+of the last 30 days only.
 
 ![Settings → Usage](../assets/settings-usage.png)
 
 API: `PATCH /api/v1/models/{id}` with `price_in`, `price_cached`, `price_out` and/or
-`context`; `GET /api/v1/usage`.
+`context`; `GET /api/v1/usage`, `GET /api/v1/usage/report`.
 
-<!-- source: internal/api/api.go:85-131,345-356; Sh1d0w/switchboard:src/ModelsPane.qml:158-225; Sh1d0w/switchboard:src/UsagePane.qml; internal/core/meter.go -->
+<!-- source: internal/api/api.go:85-131,345-356; Sh1d0w/switchboard:src/ModelsPane.qml:158-225; Sh1d0w/switchboard:src/UsagePane.qml; internal/core/meter.go; internal/core/usagereport.go -->
 
 ## Switch a chat's model
 

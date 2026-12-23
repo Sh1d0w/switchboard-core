@@ -53,8 +53,9 @@ manage the daemon.
    cost OpenRouter charged for each request. *Not verified against a real OpenRouter account
    (the flow was run against a stand-in: `SB_OPENROUTER_API=http://127.0.0.1:<port>/api/v1`
    on the daemon).*
-5. **$** next to a model sets its prices (USD per million tokens). **Usage** shows tokens per
-   project and model for today / 7 / 30 days, with costs for priced models.
+5. **$** next to a model sets its prices (USD per million tokens). **Usage** shows tokens and
+   costs for today, 7 days, 30 days or 1 year, by account, model and project; picking an account
+   or a model filters the page.
 
 ## 2. Git connections (Settings → Git connections)
 

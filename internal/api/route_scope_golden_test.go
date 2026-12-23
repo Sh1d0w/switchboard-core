@@ -181,6 +181,7 @@ var goldenRouteScopes = map[string]string{
 	"GET /api/v1/uploads/limits":                                    "device",
 	"GET /api/v1/uploads/{id}":                                      "device",
 	"GET /api/v1/usage":                                             "device",
+	"GET /api/v1/usage/report":                                      "device",
 	"GET /api/v1/vault":                                             "owner",
 	"GET /api/v1/websearch":                                         "owner",
 	"GET /api/v1/whoami":                                            "public",

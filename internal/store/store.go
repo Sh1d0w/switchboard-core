@@ -311,6 +311,14 @@ ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""
 	// the open mentions at the turn's start (ConfirmMail): an undo removes only what the
 	// undone message added, never mentions the user left open from an earlier turn
 	{`CREATE TABLE IF NOT EXISTS grant_base(thread_id TEXT PRIMARY KEY, mentions TEXT NOT NULL DEFAULT '', used TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL DEFAULT 0)`, ""},
+	// a Claude subscription's latest plan limits, as Anthropic reported them (PlanReading; '': none)
+	{`ALTER TABLE providers ADD COLUMN plan_limits TEXT NOT NULL DEFAULT ''`, ""},
+	// requests older than the usage table keeps, summed (FoldUsage): day is when it started (ms)
+	{`CREATE TABLE usage_daily(day INTEGER NOT NULL, project_id TEXT NOT NULL, model_id TEXT NOT NULL, operator INTEGER NOT NULL,
+		input INTEGER NOT NULL, output INTEGER NOT NULL, cached INTEGER NOT NULL, cache_write INTEGER NOT NULL,
+		cost REAL NOT NULL, requests INTEGER NOT NULL, PRIMARY KEY(day, project_id, model_id, operator)) WITHOUT ROWID`, ""},
+	// the models a chat's folded requests used (an export picks chats by them)
+	{`CREATE TABLE usage_models(thread_id TEXT NOT NULL, model_id TEXT NOT NULL, PRIMARY KEY(thread_id, model_id)) WITHOUT ROWID`, ""},
 }
 
 type Store struct {
@@ -766,12 +774,13 @@ func (s *Store) HasProviderKind(kind string) (bool, error) {
 	return n > 0, err
 }
 
-// SetProviderKey replaces a provider's API key (reconnecting an account).
+// SetProviderKey replaces a provider's API key (reconnecting an account). It may be another
+// account's, so the plan limits read with the old one go.
 func (s *Store) SetProviderKey(id, key string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	defer s.credentialsChanged()
-	res, err := s.db.Exec(`UPDATE providers SET api_key=?,key_set=? WHERE id=?`, s.seal("providers.api_key", key), now(), id)
+	res, err := s.db.Exec(`UPDATE providers SET api_key=?,key_set=?,plan_limits='' WHERE id=?`, s.seal("providers.api_key", key), now(), id)
 	if err != nil {
 		return err
 	}
@@ -1625,6 +1634,7 @@ func (s *Store) SetThreadField(id, field, value string) error {
 type Usage struct {
 	ProjectID  string  `json:"project_id"`
 	ThreadID   string  `json:"-"`
+	ProviderID string  `json:"provider_id"` // (when reported: ModelID's account)
 	ModelID    string  `json:"model_id"`
 	Input      int64   `json:"input"`
 	Output     int64   `json:"output"`
@@ -1680,23 +1690,113 @@ func (s *Store) ThreadUsage(threadID string, limit int) ([]RequestUsage, error) 
 
 // UsageSince sums usage per project and model since a time (unix ms).
 func (s *Store) UsageSince(since int64) ([]Usage, error) {
-	rows, err := s.db.Query(`SELECT project_id, model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), COUNT(*),
-		SUM(input+cache_write+cached+output) AS tokens,
-		project_id='' AND thread_id LIKE 'op\_%' ESCAPE '\' AS operator
-		FROM usage WHERE ts >= ? GROUP BY project_id, model_id, operator ORDER BY tokens DESC`, since)
+	rows, err := s.UsageIn([]Span{{since, math.MaxInt64}})
+	var out []Usage
+	for _, r := range rows {
+		out = append(out, r.Usage)
+	}
+	return out, err
+}
+
+// Span is a stretch of time, From (included) to To (not), in unix ms.
+type Span struct{ From, To int64 }
+
+// SpanUsage is one project's use of one model in the Bucket-th of the spans asked for.
+type SpanUsage struct {
+	Bucket int `json:"bucket"`
+	Usage
+}
+
+// isOperator is whether a usage row is one of Operator's own requests.
+const isOperator = `project_id='' AND thread_id LIKE 'op\_%' ESCAPE '\'`
+
+// UsageIn sums usage per project and model in each span (they may overlap), the spans in order
+// and the most tokens first in each. A day already folded counts whole, in the span it starts in.
+func (s *Store) UsageIn(spans []Span) ([]SpanUsage, error) {
+	if len(spans) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, 3*len(spans))
+	for i, sp := range spans {
+		args = append(args, i, sp.From, sp.To)
+	}
+	// (CROSS JOIN: SQLite keeps this order, a search of usage_ts per span)
+	rows, err := s.db.Query(`WITH span(i, a, b) AS (VALUES `+strings.TrimSuffix(strings.Repeat("(?,?,?),", len(spans)), ",")+`)
+		SELECT i, project_id, model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), SUM(requests),
+		SUM(input+cache_write+cached+output) AS tokens, operator FROM (
+			SELECT i, project_id, model_id, input, output, cached, cache_write, cost, 1 AS requests, `+isOperator+` AS operator
+			FROM span CROSS JOIN usage ON ts >= a AND ts < b
+			UNION ALL
+			SELECT i, project_id, model_id, input, output, cached, cache_write, cost, requests, operator
+			FROM span CROSS JOIN usage_daily ON day >= a AND day < b)
+		GROUP BY i, project_id, model_id, operator ORDER BY i, tokens DESC`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []Usage
+	var out []SpanUsage
 	for rows.Next() {
-		var u Usage
-		if err := rows.Scan(&u.ProjectID, &u.ModelID, &u.Input, &u.Output, &u.Cached, &u.CacheWrite, &u.Cost, &u.Requests, &u.Tokens, &u.Operator); err != nil {
+		var u SpanUsage
+		if err := rows.Scan(&u.Bucket, &u.ProjectID, &u.ModelID, &u.Input, &u.Output, &u.Cached, &u.CacheWrite, &u.Cost, &u.Requests, &u.Tokens, &u.Operator); err != nil {
 			return nil, err
 		}
+		u.ProviderID, _, _ = strings.Cut(u.ModelID, "/")
 		out = append(out, u)
 	}
 	return out, rows.Err()
+}
+
+// FirstUsage is when the oldest usage kept was recorded (unix ms; 0: there is none).
+func (s *Store) FirstUsage() (int64, error) {
+	var ts int64
+	err := s.db.QueryRow(`SELECT COALESCE(MIN(t), 0) FROM (SELECT MIN(ts) AS t FROM usage UNION ALL SELECT MIN(day) FROM usage_daily)`).Scan(&ts)
+	return ts, err
+}
+
+// FirstRequest is when the oldest request still kept one by one was made (unix ms; 0: none is).
+func (s *Store) FirstRequest() (int64, error) {
+	var ts int64
+	err := s.db.QueryRow(`SELECT COALESCE(MIN(ts), 0) FROM usage`).Scan(&ts)
+	return ts, err
+}
+
+// FoldUsage puts a day's total per project and model in its requests' place. A day without
+// requests is an error: whoever folds day by day would otherwise never get past it.
+func (s *Store) FoldUsage(day Span) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`INSERT INTO usage_daily(day, project_id, model_id, operator, input, output, cached, cache_write, cost, requests)
+		SELECT ?, project_id, model_id, `+isOperator+` AS op, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), COUNT(*)
+		FROM usage WHERE ts >= ? AND ts < ? GROUP BY project_id, model_id, op
+		ON CONFLICT DO UPDATE SET input=input+excluded.input, output=output+excluded.output, cached=cached+excluded.cached,
+			cache_write=cache_write+excluded.cache_write, cost=cost+excluded.cost, requests=requests+excluded.requests`, day.From, day.From, day.To); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO usage_models SELECT DISTINCT thread_id, model_id FROM usage
+		WHERE ts >= ? AND ts < ? AND model_id != '' AND thread_id IN (SELECT id FROM threads)`, day.From, day.To); err != nil {
+		return err
+	}
+	res, err := tx.Exec(`DELETE FROM usage WHERE ts >= ? AND ts < ?`, day.From, day.To)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return cmp.Or(err, fmt.Errorf("no usage to fold between %d and %d", day.From, day.To))
+	}
+	return tx.Commit()
+}
+
+// PurgeUsage deletes the daily totals of the days that started before a time (unix ms).
+func (s *Store) PurgeUsage(before int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`DELETE FROM usage_daily WHERE day < ?`, before)
+	return err
 }
 
 // ---------- events ----------

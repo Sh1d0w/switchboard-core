@@ -556,6 +556,19 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		writeJSON(w, 200, u)
 		return nil
 	})
+	h("GET /api/v1/usage/report", func(w http.ResponseWriter, r *http.Request) error {
+		q := r.URL.Query()
+		days, _ := strconv.Atoi(q.Get("days"))
+		if days <= 0 || days > 366 {
+			days = 30
+		}
+		rep, err := a.e.UsageReport(core.UsageQuery{Days: days, Bucket: q.Get("bucket"), Providers: q["provider"], Models: q["model"]})
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, rep)
+		return nil
+	})
 	h("GET /api/v1/last_event", func(w http.ResponseWriter, r *http.Request) error {
 		id, err := a.st.LastEventID("")
 		if err != nil {

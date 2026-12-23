@@ -224,7 +224,8 @@ const aptErrorsHandled = "switchboard: apt errors handled"
 const baseDebian = "13 (trixie)"
 
 // aptBuildLine: a line of `docker build --progress=plain` output from a step: "#7 3.21 text".
-var aptBuildLine = lazyRegexp(`^#\d+ [0-9.]+ (E: .+)$`)
+// apt's progress ends without a newline when it fails, so the error may stand right behind it.
+var aptBuildLine = lazyRegexp(`^#\d+ [0-9.]+ (?:(?:Reading|Building) [a-z ]+\.\.\.\s*)?(E: .+)$`)
 
 // aptError is the apt error a build output line reports ("E: Unable to locate package x"),
 // or "". apt fails with these, but a bootstrap script that chains it with && (`apt-get

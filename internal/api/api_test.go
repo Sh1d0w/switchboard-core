@@ -333,3 +333,31 @@ func TestUsageAnswersTokens(t *testing.T) {
 		t.Errorf("tokens = %v, want 60526: %s", rows[0]["tokens"], rec.Body)
 	}
 }
+
+func TestUsageReportRoute(t *testing.T) {
+	e, h := newTestAPIEngine(t)
+	for _, m := range []string{"a/x", "b/x", "b/y"} {
+		if err := e.Store().AddUsage(store.Usage{ProjectID: "p", ThreadID: "t", ModelID: m, Input: 10}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	get := func(query string) (int, core.UsageReport) {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/usage/report?"+query, nil))
+		var r core.UsageReport
+		_ = json.Unmarshal(rec.Body.Bytes(), &r)
+		return rec.Code, r
+	}
+	for _, c := range []struct {
+		query                string
+		code, buckets, count int
+	}{
+		{"", 200, 30, 3}, {"days=7", 200, 7, 3}, {"days=365", 200, 12, 3}, {"days=7&bucket=month", 200, 1, 3},
+		{"days=7&provider=b", 200, 7, 2}, {"days=7&provider=b&model=b/y", 200, 7, 1}, {"days=7&model=a/x&model=b/x", 200, 7, 2},
+		{"days=7&bucket=week", 400, 0, 0}, {"days=90&bucket=hour", 400, 0, 0},
+	} {
+		if code, r := get(c.query); code != c.code || len(r.Buckets) != c.buckets || len(r.Rows) != c.count {
+			t.Errorf("%q: %d, %d buckets, %d rows", c.query, code, len(r.Buckets), len(r.Rows))
+		}
+	}
+}
