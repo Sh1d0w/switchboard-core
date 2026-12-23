@@ -142,6 +142,8 @@ var goldenRouteScopes = map[string]string{
 	"GET /api/v1/projects/{id}/pulls":                               "owner",
 	"GET /api/v1/projects/{id}/pulls/{repo}/{n}/preview":            "owner",
 	"GET /api/v1/projects/{id}/pulls/{repo}/{n}/media":              "owner",
+	"GET /api/v1/projects/{id}/pulls/{repo}/{n}/diff":               "owner",
+	"POST /api/v1/projects/{id}/pulls/{repo}/{n}/comments":          "owner",
 	"POST /api/v1/projects/{id}/pulls/{repo}/{n}/merge":             "owner",
 	"GET /api/v1/projects/{id}/registry-logins":                     "owner",
 	"GET /api/v1/projects/{id}/resources":                           "device",

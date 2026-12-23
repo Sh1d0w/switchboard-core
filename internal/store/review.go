@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-// Code review comments the user leaves on a chat's diff (the Changes panel). Each is
+// Code review comments the user leaves on a chat's diff (a request's Changes, or its branch). Each is
 // anchored to a line range on one side of one file in one repository, at the branch tip it
 // was made on, and keeps the code it refers to (the snippet) so it can follow the code when
 // the branch moves. A comment is a draft until it is sent with a review; replies (the

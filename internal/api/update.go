@@ -215,9 +215,10 @@ func (u *updater) info() map[string]any {
 	// feed: the server has the project's feed (additive: an older one says nothing, and the
 	// apps gate the Dashboard's feed card on this, never on a level); log: it serves its own
 	// log (GET /log, log.go), gated the same way; pull_preview: a request's preview, media and
-	// merge (pullpreview.go), gated the same way.
+	// merge (pullpreview.go), gated the same way; pull_review: its diff, conversation and
+	// commenting.
 	return map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH,
-		"updatable": can, "restartable": u.restart != nil, "feed": true, "log": true, "pull_preview": true,
+		"updatable": can, "restartable": u.restart != nil, "feed": true, "log": true, "pull_preview": true, "pull_review": true,
 		"update_one_confirm": true} // (the uploads are staging; the POST naming them is confirmed)
 }
 

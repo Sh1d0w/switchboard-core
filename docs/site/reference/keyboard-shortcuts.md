@@ -20,7 +20,7 @@ model) is a button, or a row in **Ctrl+P**.
 | Keys | Action |
 |---|---|
 | **Ctrl+E** | Go to a chat: every project's coordinator and the agents at work (working, needing you, queued), grouped by project, collapsed projects included. Type to filter, **↑** / **↓** to move, **Enter** to open, **Esc** to close |
-| **Ctrl+P** | The open project's and chat's actions: Pull requests, Artifacts, Memory, Skills, Connected tools, Project settings, Ask coordinator; for the chat: Changes, Switch model, Timers, Ask Operator about this chat, Stop. Filter, arrows and **Enter** as in Ctrl+E (when a project is open) |
+| **Ctrl+P** | The open project's and chat's actions: Pull requests, Artifacts, Memory, Skills, Connected tools, Project settings, Ask coordinator; for the chat: Switch model, Timers, Ask Operator about this chat, Stop. Filter, arrows and **Enter** as in Ctrl+E (when a project is open) |
 | **Ctrl+D** | Dashboard: every project at a glance (pressed again, or Esc: back to the chat) |
 | **Ctrl+O** | Operator, the assistant built into the server (when the server has it; pressed again, or Esc: back to the chat) |
 | **Ctrl+A** | Automations (pressed again: the same as Esc). In a text field, such as the message box, Ctrl+A selects all instead |
@@ -35,7 +35,7 @@ Ctrl+, wait while a dialog or menu is open.
 
 <!-- source: Sh1d0w/switchboard:src/Main.qml (the window's Shortcuts); Sh1d0w/switchboard:src/ChatSwitcher.qml; Sh1d0w/switchboard:src/ProjectActions.qml; Sh1d0w/switchboard:src/HelpOverlay.qml -->
 
-## In the Changes diff
+## In a diff
 
 These act while the diff itself has the focus (click a line), not while you type in a box.
 

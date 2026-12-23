@@ -137,7 +137,7 @@ another (Project settings → General → Repositories → **Branch**; `repos[].
   `upstream/develop`;
 - `sb/main` is made from `develop`;
 - a pull request goes into `develop` unless the agent names another base, and the approval's
-  diff and **Changes** compare with `develop`;
+  diff and the chat's branch in **Pull requests** compare with `develop`;
 - the agents' instructions name the branch beside the repository.
 
 Saving refuses a branch the repository doesn't have (when the server has its copy; a
@@ -246,8 +246,10 @@ remote. Whether that happens without asking depends on your
 
 ## Seeing what changed
 
-The **Changes** panel (Ctrl+P → Changes) shows what the open chat committed on its branch, per
-repository and file, compared with the default branch. It updates after each turn.
+The **Pull requests** view (Ctrl+P → Pull requests) has it all: open a request and its
+**Changes** tab shows each file's diff. What the open chat committed that no request shows yet
+is under the list, "On this chat's branch", per repository, compared with the default branch;
+it updates after each turn.
 
 The diff is read in a throwaway container that sees only that repository's mirror and upstream copy, read-only, and
 never runs git in them. The branch is read from the mirror's ref files, as a commit id; a
@@ -269,4 +271,4 @@ exactly what approving publishes, whatever the agent did to its branch since.
 <!-- source: internal/core/changes.go (changesScript) -->
 
 <!-- source: internal/core/changes.go; internal/api/api.go:383 (GET /threads/{id}/changes) -->
-<!-- screenshot needed: Changes panel showing an agent's committed files with a diff -->
+<!-- screenshot needed: a request's Changes tab with a file's diff -->

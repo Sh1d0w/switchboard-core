@@ -42,12 +42,16 @@ type PullPreview struct {
 	Commits      []PRCommit  `json:"commits"`
 	Files        []PRFile    `json:"files"`
 	FilesMore    bool        `json:"files_truncated"`
+	FilesNote    string      `json:"files_note,omitempty"`
 	Checks       PRChecks    `json:"checks"`
 	Reviews      []PRReview  `json:"reviews"`
 	ReviewsNote  string      `json:"reviews_note,omitempty"`
 	Threads      []PRThread  `json:"threads"`
 	Unresolved   int         `json:"unresolved"`
 	ThreadsNote  string      `json:"threads_note,omitempty"`
+	Comments     []PRComment `json:"comments"` // the conversation, outside review threads
+	CommentsNote string      `json:"comments_note,omitempty"`
+	CommentAs    string      `json:"comment_as,omitempty"` // whose name a comment from the apps carries
 	Agent        PRAgent     `json:"agent"`
 	Related      []PRRelated `json:"related"`
 	Gates        []PRGate    `json:"gates"`
@@ -71,9 +75,13 @@ type PRCommit struct {
 
 type PRFile struct {
 	Path      string `json:"path"`
-	Status    string `json:"status"` // added | modified | removed | renamed
+	OldPath   string `json:"old_path,omitempty"` // a renamed file's name before
+	Status    string `json:"status"`             // added | modified | removed | renamed
 	Additions int    `json:"additions"`
 	Deletions int    `json:"deletions"`
+
+	patch    string // (in PullDiff only: the preview is polled)
+	tooLarge bool   // the host left the patch out
 }
 
 type PRChecks struct {
@@ -152,6 +160,8 @@ const (
 	prMediaMax     = 50 << 20
 	prLogTailLines = 200
 	prFilesMax     = 300
+	prPatchesMax   = 4 << 20 // all of a request's patches together
+	prPreviewsMax  = 16      // requests kept in memory
 )
 
 type prPreviewEntry struct {
@@ -237,6 +247,7 @@ func (e *Engine) PullPreview(ctx context.Context, projectID, repo string, n int,
 		prunePreviews()
 	}
 	res := *out // (the chat's side and the gates are read each time: they change here, not on the host)
+	res.CommentAs = commentAs(c)
 	e.previewLocal(&res, pr, p, projectID)
 	return &res, nil
 }
@@ -251,6 +262,19 @@ func prunePreviews() {
 		}
 		return true
 	})
+	for { // (each holds its patches)
+		n, oldest, at := 0, any(nil), time.Time{}
+		prPreviews.Range(func(k, v any) bool {
+			if n++; oldest == nil || v.(prPreviewEntry).at.Before(at) {
+				oldest, at = k, v.(prPreviewEntry).at
+			}
+			return true
+		})
+		if n <= prPreviewsMax {
+			break
+		}
+		prPreviews.Delete(oldest)
+	}
 	prSigned.Range(func(k, v any) bool {
 		if _, ok := prPreviews.Load(k); !ok && time.Now().After(v.(prSignedSet).until) {
 			prSigned.Delete(k)

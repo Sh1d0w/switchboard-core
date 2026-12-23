@@ -14,7 +14,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// Code review on a chat's diff: the user comments on lines in the Changes panel, collects
+// Code review on a chat's diff: the user comments on lines of the diff, collects
 // comments into a review (or sends one at once), and the review reaches the chat's agent as
 // one message in the user's own words. The agent answers each comment with review_reply;
 // the user can resolve, reopen and reply in a comment's thread. Comments follow their code
