@@ -45,6 +45,9 @@ func dumpDOM(t *testing.T, browser, file string) ([]byte, string) {
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	dom, err := cmd.Output()
+	if cmd.Process != nil {
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) // (what a crash left behind)
+	}
 	if ctx.Err() != nil {
 		t.Fatalf("%s: no DOM in %s\n%s", browser, cdpStart+2*time.Minute, stderr.String())
 	}
