@@ -689,7 +689,7 @@ func (v *stageView) mayStart(stage string) (tested string, err error) {
 		}
 	case stageWaiting:
 		if v.needs(stageTester) {
-			return "", errors.New("not started: the reviewer runs after the tester. " + stageAsk(v.state(stageTester), "start the reviewer"))
+			return "", errors.New(stageAsk(v.state(stageTester), "start the reviewer") + " The reviewer runs after the tester.")
 		}
 	}
 	if why, again := v.blocked(stage); !again {
