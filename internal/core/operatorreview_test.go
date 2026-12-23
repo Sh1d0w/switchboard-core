@@ -490,7 +490,7 @@ func TestOperatorModelCardSides(t *testing.T) {
 		}
 	}
 	// the advisor's card, and the server's: the same
-	a, err := s.e.opProposal(ctx, c, "set_project_advisor", s.p.ID, s.model, "why")
+	a, err := s.e.opProposal(ctx, c, "set_project_stage", s.p.ID, `{"stage": "advisor", "model": "`+s.model+`"}`, "why")
 	if err != nil || len(a.Changes) != 1 || a.Changes[0].Before != "the server's default" || a.Changes[0].After != "m ("+s.model+")" {
 		t.Errorf("advisor: %v %+v", err, a)
 	}

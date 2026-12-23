@@ -47,11 +47,8 @@ func TestClaudeSubscriptionProvider(t *testing.T) {
 	if code, out := do(t, h, "PATCH", "/api/v1/providers/"+id, "", `{"api_key":"sk-ant-oat01-new"}`); code != 200 {
 		t.Errorf("a new token: %d %v", code, out)
 	}
-	if code, out := do(t, h, "PUT", "/api/v1/settings/advisor", "", `{"model":"`+model+`"}`); code != 200 { // (it advises as a guest agent)
-		t.Errorf("the server's advisor: %d %v", code, out)
-	}
 	_, pr := do(t, h, "POST", "/api/v1/projects", "", `{"name":"demo"}`)
-	if code, out := do(t, h, "PATCH", "/api/v1/projects/"+pr["id"].(string), "", `{"advisor":"`+model+`"}`); code != 200 {
+	if code, out := do(t, h, "PATCH", "/api/v1/projects/"+pr["id"].(string), "", `{"advisor":"`+model+`"}`); code != 200 { // (it advises as a guest agent)
 		t.Errorf("a project's advisor: %d %v", code, out)
 	}
 }

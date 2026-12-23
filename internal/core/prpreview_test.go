@@ -252,7 +252,7 @@ func previewFixture(t *testing.T, f *previewHost) (*Engine, *store.Project) {
 	if err := e.st.PutConnection(conn); err != nil {
 		t.Fatal(err)
 	}
-	p := &store.Project{Name: "demo", Advisor: advisorOff, Repos: []store.Repo{{Name: "api", URL: "https://github.com/me/api", Conn: conn.ID}, {Name: "app", URL: "https://github.com/me/app", Conn: conn.ID}}}
+	p := &store.Project{Name: "demo", Repos: []store.Repo{{Name: "api", URL: "https://github.com/me/api", Conn: conn.ID}, {Name: "app", URL: "https://github.com/me/app", Conn: conn.ID}}}
 	if err := e.st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}
@@ -532,7 +532,7 @@ func TestGitLabMergeNoRebase(t *testing.T) {
 	if err := e.st.PutConnection(conn); err != nil {
 		t.Fatal(err)
 	}
-	p := &store.Project{Name: "demo", Advisor: advisorOff, Repos: []store.Repo{{Name: "app", URL: "https://gl.invalid/g/app", Conn: conn.ID}}}
+	p := &store.Project{Name: "demo", Repos: []store.Repo{{Name: "app", URL: "https://gl.invalid/g/app", Conn: conn.ID}}}
 	if err := e.st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}

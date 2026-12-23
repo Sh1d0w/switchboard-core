@@ -791,7 +791,7 @@ func (e *Engine) opSystem(c *store.OpConversation) string {
 	if c.Scope != "" {
 		scope = fmt.Sprintf("This conversation is about the project %q (%s): its chats, transcripts, settings, memory and feed, "+
 			"and the server-wide views (models, providers, machines, usage, health). Its tools refuse other projects. "+
-			"You can propose changes to this project only (its settings, automations and chats): a model, a machine and the server's advisor are shared by "+
+			"You can propose changes to this project only (its settings, automations and chats): a model and a machine are shared by "+
 			"every project, so for those tell the user to ask in a Server conversation, or to change them in Settings.", e.projectLabel(c.Scope), c.Scope)
 	}
 	return prompt("operator") + "\n\n## This conversation\n\n" + scope + "\n\nNow: " + e.now().Format("Monday 2 January 2006, 15:04 MST") + "."

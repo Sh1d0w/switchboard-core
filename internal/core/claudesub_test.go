@@ -378,10 +378,7 @@ func TestClaudeSubNotForSwitchboardsOwnCalls(t *testing.T) {
 	if err := e.testModel(context.Background(), m); err != errClaudeSubOwnCalls {
 		t.Errorf("model test: %v", err)
 	}
-	if err := e.SetAdvisorModel(th.ModelID); err != nil || e.AdvisorModel() != th.ModelID {
-		t.Errorf("the server's advisor: %v", err)
-	}
-	if err := CheckAdvisor(e.st, th.ModelID); err != nil {
+	if _, err := e.PatchProject(context.Background(), th.ProjectID, ProjectPatch{Stages: map[string]*StagePatch{"advisor": {Model: &th.ModelID}}}); err != nil {
 		t.Errorf("a project's advisor: %v", err)
 	}
 	if m, _, ok := e.advisorFor(th); !ok || m.ID != th.ModelID {
@@ -507,7 +504,7 @@ func wanted(e *Engine) bool {
 
 // Operator runs on Switchboard's own model client, never through Claude Code: a subscription's
 // model can't be Operator's (set now, or set before). An Operator proposal can make it the
-// server's advisor: the advice runs as a guest agent, not on Operator's client.
+// project's advisor: the advice runs as a guest agent, not on Operator's client.
 func TestClaudeSubNotOperator(t *testing.T) {
 	e := newTestEngine(t)
 	_, th := claudeSubChat(t, e, "https://api.anthropic.com/v1", "sk-ant-oat01-secret", "open")
@@ -521,7 +518,7 @@ func TestClaudeSubNotOperator(t *testing.T) {
 	if _, _, err := e.opModel(); err != errClaudeSubOperator {
 		t.Errorf("Operator's model set before: %v", err)
 	}
-	if err := opKinds["set_advisor_model"].check(context.Background(), e, "", map[string]string{"advisor_model": id}); err != nil {
-		t.Errorf("an Operator proposal can't make a subscription's model the server's advisor: %v", err)
+	if err := opKinds["set_project_stage"].check(context.Background(), e, th.ProjectID, map[string]string{"advisor": opStage(store.StageAgent{Model: id})}); err != nil {
+		t.Errorf("an Operator proposal can't make a subscription's model a project's advisor: %v", err)
 	}
 }

@@ -495,7 +495,7 @@ func TestProgressStartsAfreshWithTheLoopWarning(t *testing.T) {
 	loopWorkWait = time.Hour // (until the workspace comes)
 	t.Cleanup(func() { loopWorkWait = old })
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	a.answer = "Stop grepping; ask your coordinator."
 	h, _ := a.e.st.Thread(a.helper.ID)
 	rt := &threadRT{id: h.ID, ch: make(chan struct{})}

@@ -67,7 +67,7 @@ func newAdvisorSetup(t *testing.T) *advisorSetup {
 		if err != nil {
 			return "", err
 		}
-		ans, used, err := completeWith(ctx, mpv, m.Name, system, brief, advisorMaxTokens)
+		ans, used, err := completeWith(ctx, mpv, m.Name, a.e.stageEffort(th.ProjectID, "advisor", m), system, brief, advisorMaxTokens)
 		if err == nil {
 			a.e.recordUsage(th, m, used.Normalise(mpv.Kind))
 		}
@@ -108,28 +108,32 @@ func (a *advisorSetup) tools(t *testing.T, th *store.Thread) bool {
 
 func (a *advisorSetup) setProject(t *testing.T, v string) {
 	t.Helper()
-	p, _ := a.e.st.Project(a.p.ID)
-	p.Advisor = v
-	if err := a.e.st.UpdateProject(p); err != nil {
+	setAdvisor(t, a.e, a.p.ID, v)
+}
+
+// setAdvisor sets a project's advisor slot ("": none) in the store, unchecked.
+func setAdvisor(t *testing.T, e *Engine, projectID, model string) {
+	t.Helper()
+	p, err := e.st.Project(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Stages.Advisor = store.StageAgent{Model: model}
+	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
 }
 
-// Who can consult: helpers and plain chats with an advisor (the server's, or their project's),
-// never the coordinator; a project can turn it off; a removed model is none.
+// Who can consult: helpers and plain chats whose project has an advisor, never the coordinator;
+// a removed model is none.
 func TestAdvisorWhoCanConsult(t *testing.T) {
 	a := newAdvisorSetup(t)
 	if a.tools(t, a.helper) || a.tools(t, a.own) {
 		t.Fatal("no advisor anywhere, yet the tool is offered")
 	}
-	if err := a.e.SetAdvisorModel("nope/none"); err == nil {
-		t.Error("an unknown model was accepted as the advisor")
-	}
-	if err := a.e.SetAdvisorModel(a.advisor); err != nil {
-		t.Fatal(err)
-	}
+	a.setProject(t, a.advisor)
 	if !a.tools(t, a.helper) || !a.tools(t, a.own) {
-		t.Error("the server's advisor isn't offered to a helper and a plain chat")
+		t.Error("the advisor isn't offered to a helper and a plain chat")
 	}
 	if a.tools(t, a.lead) {
 		t.Error("the coordinator got the advisor: it only delegates")
@@ -142,18 +146,14 @@ func TestAdvisorWhoCanConsult(t *testing.T) {
 	if pre := a.e.renderPreamble(a.p, helper, &store.Model{}); !strings.Contains(pre, "## The advisor") || !strings.Contains(pre, "situation `plan`") {
 		t.Error("a helper isn't told when to consult")
 	}
-	a.setProject(t, advisorOff)
+	a.setProject(t, "")
 	if a.tools(t, a.helper) || a.tools(t, a.own) {
-		t.Error("turned off for the project, yet offered")
+		t.Error("none for the project, yet offered")
 	}
 	if _, err := a.e.callTool(context.Background(), nil, helper, "advise", json.RawMessage(`{"situation":"asked","question":"x"}`)); err == nil {
-		t.Error("turned off, yet a call went through")
+		t.Error("none, yet a call went through")
 	}
 	a.setProject(t, a.advisor)
-	_ = a.e.SetAdvisorModel("")
-	if !a.tools(t, a.helper) {
-		t.Error("the project's own advisor isn't offered")
-	}
 	if a.e.modelInUse(a.advisor) == "" {
 		t.Error("a project's advisor model can be switched off as unused")
 	}
@@ -173,7 +173,7 @@ func TestAdvisorWhoCanConsult(t *testing.T) {
 // can start.
 func TestAdvisorReviewGate(t *testing.T) {
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	helper, _ := a.e.st.Thread(a.helper.ID)
 	for _, th := range []*store.Thread{helper, a.own} {
 		pre := a.e.renderPreamble(a.p, th, &store.Model{})
@@ -228,7 +228,7 @@ func TestAdvisorReviewGate(t *testing.T) {
 	if err := a.e.st.UpdateModelTest(pvID+"/quiet", func(c *store.Caps) { c.Tools = &no }); err != nil {
 		t.Fatal(err)
 	}
-	_ = a.e.SetAdvisorModel(pvID + "/quiet")
+	a.setProject(t, pvID+"/quiet")
 	if _, err := a.e.spawnModel(lead, pvID+"/quiet"); err == nil {
 		t.Error("a spawn on a model without tool support is allowed")
 	}
@@ -251,7 +251,7 @@ func TestAdvisorReviewGate(t *testing.T) {
 // advice framed as such; the chat pays and shows a card.
 func TestAdvisorConsultation(t *testing.T) {
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	_ = a.e.st.PutSecret(a.p.ID, "DB_PASSWORD", "hunter2-secret", "chat")
 	h, _ := a.e.st.Thread(a.helper.ID)
 	_ = a.e.st.SetTodos(h.ID, []byte(`[{"content":"Upload endpoint","status":"in_progress"},{"content":"Tests","status":"pending"}]`))
@@ -365,7 +365,7 @@ func TestAdvisorConsultation(t *testing.T) {
 // plan or context implies, rather than failing.
 func TestAdvisorWithoutQuestion(t *testing.T) {
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	h, _ := a.e.st.Thread(a.helper.ID)
 	for args, want := range map[string]string{
 		`{"situation":"plan","plan":"1. add the column 2. migrate"}`:  "Question: Is my plan sound?",
@@ -400,7 +400,7 @@ func TestAdvisorReminders(t *testing.T) {
 	if rt.takeNudge() != "" {
 		t.Fatal("a reminder without an advisor")
 	}
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	a.e.advisorWatch(rt, h, "run_started", nil, nil)
 	a.e.advisorWatch(rt, h, "todo_update", plan, []byte(`[]`))
 	if n := rt.takeNudge(); !strings.Contains(n, `situation "plan"`) {
@@ -443,7 +443,7 @@ func TestAdvisorReminders(t *testing.T) {
 // and its FAIL line once never reached the advisor).
 func TestAdvisorSeesSuccessfulOutput(t *testing.T) {
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	h, _ := a.e.st.Thread(a.helper.ID)
 	a.e.Emit(a.p.ID, h.ID, "tool_call", map[string]any{"title": "./tests bannerShots 2>&1 | tail -20", "status": "completed",
 		"output": "********* Start testing of SwitchboardTests *********\nConfig: Using QtTest library 6.8.2, Qt 6.8.2 (x86_64 shared release build)\n" +
@@ -479,7 +479,7 @@ func TestAdvisorSeesSuccessfulOutput(t *testing.T) {
 // be checked.
 func TestAdvisorExcerptsAreNotTheAgentsView(t *testing.T) {
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	h, _ := a.e.st.Thread(a.helper.ID)
 	spec := "<section data-label=\"A\">" + strings.Repeat("spec ", 790) + "\n…(16260 more chars)" // (an old runner's record)
 	a.e.Emit(a.p.ID, h.ID, "tool_call", map[string]any{"title": "switchboard_artifact_read", "input": `{"id":"ar_spec"}`,
@@ -542,7 +542,7 @@ func TestAdvisorExcerptsAreNotTheAgentsView(t *testing.T) {
 // the gate doesn't name a tool this chat doesn't have — the self-review is what counts.
 func TestAdvisorGateAtTheLastLevel(t *testing.T) {
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	deep := &store.Thread{ProjectID: a.p.ID, ParentID: a.helper.ID, Kind: "sub", ModelID: a.helper.ModelID, Role: "backend"}
 	if err := a.e.st.CreateThread(deep); err != nil {
 		t.Fatal(err)
@@ -559,7 +559,7 @@ func TestAdvisorGateAtTheLastLevel(t *testing.T) {
 // says it can't read files); a subscription's model isn't offered there at all.
 func TestAdvisorAtTheLastLevelAsksDirectly(t *testing.T) {
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	guests := 0
 	seam := a.e.adviseSeam
 	a.e.adviseSeam = func(ctx context.Context, th *store.Thread, m *store.Model, system, brief string) (string, error) {
@@ -586,9 +586,7 @@ func TestAdvisorAtTheLastLevelAsksDirectly(t *testing.T) {
 	}
 
 	_, sub := claudeSubChat(t, a.e, "https://api.anthropic.com/v1", "sk-ant-oat01-x", "open")
-	if err := a.e.SetAdvisorModel(sub.ModelID); err != nil {
-		t.Fatal(err)
-	}
+	a.setProject(t, sub.ModelID)
 	if _, _, ok := a.e.advisorFor(deep); ok {
 		t.Error("a subscription's model advises at the last level, where no guest can start")
 	}
