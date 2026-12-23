@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,6 +26,7 @@ const (
 	maxConsultsPerTurn = 6
 	advisorTimeout     = 270 * time.Second // the guest's start and its reading included; under the agent's MCP timeout (mcpRequestTimeout)
 	advisorMaxTokens   = 8000              // reasoning models think first
+	advisorDeepTokens  = 20000             // at high effort and up, where most of the budget may go to thinking
 	adviceSituations   = "plan, stuck or asked"
 )
 
@@ -78,6 +80,15 @@ func (e *Engine) stageEffort(projectID, stage string, m *store.Model) string {
 		return ""
 	}
 	return effortFor(&store.Thread{Effort: p.Stages.Slot(stage).Effort}, m, p)
+}
+
+// advisorBudget is the direct call's output tokens. (OpenRouter gives thinking 80-95% of them
+// from high effort on; a self-hosted model's context may be small.)
+func advisorBudget(pv *store.Provider, effort string) int {
+	if (pv.Kind == KindOpenRouter || pv.Kind == KindAnthropic) && slices.Contains([]string{"high", "xhigh", "max"}, effort) {
+		return advisorDeepTokens
+	}
+	return advisorMaxTokens
 }
 
 // (when to consult is the prompt's "The advisor" section: advisorSection)
@@ -306,7 +317,8 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 		// no guest (a model without tools, a chat one can't start from): Switchboard's own call
 		// (never a subscription's)
 		var used tokenUsage
-		ans, used, err = completeWith(ctx, pv, m.Name, e.stageEffort(t.ProjectID, "advisor", m), advisorSystem+advisorNoFiles, brief, advisorMaxTokens)
+		effort := e.stageEffort(t.ProjectID, "advisor", m)
+		ans, used, err = completeWith(ctx, pv, m.Name, effort, advisorSystem+advisorNoFiles, brief, advisorBudget(pv, effort))
 		if err == nil {
 			e.recordUsage(t, m, used.Normalise(pv.Kind)) // the chat's to pay, like its own requests
 		}

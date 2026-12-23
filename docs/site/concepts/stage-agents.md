@@ -17,8 +17,7 @@ A project can give four stages of its agents' work a model of their own:
 | **Reviewer** | Code-reviews the work once the tester passes. | Any that can run agents |
 
 **Every stage is none until you set it, and nothing stands in for an unset one.** There is no
-server-wide default, and one stage never does another's work: with an advisor but no reviewer,
-nobody but the agent itself reviews its work.
+server-wide default.
 
 Each stage call is a chat of its own, shown under the agent's and counted in **Usage**, so every
 stage you set adds time and cost to the tasks it applies to.
@@ -35,17 +34,6 @@ A model that can't run agents is refused for the planner, tester and reviewer, a
 the model doesn't take. Running chats learn of a change after their current turn. A model a stage
 uses can't be switched off in its provider's model list; if its provider is removed, the stage has
 no model until you pick another, and the setting shows it as not available.
-
-## How the stages are used
-
-- **Only where they apply.** The planner is for a feature or fix that needs a plan, the tester
-  and the reviewer for changed code. A stage that doesn't apply is recorded as skipped, not forced.
-- **The planner is a reminder,** never a block: an agent that skips it says so, and the skip shows.
-- **A set tester and reviewer hold the handover of a started agent.** When one of them can't run
-  (its model is down or rate-limited, or it failed twice), the report and "ready for review" stay
-  refused until it has run; nothing goes out with the stage left out.
-- **Plain chats** get the instructions and reminders only. **The coordinator** has no stages: it
-  delegates.
 
 ## Updating from a server with a default advisor
 

@@ -146,6 +146,21 @@ func orUnknown(s string) string {
 	return s
 }
 
+// needLevel refuses a flag a server below level doesn't know: it would ignore the field and
+// answer as if it were saved.
+func needLevel(level int, what string) error {
+	if err := checkLevels(nil); err != nil {
+		return err
+	}
+	s := &serverLevels
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.known && s.max < level {
+		return fmt.Errorf("this server (level %d) has no %s: swbctl server update", s.max, what)
+	}
+	return nil
+}
+
 // levelHint is the one stderr line for a 400 or 404 from a server of another level: the
 // command may be one it doesn't know (older), or one it changed (newer).
 func levelHint() {
