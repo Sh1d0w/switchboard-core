@@ -556,6 +556,11 @@ func TestStageTurnWithoutReport(t *testing.T) {
 	id := s.mustAsk(t, stageTester)
 	_, _ = s.e.st.TakeMail(id, 10, false)
 	c, _ := s.e.st.Thread(id)
+	for stop, want := range map[string]bool{"end_turn": true, "error": true, "cancelled": false} {
+		if stageEndHandled(c, stop) != want || stageEndHandled(s.agent, stop) {
+			t.Errorf("%s: its asker is told %v", stop, want)
+		}
+	}
 	s.e.stageTurnEnded(c, s.e.consultRec(id))
 	if ms, _ := s.e.st.TakeMail(id, 10, false); len(ms) != 1 || !strings.Contains(ms[0].Body, "verdict") {
 		t.Fatalf("not asked for its report: %+v", ms)

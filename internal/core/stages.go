@@ -744,6 +744,12 @@ func (e *Engine) stageVerdict(t *store.Thread, a map[string]any) (string, error)
 	return v, nil
 }
 
+// stageEndHandled: consultTurnEnded asks this stage for its report or ends it, so its asker
+// needn't chase it.
+func stageEndHandled(c *store.Thread, stopReason string) bool {
+	return consultStage(c) != "" && slices.Contains([]string{"end_turn", "error", "refusal"}, stopReason)
+}
+
 // stageTurnEnded: a stage's consult ended its turn without reporting: asked once more for its
 // report, then it has failed.
 func (e *Engine) stageTurnEnded(c *store.Thread, rec consultRecord) {

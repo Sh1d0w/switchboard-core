@@ -417,7 +417,9 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					if !interrupted { // (the user redirected it: nothing ended silently, nothing to resume)
 						e.textCallEnded(cur, fin.StopReason)
 						e.toolDenialEnded(cur, fin.StopReason) // (it said it lacks a tool it has: tooldenial.go)
-						e.endedSilently(rt, cur, userTurn, turnError)
+						if !stageEndHandled(cur, fin.StopReason) {
+							e.endedSilently(rt, cur, userTurn, turnError)
+						}
 					}
 				}
 				// a consult agent ends after its report's turn; the chat that asked one is
