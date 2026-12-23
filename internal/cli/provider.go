@@ -130,36 +130,6 @@ func providerCmd(args []string) error {
 	return usagef("unknown provider command %q", args[0])
 }
 
-// advisorCmd shows or sets the server's default advisor model.
-func advisorCmd(args []string) error {
-	if err := noFlagsIn("advisor", &args); err != nil {
-		return err
-	}
-	var out map[string]string
-	switch {
-	case len(args) == 0:
-		if err := call("GET", "/settings/advisor", nil, &out); err != nil {
-			return err
-		}
-	case args[0] == "off":
-		if err := call("PUT", "/settings/advisor", map[string]string{"model": ""}, &out); err != nil {
-			return err
-		}
-	case args[0] == "set" && len(args) == 2:
-		if err := call("PUT", "/settings/advisor", map[string]string{"model": args[1]}, &out); err != nil {
-			return err
-		}
-	default:
-		return usagef("usage: swbctl advisor [set <model-id> | off]")
-	}
-	if out["model"] == "" {
-		fmt.Fprintln(cmdOut, "advisor: none (projects can still choose one)")
-	} else {
-		fmt.Fprintln(cmdOut, "advisor:", out["model"])
-	}
-	return nil
-}
-
 // uploadsCmd shows or sets the largest file, and the most files of one message together, the
 // server takes from the apps (and a file an agent sends out of its container).
 func uploadsCmd(args []string) error {

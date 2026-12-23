@@ -310,7 +310,7 @@ The apps pair with a server by its client API level, not by its version.
 | **Setting up** | `setup` · `setup server <ssh-target>` · `setup server --here` · `setup machine <ssh-target>` |
 | **Chats and agents** | `chat new` · `send` · `chats` · `log` · `watch` · `stop` · `compact` · `clear` · `model` · `effort` · `rm` · `end-consult` · `inbox` · `answer` · `approve` · `deny` |
 | **Projects** | `project create` · `set` · `list` · `show` · `secret` · `build` · `cache-clear` · `rm` · `mcp` |
-| **Models** | `provider add` · `enable` · `list` · `rm` · `models` · `advisor` |
+| **Models** | `provider add` · `enable` · `list` · `rm` · `models` |
 | **Memory, skills, artifacts** | `memory` · `memory tidy` · `memory revert` · `skills` · `skill save` · `rm` · `import` · `file` · `artifacts` · `artifact` |
 | **Automations** | `automation add` · `list` · `set` · `pause` · `resume` · `run` · `rm` · `runs` · `preview` |
 | **Connected tools** | `mcp list` · `catalog` · `add` · `connect` · `disconnect` · `rm` · `tools` |

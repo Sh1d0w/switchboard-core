@@ -1023,7 +1023,7 @@ Pushes the branch and opens a pull request (GitHub) or merge request (GitLab) fo
 
 ### `switchboard_advise`
 
-Consults the [advisor](../concepts/advisor.md), a model chosen for the server or the project, for a second opinion. Only for these situations: right after writing a plan, when stuck, or when the user asks.
+Consults the [advisor](../concepts/advisor.md), a model chosen for the project, for a second opinion. Only for these situations: right after writing a plan, when stuck, or when the user asks.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|

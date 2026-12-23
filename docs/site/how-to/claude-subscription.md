@@ -113,7 +113,7 @@ made with its token but the agents'):
 - **Operator**: a subscription's model can't be Operator's model (Settings → Operator). Operator
   runs on Switchboard's own model client, not through Claude Code.
 
-A subscription's model **can be the advisor** (the server's or a project's): the advice runs as a
+A subscription's model **can be the advisor** (a project's): the advice runs as a
 read-only agent on it in the asking chat's container, through Claude Code like any agent's
 requests (see [The advisor](../concepts/advisor.md#what-the-advisor-sees)).
 
