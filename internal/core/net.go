@@ -785,6 +785,7 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			g.e.notePlanLimits(pv, resp)
 			// whether the model's endpoint answers (modelwait.go): a 502, 503 or 504 is a server
 			// in front of it, or the model's own, saying it can't serve now; anything else is it
 			switch resp.StatusCode {

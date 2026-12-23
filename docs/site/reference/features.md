@@ -1927,9 +1927,10 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 
 ### SET-001 · Usage
 
-- **Behaviour:** Tokens per project and model for today / 7 / 30 days (it opens on today, as the dashboard), with costs for priced models: the period's total tokens (the cache included) and the totals (cost, input, cached, output) first, then a row per project and model, most tokens first. With nothing in the period it says so, and offers the last 30 days.
-- **Acceptance:** the totals match the server's report for each period.
-- **API / events / tools:** API: `GET /usage`.
+- **Behaviour:** Usage for today, 7 days, 30 days or 1 year (it opens on 7 days), for every account and model or only those picked. At a glance: the period's tokens (the cache included) against the period before, today so far, the API cost and the top model. Then each Claude subscription's plan limits as Anthropic last reported them, a chart per hour, day or month (tokens, API cost or requests, stacked by account), the split by account, by model and by project (a project opens on its models), and what the tokens were (cached, input, output). Filtered, it says what share of all tokens shows, and draws the rest faintly. A subscription's use reads "Plan", not a price. With nothing in the period it says so.
+- **Plan limits:** a bar per window a reply reported, with its reset and a mark for the time passed; the warning colour from 80%, a line on what chats do when a window is used up, "Reset at …" once a window has reset since the reading, and the tokens Switchboard counted while there is no reading yet. No percentage is ever worked out from Switchboard's own counts.
+- **Acceptance:** the totals match the server's report for each period; nothing is compared with a period the server has no usage for; an older server's page has the totals and splits only.
+- **API / events / tools:** API: `GET /usage/report` (`/whoami`: `usage_report`), else `GET /usage`.
 - **Desktop:** Settings → Usage.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 

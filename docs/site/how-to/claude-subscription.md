@@ -123,6 +123,26 @@ your plan's limit (Anthropic answers `429`), a chat switches to the project's
 [fallback model](providers-and-models.md#a-fallback-when-a-provider-keeps-limiting-you) if it
 has one; otherwise it shows **Rate limited** with the time to try again.
 
+## Your plan's limits
+
+**Settings → Usage** shows how much of the plan's 5-hour and weekly windows is used and when
+they reset, as Anthropic reported it with its last reply to one of the subscription's chats.
+
+- The percentages cover everything on your plan, claude.ai included. They're as fresh as the
+  last request, and the card says when that was. While nothing runs there's no new reading.
+- Only the windows a reply names are shown: some plans have no 5-hour one. A separate weekly
+  limit for one model isn't shown.
+- Before the first reading (a new subscription or token, or a server just updated) it shows
+  the tokens Switchboard counted. Anthropic doesn't publish the plan's allowance, so these
+  can't be given as a share of it.
+
+The readings come from the `anthropic-ratelimit-unified-5h-*` and `-7d-*` headers, which
+Anthropic doesn't document. Their names and units are the ones Claude Code itself reads; they
+haven't been checked against a real subscription's reply. If they're missing or change, the
+card has no reading and chats go on as before.
+
+<!-- source: internal/core/planlimits.go, internal/store/planlimits.go, Sh1d0w/switchboard:src/UsagePane.qml -->
+
 ## The token's year
 
 The provider shows when its token runs out: a year after you saved it (Switchboard can't read

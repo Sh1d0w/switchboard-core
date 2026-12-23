@@ -779,12 +779,37 @@ An item that was already answered gets `409`.
 | Method | Path | What it does |
 | --- | --- | --- |
 | `GET` | `/api/v1/usage` | Tokens and cost per project and model |
+| `GET` | `/api/v1/usage/report` | The same over time, with the period before and the Claude plans' limits |
 
-`?days=` is the number of days, counted from local midnight (1 is today). The default is 30, at most 366. It answers rows of `{project_id, model_id, input, output, cached, cache_write, cost, requests, tokens}`, the most tokens first. `input` excludes the cache: `cached` is input read from cache, `cache_write` input written to it. `tokens` is every token of the row, `input + cache_write + cached + output`. `cost` is in USD, from the prices you set on the model. Operator's own requests are rows of their own with `"operator": true` and `project_id` `""` (shown as **Operator**, apart from the projects).
+`?days=` is the number of days, counted from local midnight (1 is today). The default is 30, at most 366. `GET /usage` answers rows of `{project_id, provider_id, model_id, input, output, cached, cache_write, cost, requests, tokens}`, the most tokens first. `input` excludes the cache: `cached` is input read from cache, `cache_write` input written to it. `tokens` is every token of the row, `input + cache_write + cached + output`. `cost` is in USD, from the prices you set on the model. Operator's own requests are rows of their own with `"operator": true` and `project_id` `""` (shown as **Operator**, apart from the projects).
+
+`GET /usage/report` (`/whoami` says `"usage_report": true`) takes `?days=` too, and:
+
+- `bucket`: `hour` (at most 31 days), `day` or `month`; without it, hours for one day, days up to 92, months beyond. Another value is a `400`. Months are whole: `days=365` is this month and the 11 before, so its sum isn't that of `GET /usage?days=365`.
+- `provider`, `model`: count only these account and model ids. Either may be given more than once.
+
+```json
+{"days": 7, "bucket": "day", "since": 1797458400000, "now": 1798029120000,
+ "buckets": [{"start": 1797458400000, "local": "2026-12-17T00:00"}],
+ "rows": [{"bucket": 0, "project_id": "pj_1", "provider_id": "pv_1", "model_id": "pv_1/claude-opus-5-6",
+           "input": 720, "output": 86400, "cached": 6960000, "cache_write": 216000, "cost": 0, "requests": 120, "tokens": 7263120}],
+ "today": [], "previous": {"since": 1796853600000, "until": 1797424320000, "complete": true, "rows": []},
+ "plans": [{"provider_id": "pv_1", "name": "Claude Personal", "read_at": 1798029000000,
+            "windows": [{"key": "5h", "used_percent": 42, "resets_at": 1798038000000, "length": 18000000},
+                        {"key": "7d", "used_percent": 63, "resets_at": 1798182000000, "length": 604800000}],
+            "tokens_5h": 29900000, "tokens_7d": 267600000}]}
+```
+
+- Times are unix milliseconds. Buckets follow the server's clock and calendar, and `local` is a bucket's start on it: label by that, not by the client's time zone. A bucket that is still to come has no rows.
+- `rows` are those of `GET /usage`, one per bucket (its index in `buckets`), project and model. `today` is since midnight.
+- `previous` is the same stretch just before, up to the same time of its last day. When `complete` is false the server has no usage from its start: don't compare with it.
+- `plans` has every Claude subscription (of the `provider`s asked for; `model` doesn't matter, as a plan's limits count them all). `windows` are what Anthropic's last reply to one of its chats reported, at `read_at`; a window it didn't name isn't there (some plans have no 5-hour one). `limited` is true on the window that made it refuse the last request. `read_at` 0: nothing reported yet, or not since the token was replaced. `tokens_5h` and `tokens_7d` are what Switchboard counted, never a share of the limit. The percentages are Anthropic's: nothing here is an estimate.
+
+**What is kept.** Requests are kept one by one for 30 days, then as one total per day, project and model for a year; older totals are deleted. So past 30 days there are no hours, and a chat's requests (`GET /threads/{id}/usage`, an export) are gone. A sweep does this in the background.
 
 Per-chat stats (context used, tokens per second, time to first token) are in `GET /api/v1/threads/{id}` and the `chat_stats` event.
 
-<!-- source: internal/api/api.go:345-356, internal/core/usage.go:27-37, internal/store/store.go:869-879 -->
+<!-- source: internal/api/api.go (GET /api/v1/usage, /usage/report), internal/core/usage.go, internal/core/usagereport.go, internal/core/planlimits.go, internal/store/planlimits.go -->
 
 ## Operator
 
@@ -856,7 +881,7 @@ Lines are in time order: the `usage` lines are merged into the events by `ts`, a
 | `GET` | `/api/v1/projects/{id}/pulls/{repo}/{n}/media` | An image or video the preview's description shows, fetched by the server with the connection's token where the host needs it (`?u=` the absolute URL). Only the host's attachment origins (github.com `/user-attachments/assets/` and the request's own repository's `/assets/`, GitHub's signed image hosts; the GitLab instance's `/uploads/`, read through the API's upload route with the token, falling back to the web route on instances without it), each redirect checked the same way (github.com's attachments redirect to GitHub's asset store on S3, which is followed without the token); only bytes that are an image or a video (sniffed), at most 50 MB; `Range` passes through. A GitHub signed image (`private-user-images.githubusercontent.com`, its signature valid 5 minutes and new on every read) is named in the description without its `jwt`, so the description stays the same between reads; the server signs it with the newest signature it read, and reads the request again when that is about to expire or the host refuses it (the link GitHub puts around such an image is dropped). 403 for another origin, 415 for anything else |
 | `POST` | `/api/v1/projects/{id}/pulls/{repo}/{n}/merge` | The user merges the request from the app: `{"sha": "<head the user saw>", "method": "merge"\|"squash"\|"rebase"}` (rebase is GitHub's only: 400 on GitLab). The server reads the request from the host again and merges, pinned to `sha`, only when the head is still `sha` and every gate holds; otherwise `409 {"error", "preview"}` (the preview it judged by) and nothing merges; the host's own refusal of the merge is a 409 the same way. 200: the preview, `state` merged |
 | `GET` | `/api/v1/threads/{id}/events` | Stored events of a chat after `?since=` (its transcript), or its newest `?last=N` (before `&before=<id>`), oldest first; `&lean=1` leaves out `tool_call` output and `reasoning` text |
-| `GET` | `/api/v1/threads/{id}/usage` | The chat's model requests one by one, oldest first: `ts`, `model_id`, `input` (uncached), `cached`, `cache_write`, `output`, `cost` (`?limit=`, default 500, at most 5000) |
+| `GET` | `/api/v1/threads/{id}/usage` | The chat's model requests one by one, oldest first, for the last 30 days: `ts`, `model_id`, `input` (uncached), `cached`, `cache_write`, `output`, `cost` (`?limit=`, default 500, at most 5000) |
 
 An **event** is:
 

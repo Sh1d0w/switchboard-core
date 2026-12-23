@@ -216,9 +216,9 @@ func (u *updater) info() map[string]any {
 	// apps gate the Dashboard's feed card on this, never on a level); log: it serves its own
 	// log (GET /log, log.go), gated the same way; pull_preview: a request's preview, media and
 	// merge (pullpreview.go), gated the same way; pull_review: its diff, conversation and
-	// commenting.
+	// commenting; usage_report: usage over time (GET /usage/report).
 	return map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH,
-		"updatable": can, "restartable": u.restart != nil, "feed": true, "log": true, "pull_preview": true, "pull_review": true,
+		"updatable": can, "restartable": u.restart != nil, "feed": true, "log": true, "pull_preview": true, "pull_review": true, "usage_report": true,
 		"update_one_confirm": true} // (the uploads are staging; the POST naming them is confirmed)
 }
 
