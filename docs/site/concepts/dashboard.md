@@ -109,4 +109,5 @@ The sidebar entry shows a lamp with the number of working chats and a badge with
 need you, approval requests put off with Later included.
 
 On Android the Dashboard is the drawer's entry above Automations, the same page in one
-column. The time chip reloads it.
+column, with *Needs you* first, above the tiles, and gone while nothing waits. The time chip
+reloads it.
