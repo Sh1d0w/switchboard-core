@@ -344,10 +344,8 @@ func (v *stageView) spent(stage string) (runs, fails int, last stageRun) {
 		if r.Model != v.slots[stage] || r.Cut || !r.over() {
 			continue
 		}
-		if last.End > 0 && (runs >= maxStageRuns || fails >= maxStageFails) {
-			if slices.ContainsFunc(v.said, func(m stageMsg) bool { return m.user && m.id > last.End && m.id <= r.Start }) {
-				runs, fails = 0, 0
-			}
+		if last.End > 0 && slices.ContainsFunc(v.said, func(m stageMsg) bool { return m.user && m.id > last.End && m.id <= r.Start }) {
+			runs, fails = 0, 0
 		}
 		last = r
 		switch {

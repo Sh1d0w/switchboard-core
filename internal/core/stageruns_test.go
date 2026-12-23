@@ -337,6 +337,8 @@ func TestStageStarts(t *testing.T) {
 	refused(t, s, stageTester, "blocked")
 	s.say("user") // the user: afresh
 	s.fail(t, stageTester)
+	s.say("user") // and before it blocks too
+	s.fail(t, stageTester)
 	s.run(t, stageTester, "pass")
 	refused(t, s, stageTester, "no code changed since")
 	s.run(t, stageReviewer, "pass")
