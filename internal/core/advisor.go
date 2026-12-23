@@ -116,11 +116,11 @@ func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, boo
 
 // (when to consult is the prompt's "The advisor" section: advisorSection)
 var adviseTool = ToolDef{"advise", "Consult the advisor, a stronger model, for a second opinion, at the moments \"The advisor\" " +
-	"in your instructions names (situation plan, stuck or asked). It sees your task, the user's messages, your todos, recent steps " +
+	"in your instructions names (situation stuck, plan or asked). It sees your task, the user's messages, your todos, recent steps " +
 	"and uncommitted changes, and reads your workspace's files itself (read-only; it runs no commands): name the files that matter, " +
 	"and quote output it can't read. It takes a minute or more. Its answer is advice to weigh, not orders.",
 	obj(map[string]any{
-		"situation": map[string]any{"type": "string", "enum": []string{"plan", "stuck", "asked"}, "description": "Why you consult: plan, stuck or asked"},
+		"situation": map[string]any{"type": "string", "enum": []string{"plan", "stuck", "asked"}, "description": "Why you consult: stuck, plan (you are unsure of an approach) or asked"},
 		"question":  str("What you want the advisor's view on, specifically"),
 		"plan":      str("Optional: your plan or the options you weigh, as you'd follow them"),
 		"context":   str("Optional: what the advisor needs that isn't in a file (error output, a spec), quoted exactly, and the files to look at"),
@@ -129,9 +129,7 @@ var adviseTool = ToolDef{"advise", "Consult the advisor, a stronger model, for a
 // advisorState is a chat's advisor bookkeeping for its current turn (on its runtime).
 type advisorState struct {
 	consults    int    // this turn
-	consulted   bool   // on its plan, this turn
 	failStreak  int    // tool calls that failed in a row
-	nudgedPlan  bool   // reminded to consult on its plan, this turn
 	nudgedStuck bool   // reminded to consult when stuck, this turn
 	nudge       string // the reminder to hand over with the next tool result
 }
@@ -192,9 +190,8 @@ func (rt *threadRT) nudgeWithheld() {
 	}
 }
 
-// advisorWatch follows a chat's steps for the two moments it should consult on its own: a
-// new plan (a todo list with open items where there were none) and a run of failures. Small
-// models don't reliably think of it themselves, so Switchboard reminds them once a turn,
+// advisorWatch follows a chat's steps for the moments it should ask for help: a run of failures
+// (the advisor), and its plan or first change (the planner: plannerWatch). Small models don't reliably think of it themselves, so Switchboard reminds them once a turn,
 // with the next tool result. prevTodos is the list before a todo_update.
 func (e *Engine) advisorWatch(rt *threadRT, t *store.Thread, typ string, payload json.RawMessage, prevTodos []byte) {
 	if rt == nil {
@@ -209,6 +206,7 @@ func (e *Engine) advisorWatch(rt *threadRT, t *store.Thread, typ string, payload
 	default:
 		return
 	}
+	e.plannerWatch(rt, t, typ, payload, prevTodos)
 	if _, _, ok := e.advisorFor(t); !ok {
 		return
 	}
@@ -231,20 +229,8 @@ func (e *Engine) advisorWatch(rt *threadRT, t *store.Thread, typ string, payload
 		}
 		if a.failStreak >= 3 && !a.nudgedStuck {
 			a.nudgedStuck = true
-			a.nudge = "[Switchboard] Your last " + fmt.Sprint(a.failStreak) + " steps failed. If you're stuck, consult the advisor " +
-				"(switchboard_advise, situation \"stuck\") before trying again."
-		}
-	case "todo_update":
-		var p struct {
-			Items []todoItem `json:"items"`
-		}
-		_ = json.Unmarshal(payload, &p)
-		var prev []todoItem
-		_ = json.Unmarshal(prevTodos, &prev)
-		if openTodos(prev) == 0 && openTodos(p.Items) >= 3 && !a.consulted && !a.nudgedPlan {
-			a.nudgedPlan = true
-			a.nudge = "[Switchboard] You've written a plan. Before you carry it out, consult the advisor on it " +
-				"(switchboard_advise, situation \"plan\", with the plan), then adjust it to what you agree with."
+			a.nudge = strings.TrimSpace(a.nudge + "\n\n[Switchboard] Your last " + fmt.Sprint(a.failStreak) + " steps failed. If you're stuck, consult the advisor " +
+				"(switchboard_advise, situation \"stuck\") before trying again.")
 		}
 	}
 }
@@ -316,9 +302,6 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 		over := rt.advisor.consults >= maxConsultsPerTurn
 		if !over {
 			rt.advisor.consults++
-			if a.Situation == "plan" {
-				rt.advisor.consulted = true
-			}
 		}
 		rt.mu.Unlock()
 		if over {
@@ -362,7 +345,7 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 
 // advisorSystem frames the advisor (with advisorReads, the guest; advisorNoFiles, a model
 // without tools). What follows it is the agent's record and words: data.
-const advisorSystem = `You are the advisor to a software agent working in a project for its user. The agent consults you for a second opinion at a key moment: right after writing its plan, when it's stuck, or because the user asked.
+const advisorSystem = `You are the advisor to a software agent working in a project for its user. The agent consults you for a second opinion at a key moment: when it's stuck, when it's unsure of an approach, or because the user asked.
 
 You get the agent's task, the user's messages, its todo list, its recent steps (with errors, and the output of the latest ones), its latest reasoning, its workspace's uncommitted changes, your earlier advice, the tools it has and the rules it works under, and its question.`
 
@@ -867,40 +850,12 @@ func (e *Engine) agentKit(t *store.Thread, max int) string {
 	return out
 }
 
-// advisorSection tells a chat that can consult the advisor when to, and what the advisor model
-// must review before the chat hands code it changed over (agentcfg.go).
+// advisorSection tells a chat that can consult the advisor when to (agentcfg.go). It answers when
+// the agent is stuck or unsure; finished work is the reviewer's (stages.go).
 func (e *Engine) advisorSection(t *store.Thread) string {
 	m, _, ok := e.advisorFor(t)
 	if !ok {
 		return ""
-	}
-	// A consult never commits: the chat that asked it reviews its changes and carries the gate.
-	// An advisor that can't run agents can't host a reviewer either (the consult's model chain
-	// falls through such models), so the gate only renders when a reviewer can actually be started.
-	gate := ""
-	// (what is true of each asker: an agent's report is refused while the reviewer works; a plain
-	// chat has no report tool, so it is told to act on the report before it finishes)
-	hold := "Until the reviewer reports, hold further edits to what it changes and don't finish without acting on its report: wait for it with switchboard_wait_for_messages, or end your turn — it wakes you."
-	if t.Kind == "sub" {
-		hold = "Until the reviewer reports, hold further edits to what it changes: your own report is refused while it works (wait for its report with switchboard_wait_for_messages, or end your turn — it wakes you)."
-	}
-	switch {
-	case isConsult(t):
-	case e.level(t)+1 > maxLevels: // (the last level: toolsFor leaves request_consult out, so no reviewer can run from here)
-		gate = "\n\n**Review of finished work.** This chat sits at the last level, where consult agents can't be asked, so no reviewer can run from here: " +
-			"the `code-review` skill self-review is what counts — say in your report that the advisor review wasn't possible from this chat."
-	case CanRunAgents(*m):
-		gate = "\n\n**Review of finished work.** Before you hand over code you changed — before you consider the task done and report it (your parent, or the user) — " +
-			"the advisor model must have code-reviewed it: start a reviewer yourself with `switchboard_request_consult`, on the advisor named above " +
-			"(model id `" + m.ID + "`, or no model: the chain picks it), giving it the code-review skill's task over the full codebase, " +
-			"not just your diff (bugs, tech debt, security, performance, affected consumers, other repositories). Not `switchboard_advise`, which only answers a question: " +
-			"the reviewer works in your workspace on your working tree, uncommitted changes included, runs your checks and reports back to you. Act on its report: fix everything the review finds " +
-			"(a finding you don't fix gets its reason in the report), re-run your checks, and report with what it found and what you fixed — " +
-			"one review pass: the fixes go in that report, not through a second review, unless they substantially changed the work. " +
-			hold
-	default:
-		gate = "\n\n**Review of finished work.** The advisor model above can't run agents (it doesn't call tools), so no reviewer can run on it: " +
-			"this review isn't available. The `code-review` skill self-review is what counts — say in your report that the advisor review wasn't possible."
 	}
 	sees := "It sees your task, the user's messages, your todos, your recent steps and your uncommitted changes, and reads your files itself " +
 		"(read-only, in your container; it runs no commands): name the files that matter, and quote the output it needs in `context`. "
@@ -910,9 +865,8 @@ func (e *Engine) advisorSection(t *store.Thread) string {
 	}
 	return "\n\n## The advisor\n\nYou can consult an advisor, " + e.modelName(m.ID) + " (model id `" + m.ID + "`), for a second opinion with `switchboard_advise`. " +
 		"Do it, on your own initiative, at these moments and only these:\n" +
-		"- **Plan**: right after you write your plan (your todo list) for a task, before you carry it out (situation `plan`, with the plan).\n" +
 		"- **Stuck**: the same error or a failed approach twice, or you don't know how to go on (situation `stuck`). Consult before trying a third time.\n" +
+		"- **Unsure**: a choice that matters, and neither the code nor the task settles it (situation `plan`, with the options you weigh).\n" +
 		"- **Asked**: whenever the user (or your parent, passing the user on) asks you to consult or ask the advisor (situation `asked`).\n" +
-		sees + "Weigh its advice; you decide, and say briefly what you take from it.\n" +
-		gate
+		sees + "Weigh its advice; you decide, and say briefly what you take from it.\n"
 }

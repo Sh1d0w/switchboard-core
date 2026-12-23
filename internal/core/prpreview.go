@@ -55,9 +55,10 @@ type PullPreview struct {
 	Agent        PRAgent     `json:"agent"`
 	Related      []PRRelated `json:"related"`
 	Gates        []PRGate    `json:"gates"`
-	Mergeable    bool        `json:"mergeable"`
-	Blocked      string      `json:"blocked,omitempty"`
-	Fetched      int64       `json:"fetched"`
+	advisorSet   bool
+	Mergeable    bool   `json:"mergeable"`
+	Blocked      string `json:"blocked,omitempty"`
+	Fetched      int64  `json:"fetched"`
 	updatedKey   string
 	uncacheable  bool // built while the host was still working the request out
 	conflicting  bool
@@ -132,7 +133,9 @@ type PRAgent struct {
 	Status   string `json:"status"`
 	Role     string `json:"role"`
 	ModelID  string `json:"model_id"`
-	Advisor  string `json:"advisor"` // reviewed | running | stale (before the head commit) | missing | none (the project has no advisor)
+	Advisor  string `json:"advisor"` // reviewed | running, when a consult on the advisor reviews it; else none (no merge waits for one)
+	// Stages: how the project's stage agents stand on its work (stages.go); none for a chat held to none
+	Stages []stageState `json:"stages,omitempty"`
 }
 
 type PRRelated struct {
@@ -149,10 +152,11 @@ type PRRelated struct {
 
 // PRGate is one condition a merge from the apps needs.
 type PRGate struct {
-	Key    string `json:"key"` // open | checks | conflict | draft | advisor | changes | threads | host
+	Key    string `json:"key"` // open | checks | conflict | draft | advisor | tester | reviewer | changes | threads | host
 	OK     bool   `json:"ok"`
 	Label  string `json:"label"`
 	Detail string `json:"detail,omitempty"`
+	State  string `json:"state,omitempty"` // tester, reviewer: a stage's state (stages.go)
 }
 
 const (
@@ -304,7 +308,15 @@ func (e *Engine) previewLocal(out *PullPreview, pr *store.PullRequest, p *store.
 	out.Agent = PRAgent{ThreadID: pr.ThreadID, Advisor: "none"}
 	if t, err := e.st.Thread(pr.ThreadID); err == nil {
 		out.Agent.Title, out.Agent.Status, out.Agent.Role, out.Agent.ModelID = t.Title, t.Status, t.Role, t.ModelID
-		out.Agent.Advisor = e.advisorReview(t, out.headCommitted())
+		switch a := e.advisorReview(t, out.headCommitted()); a {
+		case "reviewed", "running":
+			out.Agent.Advisor = a
+		default:
+			out.advisorSet = a != "none"
+		}
+		if out.Agent.Stages, err = e.stageStates(t, nil, false); err != nil { // (not read: closed, not open)
+			out.Agent.Stages = []stageState{{Stage: stageReviewer, State: stageMissing, Detail: "Switchboard couldn't read how its stages stand"}}
+		}
 	}
 	order := map[string]int{}
 	for i, r := range ProjectRepos(p) {
@@ -397,8 +409,11 @@ func (e *Engine) loadedCodeReview(threadID string) bool {
 
 // prGates: the conditions a merge from the apps needs, all of them, and the first that fails.
 func prGates(p *PullPreview) ([]PRGate, bool, string) {
-	advisor := "Advisor review"
-	if p.Agent.Advisor == "none" {
+	advisor := map[string]string{"reviewed": "Advisor review", "running": "Advisor reviewing"}[p.Agent.Advisor]
+	switch {
+	case advisor == "" && p.advisorSet:
+		advisor = "No advisor review needed"
+	case advisor == "":
 		advisor = "No advisor set"
 	}
 	g := []PRGate{
@@ -406,10 +421,17 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 		{Key: "checks", OK: p.Checks.State == "passing", Label: "Checks passing"},
 		{Key: "conflict", OK: !p.conflict(), Label: "No conflicts"},
 		{Key: "draft", OK: !p.Draft, Label: "Ready for review"},
-		{Key: "advisor", OK: p.Agent.Advisor == "reviewed" || p.Agent.Advisor == "none", Label: advisor},
+		{Key: "advisor", OK: true, Label: advisor}, // (kept for older apps: a set reviewer is what a merge waits for)
+	}
+	for _, s := range p.Agent.Stages {
+		if s.Stage != stagePlanner {
+			g = append(g, PRGate{Key: s.Stage, OK: s.ok(), Label: stageLabel(s), Detail: s.Detail, State: s.State})
+		}
+	}
+	g = append(g, []PRGate{
 		{Key: "changes", OK: !p.changesRequested() && p.ReviewsNote == "", Label: "No changes requested"},
 		{Key: "threads", OK: p.Unresolved == 0 && p.ThreadsNote == "", Label: "Threads resolved"},
-	}
+	}...)
 	if p.hostBlock != "" {
 		host := "GitHub"
 		if p.Kind == "merge_request" {
@@ -449,8 +471,6 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 			g[i].Detail = "conflicts with " + p.Base
 		case "draft":
 			g[i].Detail = "still a draft"
-		case "advisor":
-			g[i].Detail = map[string]string{"running": "the review is still running", "missing": "the advisor hasn't reviewed it", "stale": "reviewed before the latest commit"}[p.Agent.Advisor]
 		case "changes":
 			g[i].Detail = "a reviewer asked for changes"
 			if p.ReviewsNote != "" {

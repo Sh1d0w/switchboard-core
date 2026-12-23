@@ -124,7 +124,8 @@ func (e *Engine) readyGate(t *store.Thread, a map[string]any) error {
 		return fmt.Errorf("not yet: your change touches the user interface (%s) and you haven't shown it as it is now. %s "+
 			"Put the screenshots or video in the description too (upload_media, then update_pull_request), then mark it ready.%s", fileList(ui), showHow(web), stay)
 	}
-	return nil
+	_, err := e.stageGate(t, a, "mark it ready")
+	return err
 }
 
 func (e *Engine) setPRState(ctx context.Context, t *store.Thread, a map[string]any) (string, error) {

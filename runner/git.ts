@@ -354,7 +354,9 @@ export async function uncommittedFiles(): Promise<string[]> {
     try {
       const status = await git(["status", "--porcelain", "--untracked-files=all", "--no-renames"], dir);
       for (const line of status.split("\n")) if (line.length > 3) out.push(`${r.name}/${line.slice(3).replace(/^"(.*)"$/, "$1")}`);
-    } catch {}
+    } catch (e: any) {
+      throw new Error(`git status failed in ${r.name}: ${e?.message ?? e}`); // (not "nothing changed")
+    }
   }
   return out;
 }
@@ -372,7 +374,9 @@ export async function changedFiles(): Promise<string[]> {
     try {
       const names = await git(["diff", "--name-only", "--no-renames", `${base}...HEAD`], dir);
       for (const n of names.split("\n")) if (n) out.push(`${r.name}/${n}`);
-    } catch {}
+    } catch (e: any) {
+      throw new Error(`git diff failed in ${r.name}: ${e?.message ?? e}`); // (not "nothing changed")
+    }
   }
   return out;
 }

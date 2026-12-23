@@ -316,11 +316,26 @@ type runLedger struct {
 	// ChangeByGit: the last change was git's own work (git checkout -- f, stash pop, revert,
 	// reset --hard, merge…): the user's "undo that" in a plain chat, not new code to verify
 	ChangeByGit bool
-	LastID      int64 // the newest event read
+	LastID      int64          // the newest event read
+	changes     []ledgerChange // every change of the task's, oldest first (stages.go)
+	oldest      int64          // the oldest event read; cut: older ones were left out
+	cut         bool
+	exercised   bool     // it ran something that does more than build or lint
+	wrote       []string // code it wrote itself that isn't a test's
 	Runs        []ledgerRun
 	MovedAfter  bool // the checkout moved to other commits after the last run
 	work        workState
 }
+
+// ledgerChange is one change of the chat's code: by a consult agent it asked (by), or noticed
+// after a call that itself only reads (idle).
+type ledgerChange struct {
+	id   int64
+	by   string
+	idle bool
+}
+
+const ledgerEvents = 2000
 
 // lastFromParent is the event id of the newest message the helper's parent sent it: its task,
 // or more work on it (0: none seen).
@@ -360,10 +375,19 @@ func (e *Engine) ledgerOf(t *store.Thread) runLedger {
 // ledgerSince: the ledger of the chat's tool calls after event `since` (a plain chat's: since the
 // user's message that started the turn).
 func (e *Engine) ledgerSince(t *store.Thread, since int64) runLedger {
+	led, _ := e.ledgerRead(t, since)
+	return led
+}
+
+// ledgerRead is ledgerSince telling the store failing.
+func (e *Engine) ledgerRead(t *store.Thread, since int64) (runLedger, error) {
 	led := runLedger{Since: since}
-	evs, err := e.st.RecentEvents(t.ID, []string{"tool_call", "run_started", "consult_changes"}, 2000)
+	evs, err := e.st.RecentEvents(t.ID, []string{"tool_call", "run_started", "consult_changes"}, ledgerEvents)
 	if err != nil {
-		return led
+		return led, err
+	}
+	if len(evs) > 0 {
+		led.oldest, led.cut = evs[0].ID, len(evs) == ledgerEvents
 	}
 	for _, ev := range evs {
 		var s toolStep
@@ -373,9 +397,12 @@ func (e *Engine) ledgerSince(t *store.Thread, since int64) runLedger {
 		switch {
 		case ev.Type == "consult_changes": // a consult agent's changes to this chat's work (consult.go): its change (D7)
 			if ev.ID > led.Since {
-				var c struct{ Edited, Ran []string }
+				var c struct {
+					Consult     string
+					Edited, Ran []string
+				}
 				_ = json.Unmarshal(ev.Payload, &c)
-				led.consultChanged(append(c.Edited, c.Ran...), ev.ID)
+				led.consultChanged(append(c.Edited, c.Ran...), ev.ID, c.Consult)
 			}
 		case ev.Type == "run_started":
 			led.work.started(s)
@@ -387,7 +414,7 @@ func (e *Engine) ledgerSince(t *store.Thread, since int64) runLedger {
 			led.add(s, ev.ID)
 		}
 	}
-	return led
+	return led, nil
 }
 
 // codeReviewLoad: the step loaded the code-review skill (named as the skill tool reads it).
@@ -401,6 +428,13 @@ func (led *runLedger) add(s toolStep, id int64) {
 		led.ReviewID = id
 	}
 	c := led.work.step(s)
+	if c.changed {
+		led.changes = append(led.changes, ledgerChange{id: id, idle: c.sh != nil && !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther})
+		led.took(s, c)
+	}
+	if s.Status == "completed" && (s.Title == "switchboard_record" || c.sh != nil && c.sh.runs && !buildOnly(s.Title)) {
+		led.exercised = true
+	}
 	if c.gitMove {
 		led.MovedAfter = len(led.Runs) > 0
 	}
@@ -438,12 +472,13 @@ func (led *runLedger) add(s toolStep, id int64) {
 // consultChanged takes a consult agent's changes (its report, or its end): a change of the
 // chat's own work that its checks must cover again (D7: the consult's runs don't count). The
 // work tree's fingerprint from before them no longer holds.
-func (led *runLedger) consultChanged(files []string, id int64) {
+func (led *runLedger) consultChanged(files []string, id int64, by string) {
 	led.LastID = max(led.LastID, id)
 	led.work.tree, led.work.head = "", ""
 	if !codeChanged(files, 0) {
 		return
 	}
+	led.changes = append(led.changes, ledgerChange{id: id, by: by})
 	led.Steps++ // (a step of its own: ChangeStep 0 would read as no change)
 	if led.FirstChangeID == 0 {
 		led.FirstChangeID = id
@@ -459,6 +494,24 @@ func (led *runLedger) consultChanged(files []string, id int64) {
 	}
 	led.ChangeStep, led.ChangeID, led.Runs, led.ChangeCmd, led.MovedAfter, led.ChangeByGit = led.Steps, id, nil, "", false, false
 }
+
+// took notes the code a change's own call wrote, tests aside.
+func (led *runLedger) took(s toolStep, c workChange) {
+	files := []string{editPath(s.Title, s.Input)}
+	if c.sh != nil {
+		if !c.sh.writes {
+			return
+		}
+		files = s.TreeChanged
+	}
+	for _, f := range files {
+		if changesCode(f) && !notCodePath(f) && !testFile.MatchString(f) && !testName.MatchString(f) && !hasPath(led.wrote, f) {
+			led.wrote = append(led.wrote, f)
+		}
+	}
+}
+
+var testName = lazyRegexp(`(?i)(_test\.[a-z]+|(^|/)(test_[^/]+|conftest)\.py|(Test|Tests|Spec)\.(kt|java|swift|cs))$`)
 
 // touchesUI: a file change that may touch the user interface. Not knowing which files changed
 // (a long list cut short, a folder, no fingerprint) counts as touching it.

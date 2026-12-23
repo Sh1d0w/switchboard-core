@@ -23,7 +23,7 @@ const REPO_TOOLS = new Set([
   "read_pull_request", "list_pull_requests", "comment_pull_request", "merge_pull_request",
 ]);
 
-const READS_CALLS = new Set(["report", "advise"]);
+const READS_CALLS = new Set(["report", "advise", "request_consult", "open_pull_request"]);
 
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\n");
 const reply = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result });
@@ -37,6 +37,18 @@ const toolSync = new ToolSync(
   },
   () => send({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }),
 );
+
+// The files the chat's branch changed, with those not committed; undefined when git couldn't say
+// (the server then goes by the chat's steps: an empty list would read as "nothing changed").
+async function workFiles(withUncommitted: boolean): Promise<string[] | undefined> {
+  try {
+    const out = await changedFiles();
+    if (withUncommitted) out.push(...(await uncommittedFiles()));
+    return out;
+  } catch {
+    return undefined;
+  }
+}
 
 function attachable(p: string): string {
   // (the agent's paths say /work; tests point the workspace elsewhere with SB_WORK_DIR)
@@ -166,15 +178,18 @@ async function handle(msg: any) {
           // left uncommitted on purpose (a task that says not to commit): the changes go with the report
           if (dirty.length) args.workspace_changes = await workspaceChanges(12_000).catch((e: any) => `(couldn't read: ${e?.message ?? e})`);
           else delete args.uncommitted;
-          args.changed_files = await changedFiles().catch(() => []); // (the server checks a UI change was shown)
-          if (dirty.length) (args.changed_files as string[]).push(...(await uncommittedFiles().catch(() => []))); // (and those left uncommitted)
+          args.changed_files = await workFiles(dirty.length > 0); // (the server checks a UI change was shown, and the project's stages)
         }
         // marking a request ready: an agent's own goes to review as committed and checked (the
         // server reads the tool calls, refuses uncommitted work and pushes the branch)
+        if (name === "request_consult") {
+          delete args.changed_files; // (only the runner fills it in)
+          if (args.stage) args.changed_files = await workFiles(true);
+        }
         const ready = name === "set_pull_request_state" && String(args.state ?? "").trim() === "ready"; // (as the server reads it)
         if (name === "set_pull_request_state") delete args.changed_files, delete args.uncommitted_files; // (only the runner fills them in)
         if (ready) {
-          args.changed_files = await changedFiles().catch(() => []);
+          args.changed_files = await workFiles(false);
           args.uncommitted_files = await uncommitted().catch(() => []);
         }
         if (!GUEST && (ready || ["spawn_agent", "push_branch", "open_pull_request", "report", "mark_done"].includes(name))) {

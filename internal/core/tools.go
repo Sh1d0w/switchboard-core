@@ -350,7 +350,7 @@ func (e *Engine) toolSet(t *store.Thread, everySkill bool) []ToolDef {
 		}
 		out = append(out, d)
 	}
-	return out
+	return e.stageTools(t, out)
 }
 
 func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, name string, raw json.RawMessage) (string, error) {
@@ -634,6 +634,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		}
 		text := unframed(s("result") + proofNote(a) + verifyNote(a) + uncommittedNote(a))
 		var run runNote
+		var stages []stageState
+		verdict := ""
 		if !e.isTidy(t) {
 			refused := func(err error) (string, error) { // (its coordinator hears why, if the turn ends without a report: endedSilently)
 				if rt != nil {
@@ -666,6 +668,12 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			if err := e.proofGate(t, led, a); err != nil { // (a UI change never shown, or shown before its last change)
 				return refused(err)
 			}
+			if verdict, err = e.stageVerdict(t, a); err != nil {
+				return refused(err)
+			}
+			if stages, err = e.stageGate(t, a, "report"); err != nil { // (last: what the checks above ask to change comes before the stages)
+				return refused(err)
+			}
 			text = unframed(s("result") + proofNote(a) + verifyNote(a) + reviewNote(a) + uncommittedNote(a)) // (a gate that gave way adds its note)
 			if rt != nil {
 				rt.mu.Lock()
@@ -675,7 +683,10 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			// Switchboard's line, apart from the agent's words: the parent reads it outside the
 			// agent's frame (formatMail), the apps above the report
 			mask := func(c string) string { return e.maskText(t.ProjectID, c) }
-			run = runNote{line: led.runLine(mask), brief: led.runBrief(mask)}
+			run = runNote{line: strings.TrimSpace(led.runLine(mask) + " " + stagesLine(stages)), brief: led.runBrief(mask)}
+			if verdict != "" {
+				run.line = strings.TrimSpace("Verdict of the " + consultStage(t) + ": " + verdict + ". " + run.line)
+			}
 		}
 		if e.tidyReported(ctx, t, s("result")) { // a memory tidy: a line in the main chat (memtidy.go)
 			return reportDeliveredTidy, nil
@@ -700,12 +711,13 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		}
 		stored := reportStored(parent.ID, reportMail, reportBytes)
 		if isConsult(t) {
-			e.consultReported(t, parent, reportMail, edited, ran)
+			e.consultReported(t, parent, reportMail, verdict, edited, ran)
 			e.logWork(t, e.maskText(t.ProjectID, s("result")))
 			e.tickReportTodos(t)
 			e.reportStatus(t, "done")
 			return stored + " You're done: end your turn now, without another message. Your runner ends when your turn does, and this chat is kept as a read-only archive.", nil
 		}
+		e.stagesReported(t)
 		// what it did goes to memory's work log (worklog.go)
 		e.logWork(t, e.maskText(t.ProjectID, s("result")))
 		e.tickReportTodos(t) // ("Report to the coordinator" is done now)
@@ -727,6 +739,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 	case "hand_over":
 		return e.handOverTool(t, s("consult"), s("summary"))
 	case "request_consult":
+		if s("stage") != "" {
+			return e.requestStage(rt, t, s("stage"), a)
+		}
 		return e.requestConsult(rt, t, s("task"), s("model"))
 	case "ack_consult":
 		return e.ackConsult(t, s("consult"), s("outcome"), s("note"))
@@ -1019,6 +1034,11 @@ func (e *Engine) gitAction(ctx context.Context, t *store.Thread, action string, 
 	if ownBranch && e.prsOwnWork(t) &&
 		((action == "open_pull_request" && a["draft"] == "true") || (action == "push_branch" && e.openPRFor(t, r.Name) != nil)) {
 		return e.runGitAction(ctx, t, action, a)
+	}
+	if ownBranch && action == "open_pull_request" && e.prsOwnWork(t) && e.openPRFor(t, r.Name) == nil { // (open for review at once: what ready for review asks)
+		if _, err := e.stageGate(t, nil, "open it for review"); err != nil {
+			return "", fmt.Errorf("%w Until then, open it as a draft (draft true)", err)
+		}
 	}
 	g := e.automationGrant(t, e.st.Grant(t.ID)) // (an automation's run: what the user allowed it)
 	if ownBranch && ((action == "push_branch" && (g.Push || g.PR)) || (action == "open_pull_request" && g.PR)) {
@@ -1361,6 +1381,10 @@ func (e *Engine) spawnPrepared(parent *store.Thread, role, task, modelID, effort
 	}
 	if err := e.st.CreateThread(child); err != nil {
 		return nil, err
+	}
+	if err := e.stagesAtStart(child); err != nil { // (without it, it would be held to none)
+		_ = e.st.SetThreadStatus(child.ID, "error")
+		return nil, fmt.Errorf("couldn't record the project's stages for it: %w", err)
 	}
 	if made != nil {
 		made(child)

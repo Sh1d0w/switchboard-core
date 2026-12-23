@@ -1,0 +1,925 @@
+package core
+
+// Stage agents: a project may set a model for its planner, tester and reviewer (the advisor is
+// advisor.go's). An agent starts one with request_consult's stage: a consult agent (consult.go)
+// on the setting's model and effort, with the stage's standing instructions, whose report says
+// pass or fail (tester, reviewer).
+//
+// A started agent's report and its request's "ready for review" are refused until the stages its
+// change needs have passed. One check says how each stands (stageStates); the two refusals and
+// the request's gates in the apps all read it, so they can't disagree. A stage is left out only
+// for what Switchboard saw itself (no code changed, the setting is off); one that can't run
+// blocks. Plain chats are told of the stages and never refused; the coordinator has none.
+//
+// The runs are kept with the chat that asked (setting stages:<chat>), not read back from its
+// consults: an ended consult's chat can be deleted, its verdict must not go with it.
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+const (
+	stagePlanner  = "planner"
+	stageTester   = "tester"
+	stageReviewer = "reviewer"
+
+	verdictPass = "pass"
+	verdictFail = "fail"
+
+	maxStageRuns  = 3 // runs of a stage that gave no pass, a task
+	maxStageFails = 2 // runs in a row that ended without a verdict
+)
+
+// How a stage stands.
+const (
+	stagePassed    = "passed"
+	stageNotNeeded = "not_needed" // no code changed
+	stageSkipped   = "skipped"    // the planner, never called
+	stageMissing   = "missing"
+	stageRunning   = "running"
+	stageUnread    = "unread" // it passed; its report isn't acknowledged
+	stageFailed    = "failed"
+	stageStale     = "stale"   // the tester passed, then code changed before the review
+	stageWaiting   = "waiting" // the reviewer, before the tester's pass
+	stageBlocked   = "blocked" // it can't run, or used up its runs
+)
+
+var consultStages = []string{stagePlanner, stageTester, stageReviewer}
+
+// isStageRole: a consult's role names the stage it runs (request_consult's stage).
+func isStageRole(role string) bool { return slices.Contains(consultStages, role) }
+
+// consultStage is the stage a consult runs ("" none).
+func consultStage(t *store.Thread) string {
+	if isConsult(t) && isStageRole(t.Role) {
+		return t.Role
+	}
+	return ""
+}
+
+// stageSlot is a project's setting for a stage: its model ("" none) and effort.
+func stageSlot(p *store.Project, stage string) (model, effort string) {
+	var s store.StageSlot
+	switch stage {
+	case stagePlanner:
+		s = p.Stages.Planner
+	case stageTester:
+		s = p.Stages.Tester
+	case stageReviewer:
+		s = p.Stages.Reviewer
+	}
+	return s.Model, s.Effort
+}
+
+// setStages: the stages a project has a model for.
+func setStages(p *store.Project) []string {
+	var out []string
+	for _, s := range consultStages {
+		if m, _ := stageSlot(p, s); m != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// stageRun is one run of a stage. Start and End are ids in the asking chat's events: the newest
+// when it started and when it ended.
+type stageRun struct {
+	Stage   string `json:"stage"`
+	Consult string `json:"consult,omitempty"` // "" when it couldn't even start
+	Model   string `json:"model"`
+	Start   int64  `json:"start"`
+	End     int64  `json:"end,omitempty"`
+	Tested  string `json:"tested,omitempty"` // a reviewer's: the tester's run it followed
+	Verdict string `json:"verdict,omitempty"`
+	Acked   bool   `json:"acked,omitempty"`
+	Outcome string `json:"outcome,omitempty"`
+	Why     string `json:"why,omitempty"`
+	Cut     bool   `json:"cut,omitempty"` // its container or the server stopped: not the stage's failure
+}
+
+func (r stageRun) over() bool     { return r.Outcome != "" || r.reported() }
+func (r stageRun) reported() bool { return r.Verdict != "" }
+
+// stageRecord is what's kept of a chat's stages.
+type stageRecord struct {
+	Slots    []string   `json:"slots"` // set when its task (or the follow-up it is on) came: one set later waits for the next
+	Since    int64      `json:"since,omitempty"`
+	Runs     []stageRun `json:"runs,omitempty"`
+	Changed  int64      `json:"changed,omitempty"`   // its newest known code change
+	DiffAt   int64      `json:"diff_at,omitempty"`   // when the runner last listed the branch's files
+	DiffCode bool       `json:"diff_code,omitempty"` // ... and whether they held code
+	Reported int64      `json:"reported,omitempty"`  // its newest event when it last reported
+}
+
+// stageState is how one stage stands, as the refusals, the report's line and the apps say it.
+type stageState struct {
+	Stage   string `json:"stage"`
+	State   string `json:"state"`
+	Detail  string `json:"detail,omitempty"`
+	Consult string `json:"thread_id,omitempty"` // its latest run's chat
+}
+
+func (s stageState) ok() bool {
+	return s.State == stagePassed || s.State == stageNotNeeded || s.Stage == stagePlanner
+}
+
+func stagesKey(id string) string { return "stages:" + id }
+
+func (e *Engine) stageRec(id string) (r stageRecord, there bool, err error) {
+	v, err := e.st.SettingErr(stagesKey(id))
+	if err != nil || v == "" {
+		return r, false, err
+	}
+	return r, true, json.Unmarshal([]byte(v), &r)
+}
+
+// updateStages changes a chat's stage record (one change at a time).
+func (e *Engine) updateStages(id string, f func(*stageRecord)) (stageRecord, error) {
+	l := e.lock("stages:" + id)
+	l.Lock()
+	defer l.Unlock()
+	r, _, err := e.stageRec(id)
+	if err != nil {
+		return r, err
+	}
+	f(&r)
+	b, _ := json.Marshal(r)
+	return r, e.st.SetSetting(stagesKey(id), string(b))
+}
+
+// stageGated: a started agent, whose report and request wait for its stages.
+func (e *Engine) stageGated(t *store.Thread) bool {
+	return t.Kind == "sub" && t.ParentID != "" && t.Automation == "" && !isConsult(t) && !e.isTidy(t)
+}
+
+// stagesAtStart records the stages set as an agent gets its task: those are the ones it is held
+// to (one set later is for the tasks after it).
+func (e *Engine) stagesAtStart(t *store.Thread) error {
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil {
+		return err
+	}
+	set := setStages(p)
+	if len(set) == 0 || !e.stageGated(t) {
+		return nil
+	}
+	_, err = e.updateStages(t.ID, func(r *stageRecord) { r.Slots = set })
+	return err
+}
+
+// lastEvent is the chat's newest event that orders its stages: a step, a message, a consult's.
+func (e *Engine) lastEvent(id string) (int64, error) {
+	evs, err := e.st.RecentEvents(id, []string{"tool_call", "run_started", "user_message", "agent_message", "consult", "consult_changes"}, 1)
+	if err != nil || len(evs) == 0 {
+		return 0, err
+	}
+	return evs[len(evs)-1].ID, nil
+}
+
+// syncStages takes the consults' word on the runs that aren't settled into the chat's record.
+func (e *Engine) syncStages(id string) (stageRecord, error) {
+	rec, there, err := e.stageRec(id)
+	if err != nil || !there {
+		return rec, err
+	}
+	open := func(r stageRun) bool {
+		return r.Consult != "" && (!r.over() || r.reported() && !r.Acked)
+	}
+	if !slices.ContainsFunc(rec.Runs, open) {
+		return rec, nil
+	}
+	at, err := e.lastEvent(id)
+	if err != nil {
+		return rec, err
+	}
+	now := map[string]stageRun{}
+	for _, r := range rec.Runs {
+		if !open(r) {
+			continue
+		}
+		c, err := e.threadFor(r.Consult)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return rec, err
+		}
+		if err != nil {
+			r.Acked = true
+			if !r.over() {
+				r.Outcome, r.Why, r.End = outcomeCancelled, "its chat was deleted", at
+			}
+			now[r.Consult] = r
+			continue
+		}
+		cr, err := e.consultRecErr(r.Consult)
+		if err != nil {
+			return rec, err
+		}
+		was := r.over()
+		if cr.Report != 0 {
+			r.Verdict = cr.Verdict
+			if r.Verdict == "" { // (a planner's report has none)
+				r.Verdict = verdictPass
+			}
+		} else if c.Consult == consultEnded && cr.Outcome != "" { // (its end is being written: next time)
+			r.Outcome, r.Why, r.Cut = consultOutcome(c.Status), cr.Why, cr.Cut
+		}
+		r.Acked = cr.Acked
+		if !was && r.over() {
+			r.End = at
+		}
+		now[r.Consult] = r
+	}
+	return e.updateStages(id, func(rec *stageRecord) {
+		for i, r := range rec.Runs {
+			if n, ok := now[r.Consult]; ok && r.Consult != "" && open(r) {
+				rec.Runs[i] = n
+			}
+		}
+	})
+}
+
+func (e *Engine) stageMsgs(t *store.Thread) ([]stageMsg, error) {
+	evs, err := e.st.RecentEvents(t.ID, []string{"user_message", "agent_message"}, 200)
+	var out []stageMsg
+	for _, ev := range evs {
+		var p struct{ From, To string }
+		if ev.Type == "user_message" {
+			out = append(out, stageMsg{ev.ID, true})
+		} else if json.Unmarshal(ev.Payload, &p) == nil && p.To == t.ID && p.From == t.ParentID {
+			out = append(out, stageMsg{ev.ID, false})
+		}
+	}
+	return out, err
+}
+
+// stageView is all that decides how a chat's stages stand, read once.
+type stageView struct {
+	rec   stageRecord
+	slots map[string]string // the stages set now → their model
+	led   runLedger
+	code  bool       // its task changed code
+	said  []stageMsg // the messages to it, oldest first
+	gated bool
+}
+
+// stageMsg is a message to the chat from the user, or from the agent that started it.
+type stageMsg struct {
+	id   int64
+	user bool
+}
+
+// stagesOf reads a chat's stages. files: the branch's changed files as the runner lists them
+// (listed), which settle whether there's code to test; without them the last such answer holds
+// until the next change, else the chat's own steps say.
+func (e *Engine) stagesOf(t *store.Thread, files []string, listed bool) (*stageView, error) {
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	rec, err := e.syncStages(t.ID)
+	if err != nil {
+		return nil, err
+	}
+	v := &stageView{rec: rec, slots: map[string]string{}, gated: e.stageGated(t)}
+	for _, s := range setStages(p) {
+		v.slots[s], _ = stageSlot(p, s)
+	}
+	if len(v.slots) == 0 {
+		return v, nil
+	}
+	if v.said, err = e.stageMsgs(t); err != nil {
+		return nil, err
+	}
+	if v.led, err = e.ledgerRead(t, e.taskStart(t)); err != nil {
+		return nil, err
+	}
+	next := rec
+	if n := len(v.led.changes); n > 0 {
+		next.Changed = max(next.Changed, v.led.changes[n-1].id)
+	}
+	// more work asked after its report is a task of its own once it changes code: the passes from
+	// before don't cover it
+	if rec.Reported > 0 && next.Changed > rec.Reported {
+		if i := slices.IndexFunc(v.said, func(m stageMsg) bool { return m.id > rec.Reported }); i >= 0 && next.Changed > v.said[i].id {
+			next.Since, next.Reported, next.Slots = v.said[i].id, 0, setStages(p)
+		}
+	}
+	at, err := e.lastEvent(t.ID)
+	if err != nil {
+		return nil, err
+	}
+	if listed {
+		next.DiffAt, next.DiffCode = max(at, 1), slices.ContainsFunc(files, changesCode)
+	}
+	v.code = next.Changed > next.Since
+	if v.code && next.DiffAt > next.Changed {
+		v.code = next.DiffCode
+	}
+	if v.gated && (next.Changed != rec.Changed || next.Since != rec.Since || listed && (next.DiffCode != rec.DiffCode || next.DiffAt != rec.DiffAt)) {
+		if rec, err = e.updateStages(t.ID, func(r *stageRecord) {
+			r.Changed, r.DiffAt, r.DiffCode = next.Changed, next.DiffAt, next.DiffCode
+			if next.Since != r.Since {
+				r.Since, r.Reported, r.Slots = next.Since, next.Reported, next.Slots
+			}
+		}); err != nil {
+			return nil, err
+		}
+		next = rec
+	}
+	v.rec = next
+	return v, nil
+}
+
+// runs: a stage's runs in the task the chat is on.
+func (v *stageView) runs(stage string) []stageRun {
+	var out []stageRun
+	for _, r := range v.rec.Runs {
+		if r.Stage == stage && r.Start >= v.rec.Since {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
+// spent: a stage's runs without a pass and the latest ones without a verdict, on its model now.
+// A message from the user after a run starts both counts afresh.
+func (v *stageView) spent(stage string) (runs, fails int, last stageRun) {
+	for _, r := range v.runs(stage) {
+		if r.Model != v.slots[stage] || r.Cut || !r.over() {
+			continue
+		}
+		if last.End > 0 && (runs >= maxStageRuns || fails >= maxStageFails) {
+			if slices.ContainsFunc(v.said, func(m stageMsg) bool { return m.user && m.id > last.End && m.id <= r.Start }) {
+				runs, fails = 0, 0
+			}
+		}
+		last = r
+		switch {
+		case r.Outcome == outcomeCancelled:
+			continue
+		case !r.reported():
+			fails++
+		default:
+			fails = 0
+		}
+		runs++
+	}
+	return runs, fails, last
+}
+
+// blocked: why a stage may not run again ("" it may), and whether a message since lets it try.
+func (v *stageView) blocked(stage string) (why string, again bool) {
+	runs, fails, last := v.spent(stage)
+	switch {
+	case last.Outcome == outcomeCancelled && !last.reported():
+		why = "it was ended: " + strings.TrimSuffix(last.Why, ".")
+	case fails >= maxStageFails:
+		why = fmt.Sprintf("it failed to run %d times: %s", fails, strings.TrimSuffix(last.Why, "."))
+	case runs >= maxStageRuns:
+		why = fmt.Sprintf("it ran %d times without settling this work", runs)
+	default:
+		return "", true
+	}
+	return why, slices.ContainsFunc(v.said, func(m stageMsg) bool { return m.id > last.End })
+}
+
+// stale: code changed after the tester's run began and no review has begun on it since. What
+// the tester's own commands left, and the chat's reads that noticed files move while it ran, are
+// not the chat's change.
+func (v *stageView) stale(r stageRun) bool {
+	if v.led.oldest > r.Start && v.led.cut { // (steps since are out of reach)
+		return true
+	}
+	for _, c := range v.led.changes {
+		if c.id <= r.Start || c.by == r.Consult {
+			continue
+		}
+		if c.idle && (r.End == 0 || c.id <= r.End) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (v *stageView) reviewed(tester string) bool {
+	return slices.ContainsFunc(v.runs(stageReviewer), func(r stageRun) bool {
+		return r.Tested == tester && (r.reported() || !r.over())
+	})
+}
+
+// state says how a stage stands.
+func (v *stageView) state(stage string) stageState {
+	s := stageState{Stage: stage}
+	runs := v.runs(stage)
+	set := func(state, detail string) stageState { s.State, s.Detail = state, detail; return s }
+	if len(runs) > 0 {
+		s.Consult = runs[len(runs)-1].Consult
+	}
+	if n := len(runs); n > 0 && !runs[n-1].over() {
+		return set(stageRunning, "still working")
+	}
+	if stage == stagePlanner {
+		if slices.ContainsFunc(runs, stageRun.reported) {
+			return set(stagePassed, "")
+		}
+		if len(runs) > 0 {
+			return set(stageSkipped, "it couldn't run: "+strings.TrimSuffix(runs[len(runs)-1].Why, "."))
+		}
+		return set(stageSkipped, "the agent didn't call it")
+	}
+	if !v.code {
+		return set(stageNotNeeded, "no code changed")
+	}
+	var last stageRun // the latest that gave a verdict
+	for _, r := range runs {
+		if r.reported() {
+			last = r
+		}
+	}
+	testerOK := true
+	if stage == stageReviewer && v.needs(stageTester) {
+		testerOK = v.state(stageTester).State == stagePassed
+	}
+	if last.Verdict == verdictPass && testerOK && !(stage == stageTester && !v.reviewed(last.Consult) && v.stale(last)) {
+		s.Consult = last.Consult
+		if !last.Acked {
+			return set(stageUnread, "its report isn't acknowledged")
+		}
+		return set(stagePassed, "")
+	}
+	if why, again := v.blocked(stage); !again {
+		return set(stageBlocked, why)
+	}
+	switch {
+	case !testerOK:
+		return set(stageWaiting, "the tester hasn't passed")
+	case last.Verdict == verdictPass:
+		return set(stageStale, "code changed after it began")
+	case last.Verdict == verdictFail:
+		return set(stageFailed, map[string]string{stageTester: "the tester failed this work", stageReviewer: "the reviewer failed this work"}[stage])
+	case len(runs) > 0:
+		return set(stageMissing, "it didn't finish: "+strings.TrimSuffix(runs[len(runs)-1].Why, "."))
+	}
+	return set(stageMissing, "it hasn't run")
+}
+
+// needs: the chat is held to a stage: set when its task came, and still.
+func (v *stageView) needs(stage string) bool {
+	return v.gated && v.slots[stage] != "" && slices.Contains(v.rec.Slots, stage)
+}
+
+// states: how each stage the chat is held to stands, in order (none for a chat that has none).
+func (v *stageView) states() []stageState {
+	var out []stageState
+	for _, s := range consultStages {
+		if v.needs(s) {
+			out = append(out, v.state(s))
+		}
+	}
+	return out
+}
+
+// stageStates is the one answer to how a chat's stages stand: report, ready for review and the
+// request's gates all read it.
+func (e *Engine) stageStates(t *store.Thread, files []string, listed bool) ([]stageState, error) {
+	if !e.stageGated(t) {
+		return nil, nil
+	}
+	v, err := e.stagesOf(t, files, listed)
+	if err != nil {
+		return nil, err
+	}
+	out := v.states()
+	if e.level(t)+1 > maxLevels { // (no consult can be asked from here)
+		for i := range out {
+			out[i] = stageState{Stage: out[i].Stage, State: stageNotNeeded, Detail: "the agent that started this one runs it on what it takes over"}
+		}
+	}
+	return out, nil
+}
+
+// listedFiles: the files a call's runner says the branch changed, and whether it said.
+func listedFiles(a map[string]any) ([]string, bool) {
+	l, ok := a["changed_files"].([]any)
+	if !ok {
+		return nil, false
+	}
+	var out []string
+	for _, f := range l {
+		if s, ok := f.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out, true
+}
+
+// stageGate refuses what hands a change over (then: "report", "mark it ready") while a stage it
+// needs hasn't passed. There's no way round it, and no count after which it gives way.
+func (e *Engine) stageGate(t *store.Thread, a map[string]any, then string) ([]stageState, error) {
+	files, listed := listedFiles(a)
+	states, err := e.stageStates(t, files, listed)
+	if err != nil {
+		return nil, fmt.Errorf("Switchboard couldn't read how this chat's stages stand (%v): try again", err)
+	}
+	for _, s := range states {
+		if !s.ok() {
+			return states, errors.New(stageAsk(s, then))
+		}
+	}
+	return states, nil
+}
+
+// stageAsk: what's missing, and what to do about it.
+func stageAsk(s stageState, then string) string {
+	start := fmt.Sprintf("start it with switchboard_request_consult (stage %q, and what to look at as the task)", s.Stage)
+	switch s.State {
+	case stageRunning:
+		return fmt.Sprintf("not yet: the %s (%s) is still working. Wait for its report (switchboard_wait_for_messages, or end your turn: it wakes you), act on it, then %s.", s.Stage, s.Consult, then)
+	case stageUnread:
+		return fmt.Sprintf("not yet: the %s's report (%s) isn't acknowledged. Act on it, call switchboard_ack_consult, then %s.", s.Stage, s.Consult, then)
+	case stageFailed:
+		return fmt.Sprintf("not yet: %s. Fix what its report says, commit, run your checks again, then %s again, and %s once it passes.", s.Detail, start, then)
+	case stageStale:
+		return fmt.Sprintf("not yet: you changed code after the tester began, so its pass doesn't cover this work. Commit, run your checks, then %s again, and %s once it passes.", start, then)
+	case stageBlocked:
+		return fmt.Sprintf("blocked: this project requires its %s, and %s. This can't be skipped. Tell the agent that started you in a message "+
+			"(switchboard_send_message, urgent) what is blocked and why, so the user can fix the model or change the setting, then end your turn. Don't try to %s again until you hear back.", s.Stage, s.Detail, then)
+	}
+	return fmt.Sprintf("not yet: this project requires its %s on every code change, and %s. Commit your work, run your checks, then %s; %s once it passes.", s.Stage, s.Detail, start, then)
+}
+
+// stagesLine is Switchboard's line on the stages, with a report ("" none set).
+func stagesLine(states []stageState) string {
+	var parts []string
+	for _, s := range states {
+		p := s.Stage + " " + strings.ReplaceAll(s.State, "_", " ")
+		if s.Detail != "" {
+			p += " (" + unframed(stateLine(s.Detail, 160)) + ")"
+		}
+		parts = append(parts, p)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "Stages: " + strings.Join(parts, ", ") + "."
+}
+
+// stagesReported: the chat's report went: work asked of it after this is new (stagesOf).
+func (e *Engine) stagesReported(t *store.Thread) {
+	if _, there, err := e.stageRec(t.ID); err != nil || !there {
+		return
+	}
+	at, err := e.lastEvent(t.ID)
+	if err != nil {
+		return
+	}
+	_, _ = e.updateStages(t.ID, func(r *stageRecord) { r.Reported = at })
+}
+
+// ---------- starting one ----------
+
+// requestStage is request_consult with a stage.
+func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map[string]any) (string, error) {
+	str := func(k string) string { s, _ := a[k].(string); return strings.TrimSpace(s) }
+	task := str("task")
+	switch {
+	case !isStageRole(stage):
+		return "", fmt.Errorf("stage must be %s", strings.Join(consultStages, ", "))
+	case str("model") != "":
+		return "", fmt.Errorf("a stage runs on the model the project sets for it: call it again without model")
+	case task == "":
+		return "", errors.New("task is required: what this stage should look at (the goal, the branch, the files, how to run it)")
+	case isConsult(t):
+		return "", errors.New("a consult agent doesn't start stages: the chat that asked it does")
+	case e.level(t)+1 > maxLevels:
+		_, err := e.consultChecks(t)
+		return "", err
+	}
+	l := e.lock("consultreq:" + t.ID)
+	l.Lock()
+	defer l.Unlock()
+	files, listed := listedFiles(a)
+	v, err := e.stagesOf(t, files, listed)
+	if err != nil {
+		return "", fmt.Errorf("not started: Switchboard couldn't read how this chat's stages stand (%v): try again", err)
+	}
+	model := v.slots[stage]
+	if model == "" {
+		return "", fmt.Errorf("this project has no %s set: go on without it", stage)
+	}
+	tested, err := v.mayStart(stage)
+	if err != nil {
+		return "", err
+	}
+	at, err := e.lastEvent(t.ID)
+	if err != nil {
+		return "", fmt.Errorf("not started: %w", err)
+	}
+	run := stageRun{Stage: stage, Model: model, Start: at, Tested: tested}
+	host, err := e.stageHost(t, model)
+	if err != nil { // (it counts as a run that failed: twice, and the stage is blocked)
+		run.End, run.Outcome, run.Why = at, outcomeFailed, err.Error()
+		if _, serr := e.updateStages(t.ID, func(r *stageRecord) { r.Runs = append(r.Runs, run) }); serr != nil {
+			return "", serr
+		}
+		return "", fmt.Errorf("the %s couldn't start: %w", stage, err)
+	}
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	_, effort := stageSlot(p, stage)
+	if e.CheckEffort(model, effort) != nil { // (a level the model lost since it was set)
+		effort = ""
+	}
+	c := &store.Thread{ID: store.NewID("t"), ProjectID: t.ProjectID, ParentID: t.ID, Kind: "sub", Role: stage, Title: fallbackTitle(stage, task),
+		ModelID: model, Effort: effort, Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID}
+	run.Consult = c.ID
+	// its record and its run before its chat: neither is ever without the other after a crash
+	e.updateConsult(c.ID, func(r *consultRecord) {
+		r.Asker, r.Task, r.Asked, r.Initiator, r.Stage, r.Change = t.ID, task, time.Now().UnixMilli(), "agent", stage, v.rec.Changed
+	})
+	if err := e.st.CreateThread(c); err != nil {
+		return "", err
+	}
+	if _, err := e.updateStages(t.ID, func(r *stageRecord) { r.Runs = append(r.Runs, run) }); err != nil {
+		e.endConsult(c.ID, outcomeFailed, "its start didn't go through")
+		return "", fmt.Errorf("the %s couldn't start (the store failed): try again", stage)
+	}
+	if rt != nil {
+		rt.mu.Lock()
+		rt.stage.planned = rt.stage.planned || stage == stagePlanner
+		rt.mu.Unlock()
+	}
+	e.autoTitle(c, task)
+	e.Emit(c.ProjectID, c.ID, "thread", c, false)
+	if !e.launchConsult(c.ID, "", "") {
+		e.endConsult(c.ID, outcomeFailed, "its start didn't go through")
+		return "", fmt.Errorf("the %s (%s) couldn't start (the store failed): try again", stage, c.ID)
+	}
+	return fmt.Sprintf("Started the %s, consult agent %s on %s, in your container and workspace. Don't change files while it works. "+
+		"Wait for its report (switchboard_wait_for_messages, or end your turn: it wakes you), act on it, then call switchboard_ack_consult.",
+		stage, c.ID, e.modelName(model)), nil
+}
+
+// stageHost: the chat a stage's consult runs in, once its model can run there.
+func (e *Engine) stageHost(t *store.Thread, model string) (*store.Thread, error) {
+	m, err := e.st.Model(model)
+	if err != nil {
+		return nil, fmt.Errorf("its model (%s) isn't there any more", model)
+	}
+	if !CanRunAgents(*m) {
+		return nil, fmt.Errorf("its model (%s) can't run agents", e.modelName(model))
+	}
+	host, err := e.consultChecks(t)
+	if err != nil {
+		return nil, err
+	}
+	return host, e.claudeForConsult(host, model)
+}
+
+// mayStart: whether a stage may run now; for a reviewer, the tester's run it follows.
+func (v *stageView) mayStart(stage string) (tested string, err error) {
+	for _, s := range consultStages {
+		if st := v.state(s); st.State == stageRunning {
+			return "", fmt.Errorf("not started: the %s (%s) is still working. One stage at a time: wait for its report", s, st.Consult)
+		}
+	}
+	s := v.state(stage)
+	switch s.State {
+	case stageNotNeeded:
+		return "", fmt.Errorf("not started: you changed no code, so there's nothing for the %s. Switchboard records it as not needed", stage)
+	case stageUnread:
+		return "", errors.New(stageAsk(s, "go on"))
+	case stagePassed:
+		if stage != stagePlanner && !v.stale(v.lastPass(stage)) {
+			return "", fmt.Errorf("not started: the %s passed this work and no code changed since", stage)
+		}
+	case stageWaiting:
+		if v.needs(stageTester) {
+			return "", errors.New("not started: the reviewer runs after the tester. " + stageAsk(v.state(stageTester), "start the reviewer"))
+		}
+	}
+	if why, again := v.blocked(stage); !again {
+		s.State, s.Detail = stageBlocked, why
+		return "", errors.New(stageAsk(s, "start it"))
+	}
+	if stage == stageReviewer {
+		tested = v.lastPass(stageTester).Consult
+	}
+	return tested, nil
+}
+
+func (v *stageView) lastPass(stage string) (last stageRun) {
+	for _, r := range v.runs(stage) {
+		if r.Verdict == verdictPass {
+			last = r
+		}
+	}
+	return last
+}
+
+// ---------- its report ----------
+
+// stageVerdict reads and checks a stage's verdict as its consult reports ("" for a planner and
+// for any other chat).
+func (e *Engine) stageVerdict(t *store.Thread, a map[string]any) (string, error) {
+	stage := consultStage(t)
+	if stage == "" || stage == stagePlanner {
+		return "", nil
+	}
+	v, _ := a["verdict"].(string)
+	v = strings.ToLower(strings.TrimSpace(v))
+	if v != verdictPass && v != verdictFail {
+		return "", fmt.Errorf("verdict is required: \"pass\" or \"fail\". You're this project's %s", stage)
+	}
+	if stage == stageReviewer && !e.loadedCodeReview(t.ID) {
+		return "", errors.New("load the code-review skill first (switchboard_skill, name \"code-review\"), review the change by it, then report your verdict")
+	}
+	if stage == stageTester && v == verdictPass {
+		led, err := e.ledgerRead(t, 0)
+		if err != nil {
+			return "", fmt.Errorf("Switchboard couldn't read your steps (%v): report again", err)
+		}
+		if !led.exercised {
+			return "", errors.New("a pass needs the change exercised: you ran nothing that does more than build or lint it. Run its tests and the change itself, then report")
+		}
+		if len(led.wrote) > 0 {
+			return "", fmt.Errorf("a tester doesn't pass its own fix: you changed %s. Report verdict \"fail\" and say what was wrong and what you changed: "+
+				"the agent takes the fix over and has it tested again", fileList(led.wrote))
+		}
+	}
+	return v, nil
+}
+
+// stageTurnEnded: a stage's consult ended its turn without reporting: asked once more for its
+// report, then it has failed.
+func (e *Engine) stageTurnEnded(c *store.Thread, rec consultRecord) {
+	if !e.consultIdle(c) {
+		return
+	}
+	if rec.Prompted {
+		e.goBG(func() { e.endConsult(c.ID, outcomeFailed, "it ended its turn twice without reporting") })
+		return
+	}
+	e.updateConsult(c.ID, func(r *consultRecord) { r.Prompted = true })
+	what := "your verdict (pass or fail) and what it rests on"
+	if rec.Stage == stagePlanner {
+		what = "your plan"
+	}
+	if err := e.st.PutMail(&store.Mail{ThreadID: c.ID, FromThread: "system", Kind: "system",
+		Body: "[Switchboard] You ended your turn without reporting, and the agent that asked you waits for it. Finish what's left, then call switchboard_report with " + what + "."}); err == nil {
+		e.wake(c.ID)
+	}
+}
+
+// ---------- telling the agent ----------
+
+// stageNudges is a chat's planner reminder, for its current turn (on its runtime).
+type stageNudges struct {
+	planned bool // the planner ran, or the chat was reminded of it
+}
+
+// plannerWatch reminds a chat of the planner at its first todo list or first file change, once a
+// task. The planner is never forced: not called, it's recorded as skipped.
+func (e *Engine) plannerWatch(rt *threadRT, t *store.Thread, typ string, payload json.RawMessage, prevTodos []byte) {
+	rt.mu.Lock()
+	done := rt.stage.planned
+	rt.mu.Unlock()
+	if done || isConsult(t) || leanChat(t) || e.isTidy(t) || t.Kind != "sub" && t.Kind != "chat" {
+		return
+	}
+	switch typ {
+	case "todo_update":
+		var p struct {
+			Items []todoItem `json:"items"`
+		}
+		var prev []todoItem
+		_ = json.Unmarshal(payload, &p)
+		_ = json.Unmarshal(prevTodos, &prev)
+		if openTodos(prev) > 0 || openTodos(p.Items) < 3 {
+			return
+		}
+	case "tool_call":
+		var s toolStep
+		if json.Unmarshal(payload, &s) != nil || s.Status != "completed" || !parseInput(s.Input).isEdit(s.Kind) || !changesCode(editPath(s.Title, s.Input)) {
+			return
+		}
+	default:
+		return
+	}
+	p, err := e.st.Project(t.ProjectID)
+	if err != nil {
+		return
+	}
+	if m, _ := stageSlot(p, stagePlanner); m == "" {
+		return
+	}
+	rec, err := e.syncStages(t.ID)
+	if err != nil {
+		return
+	}
+	ran := slices.ContainsFunc(rec.Runs, func(r stageRun) bool { return r.Stage == stagePlanner && r.Start >= rec.Since })
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	rt.stage.planned = true
+	if !ran {
+		rt.advisor.nudge = strings.TrimSpace(rt.advisor.nudge + "\n\n[Switchboard] This project has a planner, and you haven't called it. If this work is big or unclear, " +
+			"finish your research, then have it plan before you go on (switchboard_request_consult, stage \"planner\"). If it's small and clear, carry on: Switchboard records the planner as skipped.")
+	}
+}
+
+// stageTools fits the definitions of request_consult and report to the chat: the stage argument
+// where the project has stages, the verdict where a stage reports.
+func (e *Engine) stageTools(t *store.Thread, defs []ToolDef) []ToolDef {
+	stage := consultStage(t)
+	var set []string
+	if !isConsult(t) {
+		if p, err := e.st.Project(t.ProjectID); err == nil {
+			set = setStages(p)
+		}
+	}
+	verdict := stage != "" && stage != stagePlanner
+	if len(set) == 0 && !verdict {
+		return defs
+	}
+	for i, d := range defs {
+		switch {
+		case d.Name == "request_consult" && len(set) > 0:
+			defs[i].InputSchema = withProp(d.InputSchema, "stage", map[string]any{"type": "string", "enum": set,
+				"description": "Run one of the project's stage agents (\"Stage agents\" in your instructions says when): its model and instructions come from the project, so leave model out, and say in task what to look at"}, false)
+		case d.Name == "report" && verdict:
+			defs[i].InputSchema = withProp(d.InputSchema, "verdict", map[string]any{"type": "string", "enum": []string{verdictPass, verdictFail},
+				"description": "Your verdict as this project's " + stage + ": pass, or fail when something must be fixed first"}, true)
+		}
+	}
+	return defs
+}
+
+// withProp is a copy of a tool's schema with one more property.
+func withProp(schema map[string]any, name string, prop map[string]any, required bool) map[string]any {
+	out, props := map[string]any{}, map[string]any{}
+	for k, v := range schema {
+		out[k] = v
+	}
+	if old, ok := schema["properties"].(map[string]any); ok {
+		for k, v := range old {
+			props[k] = v
+		}
+	}
+	props[name] = prop
+	out["properties"] = props
+	if req, ok := schema["required"].([]string); ok && required {
+		out["required"] = append(slices.Clone(req), name)
+	}
+	return out
+}
+
+// stagesSection tells a chat which stage agents its project has and when each applies.
+func (e *Engine) stagesSection(p *store.Project, t *store.Thread) string {
+	if isConsult(t) || leanChat(t) || e.isTidy(t) || e.level(t)+1 > maxLevels || t.Kind != "sub" && t.Kind != "chat" {
+		return ""
+	}
+	set := setStages(p)
+	if len(set) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n## Stage agents\n\nThis project has agents of its own for some stages of the work. Start one with `switchboard_request_consult` and its `stage` " +
+		"(no `model`: the project sets it), with what to look at as the `task`. It works in your workspace and reports to you; act on its report, then acknowledge it with " +
+		"`switchboard_ack_consult`. One at a time, and don't change files while it works.\n\n")
+	for _, s := range set {
+		m, _ := stageSlot(p, s)
+		fmt.Fprintf(&b, "- %s (%s). %s\n", map[string]string{stagePlanner: "**Planner**", stageTester: "**Tester**", stageReviewer: "**Reviewer**"}[s], e.modelName(m), stageWhen[s])
+	}
+	if t.Kind == "sub" && (slices.Contains(set, stageTester) || slices.Contains(set, stageReviewer)) {
+		b.WriteString("\nYour report and marking your request ready are refused until the tester and reviewer this project sets have passed your code change. You can't skip them, and a change to " +
+			"documentation alone doesn't need them. If one can't run, tell the agent that started you and end your turn.")
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+var stageWhen = map[string]string{
+	stagePlanner: "For big or unclear work: after your research and before your first edit. Give it the goal and what you found, then write your todo list from its plan. " +
+		"Not for a question, a small fix or a change whose steps are clear.",
+	stageTester: "When you changed code, committed it and your own checks pass. It runs and exercises the change. On a fail, fix what it found, commit and start it again. " +
+		"Changing code after its pass and before the review means testing again.",
+	stageReviewer: "When you changed code, after the tester's pass when there's a tester. It reviews the change against the whole codebase. Fix every finding and run your checks again; " +
+		"on a fail, start it again after the fixes. Small fixes after a pass need no second round.",
+}
+
+// stageLabel: a stage's gate on a request, as the apps show it.
+func stageLabel(s stageState) string {
+	name := strings.ToUpper(s.Stage[:1]) + s.Stage[1:]
+	return name + map[string]string{stagePassed: " passed", stageNotNeeded: " not needed", stageRunning: " running", stageUnread: " passed, not taken in yet",
+		stageFailed: " failed", stageStale: " pass is out of date", stageWaiting: " waits for the tester", stageBlocked: " can't run"}[s.State] +
+		map[bool]string{true: " hasn't passed"}[s.State == stageMissing]
+}

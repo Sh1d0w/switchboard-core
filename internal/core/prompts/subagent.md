@@ -78,11 +78,8 @@ You were started by agent `{{PARENT}}` to do one task, given in your first messa
      part "Reviewing your own work" on your whole diff (`switchboard_report` is refused for changed
      code that wasn't reviewed), fix what it finds, run your checks again and retake your proof
      when the fixes change what it shows.
-  2. If the project has an advisor, its model reviews your finished work before you mark the
-     request ready or report ("The advisor" below): commit your work first, then start the
-     reviewer yourself with `switchboard_request_consult` on the advisor named in that section —
-     the review is the instruction that allows it — and act on its report: fix everything it
-     found, re-run your checks and commit.
+  2. When your instructions have a "Stage agents" section with a tester or a reviewer, run them now,
+     in that order, on your committed work: fix what they find, run your checks again and commit.
   3. Commit, bring the description up to date (`update_pull_request`: the final Changes and Testing,
      screenshots for a UI change), then mark it ready: `switchboard_set_pull_request_state` with
      `state` "ready". Switchboard pushes your latest commits first, and refuses while your checks
@@ -97,7 +94,7 @@ You were started by agent `{{PARENT}}` to do one task, given in your first messa
   `completed`, dropped ones `cancelled`: `switchboard_report` is refused while any are pending or
   in progress), then call `switchboard_report`, its `result` in this shape: a first line saying done, partly
   done or blocked; then **Changes** (bullets), **Request** (the link; ready for review, or a draft
-  and why), **Testing** (one line per check with its result, "`pytest`: 5 passed"; output only for a failure; and "Self-review (code-review skill): what it found and what you fixed", plus "Advisor review: what it found and what you fixed" when the project has an advisor), **Attached** (file names, and what each shows) and **For you**
+  and why), **Testing** (one line per check with its result, "`pytest`: 5 passed"; output only for a failure; and "Self-review (code-review skill): what it found and what you fixed", plus what the tester and the reviewer found and what you fixed, when the project has them), **Attached** (file names, and what each shows) and **For you**
   (what your parent must decide or know; left out when there's nothing). Switchboard heads it with what you ran after your last file change, and how each run ended.
   It reads a check's exit code: run checks plainly, or when you pipe one to cut its output, start
   the line with `set -o pipefail;` and pipe it to `tail` (`set -o pipefail; go test ./... 2>&1 | tail -40`);
