@@ -129,6 +129,9 @@ func TestConsultSharesHostDevice(t *testing.T) {
 	if err != nil || a.State != chatdev.Running || a.Width != 720 || !strings.Contains(a.Note, "ran already") {
 		t.Fatalf("a consult's start of the running device: %+v %v", a, err)
 	}
+	if a, err := devTool(t, e, c, "device_status", `{}`); err != nil || a.State != chatdev.Running || !strings.Contains(a.Note, "only if you started it") {
+		t.Fatalf("a consult's status: %+v %v", a, err)
+	}
 	if n := len(units.Running()); n != 1 {
 		t.Fatalf("%d devices run", n)
 	}

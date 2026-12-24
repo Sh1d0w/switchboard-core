@@ -661,6 +661,8 @@ func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, 
 	switch {
 	case req.Action == "start" && isConsult(t) && live && a.State == chatdev.Running:
 		a.Note = "Use adb from your shell (adb devices shows emulator-5554)." + sharedReuseNote
+	case req.Action == "status" && isConsult(t) && a.State == chatdev.Running:
+		a.Note = "Use adb from your shell (adb devices shows emulator-5554). It is shared with the chat you work for: stop it only if you started it."
 	case req.Action == "stop" && live:
 		e.sharedStopped(host, t, KindAndroid, req.Wipe, false)
 	}
