@@ -2311,11 +2311,15 @@ func (e *Engine) handoffBrief(threadID string) string {
 // ReloadAgents rewrites the agent config of every running chat that matches and has its
 // agent restart on it, keeping the conversation (after the current turn, if one runs).
 // Settings that live in the config, like a model's context size or the project's
-// permission mode, take effect this way without waiting for a new container.
+// permission mode, take effect this way without waiting for a new container. The consults
+// in those containers likewise.
 func (e *Engine) ReloadAgents(match func(*store.Thread) bool) {
 	e.mu.Lock()
-	ids := make([]string, 0, len(e.rts))
+	ids := make([]string, 0, len(e.rts)+len(e.guests))
 	for id := range e.rts {
+		ids = append(ids, id)
+	}
+	for id := range e.guests {
 		ids = append(ids, id)
 	}
 	e.mu.Unlock()

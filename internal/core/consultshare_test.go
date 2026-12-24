@@ -3,12 +3,19 @@ package core
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/chatvm/chatvmtest"
 	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -122,8 +129,19 @@ func TestConsultSharesHostDevice(t *testing.T) {
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
+	for tool, args := range map[string]string{"device_stop": `{"wipe":true}`, "device_start": `{"fresh":true}`} {
+		if _, err := devTool(t, e, c, tool, args); !errors.Is(err, errSharedData) {
+			t.Errorf("a consult's %s %s with no device known: %v", tool, args, err)
+		}
+	}
 	if a, err := devTool(t, e, host, "device_start", `{"profile":"phone"}`); err != nil || a.State != chatdev.Running {
 		t.Fatalf("host's start: %+v %v", a, err)
+	}
+	if a, err := devTool(t, e, host, "device_start", `{}`); err != nil || a.Width != 720 {
+		t.Fatalf("the host's plain start of its running device: %+v %v", a, err)
+	}
+	if _, err := devTool(t, e, host, "device_start", `{"profile":"tablet"}`); err == nil {
+		t.Error("another shape than the running device's was taken")
 	}
 	a, err := devTool(t, e, c, "device_start", `{}`)
 	if err != nil || a.State != chatdev.Running || a.Width != 720 || !strings.Contains(a.Note, "ran already") {
@@ -159,7 +177,7 @@ func TestConsultSharesHostDevice(t *testing.T) {
 		t.Errorf("the one that stopped it was told %q", n)
 	}
 	// Stopped, it starts again as it was (the project's shape would start it empty).
-	if _, err := devTool(t, e, c, "device_start", `{"profile":"tablet"}`); !errors.Is(err, errSharedData) {
+	if _, err := devTool(t, e, c, "device_start", `{"profile":"tablet"}`); err == nil || err.Error() != chatdev.ErrKeep.Error() {
 		t.Errorf("a consult's start in another shape: %v", err)
 	}
 	if a, err := devTool(t, e, c, "device_start", `{}`); err != nil || a.State != chatdev.Running || a.Width != 720 {
@@ -171,7 +189,7 @@ func TestConsultSharesHostDevice(t *testing.T) {
 	if err := e.StopResource(context.Background(), host.ID, KindAndroid, ByUser); err != nil {
 		t.Fatal(err)
 	}
-	if n := notesTo(t, e, c.ID); !strings.Contains(n, "stopped your Android device") {
+	if n := notesTo(t, e, c.ID); !strings.Contains(n, "stopped your Android device") || !strings.Contains(n, "you share with") {
 		t.Errorf("the user's stop: the consult was told %q", n)
 	}
 }
@@ -187,6 +205,9 @@ func TestConsultSharesHostBrowser(t *testing.T) {
 	if a, err := webTool(t, e, host, "browser_status", `{}`); err != nil || a.State != chatweb.Running {
 		t.Fatalf("the host's status: %+v %v", a, err)
 	}
+	if a, err := webTool(t, e, c, "browser_status", `{}`); err != nil || !strings.Contains(a.Note, "only if you started it") {
+		t.Fatalf("a consult's status: %+v %v", a, err)
+	}
 	if a, err := webTool(t, e, c, "browser_start", `{}`); err != nil || !strings.Contains(a.Note, "ran already") {
 		t.Fatalf("a consult's second start: %+v %v", a, err)
 	}
@@ -198,10 +219,16 @@ func TestConsultSharesHostBrowser(t *testing.T) {
 			t.Errorf("a consult's %s %s: %v", tool, args, err)
 		}
 	}
+	if _, err := webTool(t, e, host, "browser_start", `{"fresh":true}`); err != nil {
+		t.Fatal(err)
+	}
+	if n := notesTo(t, e, c.ID); !strings.Contains(n, "restarted the browser you share with an empty profile") {
+		t.Errorf("a fresh start: the consult was told %q", n)
+	}
 	if _, err := webTool(t, e, host, "browser_stop", `{}`); err != nil {
 		t.Fatal(err)
 	}
-	if n := notesTo(t, e, c.ID); !strings.Contains(n, "The chat you work for stopped the browser you share") {
+	if n := notesTo(t, e, c.ID); !strings.Contains(n, "The chat whose container you work in stopped the browser you share") {
 		t.Errorf("the consult was told %q", n)
 	}
 }
@@ -249,4 +276,151 @@ func TestConsultEndLeavesDevice(t *testing.T) {
 	if r, _ := oneRes(t, e, host.ID); r.State != ResRunning {
 		t.Errorf("%+v", r)
 	}
+}
+
+func TestConsultTurnHoldsSharedBrowser(t *testing.T) {
+	e := newTestEngine(t)
+	fakeWebs(t, e, false)
+	host := webChat(t, e)
+	c := guestIn(t, e, host, host, "agent", "")
+	if err := e.st.SetThreadStatus(c.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := webTool(t, e, host, "browser_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := oneRes(t, e, host.ID); r.Stops.AfterS != int(browserTurnIdle.Seconds()) {
+		t.Errorf("the stop shown during the consult's turn: %+v", r.Stops)
+	}
+	setBusy(e.liveRuntime(c.ID), true)
+	e.browserQuietIdle(context.Background(), time.Now().Add(10*time.Minute))
+	if r, _ := oneRes(t, e, host.ID); r.State != ResRunning {
+		t.Fatalf("stopped during the consult's turn: %+v", r)
+	}
+	setBusy(e.liveRuntime(c.ID), false)
+	e.browserQuietIdle(context.Background(), time.Now().Add(10*time.Minute))
+	if r, _ := oneRes(t, e, host.ID); r.State != ResStopped {
+		t.Fatalf("still up with no turn: %+v", r)
+	}
+}
+
+func TestConsultEndLeavesBrowser(t *testing.T) {
+	e := newTestEngine(t)
+	fakeWebs(t, e, false)
+	host := webChat(t, e)
+	c, advisor := guestIn(t, e, host, host, "agent", ""), guestIn(t, e, host, host, advisorInitiator, "")
+	if _, err := webTool(t, e, c, "browser_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	e.consultLeftRunning(advisor, host)
+	done := *host
+	done.DoneBy = "user"
+	e.consultLeftRunning(c, &done)
+	if n := notesTo(t, e, host.ID); n != "" {
+		t.Errorf("after an advisor's guest, or to a done chat: %q", n)
+	}
+	e.consultLeftRunning(c, host)
+	e.consultLeftRunning(c, host)
+	if n := notesTo(t, e, host.ID); strings.Count(n, "which shared it, ended") != 1 {
+		t.Errorf("the host was told %q", n)
+	}
+}
+
+// The host's Docker with containers left running: a consult's turn holds off its idle rule,
+// though the host's runner says it is idle, until the consult's turn or the consult ends.
+func TestConsultTurnHoldsSharedDocker(t *testing.T) {
+	e := newTestEngine(t)
+	e.consultSeams = &consultSeams{sweep: func(string, string) (int, error) { return 0, nil }, config: func(string, bool) error { return nil }}
+	host := liveChat(t, e)
+	c := guestIn(t, e, host, host, "agent", "")
+	t.Cleanup(chatvm.SetProbeForTests(chatvm.Capability{Tier: chatvm.TierVM}))
+	f := chatvmtest.New()
+	cfg, err := e.vmConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Units, cfg.Dial, cfg.User, cfg.Group, cfg.IdleAfter = f, f.Dial, "", "", time.Hour
+	vms, err := chatvm.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chatvmtest.Image(cfg.Dir); err != nil {
+		t.Fatal(err)
+	}
+	e.vms = vms
+	sock, work := filepath.Join(t.TempDir(), "s"), t.TempDir()
+	if err := os.MkdirAll(sock, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := vms.Attach(host.ID, host.ProjectID, sock, work, chatvm.Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+		t.Fatal(err)
+	}
+	hc := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(sock, "docker.sock"))
+	}}}
+	f.Containers[vms.UnitName(host.ID)] = 1
+	for _, path := range []string{"/_ping", "/_switchboard/ports?known=1"} { // (up, and its containers read)
+		res, err := hc.Get("http://docker" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+	}
+	next := func(id, idle string) { // the runner's poll, given up at once: what it says counts
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		e.ctlHandler(e.liveRuntime(id)).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/next?idle="+idle, nil).WithContext(ctx))
+	}
+	idle := func(when string, want bool) {
+		t.Helper()
+		waitUntil(t, when, func() bool {
+			s, ok := vms.Get(host.ID)
+			return ok && s.State == chatvm.Running && !s.IdleAt.IsZero() == want
+		})
+	}
+	next(host.ID, "1")
+	idle("the idle rule counts with nobody in a turn", true)
+	next(c.ID, "0")
+	next(host.ID, "1")
+	idle("a consult's turn holds it off", false)
+	next(c.ID, "1")
+	idle("its turn ended", true)
+	next(c.ID, "0")
+	idle("another turn", false)
+	e.finishEnd(c, outcomeCancelled, "", false, false)
+	idle("the consult ended mid-turn", true)
+}
+
+// A project's switch reaches the instructions of the consults at work too.
+func TestReloadReachesConsults(t *testing.T) {
+	e := newTestEngine(t)
+	wrote := ""
+	e.consultSeams = &consultSeams{config: func(id string, _ bool) error { wrote = id; return nil }}
+	host := liveChat(t, e)
+	c := guestIn(t, e, host, host, "agent", "")
+	e.ReloadAgents(func(x *store.Thread) bool { return x.ID == c.ID })
+	rt := e.liveRuntime(c.ID)
+	rt.mu.Lock()
+	defer rt.mu.Unlock()
+	if wrote != c.ID || !slices.ContainsFunc(rt.control, func(c Command) bool { return c.Type == "reload" }) {
+		t.Errorf("wrote %q, commands %+v", wrote, rt.control)
+	}
+}
+
+// liveChat is a live local chat, without a device or a browser.
+func liveChat(t *testing.T, e *Engine) *store.Thread {
+	t.Helper()
+	p := &store.Project{Name: "plain"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", Status: "idle"}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	e.mu.Lock()
+	e.rts[th.ID] = &threadRT{id: th.ID, ch: make(chan struct{}), machine: store.LocalMachine}
+	e.mu.Unlock()
+	t.Cleanup(func() { e.mu.Lock(); delete(e.rts, th.ID); e.mu.Unlock() })
+	return th
 }

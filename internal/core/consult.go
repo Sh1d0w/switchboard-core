@@ -1364,6 +1364,7 @@ func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone, cut bool)
 	}
 	e.dropRuntime(id)
 	if herr == nil {
+		e.vmTurn(host.ID) // (it may have ended mid-turn)
 		e.removeConsultConfig(c, host, machine)
 	}
 	edited, ran := e.consultChanges(c)

@@ -432,8 +432,8 @@ var deviceTools = []ToolDef{
 		"Load the skill \"android-device\" first (switchboard_skill android-device): it has the recipes. The device runs beside your container, on your machine, and reaches the network only as you do. " +
 		"Its apps and data are kept when it stops (fresh: start from a clean device again). Stop it with switchboard_device_stop as soon as you're done testing, and before you report or hand over: it holds up to 8 GB of the machine's memory.",
 		obj(map[string]any{
-			"api":     map[string]any{"type": "integer", "description": "Optional: the Android API level (the project's by default; offered: " + apiList() + ")"},
-			"profile": map[string]any{"type": "string", "enum": []string{"phone", "phone_hd", "tablet"}, "description": "Optional: the device's shape (the project's by default): phone 720x1600, phone_hd 1080x2400, tablet 1200x1920"},
+			"api":     map[string]any{"type": "integer", "description": "Optional: the Android API level (the running device's, else the project's, by default; offered: " + apiList() + ")"},
+			"profile": map[string]any{"type": "string", "enum": []string{"phone", "phone_hd", "tablet"}, "description": "Optional: the device's shape (the running device's, else the project's, by default): phone 720x1600, phone_hd 1080x2400, tablet 1200x1920"},
 			"fresh":   map[string]any{"type": "boolean", "description": "Optional: start from a clean device: your apps and data on it go"}})},
 	{"device_status", "Your Android emulator's state (running, stopped, preparing…), what stops it, and what this machine has ready.", obj(map[string]any{})},
 	{"device_stop", "Stop your Android emulator. Call it as soon as you're done testing on the device, and before you report, hand over or finish your work: don't leave it running for the idle rule (it holds up to 8 GB of the machine's memory). Its apps and data are kept for the next start (wipe: freed too).",
@@ -457,6 +457,11 @@ type DeviceRequest struct {
 	Action    string `json:"action"` // start | status | stop
 	API       int    `json:"api,omitempty"`
 	Profile   string `json:"profile,omitempty"`
+	// OrAPI, OrProfile: the project's, for a start that names none; Keep: a consult's start,
+	// which never drops what is on its host's device (chatdev.StartOpts)
+	OrAPI     int    `json:"or_api,omitempty"`
+	OrProfile string `json:"or_profile,omitempty"`
+	Keep      bool   `json:"keep,omitempty"`
 	Fresh     bool   `json:"fresh,omitempty"`
 	Wipe      bool   `json:"wipe,omitempty"`
 	Limit     int    `json:"limit,omitempty"`
@@ -503,7 +508,7 @@ func RunDeviceRequest(ctx context.Context, m *chatdev.Manager, req DeviceRequest
 	case "start":
 		sctx, cancel := context.WithTimeout(ctx, deviceStartWait)
 		defer cancel()
-		s, err := m.Start(sctx, req.ThreadID, req.ProjectID, chatdev.StartOpts{API: req.API, Profile: req.Profile, Fresh: req.Fresh, Limit: req.Limit,
+		s, err := m.Start(sctx, req.ThreadID, req.ProjectID, chatdev.StartOpts{API: req.API, Profile: req.Profile, OrAPI: req.OrAPI, OrProfile: req.OrProfile, Keep: req.Keep, Fresh: req.Fresh, Limit: req.Limit,
 			Holder: func(t string) string { return cmp.Or(req.Holders[t], t) }})
 		if err != nil {
 			if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
@@ -590,18 +595,13 @@ func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, 
 	if err != nil {
 		return "", err
 	}
-	api, profile := p.AndroidAPI, p.AndroidProfile
-	cur, err := e.resourceOf(host.ID, KindAndroid)
-	have, live := err == nil, err == nil && resLive(cur)
-	if have && cur.Device != nil && (live || isConsult(t)) { // (what isn't asked for is as the device that's there)
-		api, profile = cmp.Or(cur.Device.API, api), cmp.Or(cur.Device.Profile, profile)
-	}
-	req := DeviceRequest{ThreadID: host.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "device_"), QuietMin: e.androidQuietMin(),
-		API: cmp.Or(args.API, api), Profile: cmp.Or(args.Profile, profile), Fresh: args.Fresh, Wipe: args.Wipe}
-	if isConsult(t) && have && (req.Action == "stop" && req.Wipe || req.Action == "start" && (req.Fresh ||
-		!live && cur.Device != nil && cur.Device.API != 0 && (req.API != cur.Device.API || req.Profile != cur.Device.Profile))) { // (another version or shape starts afresh)
+	if isConsult(t) && (args.Fresh || args.Wipe) {
 		return "", errSharedData
 	}
+	cur, err := e.resourceOf(host.ID, KindAndroid)
+	live := err == nil && resLive(cur)
+	req := DeviceRequest{ThreadID: host.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "device_"), QuietMin: e.androidQuietMin(),
+		API: args.API, Profile: args.Profile, OrAPI: p.AndroidAPI, OrProfile: p.AndroidProfile, Keep: isConsult(t), Fresh: args.Fresh, Wipe: args.Wipe}
 	machine := store.LocalMachine
 	if rt != nil && rt.machine != "" {
 		machine = rt.machine
@@ -662,7 +662,7 @@ func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, 
 	case req.Action == "start" && isConsult(t) && live && a.State == chatdev.Running:
 		a.Note = "Use adb from your shell (adb devices shows emulator-5554)." + sharedReuseNote
 	case req.Action == "status" && isConsult(t) && a.State == chatdev.Running:
-		a.Note = "Use adb from your shell (adb devices shows emulator-5554). It is shared with the chat you work for: stop it only if you started it."
+		a.Note = "Use adb from your shell (adb devices shows emulator-5554)." + sharedStatusNote
 	case req.Action == "stop" && live:
 		e.sharedStopped(host, t, KindAndroid, req.Wipe, false)
 	}

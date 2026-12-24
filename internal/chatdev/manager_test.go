@@ -897,3 +897,66 @@ func TestBaseUnitGoesWhenItsStartFails(t *testing.T) {
 		t.Fatalf("its unit wasn't stopped after its start failed: %v", r.f.Stopped)
 	}
 }
+
+// A start with Keep (a consult's, of its host's device) never makes the device afresh: it
+// comes back as it was, or not at all.
+func TestDeviceStartKeeps(t *testing.T) {
+	r := newRig(t)
+	const th = "tchat000001"
+	r.chat(th)
+	ctx := context.Background()
+	mark := filepath.Join(r.m.devDir(th), "mark")
+	if err := os.WriteFile(mark, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	other := 0
+	for _, im := range pins.Images {
+		if im.API != pins.DefaultAPI {
+			other = im.API
+		}
+	}
+	if s, err := r.m.Start(ctx, th, "pj1", StartOpts{OrAPI: other, OrProfile: "tablet"}); err != nil || s.API != pins.DefaultAPI || s.Profile != DefaultProfile {
+		t.Fatalf("a start naming nothing, of the running device: %+v %v", s, err)
+	}
+	if err := r.m.Stop(ctx, th, ByAgent); err != nil {
+		t.Fatal(err)
+	}
+	refused := func(what string, o StartOpts) {
+		t.Helper()
+		o.Keep = true
+		if _, err := r.m.Start(ctx, th, "pj1", o); !errors.Is(err, ErrKeep) {
+			t.Errorf("%s: %v", what, err)
+		}
+		if _, err := os.Stat(mark); err != nil {
+			t.Fatalf("%s: the device's data went: %v", what, err)
+		}
+		r.check(th, false, Stopped, ByAgent, true)
+	}
+	refused("another version", StartOpts{API: other})
+	refused("another shape", StartOpts{Profile: "tablet"})
+	refused("fresh", StartOpts{Fresh: true})
+	r.m.mu.Lock()
+	d := r.m.devs[th]
+	base := d.base
+	d.base = "an-older-pin"
+	r.m.mu.Unlock()
+	refused("a system image that moved", StartOpts{})
+	r.m.mu.Lock()
+	d.base = base
+	r.m.mu.Unlock()
+	if s, err := r.m.Start(ctx, th, "pj1", StartOpts{Keep: true, OrAPI: other, OrProfile: "tablet"}); err != nil || s.API != pins.DefaultAPI || s.Profile != DefaultProfile {
+		t.Fatalf("a start naming nothing, of the stopped device: %+v %v", s, err)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Fatalf("the device's data went: %v", err)
+	}
+	if err := r.m.Stop(ctx, th, ByAgent); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.m.Free(th); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := r.m.Start(ctx, th, "pj1", StartOpts{Keep: true, OrAPI: other}); err != nil || s.API != other {
+		t.Fatalf("with nothing to keep: %+v %v", s, err)
+	}
+}

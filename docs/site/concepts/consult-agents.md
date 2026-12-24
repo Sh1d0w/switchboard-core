@@ -128,8 +128,8 @@ same; the [advisor](advisor.md) gets none of them.
   `switchboard_browser_start` and their `status` and `stop`; `adb`, `127.0.0.1:9222` and `docker`
   in the shell). Starting one that runs answers with the running one.
 - **They belong to the asking chat:** its Resources list shows them, and their data is that chat's.
-  A consult can't wipe the data, start fresh, or change the stopped device's Android version or
-  shape: it asks that chat to.
+  A consult can't wipe the data or start fresh, and a start that would make the device afresh
+  (another Android version or shape, or a system image that moved) is refused: it asks that chat to.
 - **Everyone hears of a stop:** when one agent, you or a failure stops the device or browser, the
   others that share it are told.
 - **A working consult counts as use:** the idle rules wait for its turn as for the chat's own. When
@@ -138,8 +138,9 @@ same; the [advisor](advisor.md) gets none of them.
 ## What a consult can't do
 
 - Start agents, set timers, open, update or merge pull requests, push, accept or mark anything
-  done, or change automations. Wipe or start afresh the device or browser it shares. One an agent asked for itself also has no pull-request comments
-  (above).
+  done, or change automations. One an agent asked for itself
+  also has no pull-request comments (above).
+- Wipe or start afresh the device or browser it shares (above).
 - Commit or move the checkout (above).
 - Take messages once it has ended: its chat is read-only, and it can't be unarchived.
 

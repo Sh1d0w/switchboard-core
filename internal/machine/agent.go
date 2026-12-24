@@ -997,6 +997,9 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 			l.Unlock()
 		case "consult_config":
 			err = a.consultConfig(p.ThreadID, p.Consult, p.Files, p.Remove)
+			if p.Remove { // (it ended, maybe mid-turn)
+				a.setConsultBusy(p.ThreadID, p.Consult, false)
+			}
 		case "workspace": // what a chat's workspace holds that its published branch doesn't
 			var image string
 			if image, err = a.baseImage(ctx); err == nil {

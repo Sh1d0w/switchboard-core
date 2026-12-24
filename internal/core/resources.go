@@ -871,7 +871,9 @@ func (e *Engine) tellAgent(thread, note string) {
 		return
 	}
 	// (a note: it starts no turn; the runner hands it over with the next tool result)
-	e.tellBox(t.ID, "", note)
+	_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail,
+		Body: note})
+	e.tellGuests(t.ID, "", note+sharedNote)
 }
 
 // ErrResourceRunning: a running resource's disk can't be freed.

@@ -838,13 +838,13 @@ func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread,
 	if rt != nil && rt.machine != "" {
 		machine = rt.machine
 	}
-	cur, err := e.resourceOf(host.ID, KindBrowser)
-	have, live := err == nil, err == nil && resLive(cur)
-	req := BrowserRequest{ThreadID: host.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "browser_"), Fresh: args.Fresh, Wipe: args.Wipe,
-		AsRuns: args.Shape == ""}
-	if isConsult(t) && have && (req.Action == "stop" && req.Wipe || req.Action == "start" && req.Fresh) {
+	if isConsult(t) && (args.Fresh || args.Wipe) {
 		return "", errSharedData
 	}
+	cur, err := e.resourceOf(host.ID, KindBrowser)
+	live := err == nil && resLive(cur)
+	req := BrowserRequest{ThreadID: host.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "browser_"), Fresh: args.Fresh, Wipe: args.Wipe,
+		AsRuns: args.Shape == ""}
 	if req.Opts, err = e.browserOpts(p, machine, args.Shape); err != nil {
 		return "", err
 	}
@@ -888,6 +888,8 @@ func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread,
 		switch {
 		case req.Action == "start" && isConsult(t) && live && a.State == chatweb.Running:
 			a.Note += sharedReuseNote
+		case req.Action == "status" && isConsult(t) && a.State == chatweb.Running:
+			a.Note += sharedStatusNote
 		case req.Action == "stop" && live:
 			e.sharedStopped(host, t, KindBrowser, req.Wipe, false)
 		case req.Action == "start" && req.Fresh && live:

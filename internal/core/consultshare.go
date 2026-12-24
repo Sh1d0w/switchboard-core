@@ -58,25 +58,43 @@ func (e *Engine) boxStatusRunning(t *store.Thread) bool {
 	if t.Status == "running" {
 		return true
 	}
-	for _, c := range e.hostedConsults(t.ID) {
-		if c.Status == "running" {
+	e.mu.Lock()
+	var ids []string
+	for id, g := range e.guests {
+		if g.host == t.ID {
+			ids = append(ids, id)
+		}
+	}
+	e.mu.Unlock()
+	for _, id := range ids {
+		if c, err := e.st.Thread(id); err == nil && c.Status == "running" {
 			return true
 		}
 	}
 	return false
 }
 
+// vmTurn tells the chat's Docker whether an agent in its container is mid-turn (chatvm
+// SetTurn; a remote chat's machine tells its own).
+func (e *Engine) vmTurn(hostID string) {
+	if e.vms != nil {
+		e.vms.SetTurn(hostID, e.boxInTurn(hostID))
+	}
+}
+
 // tellBox puts a note to every agent that uses the chat's resources, but the one named except.
 func (e *Engine) tellBox(hostID, except, note string) {
-	ids := []string{hostID}
-	for _, c := range e.hostedConsults(hostID) {
-		if c.Consult == consultWorking && !e.advisorGuest(&c) {
-			ids = append(ids, c.ID)
-		}
+	e.tellGuests(hostID, except, note)
+	if hostID != except {
+		_ = e.st.PutMail(&store.Mail{ThreadID: hostID, FromThread: "system", Kind: store.NoteMail, Body: note})
 	}
-	for _, id := range ids {
-		if id != except {
-			_ = e.st.PutMail(&store.Mail{ThreadID: id, FromThread: "system", Kind: store.NoteMail, Body: note})
+}
+
+// tellGuests is tellBox for the consults alone.
+func (e *Engine) tellGuests(hostID, except, note string) {
+	for _, c := range e.hostedConsults(hostID) {
+		if c.Consult == consultWorking && c.ID != except && !e.advisorGuest(&c) {
+			_ = e.st.PutMail(&store.Mail{ThreadID: c.ID, FromThread: "system", Kind: store.NoteMail, Body: note})
 		}
 	}
 }
@@ -92,10 +110,16 @@ var errSharedData = errors.New("this would drop what the chat you work for keeps
 // sharedReuseNote ends a consult's start of a resource that ran already.
 const sharedReuseNote = " It ran already, shared with the chat you work for: leave it running when you're done, unless your task says to stop it."
 
+// sharedStatusNote ends what a consult's status says of a running one.
+const sharedStatusNote = " It is shared with the chat you work for: stop it only if you started it."
+
+// sharedNote ends a note on a chat's resource ("your browser...") as its consults get it.
+const sharedNote = " (It is the one you share with the chat whose container you work in.)"
+
 // sharedStopped tells the others in the container that one of them stopped (or, fresh,
 // restarted empty) what they share.
 func (e *Engine) sharedStopped(host, by *store.Thread, kind string, wiped, restarted bool) {
-	who := "The chat you work for"
+	who := "The chat whose container you work in"
 	if isConsult(by) {
 		who = "Consult agent `" + by.ID + "`"
 	}
