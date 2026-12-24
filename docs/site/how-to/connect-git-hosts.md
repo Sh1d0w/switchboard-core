@@ -60,25 +60,6 @@ Switchboard doesn't ask for **Actions**: that separate permission is for startin
 and cancelling workflow runs, which it has no tool for. A workflow that runs on push or on pull
 requests starts by itself.
 
-#### Add a permission to an app you created earlier
-
-GitHub never gives an existing app new permissions by itself. An app created before Issues,
-Checks, Commit statuses or Workflows were added lacks them: checks show as unknown, and a push
-that changes a workflow is refused. You don't need to reinstall or reconnect it:
-
-1. On GitHub, open **Settings → Developer settings → GitHub Apps**, click **Edit** next to your
-   Switchboard app, then **Permissions & events**. (An organization's app is under the
-   organization's settings.)
-2. Under **Repository permissions**, set what's missing from the table above, such as
-   **Workflows: Read and write**, and click **Save changes**.
-3. Accept it on every account the app is installed on: open **Settings → Applications →
-   Installed GitHub Apps** (an organization: its **Settings → GitHub Apps**), click
-   **Configure** next to the app, and review and accept the requested permissions. GitHub also
-   emails the account's owner. Until then the app keeps its old permissions.
-4. Push again. For up to an hour Switchboard may still hold a GitHub token made before the
-   change; a push refused for a missing Workflows permission drops it, so the next push uses a
-   new one.
-
 <!-- source: internal/core/connections.go (GitHubManifest) -->
 
 1. **Create app on GitHub.** Your browser opens GitHub with a ready-made app; confirm its
@@ -99,6 +80,27 @@ Switchboard reads the app's installations live with the app's key, so repositori
 to the installation on GitHub show up without reconnecting.
 
 <!-- source: internal/api/api.go (connectRoutes) -->
+
+### Add a permission to an app you created earlier
+
+GitHub never gives an existing app new permissions by itself. An app created before Issues,
+Checks, Commit statuses or Workflows were added lacks them: checks show as unknown, and a push
+that changes a workflow is refused. You don't need to reinstall or reconnect it:
+
+1. On GitHub, open **Settings → Developer settings → GitHub Apps**, click **Edit** next to your
+   Switchboard app, then **Permissions & events**. (An organization's app is under the
+   organization's settings.)
+2. Under **Repository permissions**, set what's missing from the table above, such as
+   **Workflows: Read and write**, and click **Save changes**.
+3. Accept it on every account the app is installed on: open **Settings → Applications →
+   Installed GitHub Apps** (an organization: its **Settings → GitHub Apps**), click
+   **Configure** next to the app, and review and accept the requested permissions. GitHub also
+   emails the account's owner. Until then the app keeps its old permissions.
+4. Push again. For up to an hour Switchboard may still hold a GitHub token made before the
+   change; a push refused for a missing Workflows permission drops it, so the next push uses a
+   new one.
+
+<!-- source: internal/core/upstream.go (workflowsRefused); internal/core/issues.go (githubWorkflowsHint) -->
 
 ### Give the app Switchboard's icon
 
