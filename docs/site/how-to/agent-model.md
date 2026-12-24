@@ -61,7 +61,7 @@ Changing it re-reads the conversation once (the provider's prompt cache doesn't 
 A self-hosted model takes low, medium and high once its capability test saw it reason (the
 **reasoning** chip). Switchboard sends the level as `reasoning_effort`, which OpenAI-compatible
 servers read. **Default** sends none, so the server's own default holds; some servers then
-barely reason, so set a project's **Default effort** for them (or the server's own default:
+barely reason, so set an effort on the chat, or beside the project's default or agent model when it is one of them (or the server's own default:
 squid5090 takes `--effort`).
 
 More effort isn't always better for an agent. In a small eval of inkling-2-mini fixing two real

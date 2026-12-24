@@ -241,8 +241,23 @@ func TestRequestConsultModelChain(t *testing.T) {
 	if kids, _ := e.st.Children(h.ID); len(kids) != 1 || kids[0].ModelID != opus || kids[0].Effort != "high" {
 		t.Errorf("a consult on the default agent model, at its effort: %+v", kids)
 	}
-	p.DefaultAgentEffort = ""
+	// the advisor on that same model: the agent model's effort isn't its own
 	p.Stages.Advisor.Model = opus
+	if err := e.st.UpdateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.requestConsult(nil, h, "Look again", ""); err != nil {
+		t.Fatal(err)
+	}
+	kids, _ := e.st.Children(h.ID)
+	efforts := map[string]int{}
+	for _, k := range kids {
+		efforts[k.Effort]++
+	}
+	if len(kids) != 2 || efforts["high"] != 1 || efforts[""] != 1 {
+		t.Errorf("a consult on the advisor took the agent model's effort: %v", efforts)
+	}
+	p.DefaultAgentEffort = ""
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}

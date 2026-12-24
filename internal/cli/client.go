@@ -168,7 +168,7 @@ func needLevel(level int, what string) error {
 		return err
 	}
 	if have == 0 {
-		return fmt.Errorf("couldn't read this server's API level, which %s need (%d or later): try again, or run swbctl server update", what, level)
+		return fmt.Errorf("couldn't read this server's API level (level %d or later has %s): try again, or run swbctl server update", level, what)
 	}
 	if have < level {
 		return fmt.Errorf("this server (level %d) has no %s: swbctl server update", have, what)

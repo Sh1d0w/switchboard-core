@@ -400,8 +400,12 @@ func (e *Engine) requestConsult(rt *threadRT, t *store.Thread, task, model strin
 	if err := e.claudeForConsult(host, id); err != nil {
 		return "", err
 	}
+	effort := e.agentEffort(t.ProjectID, id)
+	if adv, _, ok := e.advisorFor(t); ok && adv.ID == id && strings.TrimSpace(model) == "" { // (there as the advisor, not as the agent model)
+		effort = ""
+	}
 	c := &store.Thread{ProjectID: t.ProjectID, ParentID: t.ID, Kind: "sub", Role: "consult", Title: fallbackTitle("consult", task),
-		ModelID: id, Effort: e.agentEffort(t.ProjectID, id), Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID} // (no branch of its own: it works on its host's)
+		ModelID: id, Effort: effort, Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID} // (no branch of its own: it works on its host's)
 	if err := e.st.CreateThread(c); err != nil {
 		return "", err
 	}
