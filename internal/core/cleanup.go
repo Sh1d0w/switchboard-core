@@ -366,7 +366,10 @@ func (e *Engine) deleteLocked(id string, all []*store.Thread, guard func(all []*
 		e.locks.Delete("fallback:" + c.ID) // (start: and run: stay: lockStarts holds them through the deletion)
 		e.forgetChatMemos(c.ID)
 		_ = e.st.DeleteSettings(userStoppedKey(c.ID))
+		stages := e.lock("stages:" + c.ID) // (kept: a reader may be waiting on it)
+		stages.Lock()
 		_ = e.st.DeleteSettings(stagesKey(c.ID))
+		stages.Unlock()
 		_ = e.st.DeleteSettings(consultKey(c.ID))                                       // (a consult agent's record: consult.go. An end still being confirmed goes on: retryEnds)
 		e.Emit(c.ProjectID, "", "thread_deleted", map[string]string{"id": c.ID}, false) // (stored: an app that reconnects hears it in the replay)
 	}

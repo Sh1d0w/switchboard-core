@@ -18,6 +18,7 @@ type stageRig struct {
 	edits       int
 	e           *Engine
 	model       string
+	prs         map[string]*store.PullRequest
 	lead, agent *store.Thread
 	rt          *threadRT
 }
@@ -158,12 +159,50 @@ func (s *stageRig) reported(t *testing.T) {
 	}
 }
 
-// news is a change of the agent's request on its host (tellAboutPull's reason).
-func (s *stageRig) news(t *testing.T, repo, reason string) {
+// looks reads the agent's request on its host as state says: conflict, failing, passing, none
+// (no checks), closed.
+func (s *stageRig) looks(t *testing.T, repo, state string) {
 	t.Helper()
-	if !s.e.tellAboutPull(s.agent, &store.PullRequest{ThreadID: s.agent.ID, Repo: repo, Number: 1, Base: "main"}, "News.", reason, nil, nil) {
+	if s.prs == nil {
+		s.prs = map[string]*store.PullRequest{}
+	}
+	pr := s.prs[repo]
+	if pr == nil {
+		pr = &store.PullRequest{ThreadID: s.agent.ID, ProjectID: s.agent.ProjectID, Repo: repo, Number: 1, Base: "main", State: "open", HeadSHA: "x"}
+		if err := s.e.st.PutPullRequest(pr); err != nil {
+			t.Fatal(err)
+		}
+		s.prs[repo] = pr
+	}
+	before := *pr
+	pr.State, pr.Conflict, pr.Checks = "open", state == "conflict", state
+	switch state {
+	case "conflict":
+		pr.Checks = "none"
+	case "closed":
+		pr.State = "closed"
+	}
+	if err := s.e.stagePullState(s.agent, &before, pr); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.e.st.UpdatePullRequest(pr); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// comments: a review of the agent's request came.
+func (s *stageRig) comments(t *testing.T) {
+	t.Helper()
+	if !s.e.tellAboutPull(s.agent, &store.PullRequest{ThreadID: s.agent.ID, Repo: "app", Number: 1, Base: "main"}, "News.", "reviews", nil, nil) {
 		t.Fatal("not told")
 	}
+}
+
+// merged is a clean merge of the base: a step that changes files, none of the branch's.
+func (s *stageRig) merged() {
+	s.edits++
+	s.step(s.agent.ID, map[string]any{"title": "ls", "kind": "execute", "exit": 0, "tree": fmt.Sprint("m", s.edits), "head": "h1"})
+	s.step(s.agent.ID, map[string]any{"title": "git fetch upstream && git merge upstream/main", "kind": "execute", "exit": 0, "tree": fmt.Sprint("n", s.edits), "head": "h2", "tree_changed": []string{"app/base.go"}})
 }
 
 func (s *stageRig) bothPass(t *testing.T) {
@@ -347,10 +386,10 @@ func TestStageStates(t *testing.T) {
 			s.run(t, stageTester, "pass")
 			s.run(t, stageReviewer, "pass")
 			s.reported(t)
-			s.news(t, "app", "failing")
+			s.looks(t, "app", "failing")
 			s.edit(s.agent.ID, "app/ci.go")
 			s.check(t, "tester passed, reviewer passed")
-			s.news(t, "app", "passing")
+			s.looks(t, "app", "passing")
 			s.say(s.lead.ID)
 			s.check(t, "tester passed, reviewer passed")
 			s.edit(s.agent.ID, "app/other.go")
@@ -416,17 +455,17 @@ func TestStageStates(t *testing.T) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.bothPass(t)
 			s.reported(t)
-			s.news(t, "app", "review")
-			s.news(t, "app", "failing")
+			s.comments(t)
+			s.looks(t, "app", "failing")
 			s.check(t, "tester passed, reviewer passed")
 			s.edit(s.agent.ID, "app/main.go")
 		}, "tester missing, reviewer waiting", false},
 		{"a review's comments waiting as it reported", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.bothPass(t)
-			s.news(t, "app", "review")
+			s.comments(t)
 			s.reported(t)
-			s.news(t, "app", "failing")
+			s.looks(t, "app", "failing")
 			s.edit(s.agent.ID, "app/main.go")
 		}, "tester missing, reviewer waiting", false},
 		{"its own work, then a failing check", both, func(t *testing.T, s *stageRig) {
@@ -434,32 +473,32 @@ func TestStageStates(t *testing.T) {
 			s.bothPass(t)
 			s.reported(t)
 			s.edit(s.agent.ID, "app/other.go")
-			s.news(t, "app", "failing")
+			s.looks(t, "app", "failing")
 			s.edit(s.agent.ID, "app/main.go")
 		}, "tester missing, reviewer waiting", false},
 		{"its own work once the checks passed", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.bothPass(t)
 			s.reported(t)
-			s.news(t, "app", "failing")
+			s.looks(t, "app", "failing")
 			s.edit(s.agent.ID, "app/main.go")
 			s.check(t, "tester passed, reviewer passed")
-			s.news(t, "app", "passing")
+			s.looks(t, "app", "passing")
 			s.edit(s.agent.ID, "app/main.go")
 		}, "tester missing, reviewer waiting", false},
 		{"a second request's check fails while the first passes", both, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.bothPass(t)
 			s.reported(t)
-			s.news(t, "api", "failing")
-			s.news(t, "app", "passing")
+			s.looks(t, "api", "failing")
+			s.looks(t, "app", "passing")
 			s.edit(s.agent.ID, "api/main.go")
 		}, "tester passed, reviewer passed", false},
 		{"a tester alone, and a failing check", stageTester, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "pass")
 			s.reported(t)
-			s.news(t, "app", "conflict")
+			s.looks(t, "app", "conflict")
 			s.edit(s.agent.ID, "app/main.go")
 		}, "tester passed", false},
 		{"its request merged, then documentation", both, func(t *testing.T, s *stageRig) {
@@ -470,6 +509,131 @@ func TestStageStates(t *testing.T) {
 			s.branch = map[string]any{}
 			s.edit(s.agent.ID, "app/README.md")
 		}, "tester not_needed, reviewer not_needed", true},
+		{"a check that was failing before its report", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.looks(t, "app", "failing")
+			s.reported(t)
+			s.edit(s.agent.ID, "app/ci.go")
+		}, "tester passed, reviewer passed", false},
+		{"its own work once a conflict is gone, where nothing checks", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.looks(t, "app", "conflict")
+			s.edit(s.agent.ID, "app/main.go")
+			s.check(t, "tester passed, reviewer passed")
+			s.looks(t, "app", "none")
+			s.looks(t, "app", "none")
+			s.edit(s.agent.ID, "app/feature.go")
+		}, "tester missing, reviewer waiting", false},
+		{"its own work once its request is closed", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.looks(t, "app", "failing")
+			s.looks(t, "app", "closed")
+			s.edit(s.agent.ID, "app/feature.go")
+		}, "tester missing, reviewer waiting", false},
+		{"its own work after its request was dropped", both, func(t *testing.T, s *stageRig) { // (untrackPull: the row alone)
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.looks(t, "app", "failing")
+			s.prs["app"].State = "closed"
+			if err := s.e.st.UpdatePullRequest(s.prs["app"]); err != nil {
+				t.Fatal(err)
+			}
+			s.edit(s.agent.ID, "app/feature.go")
+		}, "tester missing, reviewer waiting", false},
+		{"a failing check after a review's comments were done, with no second report", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.comments(t)
+			if _, err := s.e.st.TakeMail(s.agent.ID, 10, false); err != nil {
+				t.Fatal(err)
+			}
+			s.edit(s.agent.ID, "app/main.go")
+			s.check(t, "tester missing, reviewer waiting")
+			s.bothPass(t)
+			s.check(t, "tester passed, reviewer passed")
+			s.looks(t, "app", "failing")
+			s.edit(s.agent.ID, "app/ci.go")
+			s.check(t, "tester passed, reviewer passed")
+			s.looks(t, "app", "passing")
+			s.edit(s.agent.ID, "app/feature.go")
+		}, "tester missing, reviewer waiting", false},
+		{"a review done before the report, a failing check after", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.comments(t)
+			if _, err := s.e.st.TakeMail(s.agent.ID, 10, false); err != nil {
+				t.Fatal(err)
+			}
+			s.bothPass(t)
+			s.reported(t)
+			s.looks(t, "app", "failing")
+			s.edit(s.agent.ID, "app/ci.go")
+		}, "tester passed, reviewer passed", false},
+		{"the base merged in after the tester", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.run(t, stageTester, "pass")
+			s.merged()
+			s.check(t, "tester passed, reviewer missing")
+			s.run(t, stageReviewer, "pass")
+			s.reported(t)
+			s.merged()
+			s.check(t, "tester passed, reviewer passed")
+			s.looks(t, "app", "failing")
+			s.edit(s.agent.ID, "app/main.go")
+		}, "tester passed, reviewer passed", true},
+		{"a look at its request after the base was merged in", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.merged()
+			if _, err := s.e.stageStates(s.agent, nil); err != nil {
+				t.Fatal(err)
+			}
+			s.check(t, "tester passed, reviewer passed")
+			s.looks(t, "app", "failing")
+			s.edit(s.agent.ID, "app/main.go")
+		}, "tester passed, reviewer passed", true},
+		{"an edit undone after the tester", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			was := s.branch["app/main.go"]
+			s.run(t, stageTester, "pass")
+			s.edit(s.agent.ID, "app/main.go")
+			s.branch["app/main.go"] = was
+		}, "tester passed, reviewer missing", true},
+		{"one of two requests merged", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.edit(s.agent.ID, "api/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			delete(s.branch, "app/main.go")
+			s.check(t, "tester passed, reviewer passed")
+			s.edit(s.agent.ID, "api/main.go")
+		}, "tester missing, reviewer waiting", true},
+		{"one of two requests merged before the review", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.edit(s.agent.ID, "api/main.go")
+			s.run(t, stageTester, "pass")
+			delete(s.branch, "app/main.go")
+		}, "tester passed, reviewer missing", true},
+		{"one of two repositories taken back after the tester", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.edit(s.agent.ID, "api/main.go")
+			s.run(t, stageTester, "pass")
+			s.edit(s.agent.ID, "app/main.go")
+			delete(s.branch, "app/main.go")
+		}, "tester stale, reviewer waiting", true},
+		{"a new file after a failed review", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.run(t, stageTester, "pass")
+			s.run(t, stageReviewer, "fail")
+			s.edit(s.agent.ID, "app/feature.go")
+		}, "tester stale, reviewer waiting", false},
 		{"a file the reviewer didn't see", stageReviewer, func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageReviewer, "pass")
@@ -573,7 +737,7 @@ func TestStageStarts(t *testing.T) {
 	s.say("user") // and before it blocks too
 	s.fail(t, stageTester)
 	s.run(t, stageTester, "pass")
-	refused(t, s, stageTester, "no code changed since")
+	refused(t, s, stageTester, "nothing since needs another run")
 	s.run(t, stageReviewer, "pass")
 	s.check(t, "tester passed, reviewer passed")
 }
@@ -630,6 +794,7 @@ func TestStageStaleness(t *testing.T) {
 				t.Fatal(err)
 			}
 			if c.after != "" {
+				s.changed("app/main.go")
 				s.e.Emit(s.agent.ProjectID, s.agent.ID, "consult_changes", map[string]any{"consult": "other", "edited": []string{"app/main.go"}}, false)
 			}
 			s.check(t, "tester "+c.want)
@@ -833,6 +998,20 @@ func TestStageGateStoreFails(t *testing.T) {
 }
 
 // Its line with the report names every stage.
+// A step whose files came grouped by directory names none: what it changed isn't known.
+func TestLedgerFilesGrouped(t *testing.T) {
+	for want, files := range map[string][]string{"[app/a.go]": {"app/a.go", "app/README.md"}, "[]": {"app/a.go", "app/src/"}} {
+		if got := fmt.Sprint(codeFilesOf(toolStep{TreeChanged: files}, workChange{})); got != want {
+			t.Errorf("%v: %s, want %s", files, got, want)
+		}
+	}
+	for cmd, want := range map[string]bool{"git fetch upstream && git merge upstream/main": true, "cd app && git pull": true, "git merge main; git checkout x.go": false, "git merge main && ./gen.sh": false, "git revert HEAD": false} {
+		if mergeOnly(cmd) != want {
+			t.Errorf("%s: a merge alone: %v", cmd, !want)
+		}
+	}
+}
+
 // A chat deleted while its stages are read isn't given its record back.
 func TestStageRecordOfADeletedChat(t *testing.T) {
 	s := newStageRig(t, stageTester)

@@ -918,7 +918,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		return e.Accept(ctx, t, s("chat"), strings.ToLower(s("commit")))
 
 	case "push_branch", "open_pull_request":
-		if branchCode(a) != "" && e.stageGated(t) { // (the code its stages are held against)
+		if e.stageGated(t) { // (the code its stages are held against)
 			if _, err := e.stagesOf(t, a); err != nil {
 				return "", fmt.Errorf("Switchboard couldn't read how this chat's stages stand (%v): try again", err)
 			}

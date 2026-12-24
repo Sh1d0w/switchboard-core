@@ -114,7 +114,7 @@ func TestBranchFilesAcrossBaseMerge(t *testing.T) {
 		t.Errorf("the base merged in: %s, before %s", got, before)
 	}
 	last := before
-	for _, change := range []string{`sed -i 's/^thirty$/thirty /' main.go`, `printf '\0c' > bin`, `chmod +x main.go`, `printf '\351\n' >> main.go`, `sed -i 's/\xe9/\xe8/' main.go`} {
+	for _, change := range []string{`sed -i 's/^thirty$/thirty /' main.go`, `printf '\0c' > bin`, `chmod +x main.go`, `printf 'n\n' > new.go && git add -N new.go`, `chmod +x new.go`, `printf 'end\n' >> main.go`, `sed -i 's/^end$/end  /' main.go`, `printf '\351\n' >> main.go`, `sed -i 's/\xe9/\xe8/' main.go`} {
 		r.sh(`cd "$WORK/app" && ` + change)
 		dirty := list("true")
 		if dirty == last {

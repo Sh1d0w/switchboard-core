@@ -406,7 +406,7 @@ async function changesFrom(from: string, to: string[], dir: string, names: strin
   const raw = (await gitRaw([...DIFF, "--raw", "--diff-filter=ADT", from, ...to, ...only], dir, undefined, DIFF_MAX)).split("\0");
   for (let i = 0; i + 1 < raw.length; i += 2) {
     if (raw[i].endsWith(" D")) out.set(raw[i + 1], "");
-    else if (to.length) out.set(raw[i + 1], raw[i].split(" ")[3]);
+    else if (to.length) out.set(raw[i + 1], `${raw[i].split(" ")[1]} ${raw[i].split(" ")[3]}`);
     else added.push(raw[i + 1]);
   }
   for (const [n, id] of await contentIds(added, dir)) out.set(n, id);
@@ -429,7 +429,7 @@ async function changesFrom(from: string, to: string[], dir: string, names: strin
     const hunks = p.indexOf("\n@@ ");
     const head = (hunks < 0 ? p : p.slice(0, hunks)).split("\n").filter((l) => /^(old|new) mode /.test(l));
     // (no hunks: binary, or its mode alone)
-    const body = hunks < 0 ? [to.length ? ids[i] : (await contentIds([n], dir))[0][1]] : p.slice(hunks + 1).trimEnd().split("\n").map((l) => (l.startsWith("@@ ") ? "@@" : l));
+    const body = hunks < 0 ? [to.length ? ids[i] : (await contentIds([n], dir))[0][1].split(" ")[1]] : p.slice(hunks + 1).replace(/\n$/, "").split("\n").map((l) => (l.startsWith("@@ ") ? "@@" : l));
     out.set(n, createHash("sha1").update([...head, ...body].join("\n"), "latin1").digest("hex"));
   }
   return out;
@@ -440,25 +440,31 @@ async function addUncommitted(files: Map<string, string>, from: string, dir: str
   // (untrimmed: the first line can start with a space)
   const status = (await gitRaw(["status", "--porcelain", "-z", "--untracked-files=all", "--no-renames"], dir)).split("\0").filter((l) => l.length > 3);
   const names = status.map((l) => l.slice(3));
+  if (names.some((n) => n.includes("\ufffd"))) throw new Error("a file name git can't be asked about (not UTF-8)");
   for (const n of names) files.delete(n);
   for (let i = 0; i < names.length; i += 200) for (const [n, id] of await changesFrom(from, [], dir, names.slice(i, i + 200))) files.set(n, id);
   const untracked = status.filter((l) => l.startsWith("??")).map((l) => l.slice(3));
   for (const [n, id] of await contentIds(untracked, dir)) files.set(n, id);
 }
 
-// Files of the work tree with their content's git id.
+// Files of the work tree with their mode and their content's git id, as git has them once added.
 async function contentIds(names: string[], dir: string): Promise<[string, string][]> {
   const ids: [string, string][] = [];
   const regular: string[] = [];
+  const modes = new Map<string, string>();
   for (const n of names) {
     const st = fs.lstatSync(path.join(dir, n), { throwIfNoEntry: false });
+    const mode = st?.isSymbolicLink() ? "120000" : st?.isDirectory() ? "160000" : st && st.mode & 0o100 ? "100755" : "100644";
+    modes.set(n, mode);
     if (st?.isFile()) regular.push(n);
-    else ids.push([n, st?.isSymbolicLink() ? blobId(fs.readlinkSync(path.join(dir, n))) : st ? "dir" : ""]);
+    else if (!st) ids.push([n, ""]);
+    else if (st.isDirectory()) ids.push([n, `${mode} ${await git(["rev-parse", "HEAD"], path.join(dir, n)).catch(() => "")}`]); // (a repository in it)
+    else ids.push([n, `${mode} ${st.isSymbolicLink() ? blobId(fs.readlinkSync(path.join(dir, n))) : ""}`]);
   }
   for (let i = 0; i < regular.length; i += 200) {
     const some = regular.slice(i, i + 200);
     const out = (await git(["hash-object", "--", ...some], dir)).split("\n");
-    some.forEach((n, j) => ids.push([n, out[j]]));
+    some.forEach((n, j) => ids.push([n, `${modes.get(n)} ${out[j]}`]));
   }
   return ids;
 }

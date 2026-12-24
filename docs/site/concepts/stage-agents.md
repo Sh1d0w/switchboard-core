@@ -73,8 +73,8 @@ same check:
 
 - **Fixes to the review's findings don't need another test run.** After a failed review the agent
   fixes and starts the reviewer again; after a pass, it fixes what's left and hands over.
-- **A reviewer's pass is for the files it saw.** Fixes in those need no second review. Code changed
-  in any other file does, after another test run when there's a tester.
+- **That holds for the files the reviewer saw.** Code changed in any other file is tested (when
+  there's a tester) and reviewed again, whatever the review's verdict was.
 - **When a stage can't run, the work waits.** Two runs in a row without a verdict (its model is down
   or rate-limited, or was removed), three runs since its last pass without settling the work, or a run you ended: the
   stage is blocked, and the agent tells its coordinator. Nothing goes out with the stage left out.
@@ -86,7 +86,9 @@ same check:
 - **A stage you set applies to tasks given after it;** one you clear stops applying at once.
 - **Code changed after a report** is tested and reviewed again: more work you or the coordinator ask for,
   a review's comments on the request, or what the agent adds by itself. A fix for a failing check or a
-  merge conflict on the request isn't, until its checks pass, nor is merging the base branch in without conflicts.
+  merge conflict on the request isn't, as long as the request still fails or conflicts and nothing else was
+  asked since the agent last stood idle. Nor is merging the base branch in without conflicts, unless the
+  base changed lines right beside the agent's, or renamed a file it changed.
 - **Plain chats** get the instructions and the reminder, never a refusal. **The coordinator** has no
   stages: it delegates. An agent too deep to start another (three levels) isn't held to them: the
   agent that started it runs them on what it takes over.

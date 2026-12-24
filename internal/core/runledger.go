@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -334,6 +335,7 @@ type ledgerChange struct {
 	by    string
 	idle  bool
 	files []string // the code files it is known to have changed (none: not known, or not all)
+	merge bool     // git merged another branch in, and nothing else
 }
 
 // codeFilesOf: the code files a step changed, as repo/path (nil: they aren't all known).
@@ -345,7 +347,19 @@ func codeFilesOf(s toolStep, c workChange) []string {
 	if s.TreeMore > 0 {
 		return nil
 	}
+	if slices.ContainsFunc(files, func(f string) bool { return strings.HasSuffix(f, "/") }) { // (grouped by directory)
+		return nil
+	}
 	return onlyCode(files)
+}
+
+var (
+	mergeCmd   = regexp.MustCompile(`\bgit\b[^;&|]*\b(merge|pull)\b`)
+	notMerging = regexp.MustCompile(`\b(revert|reset|checkout|restore|rm|mv|switch|stash|rebase|am|apply|cherry-pick)\b`)
+)
+
+func mergeOnly(cmd string) bool {
+	return gitOnly(cmd) && mergeCmd.MatchString(cmd) && !notMerging.MatchString(cmd)
 }
 
 func onlyCode(files []string) (out []string) {
@@ -451,7 +465,7 @@ func (led *runLedger) add(s toolStep, id int64) {
 	}
 	c := led.work.step(s)
 	if c.changed {
-		led.changes = append(led.changes, ledgerChange{id: id, idle: c.sh != nil && !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther, files: codeFilesOf(s, c)})
+		led.changes = append(led.changes, ledgerChange{id: id, idle: c.sh != nil && !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther, files: codeFilesOf(s, c), merge: c.sh != nil && mergeOnly(s.Title)})
 		led.took(s, c)
 	}
 	if s.Status == "completed" && (s.Title == "switchboard_record" || c.sh != nil && c.sh.runs && !buildOnly(s.Title)) {
