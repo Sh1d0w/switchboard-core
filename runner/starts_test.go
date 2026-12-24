@@ -202,15 +202,24 @@ s.track(new Promise(() => {}));
 const secs = [];
 const post = (idle) => async (args) => { secs.push(args.timeout_seconds); return { status: 200, json: { text: "server", idle } }; };
 const idle = await s.wait({ timeout_seconds: 30 }, post(true), () => false);
+const over = new Starts(50);
+let refuse, asks = 0;
+const refused = await over.wait({ timeout_seconds: 30 }, async (args) => {
+  if (asks++) return { status: 200, json: { text: "nobody, after " + args.timeout_seconds, idle: true } };
+  over.track(new Promise((r) => (refuse = r))); // (a start comes, and is refused, as the server waits past the hold)
+  await new Promise((r) => setTimeout(r, 80));
+  refuse();
+  return { status: 200, json: { text: "nobody", idle: true } };
+}, () => false);
 const busy = await s.wait({ timeout_seconds: 30 }, post(false), () => false);
-console.log(JSON.stringify({ idle: /still starting/.test(idle.json.text), busy: busy.json.text, secs: secs.every((n) => n > 0 && n <= 30) }));
+console.log(JSON.stringify({ idle: /still starting/.test(idle.json.text), busy: busy.json.text, refused: refused.json.text, secs: secs.every((n) => n > 0 && n <= 30) }));
 process.exit(0);
 `
 	out, err := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if got, want := strings.TrimSpace(string(out)), `{"idle":true,"busy":"server","secs":true}`; got != want {
+	if got, want := strings.TrimSpace(string(out)), `{"idle":true,"busy":"server","refused":"nobody, after 1","secs":true}`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }

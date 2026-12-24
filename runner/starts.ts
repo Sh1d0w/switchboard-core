@@ -28,14 +28,16 @@ export class Starts {
   async wait(args: Record<string, unknown>, post: (args: Record<string, unknown>) => Promise<CtlResponse>, cancelled: () => boolean): Promise<CtlResponse> {
     const began = Date.now();
     const asked = Number(args.timeout_seconds);
-    for (;;) {
+    for (let last = false; ; ) {
       const seen = this.count; // (before the hold: one that comes during it isn't held for)
       await this.settled(began + this.holdMs - Date.now());
       if (cancelled()) return text("Interrupted."); // (the server would hand it messages nobody reads)
-      const left = asked > 0 ? { timeout_seconds: Math.max(1, Math.ceil(asked - (Date.now() - began) / 1000)) } : {};
+      const left = last ? { timeout_seconds: 1 } : asked > 0 ? { timeout_seconds: Math.max(1, Math.ceil(asked - (Date.now() - began) / 1000)) } : {};
       const r = await post({ ...args, ...left });
-      if (!r.json?.idle || (this.count === seen && !this.open.size)) return r;
-      if (Date.now() - began >= this.holdMs) return text("No new messages yet. What you just started is still starting: call wait_for_messages again to keep waiting.");
+      if (!r.json?.idle || (!this.open.size && (last || this.count === seen))) return r;
+      if (Date.now() - began < this.holdMs) continue;
+      if (this.open.size) return text("No new messages yet. What you just started is still starting: call wait_for_messages again to keep waiting.");
+      last = true; // (one more look, and it ends)
     }
   }
 
