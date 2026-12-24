@@ -70,7 +70,7 @@ func projectBody(fs *flag.FlagSet, bootstrap, hook, model, network, allow *strin
 		body["default_agent_model"] = fs.Lookup("agent-model").Value.String()
 	}
 	if set["agent-effort"] {
-		if err := needLevel(4, "the agent model's effort"); err != nil {
+		if err := needLevel(4, "effort for the agent model"); err != nil {
 			return nil, err
 		}
 		body["default_agent_effort"] = fs.Lookup("agent-effort").Value.String()
