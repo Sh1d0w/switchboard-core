@@ -27,7 +27,7 @@ stage you set adds time and cost to the tasks it applies to.
 
 | Where | What |
 |---|---|
-| **Project settings → Stage agents** | A model (or **None**) and an effort for each stage. The effort list has the picked model's own levels and is off when it has none; **Default** is the project's default effort when the model takes it, else the model's own. Picking another model keeps the effort only when that model takes it. |
+| **Project settings → Models → Stage agents** | A model (or **None**) and an effort for each stage. The effort list has the picked model's own levels and is off when it has none; **Default** is the project's default effort when the model takes it, else the model's own. Picking another model keeps the effort only when that model takes it. |
 | `swbctl project set <id> --stage tester=<model>[:<effort>]` | One stage; repeat it for more. `--stage tester=none` clears it. |
 | `PATCH /api/v1/projects/{id}` with `stages` | `{"stages": {"tester": {"model": "…", "effort": "high"}}}`. A stage left out stays as it is; one you send is replaced whole; `"model": ""` or `null` clears it. |
 

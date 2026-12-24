@@ -357,6 +357,19 @@ func (e *Engine) agentModel(projectID string) string {
 	return m.ID
 }
 
+// agentEffort is the project's effort for agents on its default agent model ("" when modelID
+// isn't that model, or doesn't take the level).
+func (e *Engine) agentEffort(projectID, modelID string) string {
+	p, err := e.st.Project(projectID)
+	if err != nil || p.DefaultAgentEffort == "" || p.DefaultAgentModel != modelID {
+		return ""
+	}
+	if m, err := e.st.Model(modelID); err != nil || !m.Caps.HasEffort(p.DefaultAgentEffort) {
+		return ""
+	}
+	return p.DefaultAgentEffort
+}
+
 // resolveForChat resolves a model named for a helper of this chat; a tie between providers
 // goes to that chat's own provider.
 func (e *Engine) resolveForChat(parent *store.Thread, query string) (string, error) {
@@ -421,7 +434,11 @@ func (e *Engine) helperModelsSection(t *store.Thread) string {
 	const ownDefault = "your model (the project has no default agent model)"
 	byDefault, first, override := ownDefault, t.ModelID, ""
 	if m := e.agentModel(t.ProjectID); m != "" {
-		first, byDefault = m, "**"+e.modelLabel(m)+"** (the project's default agent model)"
+		first, byDefault = m, "**"+e.modelLabel(m)+"** (the project's default agent model"
+		if eff := e.agentEffort(t.ProjectID, m); eff != "" {
+			byDefault += ", at " + eff + " effort"
+		}
+		byDefault += ")"
 		override = "The project's default agent model wins over memory rules: name another only when the user's own message names it. "
 	}
 	choices, err := e.modelChoices()

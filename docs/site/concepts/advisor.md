@@ -148,7 +148,7 @@ answer. A consultation may run for up to 270 seconds, the guest's start included
 
 | Where | What |
 |---|---|
-| **Project settings → Stage agents → Advisor** | A model and its effort, or **None** (the default). |
+| **Project settings → Models → Stage agents → Advisor** | A model and its effort, or **None** (the default). |
 | `swbctl project set <id> --stage advisor=<model>[:<effort>]` | The same; `--stage advisor=none` for none. `--advisor <model>\|off` sets the model alone. |
 | `PATCH /projects/{id}` | `stages.advisor` (`model`, `effort`). `advisor` is its model alone, for older apps: `"off"` or `""` for none. |
 

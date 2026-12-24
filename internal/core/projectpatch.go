@@ -36,6 +36,9 @@ type ProjectPatch struct {
 	DefaultEffort *string `json:"default_effort"`
 	// the model agents start on when none is named; "" the model of the chat that starts them
 	DefaultAgentModel *string `json:"default_agent_model"`
+	// that model's reasoning effort, a level it takes; "" none. A new agent model without one
+	// keeps the effort it had when it takes it, else drops it (apps before level 4)
+	DefaultAgentEffort *string `json:"default_agent_effort"`
 	// Docker for agents: "on" or "off" (set explicitly), "" (back to the default, on)
 	Docker *string `json:"docker"`
 	// Android devices for agents: "on" or "off" (the default); the API level (0: the
@@ -184,6 +187,27 @@ func (req ProjectPatch) apply(p *store.Project, st *store.Store) error {
 			}
 		}
 		p.DefaultAgentModel = v
+		if req.DefaultAgentEffort == nil && p.DefaultAgentEffort != "" {
+			if m, err := st.Model(v); err != nil || !m.Caps.HasEffort(p.DefaultAgentEffort) {
+				p.DefaultAgentEffort = ""
+			}
+		}
+	}
+	if req.DefaultAgentEffort != nil {
+		v := strings.TrimSpace(*req.DefaultAgentEffort)
+		if v != "" {
+			if p.DefaultAgentModel == "" {
+				return errors.New("agent model: an effort needs a model")
+			}
+			m, err := st.Model(p.DefaultAgentModel)
+			if err != nil {
+				return fmt.Errorf("unknown agent model %q", p.DefaultAgentModel)
+			}
+			if err := effortOK(m, v); err != nil {
+				return fmt.Errorf("agent model: %w", err)
+			}
+		}
+		p.DefaultAgentEffort = v
 	}
 	if _, given := req.Stages["advisor"]; req.Advisor != nil && !given {
 		v := strings.TrimSpace(*req.Advisor)
@@ -304,11 +328,11 @@ func (e *Engine) CreateProject(ctx context.Context, req ProjectPatch) (*store.Pr
 
 // projectChange is a checked ProjectPatch: the project as it will be, and what it was.
 type projectChange struct {
-	p                                       *store.Project
-	before                                  []store.Repo
-	permission, agentModel, docker, android string
-	stages                                  store.Stages
-	browser                                 bool // (its browser was on: browserOn)
+	p                                                    *store.Project
+	before                                               []store.Repo
+	permission, agentModel, agentEffort, docker, android string
+	stages                                               store.Stages
+	browser                                              bool // (its browser was on: browserOn)
 }
 
 // checkProjectPatch checks all of a patch against the project as it is now, saving nothing:
@@ -319,7 +343,7 @@ func (e *Engine) checkProjectPatch(ctx context.Context, id string, req ProjectPa
 		return nil, err
 	}
 	c := &projectChange{p: p, before: p.Repos,
-		permission: p.Permission, stages: p.Stages, agentModel: p.DefaultAgentModel, docker: p.Docker, android: p.Android, browser: browserOn(p)}
+		permission: p.Permission, stages: p.Stages, agentModel: p.DefaultAgentModel, agentEffort: p.DefaultAgentEffort, docker: p.Docker, android: p.Android, browser: browserOn(p)}
 	if err := req.apply(p, e.st); err != nil {
 		return nil, err
 	}
@@ -384,7 +408,7 @@ func (e *Engine) PatchProject(ctx context.Context, id string, req ProjectPatch) 
 	// their current turn
 	if p.Permission != c.permission || p.Stages != c.stages {
 		e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID })
-	} else if p.DefaultAgentModel != c.agentModel { // (those that start agents: their models list names it)
+	} else if p.DefaultAgentModel != c.agentModel || p.DefaultAgentEffort != c.agentEffort { // (those that start agents: their models list names them)
 		e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID && e.CanSpawn(t) })
 	}
 	if req.Bootstrap != nil && !e.ImageUpToDate(p.ID) {

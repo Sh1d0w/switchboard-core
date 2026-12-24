@@ -263,6 +263,7 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
 - A project can name the model its agents start on (`default_agent_model`). `spawn_agent`
   without a model uses it, at every depth; a model the user names (words or @-mention) wins,
   and it wins over memory rules. Empty, removed or tool-less: the parent's model, as before.
+  Its effort (`default_agent_effort`, a level it takes) goes to the agents that run it.
 
 ## Machines (a pool to run chats on)
 

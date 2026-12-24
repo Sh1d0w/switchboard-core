@@ -134,11 +134,11 @@ swbctl approve <inbox-id> [--always] | deny <inbox-id>
 swbctl project set <id> [project flags]             change only the settings you name
       project flags: [--repo [name=]url[#branch]]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
                      [--env K=V]... [--network open|restricted|none] [--allow host,*.host,@npm]
-                     [--machine-label L]... [--fallback-model ID] [--agent-model ID|""]
+                     [--machine-label L]... [--fallback-model ID] [--agent-model ID|""] [--agent-effort LEVEL|""]
                      [--stage SLOT=MODEL[:EFFORT]|SLOT=none]... [--advisor ID|off]
                      (--fallback-model: switch to it when the provider keeps rate limiting;
                       --agent-model: the model agents start on unless one is named; "" the
-                      model of the chat that starts them;
+                      model of the chat that starts them; --agent-effort: that model's reasoning effort;
                       --stage: a stage agent, SLOT planner, advisor, tester or reviewer: its model and
                       reasoning effort (none set unless you do); --advisor: the advisor's model alone)
 swbctl project list | show <id>

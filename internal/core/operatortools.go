@@ -1057,6 +1057,7 @@ type opProjectView struct {
 	Name          string       `json:"name"`
 	DefaultModel  string       `json:"default_model"`
 	AgentModel    string       `json:"default_agent_model"`
+	AgentEffort   string       `json:"default_agent_effort"`
 	FallbackModel string       `json:"fallback_model"`
 	Stages        store.Stages `json:"stages"`
 	DefaultEffort string       `json:"default_effort"`
@@ -1077,7 +1078,7 @@ func opProjectSettings(c *opCallCtx, a opArgs) opResult {
 	if err != nil {
 		return opResult{err: err}
 	}
-	v := opProjectView{ID: p.ID, Name: p.Name, DefaultModel: p.DefaultModel, AgentModel: p.DefaultAgentModel, FallbackModel: p.FallbackModel,
+	v := opProjectView{ID: p.ID, Name: p.Name, DefaultModel: p.DefaultModel, AgentModel: p.DefaultAgentModel, AgentEffort: p.DefaultAgentEffort, FallbackModel: p.FallbackModel,
 		Stages: p.Stages, DefaultEffort: p.DefaultEffort, Network: p.Network, Allow: p.Allow, Permission: p.Permission,
 		MachineLabels: nonNilStrings(p.MachineLabels), Docker: cmp.Or(p.Docker, "on"), Android: cmp.Or(p.Android, "off"), Browser: onOff(browserOn(p)),
 		Repos: []string{}, Variables: slices.Sorted(maps.Keys(p.Env)), BuildStatus: p.BuildStatus}

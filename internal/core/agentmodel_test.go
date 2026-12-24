@@ -78,6 +78,37 @@ func TestDefaultAgentModel(t *testing.T) {
 		t.Errorf("the default isn't listed first:\n%s", sec)
 	}
 
+	// its effort goes to the agents that run it, before the parent's; one the user named wins
+	setEffort := func(model, level string) {
+		cur, _ := e.st.Project(p.ID)
+		cur.DefaultAgentModel, cur.DefaultAgentEffort = model, level
+		if err := e.st.UpdateProject(cur); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setEffort(haiku, "high")
+	if k := spawn(lead, `{"role":"g","task":"task g 7"}`); k.ModelID != haiku || k.Effort != "high" {
+		t.Errorf("the agent model's effort: %s %q", k.ModelID, k.Effort)
+	}
+	if k := spawn(lead, `{"role":"h","task":"task h 8","effort":"low"}`); k.Effort != "low" {
+		t.Errorf("a named effort: %q", k.Effort)
+	}
+	if k := spawn(lead, `{"role":"i","task":"task i 9","model":"Plain"}`); k.Effort != "" {
+		t.Errorf("another model took the agent model's effort: %q", k.Effort)
+	}
+	if sec := e.helperModelsSection(lead); !strings.Contains(sec, "**Haiku** (the project's default agent model, at high effort)") {
+		t.Errorf("section with an effort:\n%s", sec)
+	}
+	setEffort(opus, "low") // (the parent's model too: the project's effort, not the parent's)
+	if k := spawn(lead, `{"role":"j","task":"task j 10"}`); k.ModelID != opus || k.Effort != "low" {
+		t.Errorf("on the parent's model: %s %q", k.ModelID, k.Effort)
+	}
+	setEffort(haiku, "max") // (its levels changed since)
+	if k := spawn(lead, `{"role":"k","task":"task k 11"}`); k.Effort != "" {
+		t.Errorf("a level the model lost: %q", k.Effort)
+	}
+	setEffort(haiku, "")
+
 	// a default that's gone, or can't call tools: the parent's model, no error
 	for _, stale := range []string{pv.ID + "/deleted", pv.ID + "/chatty"} {
 		setDefault(stale)

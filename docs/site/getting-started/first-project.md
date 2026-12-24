@@ -61,9 +61,10 @@ the same panel for an existing project).
 | Environment | **Start hook** | Optional quick steps for each chat before the agent starts, such as fetching dependencies. |
 | Environment | **Variables** | `KEY=VALUE` lines every chat gets. |
 | Environment | **Secrets** | Once the project exists: write-only values, masked in every transcript, with a scope: **Chat** (the agent can read it), **Start** (only the start hook), **Build** (only the bootstrap). |
-| Models | **Default model** | The model new chats use. |
+| Models | **Default model** | The model new chats use, and its reasoning effort. |
+| Models | **Agent model** | The model agents start on, and its effort; by default, the model of the chat that starts them. |
 | Models | **When rate-limited** | When its provider keeps limiting requests: wait and retry, or switch to another model. |
-| Stage agents | **Planner**, **Advisor**, **Tester**, **Reviewer** | A model and an effort for each stage of its agents' work; none by default (see [Stage agents](../concepts/stage-agents.md)). |
+| Models → Stage agents | **Planner**, **Advisor**, **Tester**, **Reviewer** | A model and an effort for each stage of its agents' work; none by default (see [Stage agents](../concepts/stage-agents.md)). |
 | Permissions | **Commands and edits** | **Run freely** (default) or **Ask me first**: every command and file edit waits for your approval. |
 | Network & tools | **Network** | **Full internet**, an **Allowlist** with presets, or **No network**. Your LAN and tailnet are always blocked. |
 | Network & tools | **Connected tools** | Once the project exists: which [connected tools](../concepts/connected-tools.md) its agents may use. |

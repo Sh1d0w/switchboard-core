@@ -153,12 +153,23 @@ var opKinds = map[string]*opKind{
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Running chats on its provider take the new size after their current turn"}
 		}},
-	"set_project_models": {target: "project", verb: "Change", help: "value: {\"default_model\", \"default_agent_model\", \"fallback_model\"}, model ids, any of them (\"\" for none)",
+	"set_project_models": {target: "project", verb: "Change", help: "value: {\"default_model\", \"default_agent_model\", \"fallback_model\"}, model ids (\"\" for none), and \"default_agent_effort\", the agent model's reasoning effort, one it takes (\"\" for the default); any of them",
 		fields: []opField{{name: "default_model", label: "Default model", show: opShowModel("none")}, {name: "default_agent_model", label: "Agent model", show: opShowModel("the starting chat's")},
+			{name: "default_agent_effort", label: "Agent model's effort", show: opShowOr("the default")},
 			{name: "fallback_model", label: "Fallback model", show: opShowModel("none: wait")}},
 		read: opReadProject,
-		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
-			return opStrings(opJSON(v), "default_model", "default_agent_model", "fallback_model")
+		value: func(e *Engine, now opNow, v string) (map[string]string, error) {
+			out, err := opStrings(opJSON(v), "default_model", "default_agent_model", "default_agent_effort", "fallback_model")
+			if err != nil {
+				return nil, err
+			}
+			model, changed := out["default_agent_model"]
+			if _, given := out["default_agent_effort"]; changed && !given && now.values["default_agent_effort"] != "" {
+				if e.CheckEffort(model, now.values["default_agent_effort"]) != nil { // (the save drops it: the card says so)
+					out["default_agent_effort"] = ""
+				}
+			}
+			return out, nil
 		},
 		check: opCheckProject, apply: opApplyProject,
 		effects: func(*Engine, opNow, map[string]string) []string {
@@ -435,7 +446,8 @@ func opReadProject(e *Engine, id string) (opNow, error) {
 		return opNow{}, fmt.Errorf("no project %q", id)
 	}
 	now := opNow{name: p.Name, project: p.ID, values: map[string]string{"default_model": p.DefaultModel, "default_agent_model": p.DefaultAgentModel,
-		"fallback_model": p.FallbackModel, "default_effort": p.DefaultEffort, "docker": cmp.Or(p.Docker, "on"),
+		"default_agent_effort": p.DefaultAgentEffort,
+		"fallback_model":       p.FallbackModel, "default_effort": p.DefaultEffort, "docker": cmp.Or(p.Docker, "on"),
 		"android": cmp.Or(p.Android, "off"), "browser": onOff(browserOn(p)), "machines": strings.Join(p.MachineLabels, ", "), "permission": p.Permission,
 		"network": p.Network, "allow": strings.Join(p.Allow, ", ")}}
 	for _, name := range store.StageNames {
@@ -723,6 +735,7 @@ func opProjectPatch(after map[string]string) ProjectPatch {
 		return nil
 	}
 	p.DefaultModel, p.DefaultAgentModel, p.FallbackModel = set("default_model"), set("default_agent_model"), set("fallback_model")
+	p.DefaultAgentEffort = set("default_agent_effort")
 	p.DefaultEffort, p.Docker, p.Android = set("default_effort"), set("docker"), set("android")
 	for _, name := range store.StageNames {
 		if v, ok := after[name]; ok {

@@ -12,7 +12,7 @@ import (
 // model of its own when the server has it.
 func TestProjectSetStage(t *testing.T) {
 	var sent string
-	fakeServer(t, "1-3", `{"api":3,"api_min":1}`, func(w http.ResponseWriter, r *http.Request) {
+	fakeServer(t, "1-4", `{"api":4,"api_min":1}`, func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + strings.TrimPrefix(r.URL.Path, "/api/v1") {
 		case "GET /models":
 			_, _ = io.WriteString(w, `[{"id":"pv/a"},{"id":"pv/a:free"}]`)
@@ -33,6 +33,8 @@ func TestProjectSetStage(t *testing.T) {
 		{[]string{"--stage", "reviewer=pv/a:free:low"}, `{"stages":{"reviewer":{"effort":"low","model":"pv/a:free"}}}`},
 		{[]string{"--stage", "tester=none"}, `{"stages":{"tester":{"effort":"","model":""}}}`},
 		{[]string{"--advisor", "off"}, `{"advisor":"off"}`},
+		{[]string{"--agent-model", "pv/a", "--agent-effort", "high"}, `{"default_agent_model":"pv/a","default_agent_effort":"high"}`},
+		{[]string{"--agent-effort", ""}, `{"default_agent_effort":""}`},
 		{[]string{"--stage", "cook=pv/a"}, ""},
 		{[]string{"--stage", "tester"}, ""},
 		{[]string{"--stage", "tester="}, ""}, // (an unset shell variable isn't "none")
@@ -65,6 +67,9 @@ func TestProjectSetStageOnAnOlderServer(t *testing.T) {
 	})
 	if err := projectCmd([]string{"set", "pj", "--stage", "tester=pv/a"}); err == nil || patched {
 		t.Errorf("--stage on level 2: %v, patched %v", err, patched)
+	}
+	if err := projectCmd([]string{"set", "pj", "--agent-effort", "high"}); err == nil || patched {
+		t.Errorf("--agent-effort on level 2: %v, patched %v", err, patched)
 	}
 	if err := projectCmd([]string{"set", "pj", "--advisor", "off"}); err != nil || !patched {
 		t.Errorf("--advisor on level 2: %v, patched %v", err, patched)

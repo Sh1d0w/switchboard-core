@@ -891,7 +891,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			return err
 		}
 		if strings.TrimSpace(req.Model) != "" {
-			return errors.New("the server has no default advisor any more: choose one for each project, in Project settings (Stage agents, or Advisor in an older app)")
+			return errors.New("the server has no default advisor any more: choose one for each project, in Project settings (Models → Stage agents, or Advisor in an older app)")
 		}
 		writeJSON(w, 200, map[string]string{"model": ""})
 		return nil
