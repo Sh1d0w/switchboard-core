@@ -44,13 +44,40 @@ asking only for:
 | **Contents** · read & write | Clone the repositories you allow, and push agents' branches when you say so |
 | **Pull requests** · read & write | Open pull requests for finished work, and follow them |
 | **Issues** · read & write | Read and comment on issues |
+| **Workflows** · read & write | Push branches that change GitHub Actions workflows (`.github/workflows`) |
 | **Checks** · read | See whether a pull request's checks pass ([Agents' pull requests](../concepts/pull-requests.md)) |
 | **Commit statuses** · read | The same, for CI that reports statuses |
 | **Metadata** · read | List those repositories |
 
-An app created before Issues, Checks and Commit statuses were added lacks them. In that case
-add them under your app's **Permissions & events** on GitHub and accept the change. Until
-then, checks show as unknown.
+**Workflows lets an agent's push change what GitHub Actions runs.** GitHub may run a changed
+workflow as soon as the branch is pushed, with the repository's Actions secrets, before anyone
+reviews it. Started agents push their own branch as a draft pull request without asking. To rule
+this out, set **Workflows** to **No access** on your app: pushes that change a workflow are then
+refused, and everything else works. To limit it, keep sensitive secrets in GitHub environments
+that need a reviewer.
+
+Switchboard doesn't ask for **Actions**: that separate permission is for starting, re-running
+and cancelling workflow runs, which it has no tool for. A workflow that runs on push or on pull
+requests starts by itself.
+
+#### Add a permission to an app you created earlier
+
+GitHub never gives an existing app new permissions by itself. An app created before Issues,
+Checks, Commit statuses or Workflows were added lacks them: checks show as unknown, and a push
+that changes a workflow is refused. You don't need to reinstall or reconnect it:
+
+1. On GitHub, open **Settings → Developer settings → GitHub Apps**, click **Edit** next to your
+   Switchboard app, then **Permissions & events**. (An organization's app is under the
+   organization's settings.)
+2. Under **Repository permissions**, set what's missing from the table above, such as
+   **Workflows: Read and write**, and click **Save changes**.
+3. Accept it on every account the app is installed on: open **Settings → Applications →
+   Installed GitHub Apps** (an organization: its **Settings → GitHub Apps**), click
+   **Configure** next to the app, and review and accept the requested permissions. GitHub also
+   emails the account's owner. Until then the app keeps its old permissions.
+4. Push again. For up to an hour Switchboard may still hold a GitHub token made before the
+   change; a push refused for a missing Workflows permission drops it, so the next push uses a
+   new one.
 
 <!-- source: internal/core/connections.go (GitHubManifest) -->
 
@@ -127,6 +154,7 @@ with a token below. See [Who agents' commits are by](push-and-prs.md#who-agents-
    | **Contents** · read & write | Clone and push agents' branches |
    | **Pull requests** · read & write | Open pull requests for finished work |
    | **Issues** · read & write | Read and comment on issues |
+   | **Workflows** · read & write | Optional: push branches that change GitHub Actions workflows |
    | **Commit statuses** · read | See results that CI reports as statuses |
    | **Metadata** · read | List those repositories (GitHub adds it by itself) |
 

@@ -99,7 +99,8 @@ were not re-reviewed.
 ## Git hosts, pushing and pull requests
 
 - **Connections** (Settings → Git): GitHub via a private GitHub App created from the user's
-  account (manifest flow; Contents + Pull requests write, Metadata read); installations are read
+  account (manifest flow; Contents, Pull requests, Issues and Workflows write, Metadata, Checks and
+  Commit statuses read); installations are read
   live with the app's key. GitLab via a personal access token (`api`, `read_repository`,
   `write_repository`; https only). Tokens are pinned to their own host and reach git only through
   `GIT_CONFIG_*` env of one command; they never enter containers.

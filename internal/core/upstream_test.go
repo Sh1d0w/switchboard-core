@@ -125,6 +125,20 @@ func TestPushPublishesTheChatBranch(t *testing.T) {
 	}
 }
 
+// GitHub's refusal of a changed workflow is told as the missing permission it is, not as a
+// protected branch.
+func TestPushRefusedForWorkflows(t *testing.T) {
+	e, _, th, remote := newRepoProject(t)
+	hook := "#!/bin/sh\necho 'refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(remote, "hooks", "pre-receive"), []byte(hook), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := e.Push(context.Background(), th, "app", "")
+	if err == nil || !strings.Contains(err.Error(), "needs the Workflows permission") || strings.Contains(err.Error(), "protected") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestPushRefusesToRewriteOtherBranches(t *testing.T) {
 	e, _, th, remote := newRepoProject(t)
 	// The remote's main moved on; pushing the chat branch onto it must not force it.

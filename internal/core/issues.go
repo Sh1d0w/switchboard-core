@@ -103,7 +103,11 @@ func (e *Engine) issueTool(ctx context.Context, t *store.Thread, name string, a 
 	case "github":
 		out, err := e.issueGitHub(ctx, t, p, r, token, name, a, s, n)
 		if statusOf(err) == 403 {
-			err = fmt.Errorf("%w%s", err, githubIssuesHint(c))
+			hint := githubIssuesHint
+			if githubWorkflowsRefusal(err.Error()) { // (merging a request that changes a workflow)
+				hint = githubWorkflowsHint
+			}
+			err = fmt.Errorf("%w%s", err, hint(c))
 		}
 		return out, err
 	case "gitlab":
@@ -740,6 +744,24 @@ func githubIssuesHint(c *store.Connection) string {
 		return " (the token needs the Issues read/write permission: edit it at https://github.com/settings/personal-access-tokens)"
 	}
 	return fmt.Sprintf(" (the GitHub App may lack the Issues permission: grant Issues read/write at %s/permissions, then accept the new permission on the installation)", githubAppSettings(c.Account, sec))
+}
+
+// githubWorkflowsRefusal: GitHub's no to a change under .github/workflows from an app or a
+// token without the permission for it ("refusing to allow a GitHub App to create or update
+// workflow `.github/workflows/ci.yml` without `workflows` permission").
+func githubWorkflowsRefusal(msg string) bool {
+	return strings.Contains(msg, "refusing to allow") && strings.Contains(msg, "workflow")
+}
+
+// githubWorkflowsHint says how to grant it: apps created before the manifest asked for
+// Workflows lack it until it's added on the app and accepted on each installation.
+func githubWorkflowsHint(c *store.Connection) string {
+	var sec githubSecret
+	_ = json.Unmarshal(c.Secret, &sec)
+	if sec.isPAT() {
+		return " (give the token Workflows read/write, or a classic token the workflow scope: edit it at https://github.com/settings/personal-access-tokens, then try again)"
+	}
+	return fmt.Sprintf(" (set Workflows to Read and write at %s/permissions, accept the new permission on the app's installation, then try again)", githubAppSettings(c.Account, sec))
 }
 
 // prRepoTools work on the chat's own work in one repository; when the agent names none, the

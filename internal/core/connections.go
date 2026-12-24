@@ -355,8 +355,10 @@ func GitHubManifest(base string) map[string]any {
 			"url": base, "active": false,
 		},
 		// Contents: clone and push agent branches. Pull requests: open and merge them. Issues:
-		// the issue tools. Checks and statuses: read CI results. Nothing else.
-		"default_permissions": map[string]string{"contents": "write", "pull_requests": "write", "issues": "write", "metadata": "read", "checks": "read", "statuses": "read"},
+		// the issue tools. Workflows: push branches that change .github/workflows (GitHub refuses
+		// them on Contents alone). Checks and statuses: read CI results. Nothing else: dispatching
+		// or re-running workflows would need Actions, and no tool does that.
+		"default_permissions": map[string]string{"contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write", "metadata": "read", "checks": "read", "statuses": "read"},
 		"setup_on_update":     true,
 	}
 }
@@ -706,7 +708,8 @@ func githubUser(ctx context.Context, token string) (string, int64, error) {
 }
 
 // ConnectGitHubToken validates a personal access token (fine-grained recommended: Contents,
-// Pull requests and Issues read/write, Commit statuses read; classic: the repo scope) and
+// Pull requests and Issues read/write, Commit statuses read, and Workflows read/write to
+// change workflow files; classic: the repo scope, and workflow for those) and
 // stores it as a GitHub connection named name. Fine-grained tokens can't read check runs
 // (there is no such permission for them), so CI shows "unknown" unless commit statuses fail.
 func (e *Engine) ConnectGitHubToken(ctx context.Context, name, token string) (*store.Connection, error) {

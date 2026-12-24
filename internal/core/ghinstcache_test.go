@@ -64,7 +64,7 @@ func TestGitHubInstallationIsRemembered(t *testing.T) {
 	t.Cleanup(SetGitHubAPIForTest(srv.URL))
 	t.Cleanup(func() { e.ForgetConnection("") })
 	e.ForgetConnection("")
-	sec, _ := json.Marshal(githubSecret{AppID: 99, PEM: pemKey})
+	sec, _ := json.Marshal(githubSecret{AppID: 99, Slug: "sb-app", PEM: pemKey})
 	c := &store.Connection{Kind: "github", Name: "App", BaseURL: "https://github.com", Secret: sec}
 	if err := e.st.PutConnection(c); err != nil {
 		t.Fatal(err)
@@ -120,12 +120,22 @@ func TestGitHubInstallationIsRemembered(t *testing.T) {
 		t.Fatalf("lookups after a change on GitHub: %d, want 5", lookups.Load())
 	}
 
+	// a push refused for want of the Workflows permission says where to grant it, and the next
+	// one asks for a new token: the cached one never gains a permission accepted since
+	n := mints.Load()
+	if err := e.workflowsRefused(ctx, repo("app"), "sb/t1"); !strings.Contains(err.Error(), "/settings/apps/sb-app/permissions") {
+		t.Fatalf("workflows refusal: %v", err)
+	}
+	if token("app"); mints.Load() != n+1 {
+		t.Fatalf("after the refusal: %d token requests, want one more than %d", mints.Load(), n)
+	}
+
 	// this one connection forgotten (its secret replaced): its installation and token too
 	m := mints.Load()
 	e.ForgetConnection(c.ID)
 	token("app")
-	if lookups.Load() != 6 || mints.Load() != m+1 {
-		t.Fatalf("after forgetting the connection: lookups %d (want 6), token requests %d (want %d)", lookups.Load(), mints.Load(), m+1)
+	if lookups.Load() != 7 || mints.Load() != m+1 {
+		t.Fatalf("after forgetting the connection: lookups %d (want 7), token requests %d (want %d)", lookups.Load(), mints.Load(), m+1)
 	}
 
 	// forgotten while a token is being made: that token isn't kept; and a caller that gives up
