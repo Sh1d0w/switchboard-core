@@ -246,12 +246,6 @@ func TestSkillBackedToolDescriptions(t *testing.T) {
 				have[d.Name] = true
 			}
 			for tool := range skillOf {
-				if tool == "device_start" && x.Role == "consult" { // (a consult has no device: its host chat's is its host's)
-					if have[tool] {
-						t.Errorf("a consult has %s", tool)
-					}
-					continue
-				}
 				if !have[tool] {
 					t.Errorf("a %s %s has no %s", x.Kind, x.Role, tool)
 				}

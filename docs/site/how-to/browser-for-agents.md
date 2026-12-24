@@ -61,6 +61,9 @@ bootstrap script.
 - **Files**: downloads land in `/sb/browser/downloads`; files to upload go in
   `/sb/browser/uploads` first.
 
+A [consult agent](../concepts/consult-agents.md#the-device-browser-and-docker-it-shares) or stage
+agent uses the same browser as the chat that asked it; its turn keeps the browser up too.
+
 ## Taking control
 
 When a page needs you (a sign-in, a CAPTCHA, a consent screen, a two-factor code), open the

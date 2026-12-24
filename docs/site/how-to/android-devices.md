@@ -94,6 +94,9 @@ four people can watch one device; nothing is captured while nobody watches. When
 turns the screen (a game in landscape), the picture turns with it, upright, usually within
 2 seconds; while the agent's own adb is busy with the device it can take up to about 6.
 
+A [consult agent](../concepts/consult-agents.md#the-device-browser-and-docker-it-shares) or stage
+agent works on the same device as the chat that asked it; its turn keeps the device up too.
+
 ## What stops it, and what is kept
 
 | What happens | The device | Its apps and data |

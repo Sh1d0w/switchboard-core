@@ -157,6 +157,10 @@ On a machine that can't run it (no KVM and Docker without a VM off, or the packa
 missing), the agent's instructions say so, with the reason its `docker` command gives, and
 tell it to ask you rather than install a Docker of its own.
 
+A [consult agent](../concepts/consult-agents.md#the-device-browser-and-docker-it-shares) or stage
+agent uses the same Docker as the chat that asked it: its containers, images and volumes are
+that chat's.
+
 ## The image cache
 
 Each machine keeps one image cache for all its chats: what a registry gives without a login
