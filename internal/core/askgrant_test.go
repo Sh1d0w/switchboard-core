@@ -1,13 +1,18 @@
 package core
 
 import (
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -27,6 +32,8 @@ type fakeGitHub struct {
 	t    *testing.T
 	prs  map[string]*fakePR
 	call []string
+
+	mints int // installation tokens made (a GitHub App connection)
 }
 
 func (f *fakeGitHub) handler() http.Handler {
@@ -42,6 +49,11 @@ func (f *fakeGitHub) handler() http.Handler {
 			return ""
 		}
 		switch {
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/installation"):
+			_, _ = w.Write([]byte(`{"id":7}`))
+		case r.Method == "POST" && strings.HasSuffix(r.URL.Path, "/access_tokens"):
+			f.mints++
+			_, _ = fmt.Fprintf(w, `{"token":"tok-%d","expires_at":%q}`, f.mints, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		case r.Method == "GET" && len(parts) == 5 && parts[3] == "pulls":
 			pr := f.prs[key()]
 			if pr == nil {
@@ -486,13 +498,29 @@ func TestTurnPermissionStillMergesADraft(t *testing.T) {
 }
 
 // GitHub's refusal of a merge that changes a workflow names the Workflows permission, whatever
-// the status it comes with, and never the Issues one.
+// the status it comes with, with no other guess; the next try goes out with a new token.
 func TestMergeRefusedForWorkflowsSaysSo(t *testing.T) {
-	f := newPRFixture(t, map[string]*fakePR{"app#20": {State: "open", Refuse: 403}, "app#21": {State: "open", Refuse: 422}})
-	for _, n := range []int{20, 21} {
+	f := newPRFixture(t, map[string]*fakePR{"app#20": {State: "open", Refuse: 403}, "app#21": {State: "open", Refuse: 405}, "app#22": {State: "open", Refuse: 422}})
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := f.e.repoConnection(store.Repo{URL: "https://github.com/me/app"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.Secret, _ = json.Marshal(githubSecret{AppID: 99, Slug: "sb-app",
+		PEM: string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)}))})
+	if err := f.e.st.PutConnection(conn); err != nil {
+		t.Fatal(err)
+	}
+	for i, n := range []int{20, 21, 22} {
 		out, isErr := f.tool(t, f.agent, "merge_pull_request", map[string]any{"repo": "app", "number": n})
-		if !isErr || !strings.Contains(out, "Workflows read/write") || strings.Contains(out, "Issues") {
+		if !isErr || !strings.Contains(out, "set Workflows to Read and write at") || strings.Contains(out, "Issues") || strings.Contains(out, "still be a draft") {
 			t.Errorf("#%d: %q (error=%v)", n, out, isErr)
+		}
+		if f.gh.mints != i+1 {
+			t.Errorf("#%d: %d tokens made, want a new one for each try (%d)", n, f.gh.mints, i+1)
 		}
 	}
 }

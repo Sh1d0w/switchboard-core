@@ -143,12 +143,25 @@ func (e *Engine) ForgetConnection(id string) {
 			delete(conns.probes, k)
 		}
 	}
+	dropTokensLocked(id)
+	delete(conns.botMiss, id)
+}
+
+// forgetTokens drops a connection's cached installation tokens only: its next call to GitHub
+// asks for a new one.
+func forgetTokens(id string) {
+	conns.mu.Lock()
+	defer conns.mu.Unlock()
+	conns.gen++
+	dropTokensLocked(id)
+}
+
+func dropTokensLocked(id string) {
 	for k := range conns.tokens { // (by connection, app and installation)
 		if strings.HasPrefix(k, id+":") {
 			delete(conns.tokens, k)
 		}
 	}
-	delete(conns.botMiss, id)
 }
 
 // gitHostClient refuses cross-host redirects, so tokens in custom headers (GitLab's

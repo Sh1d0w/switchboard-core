@@ -775,10 +775,10 @@ with `GET /api/v1/threads/{id}` to find its project, and notes the project's lat
   consult agent (see the concepts' "Consult agents"), and two different models are refused. A model id that's gone is refused
   ("no longer available").
 
-**Why grants:** an agent never pushes or opens a PR just because it decided to. You give that
-permission with your message, and it lasts only for the turn that message starts, on the chat's
-own branch. A coordinator passes it on to the agents it starts or messages in that turn, and
-they too may use it only for their own branch. Without a grant, or for any other branch, the
+**Why grants:** a started agent opens a draft PR of its own branch by itself; any other push or PR
+doesn't happen just because an agent decided to. You give that permission with your message, and
+it lasts only for the turn that message starts, on the chat's own branch. A coordinator passes it on to the agents it starts or messages in that turn, and
+they too may use it only for their own branch. Without a grant, or for any other branch, such a
 push waits in your inbox as an approval.
 
 <!-- source: internal/core/ctl.go:163-180, internal/core/base.go:37-46, internal/core/tools.go:142, internal/core/tools.go:371-375, internal/core/tools.go:546-549 -->

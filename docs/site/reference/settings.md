@@ -272,7 +272,7 @@ curl -X PUT http://127.0.0.1:7777/api/v1/projects/pj_abc/secrets/NPM_TOKEN \
 
 ### Commands and edits (ask mode)
 
-- `auto` ("Run freely", the default): agents run commands and edit files without asking. Each chat's container is its sandbox, and pushes still need your permission.
+- `auto` ("Run freely", the default): agents run commands and edit files without asking. Each chat's container is its sandbox, and a started agent pushes only its own work, as a draft pull request, without asking you.
 - `ask` ("Ask me first"): every command and file edit waits for your approval in the chat and the inbox. Unanswered requests are denied after 30 minutes, and when the chat stops or the server restarts.
 
 Running chats switch modes after their current turn. `swbctl` has no flag for this; use the app or `PATCH /api/v1/projects/{id}` with `{"permission": "ask"}`.

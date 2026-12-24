@@ -779,11 +779,13 @@ func TestChecksGatePendingNote(t *testing.T) {
 
 // A merge GitHub refuses because the request changes a workflow says which permission is missing.
 func TestMergePullRefusedForWorkflows(t *testing.T) {
-	f := &previewHost{head: "abc123", checks: "passing", mergeable: "clean", review: "APPROVED", mergeStatus: 403,
-		mergeMessage: "refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"}
-	e, p := previewFixture(t, f)
-	_, err := e.MergePull(context.Background(), p.ID, "app", 9, "abc123", "squash")
-	if err == nil || !strings.Contains(err.Error(), "give the token Workflows read/write") {
-		t.Fatalf("got %v", err)
+	for _, status := range []int{403, 405, 422} {
+		f := &previewHost{head: "abc123", checks: "passing", mergeable: "clean", review: "APPROVED", mergeStatus: status,
+			mergeMessage: "refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope"}
+		e, p := previewFixture(t, f)
+		_, err := e.MergePull(context.Background(), p.ID, "app", 9, "abc123", "squash")
+		if err == nil || !strings.Contains(err.Error(), "the workflow scope at https://github.com/settings/tokens") {
+			t.Errorf("%d: got %v", status, err)
+		}
 	}
 }

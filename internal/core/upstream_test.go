@@ -134,7 +134,7 @@ func TestPushRefusedForWorkflows(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, err := e.Push(context.Background(), th, "app", "")
-	if err == nil || !strings.Contains(err.Error(), "needs the Workflows permission") || strings.Contains(err.Error(), "protected") {
+	if err == nil || !strings.Contains(err.Error(), "workflow (.github/workflows/ci.yml), which needs the Workflows permission") || strings.Contains(err.Error(), "protected") {
 		t.Fatalf("got %v", err)
 	}
 }

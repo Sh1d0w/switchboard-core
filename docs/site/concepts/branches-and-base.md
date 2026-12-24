@@ -217,7 +217,7 @@ flowchart LR
   h1 -->|merge| int
   h2 -->|merge| int
   int -->|accept: fast-forward only| base
-  int -->|push_branch / open_pull_request<br/>with your permission| gh[(GitHub / GitLab)]
+  int -->|push_branch / open_pull_request| gh[(GitHub / GitLab)]
 ```
 
 <!-- source: internal/core/base.go; internal/core/tools.go:352-393 -->

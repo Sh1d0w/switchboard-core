@@ -41,7 +41,7 @@ asking only for:
 
 | Permission | Why |
 |---|---|
-| **Contents** · read & write | Clone the repositories you allow, and push agents' branches when you say so |
+| **Contents** · read & write | Clone the repositories you allow, and push the agents' branches ([what needs your permission](push-and-prs.md)) |
 | **Pull requests** · read & write | Open pull requests for finished work, and follow them |
 | **Issues** · read & write | Read and comment on issues |
 | **Workflows** · read & write | Push branches that change GitHub Actions workflows (`.github/workflows`) |
@@ -50,11 +50,17 @@ asking only for:
 | **Metadata** · read | List those repositories |
 
 **Workflows lets an agent's push change what GitHub Actions runs.** GitHub may run a changed
-workflow as soon as the branch is pushed, with the repository's Actions secrets, before anyone
-reviews it. Started agents push their own branch as a draft pull request without asking. To rule
-this out, set **Workflows** to **No access** on your app: pushes that change a workflow are then
-refused, and everything else works. To limit it, keep sensitive secrets in GitHub environments
-that need a reviewer.
+workflow as soon as the branch is pushed, before anyone reviews it. The run gets the secrets the
+repository can use (its own and those its organization shares with it), its self-hosted runners,
+and a `GITHUB_TOKEN`. Started agents push their own branch as a draft pull request without
+asking.
+
+- **To limit it:** protect the default branch, keep the repository's default workflow permission
+  read-only (**Settings → Actions → General**), and keep sensitive secrets in GitHub environments
+  that need a reviewer.
+- **To stop agents changing the workflow files,** set **Workflows** to **No access** on your app:
+  pushes that change one are then refused, and everything else works. Workflows that run a
+  branch's code (its tests, its build scripts) still run what an agent pushed.
 
 Switchboard doesn't ask for **Actions**: that separate permission is for starting, re-running
 and cancelling workflow runs, which it has no tool for. A workflow that runs on push or on pull
@@ -96,8 +102,8 @@ that changes a workflow is refused. You don't need to reinstall or reconnect it:
    Installed GitHub Apps** (an organization: its **Settings → GitHub Apps**), click
    **Configure** next to the app, and review and accept the requested permissions. GitHub also
    emails the account's owner. Until then the app keeps its old permissions.
-4. Try again. For up to an hour Switchboard may still hold a GitHub token made before the
-   change; a push or merge refused for a missing Workflows permission drops it, so the next one
+4. Try again. Switchboard may still hold a GitHub token made before the change, for up to an
+   hour; a push or merge refused for a missing Workflows permission drops it, so the next one
    uses a new token.
 
 <!-- source: internal/core/upstream.go (workflowsRefused); internal/core/issues.go (githubWorkflowsHint) -->

@@ -113,7 +113,8 @@ were not re-reviewed.
   the chat's own branch is force-updated.
 - **Permission**: the user's message carries it (composer chips, `swbctl send --allow push,pr`) and
   it lasts exactly for the turn that message starts. Without it — or for any branch other than
-  the chat's own — the user gets an approval card bound to the exact staged commit.
+  the chat's own — the user gets an approval card bound to the exact staged commit. A started
+  agent's draft of its own branch, and pushes to it while the request is open, need neither.
 - **PR/MR**: GitHub pull requests and GitLab merge requests via their APIs, including the
   "already open" case.
 
