@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -63,12 +64,65 @@ func TestBranchFiles(t *testing.T) {
 	if got := list("sb/gone", "false"); len(got.Unread) != 1 {
 		t.Errorf("a base that isn't there: %+v", got)
 	}
-	in("git branch -q -D sb/t1")
+	in(`git checkout -q sb/t1 && printf 'a\n' > main.go && rm "é new.go"`)
+	if got := list(up, "true"); len(got.Files) != 2 { // (gone.go and link)
+		t.Errorf("a file put back and a new one deleted: %+v", got)
+	}
+	in(`git checkout -q . && git checkout -q --detach && printf 'x\n' > past.go && git add -A && git commit -q -m past`)
+	if got := list(up, "false"); len(got.Files) != 5 || len(got.Unread) != 0 {
+		t.Errorf("a commit on a detached HEAD, which is what gets published: %+v", got)
+	}
+	in(`git checkout -q --detach main && printf 'x\n' > aside.go && git add -A && git commit -q -m aside`)
+	if got := list(up, "false"); len(got.Unread) != 1 {
+		t.Errorf("a detached HEAD that went another way: %+v", got)
+	}
+	in("git checkout -q --detach main && git branch -q -D sb/t1")
 	if got := list(up, "false"); len(got.Unread) != 1 {
 		t.Errorf("no branch of its own: %+v", got)
 	}
 	in("git checkout -q --orphan sb/t1 && git commit -q -m alone")
 	if got := list(up, "false"); len(got.Unread) != 1 || got.Unread[0] != "app" {
 		t.Errorf("no common history: %+v", got)
+	}
+}
+
+// Merging the base in leaves the branch's files their ids, unless it changed the same lines'
+// surroundings; a change of the chat's own, however small, doesn't.
+func TestBranchFilesAcrossBaseMerge(t *testing.T) {
+	r := newWorkspaceRig(t)
+	r.sh(`git init -q -b main "$WORK/app" && cd "$WORK/app" && seq 1 40 > main.go && printf '\0a' > bin && git add -A && git commit -q -m one &&
+		git update-ref refs/remotes/upstream/main HEAD && git checkout -q -b sb/t1 && sed -i 's/^30$/thirty/' main.go && printf '\0b' > bin && git commit -q -a -m two`)
+	gitTS, _ := filepath.Abs("git.ts")
+	list := func(uncommitted string) string {
+		t.Helper()
+		c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e",
+			`import { branchFiles } from "`+gitTS+`"; const b = await branchFiles(`+uncommitted+`); process.stdout.write(JSON.stringify([Object.entries(b.files).sort(), b.unread]))`)
+		c.Env = append(os.Environ(), "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
+		b, err := c.CombinedOutput()
+		if err != nil {
+			t.Fatalf("node: %v: %s", err, b)
+		}
+		return string(b)
+	}
+	before := list("false")
+	if !strings.Contains(before, "app/main.go") || !strings.Contains(before, "app/bin") || !strings.HasSuffix(before, ",[]]") {
+		t.Fatal(before)
+	}
+	r.sh(`cd "$WORK/app" && git checkout -q main && sed -i '1i zero' main.go && printf 'n\n' > base.go && git add -A && git commit -q -m base && git update-ref refs/remotes/upstream/main HEAD &&
+		git checkout -q sb/t1 && git merge -q --no-edit main`)
+	if got := list("false"); got != before {
+		t.Errorf("the base merged in: %s, before %s", got, before)
+	}
+	last := before
+	for _, change := range []string{`sed -i 's/^thirty$/thirty /' main.go`, `printf '\0c' > bin`, `chmod +x main.go`, `printf '\351\n' >> main.go`, `sed -i 's/\xe9/\xe8/' main.go`} {
+		r.sh(`cd "$WORK/app" && ` + change)
+		dirty := list("true")
+		if dirty == last {
+			t.Errorf("%s: not seen", change)
+		}
+		r.sh(`cd "$WORK/app" && git commit -q -a -m change`)
+		if last = list("false"); last != dirty {
+			t.Errorf("%s: %s before the commit, %s after", change, dirty, last)
+		}
 	}
 }

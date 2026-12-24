@@ -707,6 +707,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			}
 		} else {
 			e.pinReport(t) // (what accept takes: the runner published just before)
+			if err := e.stagesReported(t); err != nil {
+				return "", fmt.Errorf("not sent: Switchboard couldn't keep how this chat's stages stand (%v): report again", err)
+			}
 		}
 		if err := e.deliverMail(t, parent, "report", text, run); err != nil {
 			return "", err
@@ -719,7 +722,6 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			e.reportStatus(t, "done")
 			return stored + " You're done: end your turn now, without another message. Your runner ends when your turn does, and this chat is kept as a read-only archive.", nil
 		}
-		e.stagesReported(t)
 		// what it did goes to memory's work log (worklog.go)
 		e.logWork(t, e.maskText(t.ProjectID, s("result")))
 		e.tickReportTodos(t) // ("Report to the coordinator" is done now)
@@ -916,8 +918,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		return e.Accept(ctx, t, s("chat"), strings.ToLower(s("commit")))
 
 	case "push_branch", "open_pull_request":
-		if code := branchCode(a); code != "" && e.stageGated(t) { // (a fix pushed after its report is part of what it delivered)
-			if _, err := e.stagesOf(t, code); err != nil {
+		if branchCode(a) != "" && e.stageGated(t) { // (the code its stages are held against)
+			if _, err := e.stagesOf(t, a); err != nil {
 				return "", fmt.Errorf("Switchboard couldn't read how this chat's stages stand (%v): try again", err)
 			}
 		}

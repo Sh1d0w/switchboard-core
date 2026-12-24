@@ -67,12 +67,14 @@ same check:
 | Running | It's at work. | yes |
 | Passed, not taken in yet (`unread`) | Its report isn't acknowledged. | yes |
 | Failed | Its verdict was a fail. | yes |
-| Out of date (`stale`) | Code changed after the tester began and before a review began. | yes |
+| Out of date (`stale`) | Code changed after the tester began and before a review began, or in a file the reviewer didn't see. | yes |
 | Waits for the tester (`waiting`) | The reviewer, before the tester's pass. | yes |
 | Can't run (`blocked`) | See below. | yes |
 
 - **Fixes to the review's findings don't need another test run.** After a failed review the agent
   fixes and starts the reviewer again; after a pass, it fixes what's left and hands over.
+- **A reviewer's pass is for the files it saw.** Fixes in those need no second review. Code changed
+  in any other file does, after another test run when there's a tester.
 - **When a stage can't run, the work waits.** Two runs in a row without a verdict (its model is down
   or rate-limited, or was removed), three runs since its last pass without settling the work, or a run you ended: the
   stage is blocked, and the agent tells its coordinator. Nothing goes out with the stage left out.
@@ -82,8 +84,9 @@ same check:
   started, whoever or whatever put it there (an installer, a script, a merged branch); where git
   can't tell, from the agent's steps. An agent can't declare a stage unnecessary.
 - **A stage you set applies to tasks given after it;** one you clear stops applying at once.
-- **More work after a report** is tested and reviewed again once it changes code, also when it was asked for
-  while the agent was reporting. A fix for a failing check or a merge conflict on the request isn't.
+- **Code changed after a report** is tested and reviewed again: more work you or the coordinator ask for,
+  a review's comments on the request, or what the agent adds by itself. A fix for a failing check or a
+  merge conflict on the request isn't, until its checks pass, nor is merging the base branch in without conflicts.
 - **Plain chats** get the instructions and the reminder, never a refusal. **The coordinator** has no
   stages: it delegates. An agent too deep to start another (three levels) isn't held to them: the
   agent that started it runs them on what it takes over.

@@ -330,9 +330,31 @@ type runLedger struct {
 // ledgerChange is one change of the chat's code: by a consult agent it asked (by), or noticed
 // after a call that itself only reads (idle).
 type ledgerChange struct {
-	id   int64
-	by   string
-	idle bool
+	id    int64
+	by    string
+	idle  bool
+	files []string // the code files it is known to have changed (none: not known, or not all)
+}
+
+// codeFilesOf: the code files a step changed, as repo/path (nil: they aren't all known).
+func codeFilesOf(s toolStep, c workChange) []string {
+	files := s.TreeChanged
+	if len(files) == 0 && c.edit {
+		files = []string{strings.TrimPrefix(editPath(s.Title, s.Input), "/work/")}
+	}
+	if s.TreeMore > 0 {
+		return nil
+	}
+	return onlyCode(files)
+}
+
+func onlyCode(files []string) (out []string) {
+	for _, f := range files {
+		if changesCode(f) {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
 const ledgerEvents = 2000
@@ -429,7 +451,7 @@ func (led *runLedger) add(s toolStep, id int64) {
 	}
 	c := led.work.step(s)
 	if c.changed {
-		led.changes = append(led.changes, ledgerChange{id: id, idle: c.sh != nil && !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther})
+		led.changes = append(led.changes, ledgerChange{id: id, idle: c.sh != nil && !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther, files: codeFilesOf(s, c)})
 		led.took(s, c)
 	}
 	if s.Status == "completed" && (s.Title == "switchboard_record" || c.sh != nil && c.sh.runs && !buildOnly(s.Title)) {
@@ -478,7 +500,7 @@ func (led *runLedger) consultChanged(files []string, id int64, by string) {
 	if !codeChanged(files, 0) {
 		return
 	}
-	led.changes = append(led.changes, ledgerChange{id: id, by: by})
+	led.changes = append(led.changes, ledgerChange{id: id, by: by, files: onlyCode(files)})
 	led.Steps++ // (a step of its own: ChangeStep 0 would read as no change)
 	if led.FirstChangeID == 0 {
 		led.FirstChangeID = id

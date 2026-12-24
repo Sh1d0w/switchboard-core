@@ -148,6 +148,30 @@ func (s *stageRig) run(t *testing.T, stage, verdict string) string {
 	return id
 }
 
+func (s *stageRig) reported(t *testing.T) {
+	t.Helper()
+	if _, err := s.e.stageStates(s.agent, s.args(map[string]any{})); err != nil { // (as its report's gate)
+		t.Fatal(err)
+	}
+	if err := s.e.stagesReported(s.agent); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// news is a change of the agent's request on its host (tellAboutPull's reason).
+func (s *stageRig) news(t *testing.T, repo, reason string) {
+	t.Helper()
+	if !s.e.tellAboutPull(s.agent, &store.PullRequest{ThreadID: s.agent.ID, Repo: repo, Number: 1, Base: "main"}, "News.", reason, nil, nil) {
+		t.Fatal("not told")
+	}
+}
+
+func (s *stageRig) bothPass(t *testing.T) {
+	t.Helper()
+	s.run(t, stageTester, "pass")
+	s.run(t, stageReviewer, "pass")
+}
+
 func (s *stageRig) fail(t *testing.T, stage string) {
 	t.Helper()
 	s.e.endConsult(s.mustAsk(t, stage), outcomeFailed, "its turn ended in an error (the model or the runner failed): see its chat")
@@ -156,7 +180,7 @@ func (s *stageRig) fail(t *testing.T, stage string) {
 // check asks the three callers how the stages stand and has them agree on want ("" none).
 func (s *stageRig) check(t *testing.T, want string) {
 	t.Helper()
-	states, err := s.e.stageStates(s.agent, branchCode(s.args(map[string]any{})))
+	states, err := s.e.stageStates(s.agent, s.args(map[string]any{}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -312,7 +336,7 @@ func TestStageStates(t *testing.T) {
 		}, "tester passed", false},
 		{"stages set after its report hold its next work", "", func(t *testing.T, s *stageRig) {
 			s.edit(s.agent.ID, "app/main.go")
-			s.e.stagesReported(s.agent)
+			s.reported(t)
 			s.set(t, stageTester)
 			s.check(t, "")
 			s.say(s.lead.ID)
@@ -322,9 +346,11 @@ func TestStageStates(t *testing.T) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.run(t, stageTester, "pass")
 			s.run(t, stageReviewer, "pass")
-			s.e.stagesReported(s.agent)
-			s.edit(s.agent.ID, "app/main.go") // (a check that failed on the request, fixed)
+			s.reported(t)
+			s.news(t, "app", "failing")
+			s.edit(s.agent.ID, "app/ci.go")
 			s.check(t, "tester passed, reviewer passed")
+			s.news(t, "app", "passing")
 			s.say(s.lead.ID)
 			s.check(t, "tester passed, reviewer passed")
 			s.edit(s.agent.ID, "app/other.go")
@@ -353,7 +379,7 @@ func TestStageStates(t *testing.T) {
 			s.run(t, stageTester, "pass")
 			s.run(t, stageReviewer, "pass")
 			s.check(t, "tester passed, reviewer passed")
-			s.e.stagesReported(s.agent)
+			s.reported(t)
 			s.say(s.lead.ID)
 			s.edit(s.agent.ID, "app/README.md")
 		}, "tester passed, reviewer passed", false},
@@ -362,7 +388,7 @@ func TestStageStates(t *testing.T) {
 			s.run(t, stageTester, "pass")
 			s.run(t, stageReviewer, "pass")
 			s.check(t, "tester passed, reviewer passed")
-			s.e.stagesReported(s.agent)
+			s.reported(t)
 			s.say(s.lead.ID)
 			sh(s, "python3 tools/codemod.py", "app/other.go")
 		}, "tester missing, reviewer waiting", true},
@@ -375,10 +401,94 @@ func TestStageStates(t *testing.T) {
 			if err := s.e.st.PutMail(&store.Mail{ThreadID: s.agent.ID, FromThread: s.lead.ID, Kind: "agent", Body: "also the other one"}); err != nil {
 				t.Fatal(err)
 			}
-			s.e.stagesReported(s.agent)
+			s.reported(t)
 			s.check(t, "tester passed, reviewer passed")
 			s.edit(s.agent.ID, "app/other.go")
 		}, "tester missing, reviewer waiting", false},
+		{"more work of its own accord after the report", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.check(t, "tester passed, reviewer passed")
+			s.edit(s.agent.ID, "app/main.go")
+		}, "tester missing, reviewer waiting", false},
+		{"a review's comments on the request", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.news(t, "app", "review")
+			s.news(t, "app", "failing")
+			s.check(t, "tester passed, reviewer passed")
+			s.edit(s.agent.ID, "app/main.go")
+		}, "tester missing, reviewer waiting", false},
+		{"a review's comments waiting as it reported", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.news(t, "app", "review")
+			s.reported(t)
+			s.news(t, "app", "failing")
+			s.edit(s.agent.ID, "app/main.go")
+		}, "tester missing, reviewer waiting", false},
+		{"its own work, then a failing check", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.edit(s.agent.ID, "app/other.go")
+			s.news(t, "app", "failing")
+			s.edit(s.agent.ID, "app/main.go")
+		}, "tester missing, reviewer waiting", false},
+		{"its own work once the checks passed", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.news(t, "app", "failing")
+			s.edit(s.agent.ID, "app/main.go")
+			s.check(t, "tester passed, reviewer passed")
+			s.news(t, "app", "passing")
+			s.edit(s.agent.ID, "app/main.go")
+		}, "tester missing, reviewer waiting", false},
+		{"a second request's check fails while the first passes", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.news(t, "api", "failing")
+			s.news(t, "app", "passing")
+			s.edit(s.agent.ID, "api/main.go")
+		}, "tester passed, reviewer passed", false},
+		{"a tester alone, and a failing check", stageTester, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.run(t, stageTester, "pass")
+			s.reported(t)
+			s.news(t, "app", "conflict")
+			s.edit(s.agent.ID, "app/main.go")
+		}, "tester passed", false},
+		{"its request merged, then documentation", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.reported(t)
+			s.say(s.lead.ID)
+			s.branch = map[string]any{}
+			s.edit(s.agent.ID, "app/README.md")
+		}, "tester not_needed, reviewer not_needed", true},
+		{"a file the reviewer didn't see", stageReviewer, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.run(t, stageReviewer, "pass")
+			s.edit(s.agent.ID, "app/main.go")
+			s.check(t, "reviewer passed")
+			s.edit(s.agent.ID, "app/feature.go")
+		}, "reviewer stale", false},
+		{"a file neither saw", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.edit(s.agent.ID, "app/feature.go")
+		}, "tester stale, reviewer waiting", false},
+		{"a file neither saw, tested and reviewed", both, func(t *testing.T, s *stageRig) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.bothPass(t)
+			s.edit(s.agent.ID, "app/feature.go")
+			s.bothPass(t)
+			s.edit(s.agent.ID, "app/main.go")
+		}, "tester passed, reviewer passed", false},
 		{"tested early and often", stageTester, func(t *testing.T, s *stageRig) {
 			for i := 0; i <= maxStageRuns; i++ {
 				s.edit(s.agent.ID, "app/main.go")
@@ -591,7 +701,7 @@ func TestStagesWhoFor(t *testing.T) {
 		held bool
 	}{{s.agent, true, true}, {plain, true, false}, {s.lead, false, false}} {
 		s.edit(c.th.ID, "app/main.go")
-		if states, err := s.e.stageStates(c.th, ""); err != nil || (len(states) > 0) != c.held {
+		if states, err := s.e.stageStates(c.th, nil); err != nil || (len(states) > 0) != c.held {
 			t.Errorf("%s held: %v %v", c.th.Kind, states, err)
 		}
 		if got := s.e.stagesSection(p, c.th) != ""; got != c.told {
@@ -723,6 +833,20 @@ func TestStageGateStoreFails(t *testing.T) {
 }
 
 // Its line with the report names every stage.
+// A chat deleted while its stages are read isn't given its record back.
+func TestStageRecordOfADeletedChat(t *testing.T) {
+	s := newStageRig(t, stageTester)
+	if err := s.e.DeleteChat(s.agent.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.e.updateStages(s.agent.ID, func(r *stageRecord) { r.Reported = 1 }); err == nil {
+		t.Error("kept")
+	}
+	if v, _ := s.e.st.SettingErr(stagesKey(s.agent.ID)); v != "" {
+		t.Errorf("left behind: %s", v)
+	}
+}
+
 func TestStagesLine(t *testing.T) {
 	got := stagesLine([]stageState{{Stage: stagePlanner, State: stageSkipped, Detail: "the agent didn't call it"}, {Stage: stageTester, State: stagePassed}})
 	if want := "Stages: planner skipped (the agent didn't call it), tester passed."; got != want {

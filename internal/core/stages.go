@@ -90,11 +90,13 @@ type stageRun struct {
 	Tested  string `json:"tested,omitempty"` // a reviewer's: the tester's run it followed
 	Was     string `json:"was,omitempty"`    // the branch's code (branchCode) when it started
 	Is      string `json:"is,omitempty"`     // ... and when it reported
-	Verdict string `json:"verdict,omitempty"`
-	Acked   bool   `json:"acked,omitempty"`
-	Outcome string `json:"outcome,omitempty"`
-	Why     string `json:"why,omitempty"`
-	Cut     bool   `json:"cut,omitempty"` // its container or the server stopped: not the stage's failure
+	// Files: the code files a reviewer had before it (nil not known): its pass is for these
+	Files   []string `json:"files,omitempty"`
+	Verdict string   `json:"verdict,omitempty"`
+	Acked   bool     `json:"acked,omitempty"`
+	Outcome string   `json:"outcome,omitempty"`
+	Why     string   `json:"why,omitempty"`
+	Cut     bool     `json:"cut,omitempty"` // its container or the server stopped: not the stage's failure
 }
 
 func (r stageRun) over() bool     { return r.Outcome != "" || r.reported() }
@@ -111,9 +113,16 @@ type stageRecord struct {
 	Code      string     `json:"code,omitempty"`    // the code when its runner last told, at CodeAt
 	CodeAt    int64      `json:"code_at,omitempty"`
 	Reported  int64      `json:"reported,omitempty"`  // its newest event when it last reported
-	Delivered string     `json:"delivered,omitempty"` // the code it reported, with what it fixed since without being asked for more
-	FollowUp  bool       `json:"follow_up,omitempty"` // more work was already waiting for it then
+	Delivered string     `json:"delivered,omitempty"` // the code it reported, with the fixes for its request since, up to DeliveredAt
+	FollowUp  bool       `json:"follow_up,omitempty"` // more work was asked for: waiting for it then, or a review's comments since
 	Reminded  bool       `json:"reminded,omitempty"`  // of the planner, in this task
+
+	Files       []string `json:"files,omitempty"` // the code files, with Code
+	DeliveredAt int64    `json:"delivered_at,omitempty"`
+	// Fix: per repository, when its request was first told to have a failing check or a conflict
+	// (gone once its checks pass). Reviewed: when a review's comments last came.
+	Fix      map[string]int64 `json:"fix,omitempty"`
+	Reviewed int64            `json:"reviewed,omitempty"`
 }
 
 const noCode = "none"
@@ -122,21 +131,31 @@ const noCode = "none"
 // file with its content's id): the same name, the same code. noCode when it changed none; "" when
 // the runner couldn't tell (or is an older one).
 func branchCode(a map[string]any) string {
+	code, _ := branchCodeFiles(a)
+	return code
+}
+
+// branchCodeFiles is branchCode with the files' paths, sorted.
+func branchCodeFiles(a map[string]any) (string, []string) {
 	files, ok := a["branch_files"].(map[string]any)
 	if unread, _ := a["branch_unread"].([]any); !ok || len(unread) > 0 {
-		return ""
+		return "", nil
 	}
-	var code []string
-	for f, id := range files {
+	var names []string
+	for f := range files {
 		if changesCode(f) {
-			code = append(code, fmt.Sprintf("%s\x00%v", f, id))
+			names = append(names, f)
 		}
 	}
-	if len(code) == 0 {
-		return noCode
+	if len(names) == 0 {
+		return noCode, nil
 	}
-	slices.Sort(code)
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join(code, "\x00"))))
+	slices.Sort(names)
+	h := sha256.New()
+	for _, f := range names {
+		fmt.Fprintf(h, "%s\x00%v\x00", f, files[f])
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), names
 }
 
 // stageState is how one stage stands, as the refusals, the report's line and the apps say it.
@@ -168,6 +187,9 @@ func (e *Engine) updateStages(id string, f func(*stageRecord)) (stageRecord, err
 	defer l.Unlock()
 	r, _, err := e.stageRec(id)
 	if err != nil {
+		return r, err
+	}
+	if _, err := e.st.Thread(id); err != nil { // (deleted meanwhile: its record isn't written back)
 		return r, err
 	}
 	f(&r)
@@ -295,9 +317,10 @@ type stageMsg struct {
 	user bool
 }
 
-// stagesOf reads a chat's stages. code: the branch's code as its runner tells it now ("" not
-// told); without it what was last told holds until the next change.
-func (e *Engine) stagesOf(t *store.Thread, code string) (*stageView, error) {
+// stagesOf reads a chat's stages. a: the call that asks, with the branch's files as its runner
+// tells them (nil none); without them what was last told holds until the next change.
+func (e *Engine) stagesOf(t *store.Thread, a map[string]any) (*stageView, error) {
+	code, files := branchCodeFiles(a)
 	p, err := e.st.Project(t.ProjectID)
 	if err != nil {
 		return nil, err
@@ -328,32 +351,30 @@ func (e *Engine) stagesOf(t *store.Thread, code string) (*stageView, error) {
 			r.Changed = max(r.Changed, v.led.changes[n-1].id)
 		}
 		if code != "" && at >= r.CodeAt {
-			r.Code, r.CodeAt = code, max(at, 1)
+			r.Code, r.Files, r.CodeAt = code, files, max(at, 1)
 		}
 		if r.Reported == 0 {
 			return
 		}
-		// more work asked after its report is a task of its own once it changes code: the passes
-		// from before don't cover it
-		since := int64(0)
-		if r.FollowUp {
-			since = r.Reported
-		} else if i := slices.IndexFunc(v.said, func(m stageMsg) bool { return m.id > r.Reported }); i >= 0 {
-			since = v.said[i].id
-		}
-		switch {
-		case since == 0:
-			if code != "" && r.codeKnown() {
+		// code it changes after its report is a task of its own, which the passes from before
+		// don't cover, but for what its request's checks or a conflict had it fix
+		since := max(r.Reported, r.DeliveredAt)
+		asked := r.FollowUp || slices.ContainsFunc(v.said, func(m stageMsg) bool { return m.id > r.Reported })
+		if !asked && r.fixing(since, v.led.changes) {
+			r.DeliveredAt = at
+			if r.codeKnown() {
 				r.Delivered = r.Code
 			}
-		case r.changedFrom(r.Delivered, since):
+			return
+		}
+		if r.changedFrom(r.Delivered, since) {
 			r.Since, r.Base, r.Slots = since, r.Delivered, setStages(p)
-			r.Reported, r.Delivered, r.FollowUp = 0, "", false
+			r.Reported, r.Delivered, r.DeliveredAt, r.FollowUp = 0, "", 0, false
 		}
 	}
 	next := rec
 	turn(&next)
-	if v.gated && (next.Changed != rec.Changed || next.Code != rec.Code || next.CodeAt != rec.CodeAt || next.Since != rec.Since || next.Delivered != rec.Delivered) {
+	if v.gated && (next.Changed != rec.Changed || next.Code != rec.Code || next.CodeAt != rec.CodeAt || next.Since != rec.Since || next.Delivered != rec.Delivered || next.DeliveredAt != rec.DeliveredAt) {
 		if next, err = e.updateStages(t.ID, turn); err != nil {
 			return nil, err
 		}
@@ -373,10 +394,53 @@ func (r *stageRecord) codeKnown() bool { return r.Code != "" && r.CodeAt >= r.Ch
 // changedFrom: the code isn't base any more; where that isn't known, a step changed code after
 // the event since.
 func (r *stageRecord) changedFrom(base string, since int64) bool {
-	if r.codeKnown() && base != "" {
+	switch {
+	case r.codeKnown() && r.Code == noCode: // (its request was merged, or it took everything back)
+		return false
+	case r.codeKnown() && base != "":
 		return r.Code != base
 	}
 	return r.Changed > since
+}
+
+// fixing: a request of its is to be fixed, and it had changed nothing of its own accord since
+// its report (or the last fix) when it heard.
+func (r *stageRecord) fixing(since int64, changes []ledgerChange) bool {
+	var told int64
+	for _, at := range r.Fix {
+		if told == 0 || at < told {
+			told = at
+		}
+	}
+	return told > 0 && !slices.ContainsFunc(changes, func(c ledgerChange) bool { return c.id > since && c.id <= told })
+}
+
+// stagePullNews notes what a request's news asks of the chat (tellAboutPull's reason): a fix for
+// a failing check or a conflict belongs to the work it reported, a review's comments are new work.
+func (e *Engine) stagePullNews(t *store.Thread, repo, reason string) error {
+	if !e.stageGated(t) || reason == "closed" || reason == "merged" {
+		return nil
+	}
+	at, err := e.lastEvent(t.ID)
+	if err != nil {
+		return err
+	}
+	_, err = e.updateStages(t.ID, func(r *stageRecord) {
+		switch reason {
+		case "conflict", "failing":
+			if r.Fix[repo] == 0 {
+				if r.Fix == nil {
+					r.Fix = map[string]int64{}
+				}
+				r.Fix[repo] = max(at, 1)
+			}
+		case "passing":
+			delete(r.Fix, repo)
+		default:
+			r.Reviewed, r.FollowUp = max(at, 1), true
+		}
+	})
+	return err
 }
 
 // runs: a stage's runs in the task the chat is on.
@@ -437,6 +501,9 @@ func (v *stageView) blocked(stage string) (why string, again bool) {
 // the tester's own commands left, and the chat's reads that noticed files move while it ran, are
 // not the chat's change.
 func (v *stageView) stale(r stageRun) bool {
+	if v.rec.Reported > 0 { // (reported on this pass: what changes since is a fix for its request, or a new task)
+		return false
+	}
 	if v.led.oldest > r.Start && v.led.cut { // (steps since are out of reach)
 		return true
 	}
@@ -453,10 +520,56 @@ func (v *stageView) stale(r stageRun) bool {
 	return r.Is != "" && v.rec.codeKnown() && v.rec.Code != r.Is && v.rec.Code != r.Was
 }
 
+// reviewed: a review has begun on what the tester's run passed, and no code came after its pass
+// that it didn't see.
 func (v *stageView) reviewed(tester string) bool {
 	return slices.ContainsFunc(v.runs(stageReviewer), func(r stageRun) bool {
-		return r.Tested == tester && (r.reported() || !r.over())
+		return r.Tested == tester && (r.reported() || !r.over()) && (r.Verdict != verdictPass || v.unseen(r) == "")
 	})
+}
+
+// unseen: a code file changed since a review that it didn't have before it ("" none): its pass
+// is for the files it saw, fixes in them included.
+func (v *stageView) unseen(r stageRun) string {
+	if v.rec.Reported > 0 { // (as stale)
+		return ""
+	}
+	seen := map[string]bool{}
+	for _, f := range r.Files {
+		seen[f] = true
+	}
+	for _, c := range v.led.changes {
+		if c.id <= r.Start || c.by == r.Consult {
+			for _, f := range c.files {
+				seen[f] = true
+			}
+		}
+	}
+	if len(r.Files) > 0 && v.rec.codeKnown() {
+		for _, f := range v.rec.Files {
+			if !seen[f] {
+				return f
+			}
+		}
+		return ""
+	}
+	if v.led.oldest > r.Start && v.led.cut {
+		return "a file changed too long ago to tell"
+	}
+	for _, c := range v.led.changes {
+		if c.id <= r.Start || c.by == r.Consult || c.idle && (r.End == 0 || c.id <= r.End) {
+			continue
+		}
+		if len(c.files) == 0 {
+			return "a file its steps don't name"
+		}
+		for _, f := range c.files {
+			if !seen[f] {
+				return f
+			}
+		}
+	}
+	return ""
 }
 
 // state says how a stage stands.
@@ -492,7 +605,17 @@ func (v *stageView) state(stage string) stageState {
 	if stage == stageReviewer && v.needs(stageTester) {
 		testerOK = v.state(stageTester).State == stagePassed
 	}
-	if last.Verdict == verdictPass && testerOK && !(stage == stageTester && !v.reviewed(last.Consult) && v.stale(last)) {
+	outdated := "" // why its pass no longer covers the work
+	if last.Verdict == verdictPass {
+		if stage == stageReviewer {
+			if f := v.unseen(last); f != "" {
+				outdated = "code changed in a file it didn't see: " + f
+			}
+		} else if !v.reviewed(last.Consult) && v.stale(last) {
+			outdated = "code changed after it began"
+		}
+	}
+	if last.Verdict == verdictPass && testerOK && outdated == "" {
 		s.Consult = last.Consult
 		if !last.Acked {
 			return set(stageUnread, "its report isn't acknowledged")
@@ -506,7 +629,7 @@ func (v *stageView) state(stage string) stageState {
 	case !testerOK:
 		return set(stageWaiting, "the tester hasn't passed")
 	case last.Verdict == verdictPass:
-		return set(stageStale, "code changed after it began")
+		return set(stageStale, outdated)
 	case last.Verdict == verdictFail:
 		return set(stageFailed, "it found something to fix")
 	case len(runs) > 0:
@@ -532,12 +655,12 @@ func (v *stageView) states() []stageState {
 }
 
 // stageStates is the one answer to how a chat's stages stand: report, ready for review and the
-// request's gates all read it. code: branchCode of the call that asks ("" none).
-func (e *Engine) stageStates(t *store.Thread, code string) ([]stageState, error) {
+// request's gates all read it. a: the call that asks (stagesOf).
+func (e *Engine) stageStates(t *store.Thread, a map[string]any) ([]stageState, error) {
 	if !e.stageGated(t) {
 		return nil, nil
 	}
-	v, err := e.stagesOf(t, code)
+	v, err := e.stagesOf(t, a)
 	if err != nil {
 		return nil, err
 	}
@@ -553,7 +676,7 @@ func (e *Engine) stageStates(t *store.Thread, code string) ([]stageState, error)
 // stageGate refuses what hands a change over (then: "report", "mark it ready") while a stage it
 // needs hasn't passed. There's no way round it, and no count after which it gives way.
 func (e *Engine) stageGate(t *store.Thread, a map[string]any, then string) ([]stageState, error) {
-	states, err := e.stageStates(t, branchCode(a))
+	states, err := e.stageStates(t, a)
 	if err != nil {
 		return nil, fmt.Errorf("Switchboard couldn't read how this chat's stages stand (%v): try again", err)
 	}
@@ -576,7 +699,7 @@ func stageAsk(s stageState, then string) string {
 	case stageFailed:
 		return fmt.Sprintf("not yet: the %s failed this work. Fix what its report says, commit, run your checks again, then %s again, and %s once it passes.", s.Stage, start, then)
 	case stageStale:
-		return fmt.Sprintf("not yet: you changed code after the tester began, so its pass doesn't cover this work. Commit, run your checks, then %s again, and %s once it passes.", start, then)
+		return fmt.Sprintf("not yet: the %s's pass doesn't cover this work (%s). Commit, run your checks, then %s again, and %s once it passes.", s.Stage, s.Detail, start, then)
 	case stageBlocked:
 		return fmt.Sprintf("blocked: this project requires its %s, and %s. This can't be skipped. Tell the agent that started you in a message "+
 			"(switchboard_send_message, urgent) what is blocked and why, so the user can fix the model or change the setting, then end your turn. Don't try to %s again until you hear back.", s.Stage, s.Detail, then)
@@ -600,29 +723,43 @@ func stagesLine(states []stageState) string {
 	return "Stages: " + strings.Join(parts, ", ") + "."
 }
 
-// stagesReported: the chat's report went: work asked of it after this is new (stagesOf), and
+// stagesReported: the chat's report goes out: code it changes after this is new work (stagesOf),
 // held to the stages set by then, also when the project had none before.
-func (e *Engine) stagesReported(t *store.Thread) {
+func (e *Engine) stagesReported(t *store.Thread) error {
 	if !e.stageGated(t) {
-		return
+		return nil
 	}
 	at, err := e.lastEvent(t.ID)
 	if err != nil {
-		return
+		return err
 	}
-	mail, _ := e.st.WaitingMail(t.ID)
-	more := slices.ContainsFunc(mail, func(m store.Mail) bool { return m.Kind == "user" || m.FromThread == t.ParentID })
-	_, _ = e.updateStages(t.ID, func(r *stageRecord) {
-		r.Reported, r.Delivered, r.FollowUp, r.Reminded = at, "", more, false
+	mail, err := e.st.WaitingMail(t.ID)
+	if err != nil {
+		return err
+	}
+	asked, news := false, false
+	for _, m := range mail {
+		asked = asked || m.Kind == "user" || m.FromThread == t.ParentID
+		news = news || m.Kind == prMailKind
+	}
+	if _, err := e.updateStages(t.ID, func(r *stageRecord) {
+		r.Reported, r.Delivered, r.DeliveredAt, r.Reminded = at, "", 0, false
+		r.FollowUp = asked || news && r.Reviewed > 0
+		if !news {
+			r.Reviewed, r.Fix = 0, nil
+		}
 		if r.codeKnown() {
 			r.Delivered = r.Code
 		}
-	})
+	}); err != nil {
+		return err
+	}
 	if rt := e.liveRuntime(t.ID); rt != nil {
 		rt.mu.Lock()
 		rt.stage.planned = false
 		rt.mu.Unlock()
 	}
+	return nil
 }
 
 // ---------- starting one ----------
@@ -647,8 +784,8 @@ func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map
 	l := e.lock("consultreq:" + t.ID)
 	l.Lock()
 	defer l.Unlock()
-	code := branchCode(a)
-	v, err := e.stagesOf(t, code)
+	code, files := branchCodeFiles(a)
+	v, err := e.stagesOf(t, a)
 	if err != nil {
 		return "", fmt.Errorf("not started: Switchboard couldn't read how this chat's stages stand (%v): try again", err)
 	}
@@ -665,6 +802,9 @@ func (e *Engine) requestStage(rt *threadRT, t *store.Thread, stage string, a map
 		return "", fmt.Errorf("not started: %w", err)
 	}
 	run := stageRun{Stage: stage, Model: model, Start: at, Tested: tested, Was: code}
+	if stage == stageReviewer {
+		run.Files = files
+	}
 	host, m, err := e.stageHost(t, model)
 	if err != nil { // (it counts as a run that failed: twice, and the stage is blocked)
 		run.End, run.Outcome, run.Why = at, outcomeFailed, err.Error()
@@ -747,7 +887,7 @@ func (v *stageView) mayStart(stage string) (tested string, err error) {
 	case stageUnread:
 		return "", errors.New(stageAsk(s, "go on"))
 	case stagePassed:
-		if stage != stagePlanner && !v.stale(v.lastPass(stage)) {
+		if last := v.lastPass(stage); stage != stagePlanner && !v.stale(last) {
 			return "", fmt.Errorf("not started: the %s passed this work and no code changed since", stage)
 		}
 	case stageWaiting:
@@ -803,6 +943,10 @@ func (e *Engine) stageVerdict(t *store.Thread, a map[string]any) (string, error)
 			return "", errors.New("a pass needs the change exercised: you ran nothing that does more than build or lint it. Run its tests and the change itself, then report")
 		}
 		if len(led.wrote) > 0 && !e.stagePutBack(t, branchCode(a)) {
+			if run := e.consultRec(t.ID).Run; branchCode(a) == "" || run == nil || run.Was == "" {
+				return "", fmt.Errorf("you changed %s, and git can't tell Switchboard whether you put it back (a repository has no branch of the chat's, or no base to compare with). "+
+					"Report verdict \"fail\": say what you found, and that this is the reason if you found nothing wrong. The agent that asked you must get its repositories back on its branch and have it tested again", fileList(led.wrote))
+			}
 			return "", fmt.Errorf("a tester doesn't pass its own fix: you changed %s. Report verdict \"fail\" and say what was wrong and what you changed: "+
 				"the agent takes the fix over and has it tested again", fileList(led.wrote))
 		}
@@ -981,7 +1125,7 @@ var stageWhen = map[string]string{
 	stageTester: "When you changed code, committed it and your own checks pass. It runs and exercises the change. On a fail, fix what it found, commit and start it again. " +
 		"Changing code after its pass and before the review means testing again.",
 	stageReviewer: "When you changed code, after the tester's pass when there's a tester. It reviews the change against the whole codebase. Fix every finding and run your checks again; " +
-		"on a fail, start it again after the fixes. Small fixes after a pass need no second round.",
+		"on a fail, start it again after the fixes. Fixes after a pass, in the files it saw, need no second round; code in any other file does, tested again first when there's a tester.",
 }
 
 func stageName(stage string) string { return strings.ToUpper(stage[:1]) + stage[1:] }
