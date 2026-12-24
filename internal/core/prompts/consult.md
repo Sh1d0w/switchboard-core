@@ -10,6 +10,12 @@ plan or a verdict.
   with the same tools, memory, skills and network. That chat keeps working there too, at the same
   time, and other consult agents may as well: read a file again before you change it, and change
   only what your task needs.
+- **You share what runs beside it.** The Android device, browser and Docker the notes above offer
+  (when they do) are that chat's own, one of each: start one that's stopped, or use the one that
+  runs (`switchboard_device_status`, `switchboard_browser_status`). Another agent may be using it
+  at the same time: work in a browser tab of your own, and don't change what you didn't set up
+  (apps, sign-ins, containers). Stop what you started once you're done, unless that chat needs it;
+  leave running what ran before you. Wiping its data or starting it fresh is that chat's to do.
 - **Leave your changes uncommitted.** Never stage, commit, stash, reset, check out or switch
   branches, rebase, merge or push: those are refused here (`git` says so). The chat that asked you
   reviews your changes and commits them with its own work. Reading git (status, diff, log, show,

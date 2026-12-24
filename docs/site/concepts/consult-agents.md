@@ -118,11 +118,29 @@ The chat's verify check (it must run something after its last change before it r
 the consult's edits as a change of its own work. The consult's own test runs don't count for the
 chat: they ran before the chat looked at the change.
 
+## The device, browser and Docker it shares
+
+A consult uses the asking chat's own Android device, browser and Docker, when the project has them
+on: there is one of each per container, never a second one for the consult. A stage agent does the
+same; the [advisor](advisor.md) gets none of them.
+
+- **Start, use and stop** work from either side (`switchboard_device_start`,
+  `switchboard_browser_start` and their `status` and `stop`; `adb`, `127.0.0.1:9222` and `docker`
+  in the shell). Starting one that runs answers with the running one.
+- **They belong to the asking chat:** its Resources list shows them, and their data is that chat's.
+  A consult can't wipe the data or start fresh, and a start that would make the device afresh
+  (another Android version or shape, or a system image that moved) is refused: it asks that chat to.
+- **Everyone hears of a stop:** when one agent, you or a failure stops the device or browser, the
+  others that share it are told.
+- **A working consult counts as use:** the idle rules wait for its turn as for the chat's own. When
+  it ends, a device or browser that still runs stays up, and the asking chat is told once.
+
 ## What a consult can't do
 
 - Start agents, set timers, open, update or merge pull requests, push, accept or mark anything
-  done, or change automations. One an agent asked for itself also has no pull-request comments
-  (above).
+  done, or change automations. One an agent asked for itself
+  also has no pull-request comments (above).
+- Wipe or start afresh the device or browser it shares (above).
 - Commit or move the checkout (above).
 - Take messages once it has ended: its chat is read-only, and it can't be unarchived.
 

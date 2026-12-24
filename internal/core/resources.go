@@ -863,8 +863,8 @@ func stoppedNoteOf(kind string) string {
 	return stoppedNote
 }
 
-// tellAgent tells a chat's agent what the user did to its Docker, with its next tool result
-// (or its next turn).
+// tellAgent tells a chat's agent, and the consults that share its container, what became of
+// its resources, with their next tool result (or next turn).
 func (e *Engine) tellAgent(thread, note string) {
 	t, err := e.st.Thread(thread)
 	if err != nil {
@@ -873,6 +873,7 @@ func (e *Engine) tellAgent(thread, note string) {
 	// (a note: it starts no turn; the runner hands it over with the next tool result)
 	_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail,
 		Body: note})
+	e.tellGuests(t.ID, "", note+sharedNote)
 }
 
 // ErrResourceRunning: a running resource's disk can't be freed.
@@ -1642,13 +1643,14 @@ func (e *Engine) cleanResource(ctx context.Context, mid, kind, id string) (*Clea
 // dockerPreamble is the agent's line about Docker for agents ("" when it has none: its
 // project has it off, or its container started without it and hasn't started again).
 func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
-	if !dockerOn(p) || leanChat(t) || isConsult(t) {
+	host := e.resourceChat(t)
+	if !dockerOn(p) || host == nil {
 		return ""
 	}
-	if v, ok := e.dockerChats.Load(t.ID); ok && !v.(bool) {
+	if v, ok := e.dockerChats.Load(host.ID); ok && !v.(bool) {
 		return ""
 	}
-	if c := e.dockerKnown(e.chatMachine(t)); c != nil {
+	if c := e.dockerKnown(e.chatMachine(host)); c != nil {
 		switch {
 		case c.Tier == chatvm.TierCompose:
 			return composePreamble

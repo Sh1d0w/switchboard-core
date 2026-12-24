@@ -70,21 +70,33 @@ func (e *Engine) runningDevice(thread string) (Resource, bool) {
 // running is mentioned once per start, with the next turn's context (a note: it starts no
 // turn of its own).
 func (e *Engine) deviceTurnEnded(t *store.Thread) {
+	if isConsult(t) { // (its host's device; the host hears that it runs once the consult has ended, consultLeftRunning)
+		if host := e.resourceChat(t); host != nil {
+			e.devTurnEnded.Store(host.ID, time.Now())
+		}
+		return
+	}
 	e.devTurnEnded.Store(t.ID, time.Now())
-	r, ok := e.runningDevice(t.ID)
+	e.remindDevice(t.ID, "")
+}
+
+// remindDevice mentions a chat's running device to it, once per start (why: what came
+// before, "" its turn's end).
+func (e *Engine) remindDevice(thread, why string) {
+	r, ok := e.runningDevice(thread)
 	if !ok {
 		return
 	}
-	if v, ok := e.devReminded.Load(t.ID); ok && v.(int64) == r.StartedAt {
+	if v, ok := e.devReminded.Load(thread); ok && v.(int64) == r.StartedAt {
 		return
 	}
-	e.devReminded.Store(t.ID, r.StartedAt)
+	e.devReminded.Store(thread, r.StartedAt)
 	mem := ""
 	if r.Memory != nil && r.Memory.Used > 0 {
 		mem = fmt.Sprintf(" (%.1f GB)", float64(r.Memory.Used)/(1<<30))
 	}
-	_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail,
-		Body: deviceRunningNote + mem + ": stop it with switchboard_device_stop if you're done testing."})
+	_ = e.st.PutMail(&store.Mail{ThreadID: thread, FromThread: "system", Kind: store.NoteMail,
+		Body: deviceRunningNote + mem + why + ": stop it with switchboard_device_stop if you're done testing."})
 }
 
 // deviceRunningNote starts the reminder (dropped when the device stops before it's read).
@@ -105,7 +117,7 @@ func (e *Engine) quietIdle(ctx context.Context, now time.Time) {
 	quiet := time.Duration(min) * time.Minute
 	for _, r := range e.resourcesOf(func(r Resource) bool { return r.Kind == KindAndroid && r.State == ResRunning && !r.Stale }) {
 		t, err := e.st.Thread(r.ThreadID)
-		if err != nil || e.inTurn(t) {
+		if err != nil || e.boxInTurn(t.ID) {
 			continue
 		}
 		since := time.UnixMilli(max(r.LastUsedAt, r.StartedAt))

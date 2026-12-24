@@ -238,7 +238,12 @@ type StartOpts struct {
 	API     int
 	Profile string
 	Fresh   bool // start from the base again: this chat's apps and data go
-	Limit   int  // devices at once on this machine (0: no limit)
+	// OrAPI and OrProfile are for a start that names no API or Profile: those of the chat's
+	// device while it runs (kept by Keep, stopped too), else these.
+	OrAPI     int
+	OrProfile string
+	Keep      bool // never drop the device's apps and data: ErrKeep instead (a consult's start of its host's)
+	Limit     int  // devices at once on this machine (0: no limit)
 	// Holder names a chat for a refusal ("Fix login"); nil: its id.
 	Holder func(thread string) string
 }
@@ -253,25 +258,19 @@ func (e ErrLimit) Error() string {
 // ErrOther: the chat's device runs with another version or shape.
 var ErrOther = errors.New("this chat's device runs with another API level or shape: stop it first (switchboard_device_stop)")
 
+// ErrKeep: a start that must keep the apps and data there would have made the device afresh.
+var ErrKeep = errors.New("this would start the device afresh, dropping its apps and data (they belong to the chat you share it with): " +
+	"start it without naming a version or shape; if that is refused too, ask that chat to start it (switchboard_send_message)")
+
 // Start starts the chat's device (or answers at once if it runs as asked), preparing what
 // it needs first. The chat must be attached (its socket served).
 func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts) (Status, error) {
 	if !validThread(thread) {
 		return Status{}, errors.New("bad chat id")
 	}
-	if o.Profile == "" {
-		o.Profile = DefaultProfile
-	}
-	if o.API == 0 {
-		o.API = pins.DefaultAPI
-	}
-	im, ok := pins.Image(o.API)
-	if !ok {
-		return Status{}, fmt.Errorf("API level %d isn't offered here (offered: %s)", o.API, sortedAPIs())
-	}
-	prof, ok := ProfileByID(o.Profile)
-	if !ok {
-		return Status{}, fmt.Errorf("unknown shape %q (phone, phone_hd, tablet)", o.Profile)
+	// (what is named; the rest is looked at once it is known: a running device's own needs none)
+	if _, _, err := (StartOpts{API: o.API, Profile: o.Profile}).resolve(0, ""); err != nil {
+		return Status{}, err
 	}
 	if c := m.Capability(); c.Tier != TierDevice {
 		return Status{}, errors.New("Android devices can't run on " + m.machine() + ": " + c.Reason)
@@ -301,7 +300,8 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 			}
 		}
 		if d.state == Running || d.state == Stopping {
-			same := d.api == o.API && d.profile == o.Profile && !o.Fresh
+			named := (o.API == 0 || o.API == d.api) && (o.Profile == "" || o.Profile == d.profile)
+			same := named && !o.Fresh
 			state := d.state
 			m.mu.Unlock()
 			if state == Stopping {
@@ -313,7 +313,7 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 				}
 			}
 			if !same {
-				if o.Fresh && d.api == o.API && d.profile == o.Profile {
+				if o.Fresh && named {
 					return Status{}, errors.New("the device runs: stop it first to start it fresh")
 				}
 				return Status{}, ErrOther
@@ -338,6 +338,19 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 				}
 				return Status{}, ErrLimit{Machine: m.machine(), Holders: strings.Join(holders, ", ")}
 			}
+		}
+		api, profile := 0, ""
+		there := exists(m.devDir(thread))
+		if o.Keep && there {
+			api, profile = d.api, d.profile
+		}
+		im, prof, err := o.resolve(api, profile)
+		if err == nil && o.Keep && there && (o.Fresh || d.base != BaseID(im, prof.ID)) {
+			err = ErrKeep
+		}
+		if err != nil {
+			m.mu.Unlock()
+			return Status{}, err
 		}
 		// The start runs on its own clock: a caller that stops waiting (the agent's tool
 		// answers "still preparing" after a few minutes) leaves it going, and a second call
@@ -370,7 +383,7 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 			return Status{}, ctx.Err()
 		}
 		m.mu.Lock()
-		err := d.bootErr
+		err = d.bootErr
 		m.mu.Unlock()
 		if err != nil {
 			return Status{}, err
@@ -378,6 +391,22 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 		s, _ := m.Get(thread)
 		return s, nil
 	}
+}
+
+// resolve is the version and shape to start: the ones named, else the given device's (0 and
+// "": none), else the caller's defaults, else the server's.
+func (o StartOpts) resolve(api int, profile string) (SystemImage, Profile, error) {
+	api = cmp.Or(o.API, api, o.OrAPI, pins.DefaultAPI)
+	im, ok := pins.Image(api)
+	if !ok {
+		return im, Profile{}, fmt.Errorf("API level %d isn't offered here (offered: %s)", api, sortedAPIs())
+	}
+	profile = cmp.Or(o.Profile, profile, o.OrProfile, DefaultProfile)
+	prof, ok := ProfileByID(profile)
+	if !ok {
+		return im, prof, fmt.Errorf("unknown shape %q (phone, phone_hd, tablet)", profile)
+	}
+	return im, prof, nil
 }
 
 // startTimeout bounds a start, its preparation included (a first download of 2 GB or more

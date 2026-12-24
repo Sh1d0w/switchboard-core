@@ -26,8 +26,10 @@ import (
 // browser's capability, resources and refusals in reports); 6: machine token rotation (a
 // token's 90 days, then a 30-day rotate-only grace; hello says rotate_required, and
 // POST /machine/v1/token/rotate gives the machine its new token); 7: Claude Code for a
-// Claude subscription (a start's claude and claude_model, its answer's image_id)
-const ProtocolVersion = 7
+// Claude subscription (a start's claude and claude_model, its answer's image_id); 8: the
+// "device" command's or_api, or_profile and keep (a start that names no version or shape,
+// and a consult's)
+const ProtocolVersion = 8
 
 // Version identifies this build's runner, base image and protocol: a machine and its control
 // plane must match. RunnerVersion identifies this build's runner alone. Chat containers are

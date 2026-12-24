@@ -221,6 +221,7 @@ func (a *Agent) stopChat(threadID string, restart bool) {
 	a.mu.Lock() // let go first: from now on it isn't reported running
 	ch := a.chats[threadID]
 	delete(a.chats, threadID)
+	delete(a.consults, threadID)
 	delete(a.busy, threadID) // (its turn state goes with it: a new container starts at /hello)
 	a.mu.Unlock()
 	// this machine's container only: a control plane (or another machine) on the same Docker
@@ -494,19 +495,23 @@ func (a *Agent) ctl(s savedChat) http.Handler {
 // observeCtl records a chat's turn state from the control calls its runner makes (setBusy):
 // the state is the runner's, so it's recorded whether the call's relay succeeds now or the
 // outbox retries it later. A consult agent's calls come under /consult/<id> and are that
-// agent's own chat's turn state, not this container's chat's.
+// agent's own chat's turn state, not this container's chat's: they count for the Docker the
+// two share (setConsultBusy).
 func (a *Agent) observeCtl(threadID string, r *http.Request, body []byte) {
 	path, query := r.URL.Path, r.URL.Query()
-	if strings.HasPrefix(path, "/consult/") {
-		return
+	set := func(busy bool) { a.setBusy(threadID, busy) }
+	if rest, ok := strings.CutPrefix(path, "/consult/"); ok {
+		id, call, _ := strings.Cut(rest, "/")
+		path = "/" + call
+		set = func(busy bool) { a.setConsultBusy(threadID, id, busy) }
 	}
 	switch {
 	case r.Method == http.MethodGet && path == "/hello": // a fresh runner: no turn yet
-		a.setBusy(threadID, false)
+		set(false)
 	case r.Method == http.MethodGet && path == "/next":
-		a.setBusy(threadID, query.Get("idle") != "1") // (idle=1: between turns, waiting for work; idle=0: a turn runs)
+		set(query.Get("idle") != "1") // (idle=1: between turns, waiting for work; idle=0: a turn runs)
 	case r.Method == http.MethodPost && path == "/interject": // its coordinator's message is being handed over mid-turn
-		a.setBusy(threadID, true)
+		set(true)
 	case r.Method == http.MethodPost && path == "/events":
 		if !bytes.Contains(body, []byte(`"run_started"`)) && !bytes.Contains(body, []byte(`"run_finished"`)) {
 			return
@@ -520,9 +525,9 @@ func (a *Agent) observeCtl(threadID string, r *http.Request, body []byte) {
 		for _, ev := range evs { // the batch in order: the last word on the turn wins
 			switch ev.Type {
 			case "run_started":
-				a.setBusy(threadID, true)
+				set(true)
 			case "run_finished":
-				a.setBusy(threadID, false)
+				set(false)
 			}
 		}
 	}

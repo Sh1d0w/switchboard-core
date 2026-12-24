@@ -54,6 +54,19 @@ func TestObserveCtlTurnState(t *testing.T) {
 	if a.busy["t1"] {
 		t.Error("a consult agent's calls marked the host chat mid-turn")
 	}
+	// ...but they keep the Docker the two share in use, until its turn ends or it goes quiet.
+	if !a.boxInTurn("t1") {
+		t.Error("a consult agent's turn doesn't count for the container's Docker")
+	}
+	observe("t1", "GET", "/consult/t2/next?idle=1", "")
+	if a.boxInTurn("t1") {
+		t.Error("the consult agent's turn ended")
+	}
+	observe("t1", "GET", "/consult/t2/next?idle=0", "")
+	a.consults["t1"]["t2"] = time.Now().Add(-2 * consultQuiet)
+	if a.boxInTurn("t1") {
+		t.Error("a consult agent that went quiet still counts")
+	}
 	// Reported with the poll: only the chats running here, and never null (an empty list
 	// vouches "nothing mid-turn"; an absent field says nothing).
 	if got := a.busyChats([]string{"t2", "t3"}); len(got) != 1 || got[0] != "t2" {

@@ -78,6 +78,7 @@ type Agent struct {
 	id       string                           // this machine's id (persisted: it labels the containers)
 	chats    map[string]*chat                 // running here (or starting), by thread id
 	busy     map[string]bool                  // chats whose runner is mid-turn (what its relayed control calls say; reported with every poll)
+	consults map[string]map[string]time.Time  // by host chat, its consult agents mid-turn, and when each last said so
 	queues   map[string][]core.MachineCommand // commands waiting, per chat or project
 	starting map[string]int                   // chats and projects with a start under way
 	seen     map[string]time.Time             // commands received (the control plane may resend)
@@ -473,10 +474,47 @@ func (a *Agent) busyChats(running []string) []string {
 func (a *Agent) setBusy(threadID string, busy bool) {
 	a.mu.Lock()
 	a.busy[threadID] = busy
+	inTurn := a.boxInTurn(threadID)
 	a.mu.Unlock()
 	if a.vms != nil { // (its Docker's idle rule: chatvm SetTurn)
-		a.vms.SetTurn(threadID, busy)
+		a.vms.SetTurn(threadID, inTurn)
 	}
+}
+
+// setConsultBusy records a consult agent in host's container as mid-turn or not: it uses the
+// same Docker.
+func (a *Agent) setConsultBusy(host, id string, busy bool) {
+	a.mu.Lock()
+	if a.consults == nil {
+		a.consults = map[string]map[string]time.Time{}
+	}
+	if a.consults[host] == nil {
+		a.consults[host] = map[string]time.Time{}
+	}
+	if busy {
+		a.consults[host][id] = time.Now()
+	} else {
+		delete(a.consults[host], id)
+	}
+	inTurn := a.boxInTurn(host)
+	a.mu.Unlock()
+	if a.vms != nil {
+		a.vms.SetTurn(host, inTurn)
+	}
+}
+
+// consultQuiet: a consult that said nothing for this long has ended (mid-turn its runner asks
+// for commands every 25 s; one that was stopped says no last word).
+const consultQuiet = 2 * time.Minute
+
+// boxInTurn: the chat's runner or a consult agent's in its container is mid-turn (a.mu held).
+func (a *Agent) boxInTurn(host string) bool {
+	for id, at := range a.consults[host] {
+		if time.Since(at) > consultQuiet {
+			delete(a.consults[host], id)
+		}
+	}
+	return a.busy[host] || len(a.consults[host]) > 0
 }
 
 // report is what runs here as far as the control plane is concerned: the chats being
@@ -959,6 +997,9 @@ func (a *Agent) handle(ctx context.Context, c core.MachineCommand) {
 			l.Unlock()
 		case "consult_config":
 			err = a.consultConfig(p.ThreadID, p.Consult, p.Files, p.Remove)
+			if p.Remove { // (it ended, maybe mid-turn)
+				a.setConsultBusy(p.ThreadID, p.Consult, false)
+			}
 		case "workspace": // what a chat's workspace holds that its published branch doesn't
 			var image string
 			if image, err = a.baseImage(ctx); err == nil {
