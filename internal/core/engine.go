@@ -147,7 +147,7 @@ type Engine struct {
 	guests           map[string]*threadRT                                                                             // live consult agents' runtimes, by thread id (no container of their own: consult.go; under mu)
 	consultEnds      sync.Map                                                                                         // consult id -> chan int: its host's runner confirmed it ended it (consult.go)
 	consultOpenEnds  sync.Map                                                                                         // consult id -> host chat id: an end not confirmed yet, tried again (retryEnds)
-	consultWatch     sync.Map                                                                                         // "await:<id>" / "start:<id>": a goroutine on it already (a second restore starts none)
+	consultWatch     sync.Map                                                                                         // "await:<id>" / "start:<id>": a goroutine on it already (a second restore starts none); "ending:<id>": finishEnd is on it
 	consultRetrying  atomic.Bool                                                                                      // retryEnds under way
 	consultSeams     *consultSeams                                                                                    // tests: Docker and the config write stood in for (nil: the real ones)
 	adviseSeam       func(ctx context.Context, t *store.Thread, m *store.Model, system, brief string) (string, error) // tests: the advisor's guest stood in for (nil: the real one)

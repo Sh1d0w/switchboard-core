@@ -401,6 +401,10 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		raw, _ = json.Marshal(a)
 	}
 	switch name {
+	case "spawn_agent", "request_consult", "send_message": // (runner/starts.ts: what gives an agent work)
+		defer rt.forgetIdle()
+	}
+	switch name {
 	case "spawn_agent":
 		model, why, err := e.spawnModelArg(t, s("model"), s("pending"))
 		if err != nil {
@@ -555,8 +559,19 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				}
 				// mail waiting for the next turn, already pointed at this turn: no idle summary
 			}
+			if s := e.consultSeams; s != nil && s.beforeIdle != nil {
+				s.beforeIdle()
+			}
 			kids, busy := e.helpersAtWork(t)
+			if !busy {
+				select {
+				case <-ch: // (a report came since the look at the mail, and its agent is done)
+					continue
+				default:
+				}
+			}
 			if !busy && (len(kids) > 0 || queued > 0) && rt.sayIdleNow() {
+				markIdle(ctx)
 				if queued > 0 { // nothing else is on its way: say so now, not after the timeout
 					return e.waitSummaryQueued(queued), nil
 				}
@@ -1226,6 +1241,9 @@ func (e *Engine) helpersAtWork(t *store.Thread) ([]store.Thread, bool) {
 // consultEnding: the word that this consult ended is on its way: it's being shut down, or it's a
 // stage whose turn ended (consultTurnEnded asks it for its report or ends it).
 func (e *Engine) consultEnding(k *store.Thread) bool {
+	if _, on := e.consultWatch.Load("ending:" + k.ID); on { // (its asker isn't told yet)
+		return true
+	}
 	closing := k.Consult == consultEnded && time.Since(time.UnixMilli(k.Updated)) < time.Minute
 	return (closing || k.Consult == consultWorking && consultStage(k) != "") && e.consultRec(k.ID).Outcome == ""
 }
@@ -1244,6 +1262,30 @@ func (rt *threadRT) sayIdleNow() bool {
 	}
 	rt.toldIdle = time.Now()
 	return true
+}
+
+// forgetIdle: an agent was given work: the last word that none is at work no longer counts.
+func (rt *threadRT) forgetIdle() {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.toldIdle = time.Time{}
+	rt.mu.Unlock()
+}
+
+// markIdle tells the runner's MCP bridge that a wait's answer is that no helper is at work: it
+// asks again when a start came meanwhile (runner/starts.ts).
+type idleKey struct{}
+
+func withIdle(ctx context.Context, idle *bool) context.Context {
+	return context.WithValue(ctx, idleKey{}, idle)
+}
+
+func markIdle(ctx context.Context) {
+	if p, ok := ctx.Value(idleKey{}).(*bool); ok {
+		*p = true
+	}
 }
 
 // waitSummary is wait_for_messages' answer when nothing came. With no helper at work (none
@@ -1281,7 +1323,21 @@ func (e *Engine) waitSummary(t *store.Thread) string {
 		next = "Finish your task with what they gave you (team_status shows what each said) and report it, or tell your parent what you need."
 	}
 	return "No new messages. None of your agents is working (" + strings.Join(s, "; ") + "), so nothing is on its way from them: " +
-		"don't wait again. " + next + " If an agent (or anyone else) writes later, its message starts a new turn for you."
+		"don't wait again. " + e.deliveredReports(t) + next + " If an agent (or anyone else) writes later, its message starts a new turn for you."
+}
+
+// deliveredReports: the consults' reports the chat was handed and hasn't acknowledged: nothing
+// more comes from them, and one it missed can be read again.
+func (e *Engine) deliveredReports(t *store.Thread) string {
+	var ids []string
+	for _, c := range e.unackedConsults(t, true) {
+		ids = append(ids, fmt.Sprintf("%s%s (mail #%d)", c.ID, roleTag(c.Role), e.consultRec(c.ID).Report))
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	return "You were already given the report of " + strings.Join(ids, ", ") + ": if you don't have it, read it again with switchboard_read_mail " +
+		"and its mail id; act on it, then call switchboard_ack_consult. "
 }
 
 // leanChat: a project's main chat, its orchestrator, which gives all code work to helpers.

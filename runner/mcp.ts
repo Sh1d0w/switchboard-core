@@ -8,6 +8,7 @@ import readline from "node:readline";
 import { ctl, ctlPutFile, saveFiles } from "./ctl.ts";
 import { branchFiles, branchRepos, publishBranches, uncommitted, workspaceChanges } from "./git.ts";
 import { flushRunner } from "./outbox.ts";
+import { STARTS, Starts } from "./starts.ts";
 import { ToolSync, toolsSock } from "./toolsync.ts";
 import { GUEST } from "./ctl.ts";
 
@@ -24,6 +25,9 @@ const REPO_TOOLS = new Set([
 ]);
 
 const READS_CALLS = new Set(["report", "advise", "request_consult", "open_pull_request", "push_branch"]);
+
+const starts = new Starts();
+const waiting = new Map<unknown, { cancelled: boolean }>(); // (the waits not answered yet, by their call)
 
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\n");
 const reply = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result });
@@ -71,7 +75,11 @@ function withImage(id: unknown, r: { text: string; isError: boolean; image?: str
 
 async function handle(msg: any) {
   const { id, method, params } = msg;
-  if (id === undefined) return; // notification
+  if (id === undefined) {
+    const w = method === "notifications/cancelled" ? waiting.get(params?.requestId) : undefined;
+    if (w) w.cancelled = true;
+    return;
+  }
   let mediaOut = "", mediaTmp = ""; // (upload_media: the file streamed, and a re-encoded copy's folder)
   try {
     switch (method) {
@@ -259,7 +267,13 @@ async function handle(msg: any) {
         // the server reads the agent's tool calls for these (report: its run line and check;
         // advise: the work so far): the runner sends the latest first (outbox.ts)
         if (ready || READS_CALLS.has(name)) await flushRunner(FLUSH || undefined);
-        let r = await ctl("POST", "/tool", { name, args });
+        const post = (a: Record<string, unknown>) => ctl("POST", "/tool", { name, args: a });
+        let r;
+        if (name === "wait_for_messages") {
+          const w = { cancelled: false };
+          waiting.set(id, w);
+          r = await starts.wait(args, post, () => w.cancelled).finally(() => waiting.delete(id));
+        } else r = await post(args);
         // a chat holds a few files no call has named yet, the oldest going past that: a file that
         // went is streamed again, once
         if ((name === "attach" || name === "upload_media") && args.sha && r.status === 200 && r.json?.is_error && /send it again/i.test(String(r.json?.text ?? ""))) {
@@ -313,6 +327,7 @@ rl.on("line", (line) => {
   } catch {
     return;
   }
-  void handle(msg);
+  const call = handle(msg);
+  if (msg?.method === "tools/call" && STARTS.has(msg.params?.name)) starts.track(call);
 });
 rl.on("close", () => process.exit(0));
