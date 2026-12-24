@@ -401,7 +401,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		raw, _ = json.Marshal(a)
 	}
 	switch name {
-	case "spawn_agent", "request_consult", "send_message": // (runner/starts.ts: what gives an agent work)
+	case "spawn_agent", "request_consult": // (not send_message: one to its parent gives no agent work)
 		defer rt.forgetIdle()
 	}
 	switch name {
@@ -1268,7 +1268,7 @@ func (rt *threadRT) sayIdleNow() bool {
 	return true
 }
 
-// forgetIdle: an agent was given work: the last word that none is at work no longer counts.
+// forgetIdle: an agent was started: the last word that none is at work no longer counts.
 func (rt *threadRT) forgetIdle() {
 	if rt == nil {
 		return

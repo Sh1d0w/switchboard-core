@@ -144,6 +144,12 @@ func TestWaitIdleFlag(t *testing.T) {
 	if r := wait(); r.Idle {
 		t.Errorf("told a moment ago, answered at once again: %+v", r)
 	}
+	if _, err := s.call(s.agent, "send_message", map[string]any{"to": s.lead.ID, "text": "which branch?"}); err != nil {
+		t.Fatal(err)
+	}
+	if r := wait(); r.Idle {
+		t.Errorf("waiting for its parent's answer, sent away: %+v", r)
+	}
 	s.edit(s.agent.ID, "app/main.go")
 	id := s.mustAsk(t, stageTester)
 	if r := wait(); r.Idle || !strings.Contains(r.Text, id) {
