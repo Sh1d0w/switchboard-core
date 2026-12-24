@@ -218,14 +218,14 @@ func TestRequestConsultModelChain(t *testing.T) {
 	h, _ := e.st.Thread(agent.ID)
 	p, _ := e.st.Project(agent.ProjectID)
 
-	if id, err := e.consultModel(h, ""); err != nil || id != agent.ModelID {
+	if id, _, err := e.consultModel(h, ""); err != nil || id != agent.ModelID {
 		t.Errorf("nothing set: id=%q err=%v, want the asker's %q", id, err, agent.ModelID)
 	}
 	p.DefaultAgentModel = opus
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := e.consultModel(h, ""); err != nil || id != opus {
+	if id, _, err := e.consultModel(h, ""); err != nil || id != opus {
 		t.Errorf("the default agent model: id=%q err=%v", id, err)
 	}
 	if err := e.st.SetModelEfforts(opus, []string{"low", "high"}); err != nil {
@@ -261,7 +261,7 @@ func TestRequestConsultModelChain(t *testing.T) {
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := e.consultModel(h, ""); err != nil || id != opus {
+	if id, _, err := e.consultModel(h, ""); err != nil || id != opus {
 		t.Errorf("the advisor: id=%q err=%v", id, err)
 	}
 	// (the advisor over the default agent model: point it at another model)
@@ -271,27 +271,32 @@ func TestRequestConsultModelChain(t *testing.T) {
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := e.consultModel(h, ""); err != nil || id != other {
+	if id, _, err := e.consultModel(h, ""); err != nil || id != other {
 		t.Errorf("the default agent model again: id=%q err=%v", id, err)
 	}
 	// a no-tools advisor falls through to the default agent model
 	p.Stages.Advisor.Model = strings.TrimSuffix(opus, "claude-opus-5-5") + "text-embed-3"
+	p.DefaultAgentEffort = "high"
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := e.consultModel(h, ""); err != nil || id != other {
-		t.Errorf("a no-tools advisor didn't fall through: id=%q err=%v", id, err)
+	if err := e.st.SetModelEfforts(other, []string{"low", "high"}); err != nil {
+		t.Fatal(err)
 	}
+	if id, effort, err := e.consultModel(h, ""); err != nil || id != other || effort != "high" {
+		t.Errorf("a no-tools advisor didn't fall through: id=%q effort=%q err=%v", id, effort, err)
+	}
+	p.DefaultAgentEffort = ""
 	// the one named wins over all of it
 	p.Stages.Advisor.Model = ""
 	p.DefaultAgentModel = ""
 	if err := e.st.UpdateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	if id, err := e.consultModel(h, "Claude Opus 5.5"); err != nil || id != opus {
+	if id, _, err := e.consultModel(h, "Claude Opus 5.5"); err != nil || id != opus {
 		t.Errorf("the named model: id=%q err=%v", id, err)
 	}
-	if _, err := e.consultModel(h, "no such model"); err == nil {
+	if _, _, err := e.consultModel(h, "no such model"); err == nil {
 		t.Error("an unknown model resolved")
 	}
 }
