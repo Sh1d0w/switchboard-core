@@ -2356,7 +2356,13 @@ func (e *Engine) writeChatConfig(rt *threadRT, p *store.Project, t *store.Thread
 		if err != nil {
 			return err
 		}
-		return e.writeConsultConfig(t, host, rt.machine)
+		if err := e.writeConsultConfig(t, host, rt.machine); err != nil {
+			return err
+		}
+		if e.liveRuntime(t.ID) == nil { // (it ended meanwhile, its config removed)
+			e.removeConsultConfig(t, host, rt.machine)
+		}
+		return nil
 	}
 	if rt.machine == store.LocalMachine {
 		return e.writeAgentConfig(p, t)

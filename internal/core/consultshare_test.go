@@ -407,6 +407,23 @@ func TestReloadReachesConsults(t *testing.T) {
 	}
 }
 
+// A consult that ends while its config is written again leaves none behind.
+func TestReloadOfAnEndedConsult(t *testing.T) {
+	e := newTestEngine(t)
+	host := liveChat(t, e)
+	c := guestIn(t, e, host, host, "agent", "")
+	left := false
+	e.consultSeams = &consultSeams{config: func(id string, remove bool) error {
+		left = !remove
+		e.dropRuntime(id)
+		return nil
+	}}
+	e.ReloadAgents(func(x *store.Thread) bool { return x.ID == c.ID })
+	if left {
+		t.Error("its config was left")
+	}
+}
+
 // liveChat is a live local chat, without a device or a browser.
 func liveChat(t *testing.T, e *Engine) *store.Thread {
 	t.Helper()

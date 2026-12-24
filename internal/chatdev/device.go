@@ -268,7 +268,8 @@ func (m *Manager) Start(ctx context.Context, thread, project string, o StartOpts
 	if !validThread(thread) {
 		return Status{}, errors.New("bad chat id")
 	}
-	if _, _, err := o.resolve(0, ""); err != nil {
+	// (what is named; the rest is looked at once it is known: a running device's own needs none)
+	if _, _, err := (StartOpts{API: o.API, Profile: o.Profile}).resolve(0, ""); err != nil {
 		return Status{}, err
 	}
 	if c := m.Capability(); c.Tier != TierDevice {

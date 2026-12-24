@@ -915,7 +915,7 @@ func TestDeviceStartKeeps(t *testing.T) {
 			other = im.API
 		}
 	}
-	if s, err := r.m.Start(ctx, th, "pj1", StartOpts{OrAPI: other, OrProfile: "tablet"}); err != nil || s.API != pins.DefaultAPI || s.Profile != DefaultProfile {
+	if s, err := r.m.Start(ctx, th, "pj1", StartOpts{OrAPI: 21, OrProfile: "tablet"}); err != nil || s.API != pins.DefaultAPI || s.Profile != DefaultProfile {
 		t.Fatalf("a start naming nothing, of the running device: %+v %v", s, err)
 	}
 	if err := r.m.Stop(ctx, th, ByAgent); err != nil {
@@ -944,7 +944,7 @@ func TestDeviceStartKeeps(t *testing.T) {
 	r.m.mu.Lock()
 	d.base = base
 	r.m.mu.Unlock()
-	if s, err := r.m.Start(ctx, th, "pj1", StartOpts{Keep: true, OrAPI: other, OrProfile: "tablet"}); err != nil || s.API != pins.DefaultAPI || s.Profile != DefaultProfile {
+	if s, err := r.m.Start(ctx, th, "pj1", StartOpts{Keep: true, OrAPI: 21, OrProfile: "tablet"}); err != nil || s.API != pins.DefaultAPI || s.Profile != DefaultProfile {
 		t.Fatalf("a start naming nothing, of the stopped device: %+v %v", s, err)
 	}
 	if _, err := os.Stat(mark); err != nil {
