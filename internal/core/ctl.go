@@ -119,7 +119,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		rt.busy = !idle
 		rt.mu.Unlock()
 		if e.vms != nil { // (its Docker's idle rule: chatvm SetTurn; a remote chat's machine tells its own)
-			e.vms.SetTurn(rt.id, !idle)
+			e.vms.SetTurn(rt.hostID(), e.boxInTurn(rt.hostID()))
 		}
 		if idle {
 			// A runner asking for work between turns holds no message: one still in flight was

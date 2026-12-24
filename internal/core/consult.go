@@ -1388,6 +1388,9 @@ func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone, cut bool)
 		}
 		e.emitConsult(asker, c, consultEnded, map[string]any{"outcome": outcome, "why": why, "edited": nonNilStrings(edited), "ran": nonNilStrings(ran), "left": left})
 	}
+	if herr == nil && !gone {
+		e.consultLeftRunning(c, host)
+	}
 	freed := map[string]any{"outcome": outcome, "why": why, "left": left}
 	e.Emit(c.ProjectID, c.ID, "consult_freed", freed, false)
 	if nt, err := e.st.Thread(id); err == nil {

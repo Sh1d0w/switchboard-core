@@ -69,16 +69,17 @@ func androidDocs(a *AndroidCapability) *AndroidCapability {
 func androidOn(p *store.Project) bool { return p != nil && p.Android == "on" }
 
 // androidFor: the chat gets the device tools (a working chat with a shell, in a project with
-// devices on, whose container started with them).
+// devices on, whose container started with them; a consult by its host's: consultshare.go).
 func (e *Engine) androidFor(t *store.Thread) bool {
-	if leanChat(t) || isConsult(t) {
+	host := e.resourceChat(t)
+	if host == nil {
 		return false
 	}
 	p, err := e.st.Project(t.ProjectID)
 	if err != nil || !androidOn(p) {
 		return false
 	}
-	if v, ok := e.androidChats.Load(t.ID); ok && !v.(bool) {
+	if v, ok := e.androidChats.Load(host.ID); ok && !v.(bool) {
 		return false
 	}
 	return true
@@ -210,8 +211,7 @@ func (e *Engine) deviceNote(thread, text string) {
 	}
 	e.Emit(t.ProjectID, t.ID, "resource_note", map[string]string{"kind": KindAndroid, "text": clip(text, 500)}, false)
 	if why, ok := strings.CutPrefix(text, chatdev.FailedNote); ok { // (it failed by itself: the agent hears it with its next tool result)
-		_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail,
-			Body: "[Switchboard] Your Android device failed: " + clip(why, 300) + ". Its apps and data are kept: start it again (switchboard_device_start) if you still need it."})
+		e.tellAgent(t.ID, "[Switchboard] Your Android device failed: "+clip(why, 300)+". Its apps and data are kept: start it again (switchboard_device_start) if you still need it.")
 	}
 }
 
@@ -575,7 +575,8 @@ func deviceAnswer(s chatdev.Status, m *chatdev.Manager, quietMin int) DeviceAnsw
 
 // deviceTool runs the agent's device_start, device_status and device_stop.
 func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, name string, raw json.RawMessage) (string, error) {
-	if !e.androidFor(t) {
+	host := e.resourceChat(t)
+	if host == nil || !e.androidFor(t) {
 		return "", errors.New("Android devices are off for this project (the user turns them on in Project settings → Docker & devices)")
 	}
 	var args struct {
@@ -589,8 +590,18 @@ func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, 
 	if err != nil {
 		return "", err
 	}
-	req := DeviceRequest{ThreadID: t.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "device_"), QuietMin: e.androidQuietMin(),
-		API: cmp.Or(args.API, p.AndroidAPI), Profile: cmp.Or(args.Profile, p.AndroidProfile), Fresh: args.Fresh, Wipe: args.Wipe}
+	api, profile := p.AndroidAPI, p.AndroidProfile
+	cur, err := e.resourceOf(host.ID, KindAndroid)
+	have, live := err == nil, err == nil && resLive(cur)
+	if have && cur.Device != nil && (live || isConsult(t)) { // (what isn't asked for is as the device that's there)
+		api, profile = cmp.Or(cur.Device.API, api), cmp.Or(cur.Device.Profile, profile)
+	}
+	req := DeviceRequest{ThreadID: host.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "device_"), QuietMin: e.androidQuietMin(),
+		API: cmp.Or(args.API, api), Profile: cmp.Or(args.Profile, profile), Fresh: args.Fresh, Wipe: args.Wipe}
+	if isConsult(t) && have && (req.Action == "stop" && req.Wipe || req.Action == "start" && (req.Fresh ||
+		!live && cur.Device != nil && cur.Device.API != 0 && (req.API != cur.Device.API || req.Profile != cur.Device.Profile))) { // (another version or shape starts afresh)
+		return "", errSharedData
+	}
 	machine := store.LocalMachine
 	if rt != nil && rt.machine != "" {
 		machine = rt.machine
@@ -647,6 +658,12 @@ func (e *Engine) deviceTool(ctx context.Context, rt *threadRT, t *store.Thread, 
 		}
 		return "", errors.New(a.Error)
 	}
+	switch {
+	case req.Action == "start" && isConsult(t) && live && a.State == chatdev.Running:
+		a.Note = "Use adb from your shell (adb devices shows emulator-5554)." + sharedReuseNote
+	case req.Action == "stop" && live:
+		e.sharedStopped(host, t, KindAndroid, req.Wipe, false)
+	}
 	out, _ := json.Marshal(a)
 	return string(out), nil
 }
@@ -679,13 +696,14 @@ func (e *Engine) deviceRefused(machineID, why string) {
 
 // androidPreamble is the agent's line about its Android device ("" when it has none).
 func (e *Engine) androidPreamble(p *store.Project, t *store.Thread) string {
-	if !androidOn(p) || leanChat(t) || isConsult(t) {
+	host := e.resourceChat(t)
+	if !androidOn(p) || host == nil {
 		return ""
 	}
-	if v, ok := e.androidChats.Load(t.ID); ok && !v.(bool) {
+	if v, ok := e.androidChats.Load(host.ID); ok && !v.(bool) {
 		return ""
 	}
-	if c := e.androidKnown(e.chatMachine(t)); c != nil && c.Tier != chatdev.TierDevice { // (device_start refuses with the same reason)
+	if c := e.androidKnown(e.chatMachine(host)); c != nil && c.Tier != chatdev.TierDevice { // (device_start refuses with the same reason)
 		return "- Android: no emulator on this machine (" + cmp.Or(oneLine(c.Reason, 200), "this machine can't run them") + "). " +
 			"Don't install or download one; if a task needs an Android device, tell the user.\n"
 	}

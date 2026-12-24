@@ -107,16 +107,17 @@ func shapeOf(w, h int) string {
 func browserOn(p *store.Project) bool { return p != nil && p.BrowserOn() }
 
 // browserFor: the chat has a browser (a working chat with a shell, in a project with the
-// browser on, whose container started with it).
+// browser on, whose container started with it; a consult by its host's: consultshare.go).
 func (e *Engine) browserFor(t *store.Thread) bool {
-	if leanChat(t) || isConsult(t) {
+	host := e.resourceChat(t)
+	if host == nil {
 		return false
 	}
 	p, err := e.st.Project(t.ProjectID)
 	if err != nil || !browserOn(p) {
 		return false
 	}
-	if v, ok := e.browserChats.Load(t.ID); ok && !v.(bool) {
+	if v, ok := e.browserChats.Load(host.ID); ok && !v.(bool) {
 		return false
 	}
 	return true
@@ -374,12 +375,11 @@ func (e *Engine) browserNote(thread, text string) {
 	}
 	e.Emit(t.ProjectID, t.ID, "resource_note", map[string]string{"kind": KindBrowser, "text": clip(text, 500)}, false)
 	if text == chatweb.RestartedNote { // (its agent's DevTools connections ran through the restarted process)
-		_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail, Body: browserRestartedNoteText})
+		e.tellAgent(t.ID, browserRestartedNoteText)
 		return
 	}
 	if why, ok := strings.CutPrefix(text, chatweb.FailedNote); ok {
-		_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail,
-			Body: "[Switchboard] Your browser failed: " + clip(why, 300) + ". Its profile is kept: it starts again with your next request to 127.0.0.1:9222 (or switchboard_browser_start)."})
+		e.tellAgent(t.ID, "[Switchboard] Your browser failed: "+clip(why, 300)+". Its profile is kept: it starts again with your next request to 127.0.0.1:9222 (or switchboard_browser_start).")
 	}
 }
 
@@ -602,7 +602,7 @@ func (e *Engine) browserStops(r *Resource) {
 	if t, err := e.st.Thread(r.ThreadID); err == nil {
 		// (the turn from the chat's stored status: this runs in the manager's Changed, where
 		// the runtime's lock mustn't be taken)
-		after, _ = e.browserIdleFor(t, r, t.Status == "running")
+		after, _ = e.browserIdleFor(t, r, e.boxStatusRunning(t))
 	}
 	r.Stops.AfterS = int(after.Seconds())
 	if r.LastUsedAt > 0 {
@@ -815,7 +815,8 @@ func browserAnswer(s chatweb.Status) BrowserAnswer {
 
 // browserTool runs the agent's browser_start, browser_status and browser_stop.
 func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread, name string, raw json.RawMessage) (string, error) {
-	if !e.browserFor(t) {
+	host := e.resourceChat(t)
+	if host == nil || !e.browserFor(t) {
 		return "", errors.New(e.noBrowserWhy(t))
 	}
 	var args struct {
@@ -837,8 +838,13 @@ func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread,
 	if rt != nil && rt.machine != "" {
 		machine = rt.machine
 	}
-	req := BrowserRequest{ThreadID: t.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "browser_"), Fresh: args.Fresh, Wipe: args.Wipe,
+	cur, err := e.resourceOf(host.ID, KindBrowser)
+	have, live := err == nil, err == nil && resLive(cur)
+	req := BrowserRequest{ThreadID: host.ID, ProjectID: t.ProjectID, Action: strings.TrimPrefix(name, "browser_"), Fresh: args.Fresh, Wipe: args.Wipe,
 		AsRuns: args.Shape == ""}
+	if isConsult(t) && have && (req.Action == "stop" && req.Wipe || req.Action == "start" && req.Fresh) {
+		return "", errSharedData
+	}
 	if req.Opts, err = e.browserOpts(p, machine, args.Shape); err != nil {
 		return "", err
 	}
@@ -878,7 +884,17 @@ func (e *Engine) browserTool(ctx context.Context, rt *threadRT, t *store.Thread,
 			return "", fmt.Errorf("the machine's answer: %w", err)
 		}
 	}
-	if a.Error == "" && e.browserHeld(t.ID) {
+	if a.Error == "" {
+		switch {
+		case req.Action == "start" && isConsult(t) && live && a.State == chatweb.Running:
+			a.Note += sharedReuseNote
+		case req.Action == "stop" && live:
+			e.sharedStopped(host, t, KindBrowser, req.Wipe, false)
+		case req.Action == "start" && req.Fresh && live:
+			e.sharedStopped(host, t, KindBrowser, true, true)
+		}
+	}
+	if a.Error == "" && e.browserHeld(host.ID) {
 		a.Control = "user"
 		a.Note = strings.TrimSpace(a.Note + " The user is in control of it: don't click, type or navigate in it until they hand it back; reading the page and screenshots still work.")
 	}
@@ -924,13 +940,14 @@ func (e *Engine) browserRefusedAtLimit(machineID, why string) {
 
 // browserPreamble is the agent's line about its browser ("" when it has none).
 func (e *Engine) browserPreamble(p *store.Project, t *store.Thread) string {
-	if !browserOn(p) || leanChat(t) || isConsult(t) {
+	host := e.resourceChat(t)
+	if !browserOn(p) || host == nil {
 		return ""
 	}
-	if v, ok := e.browserChats.Load(t.ID); ok && !v.(bool) {
+	if v, ok := e.browserChats.Load(host.ID); ok && !v.(bool) {
 		return ""
 	}
-	if machine := cmp.Or(t.MachineID, store.LocalMachine); !e.browserRuns(machine) {
+	if machine := cmp.Or(host.MachineID, store.LocalMachine); !e.browserRuns(machine) {
 		return "- Browser: none on this machine (" + clip(e.browserCapabilityFor(machine).Reason, 200) + "). Never install or download a browser: " +
 			"if a task needs one, tell the user. Graphics, motion videos and HTML to PDF still work.\n"
 	}
@@ -947,7 +964,7 @@ func (e *Engine) noBrowserWhy(t *store.Thread) string {
 	if p, err := e.st.Project(t.ProjectID); err == nil && !browserOn(p) {
 		return "this project's browser is off (the user turns it on in Project settings → Docker & devices)"
 	}
-	if leanChat(t) || isConsult(t) {
+	if e.resourceChat(t) == nil {
 		return "this chat has no browser (it has no shell)"
 	}
 	return "this chat has no browser yet: the browser was turned on after its container started (it gets one when its container next starts)"
@@ -1280,16 +1297,24 @@ func (e *Engine) browserSetup() BrowserSetup {
 // browserTurnEnded: a chat's turn ended. A browser still running is mentioned once per start,
 // with the next turn's context (a note: it starts no turn of its own).
 func (e *Engine) browserTurnEnded(t *store.Thread) {
-	r, err := e.resourceOf(t.ID, KindBrowser)
+	if !isConsult(t) { // (a consult's: its host hears it once it has ended, consultLeftRunning)
+		e.remindBrowser(t.ID, "")
+	}
+}
+
+// remindBrowser mentions a chat's running browser to it, once per start (why: what came
+// before, "" its turn's end).
+func (e *Engine) remindBrowser(thread, why string) {
+	r, err := e.resourceOf(thread, KindBrowser)
 	if err != nil || r.State != ResRunning {
 		return
 	}
-	if v, ok := e.webReminded.Load(t.ID); ok && v.(int64) == r.StartedAt {
+	if v, ok := e.webReminded.Load(thread); ok && v.(int64) == r.StartedAt {
 		return
 	}
-	e.webReminded.Store(t.ID, r.StartedAt)
-	_ = e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "system", Kind: store.NoteMail,
-		Body: browserRunningNote + ": stop it with switchboard_browser_stop if you're done with it (it stops by itself when unused, its profile kept)."})
+	e.webReminded.Store(thread, r.StartedAt)
+	_ = e.st.PutMail(&store.Mail{ThreadID: thread, FromThread: "system", Kind: store.NoteMail,
+		Body: browserRunningNote + why + ": stop it with switchboard_browser_stop if you're done with it (it stops by itself when unused, its profile kept)."})
 }
 
 // browserRunningNote starts the reminder (dropped when the browser stops before it's read).
@@ -1306,7 +1331,7 @@ func (e *Engine) browserQuietIdle(ctx context.Context, now time.Time) {
 		if e.browserHeld(t.ID) { // (a user in control: control's own 5 minutes bound it)
 			continue
 		}
-		idle, rule := e.browserIdleFor(t, &r, e.inTurn(t))
+		idle, rule := e.browserIdleFor(t, &r, e.boxInTurn(t.ID))
 		since := time.UnixMilli(max(r.LastUsedAt, r.StartedAt))
 		if v, ok := e.devTurnEnded.Load(t.ID); ok && v.(time.Time).After(since) && rule == idleQuiet {
 			since = v.(time.Time) // (the quiet rule counts from the turn's end)
