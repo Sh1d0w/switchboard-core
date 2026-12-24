@@ -102,12 +102,11 @@ func (e *Engine) issueTool(ctx context.Context, t *store.Thread, name string, a 
 	switch c.Kind {
 	case "github":
 		out, err := e.issueGitHub(ctx, t, p, r, token, name, a, s, n)
-		if statusOf(err) == 403 {
-			hint := githubIssuesHint
-			if githubWorkflowsRefusal(err.Error()) { // (merging a request that changes a workflow)
-				hint = e.workflowsRefused
-			}
-			err = fmt.Errorf("%w%s", err, hint(c))
+		switch {
+		case err != nil && githubWorkflowsRefusal(err.Error()): // (merging a request that changes a workflow)
+			err = fmt.Errorf("%w%s", err, e.workflowsRefused(c))
+		case statusOf(err) == 403:
+			err = fmt.Errorf("%w%s", err, githubIssuesHint(c))
 		}
 		return out, err
 	case "gitlab":

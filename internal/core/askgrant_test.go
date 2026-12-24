@@ -18,6 +18,7 @@ type fakePR struct {
 	Draft  bool
 	Merged bool
 	State  string
+	Refuse int // the status a merge is refused with, for want of the Workflows permission (0: merged)
 }
 
 // fakeGitHub serves the few calls the pull request tools make, for the requests given.
@@ -52,6 +53,11 @@ func (f *fakeGitHub) handler() http.Handler {
 				"head": map[string]any{"ref": "sb/t1", "sha": "abc"}, "base": map[string]any{"ref": "main"}})
 			_, _ = w.Write(out)
 		case r.Method == "PUT" && len(parts) == 6 && parts[5] == "merge":
+			if pr := f.prs[key()]; pr != nil && pr.Refuse != 0 {
+				w.WriteHeader(pr.Refuse)
+				_, _ = w.Write([]byte("{\"message\":\"refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission\"}"))
+				return
+			}
 			pr := f.prs[key()]
 			if pr == nil || pr.Draft { // GitHub's own answer to merging a draft: a bare 405
 				w.WriteHeader(405)
@@ -476,6 +482,18 @@ func TestTurnPermissionStillMergesADraft(t *testing.T) {
 	}
 	if pr := f.gh.prs["app#20"]; !pr.Merged {
 		t.Fatalf("not merged: %+v", pr)
+	}
+}
+
+// GitHub's refusal of a merge that changes a workflow names the Workflows permission, whatever
+// the status it comes with, and never the Issues one.
+func TestMergeRefusedForWorkflowsSaysSo(t *testing.T) {
+	f := newPRFixture(t, map[string]*fakePR{"app#20": {State: "open", Refuse: 403}, "app#21": {State: "open", Refuse: 422}})
+	for _, n := range []int{20, 21} {
+		out, isErr := f.tool(t, f.agent, "merge_pull_request", map[string]any{"repo": "app", "number": n})
+		if !isErr || !strings.Contains(out, "Workflows read/write") || strings.Contains(out, "Issues") {
+			t.Errorf("#%d: %q (error=%v)", n, out, isErr)
+		}
 	}
 }
 
