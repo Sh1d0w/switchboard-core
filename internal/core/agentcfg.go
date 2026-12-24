@@ -404,7 +404,7 @@ func (e *Engine) renderPreamble(p *store.Project, t *store.Thread, m *store.Mode
 	if e.CanSpawn(t) { // an agent that can start helpers knows what it can give them
 		out = strings.TrimRight(out, "\n") + e.helperModelsSection(t) + "\n"
 	}
-	out = strings.TrimRight(out, "\n") + e.advisorSection(t) + "\n" // (only when it has one)
+	out = strings.TrimRight(out, "\n") + e.advisorSection(t) + e.stagesSection(p, t) + "\n" // (only when it has them)
 	// what changes as the project goes (skills, connected tools, memory, open todos) comes
 	// last: a change there keeps the cache of the prompt before it. Not of the conversation
 	// after it: a chat resumed (container restart) with changed memory or todos reads its whole

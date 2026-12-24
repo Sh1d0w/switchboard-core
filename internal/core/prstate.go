@@ -22,8 +22,8 @@ import (
 var setPRStateDef = ToolDef{"set_pull_request_state", "Change a pull request's (GitHub) or merge request's (GitLab) state on one of your repositories: " +
 	"\"ready\" (out of draft, ready for review), \"draft\" (back to draft), \"closed\" (close it without merging) or \"open\" (reopen it). " +
 	"Back to draft is always allowed. A started agent marks its own request ready once its work is verified: Switchboard pushes your latest " +
-	"commits, and refuses while your checks haven't passed since your last file change or a UI change wasn't shown (a change to " +
-	"documentation alone needs no run: no test suite for a README). Anything else (ready for " +
+	"commits, and refuses while your checks haven't passed since your last file change, a UI change wasn't shown, or a tester or reviewer the project sets hasn't passed it (a change to " +
+	"documentation alone needs none of these). Anything else (ready for " +
 	"another request, closed, open) is the user's call: it works only when the user asked for it in this turn (their own message, or the pull " +
 	"request permission they gave with it, passed on to you); otherwise ask the user first — their Yes to an ask_user question with " +
 	"pull_request {number, action: \"ready\"} lets you mark that one request ready, once.",
@@ -97,6 +97,9 @@ func (e *Engine) readyGate(t *store.Thread, a map[string]any) error {
 		}
 	}
 	led := e.ledgerOf(t)
+	if unread, _ := a["branch_unread"].([]any); len(unread) > 0 && led.FirstChangeID > 0 {
+		code = true // (the list may leave files out: go by its steps)
+	}
 	if code && led.FirstChangeID > 0 && led.ReviewID <= led.FirstChangeID {
 		return errors.New("not yet: " + reviewAsk + ". Then mark it ready." + stay)
 	}
@@ -124,7 +127,8 @@ func (e *Engine) readyGate(t *store.Thread, a map[string]any) error {
 		return fmt.Errorf("not yet: your change touches the user interface (%s) and you haven't shown it as it is now. %s "+
 			"Put the screenshots or video in the description too (upload_media, then update_pull_request), then mark it ready.%s", fileList(ui), showHow(web), stay)
 	}
-	return nil
+	_, err := e.stageGate(t, a, "mark it ready")
+	return err
 }
 
 func (e *Engine) setPRState(ctx context.Context, t *store.Thread, a map[string]any) (string, error) {

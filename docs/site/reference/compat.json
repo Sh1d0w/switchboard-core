@@ -6,7 +6,7 @@
   "levels": [
     {"api": 1, "since": "0.1.0", "what": "the first level"},
     {"api": 2, "since": "0.1.0.r976", "what": "@model in a chat other than the coordinator asks a consult agent (threads' consult, the consult events, end-consult). 1.0.0 adds api_min and the Switchboard-Api headers, additively"},
-    {"api": 3, "since": "1.19.0", "what": "a project's stage agents: stages (planner, advisor, tester, reviewer, each model and effort) on projects and PATCH /projects/{id}; advisor stays as an alias of the advisor slot's model (\"off\": none, and \"\" now sets none). The server's default advisor is gone: GET /settings/advisor answers none and PUT refuses a model"}
+    {"api": 3, "since": "1.19.0", "what": "a project's stage agents: stages (planner, advisor, tester, reviewer, each model and effort) on projects and PATCH /projects/{id}; advisor stays as an alias of the advisor slot's model (\"off\": none, and \"\" now sets none). The server's default advisor is gone: GET /settings/advisor answers none and PUT refuses a model. Stage agents at work: a consult's role is its stage, consult events have stage and verdict, a request's preview has tester and reviewer gates (with state) and agent.stages; its advisor gate always holds"}
   ],
   "clients": {
     "desktop": {"released_api": 2, "range_since": "1.0.0"},

@@ -24,15 +24,13 @@ A chat consults it at three moments, and only these:
 
 | Situation | When |
 |---|---|
-| **Plan** | Right after it writes its plan (its todo list) for a task, before carrying it out. |
 | **Stuck** | The same error or a failed approach twice, or it doesn't know how to go on. |
+| **Plan** | It's unsure: a choice that matters, and neither the code nor the task settles it. |
 | **Asked** | Whenever you (or the coordinator, passing you on) ask it to consult the advisor. |
 
 Small models don't always think of it themselves, so Switchboard reminds a chat once per turn,
-with the next tool result:
-
-- after it writes a **new plan**: a todo list with three or more open items, where none were open;
-- after **three failed steps in a row**.
+with the next tool result, after **three failed steps in a row**. Planning a task is the
+[planner](stage-agents.md)'s, not the advisor's.
 
 When a chat goes round in a **loop** (its last 20 tool calls are the same few calls with the same
 results), Switchboard doesn't just remind it: it consults the advisor itself, on the chat's
@@ -46,37 +44,18 @@ coordinator. Without an advisor the warning comes alone. A chat that gets nowher
 looping (calls that change nothing, results it has seen before) gets a plain warning: the
 advisor isn't asked for that one. See [Stopping](projects-and-agents.md#stopping).
 
-A chat that already consulted on its plan in that turn isn't reminded. A chat can consult at
+A chat can consult at
 most **6 times per turn**; a consultation Switchboard makes for a chat caught in a loop counts
 toward them.
 
 <!-- source: internal/core/advisor.go (advisorWatch, maxConsultsPerTurn), internal/core/loopguard.go (warnLoop), internal/core/ctl.go (/events, /interject) -->
 
-## The review gate
+## It doesn't review finished work
 
-When a project has an advisor, a chat that changes code must have the advisor model review the
-finished work before it considers the task done and hands it over (an agent reports to its
-coordinator; a plain chat to you). The advisor of `switchboard_advise` can't run the review — it
-answers one question, read-only, within minutes — so the chat starts a **consult agent** on the advisor model itself
-(`switchboard_request_consult`, the model id its instructions show, or none: the chain picks the
-advisor), with the `code-review` skill: a full sweep of the codebase, not just the diff — bugs,
-tech debt, security, performance, affected consumers, other repositories. The consult works in
-the chat's own container and workspace, reading the working tree as it stands — uncommitted
-changes included — and reports back; the chat waits for the report (or ends its turn: it wakes
-the chat) while the review runs. It fixes everything the review finds, re-runs its checks, and
-reports with what the review found and what it fixed — one review pass: the fixes go in that
-report, and a second review only if they substantially changed the work. A coordinator given a
-report of changed code without those findings sends the work back; agents start their own
-reviewers, so the coordinator no longer spawns them. An advisor that can't run agents (no tool
-support) can't host a reviewer: the chat's instructions say the review isn't available and the
-self-review is what counts. A consult agent's changes are covered by the chat that asked it (a
-consult never commits). The reviewer is an ordinary consult: its tokens count in **Usage** like
-any agent's. The gate is instructions, not a refusal: the self-review gate (HELP-024) still
-refuses a report on changed code without the `code-review` skill — and an agent whose own
-`request_consult` consult still works is refused its report until it acts on the review
-(`consultLiveGate`; a plain chat has no report to refuse).
-
-<!-- source: internal/core/advisor.go (advisorSection), internal/core/prompts/subagent.md, internal/core/prompts/orchestrator.md -->
+The advisor answers one question, read-only. It is never asked to review a finished change, and it
+doesn't stand in for a reviewer: a project that wants its agents' work reviewed sets a
+**Reviewer** ([Stage agents](stage-agents.md)). With none set, the agent's own review counts
+(HELP-024).
 
 ## What the advisor sees
 

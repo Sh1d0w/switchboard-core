@@ -350,7 +350,7 @@ func (e *Engine) toolSet(t *store.Thread, everySkill bool) []ToolDef {
 		}
 		out = append(out, d)
 	}
-	return out
+	return e.stageTools(t, out)
 }
 
 func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, name string, raw json.RawMessage) (string, error) {
@@ -634,6 +634,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		}
 		text := unframed(s("result") + proofNote(a) + verifyNote(a) + uncommittedNote(a))
 		var run runNote
+		var stages []stageState
+		verdict := ""
 		if !e.isTidy(t) {
 			refused := func(err error) (string, error) { // (its coordinator hears why, if the turn ends without a report: endedSilently)
 				if rt != nil {
@@ -657,13 +659,21 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			}
 			// review first: its fixes are what the checks and the proof must then show
 			led := e.ledgerOf(t)
-			if err := e.reviewGate(t, led, a); err != nil { // (code changed, the code-review skill never run on it)
+			if consultStage(t) == "" { // (a stage judges a change, it hands none over: a probe it wrote isn't work to review, and a check that fails is its finding)
+				if err := e.reviewGate(t, led, a); err != nil { // (code changed, the code-review skill never run on it)
+					return refused(err)
+				}
+				if err := e.verifyGate(t, led, a); err != nil { // (nothing run after its last change, or a check failing)
+					return refused(err)
+				}
+				if err := e.proofGate(t, led, a); err != nil { // (a UI change never shown, or shown before its last change)
+					return refused(err)
+				}
+			}
+			if verdict, err = e.stageVerdict(t, a); err != nil {
 				return refused(err)
 			}
-			if err := e.verifyGate(t, led, a); err != nil { // (nothing run after its last change, or a check failing)
-				return refused(err)
-			}
-			if err := e.proofGate(t, led, a); err != nil { // (a UI change never shown, or shown before its last change)
+			if stages, err = e.stageGate(t, a, "report"); err != nil { // (last: what the checks above ask to change comes before the stages)
 				return refused(err)
 			}
 			text = unframed(s("result") + proofNote(a) + verifyNote(a) + reviewNote(a) + uncommittedNote(a)) // (a gate that gave way adds its note)
@@ -675,7 +685,10 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			// Switchboard's line, apart from the agent's words: the parent reads it outside the
 			// agent's frame (formatMail), the apps above the report
 			mask := func(c string) string { return e.maskText(t.ProjectID, c) }
-			run = runNote{line: led.runLine(mask), brief: led.runBrief(mask)}
+			run = runNote{line: strings.TrimSpace(led.runLine(mask) + " " + stagesLine(stages)), brief: led.runBrief(mask)}
+			if verdict != "" {
+				run.line = strings.TrimSpace("Verdict of the " + consultStage(t) + ": " + verdict + ". " + run.line)
+			}
 		}
 		if e.tidyReported(ctx, t, s("result")) { // a memory tidy: a line in the main chat (memtidy.go)
 			return reportDeliveredTidy, nil
@@ -694,13 +707,16 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			}
 		} else {
 			e.pinReport(t) // (what accept takes: the runner published just before)
+			if err := e.stagesReported(t); err != nil {
+				return "", fmt.Errorf("not sent: Switchboard couldn't keep how this chat's stages stand (%v): report again", err)
+			}
 		}
 		if err := e.deliverMail(t, parent, "report", text, run); err != nil {
 			return "", err
 		}
 		stored := reportStored(parent.ID, reportMail, reportBytes)
 		if isConsult(t) {
-			e.consultReported(t, parent, reportMail, edited, ran)
+			e.consultReported(t, parent, reportMail, verdict, branchCode(a), edited, ran)
 			e.logWork(t, e.maskText(t.ProjectID, s("result")))
 			e.tickReportTodos(t)
 			e.reportStatus(t, "done")
@@ -727,6 +743,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 	case "hand_over":
 		return e.handOverTool(t, s("consult"), s("summary"))
 	case "request_consult":
+		if s("stage") != "" {
+			return e.requestStage(rt, t, s("stage"), a)
+		}
 		return e.requestConsult(rt, t, s("task"), s("model"))
 	case "ack_consult":
 		return e.ackConsult(t, s("consult"), s("outcome"), s("note"))
@@ -899,6 +918,11 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		return e.Accept(ctx, t, s("chat"), strings.ToLower(s("commit")))
 
 	case "push_branch", "open_pull_request":
+		if e.stageGated(t) { // (the code its stages are held against)
+			if _, err := e.stagesOf(t, a); err != nil {
+				return "", fmt.Errorf("Switchboard couldn't read how this chat's stages stand (%v): try again", err)
+			}
+		}
 		draft := "false"
 		if v, ok := a["draft"].(bool); (ok && v) || (!ok && e.prsOwnWork(t)) { // (a helper's: a draft unless it says otherwise)
 			draft = "true"
@@ -1019,6 +1043,11 @@ func (e *Engine) gitAction(ctx context.Context, t *store.Thread, action string, 
 	if ownBranch && e.prsOwnWork(t) &&
 		((action == "open_pull_request" && a["draft"] == "true") || (action == "push_branch" && e.openPRFor(t, r.Name) != nil)) {
 		return e.runGitAction(ctx, t, action, a)
+	}
+	if ownBranch && action == "open_pull_request" && e.prsOwnWork(t) && e.openPRFor(t, r.Name) == nil { // (open for review at once: what ready for review asks)
+		if _, err := e.stageGate(t, nil, "open it for review"); err != nil {
+			return "", fmt.Errorf("%w Until then, open it as a draft (draft true)", err)
+		}
 	}
 	g := e.automationGrant(t, e.st.Grant(t.ID)) // (an automation's run: what the user allowed it)
 	if ownBranch && ((action == "push_branch" && (g.Push || g.PR)) || (action == "open_pull_request" && g.PR)) {
@@ -1187,11 +1216,18 @@ func (e *Engine) helpersAtWork(t *store.Thread) ([]store.Thread, bool) {
 	}
 	pending, _ := e.st.PendingMailCounts() // (one query, not one per agent: this runs on every wake of a wait)
 	for _, k := range kids {
-		if e.busy(k.ID) || working(&k) || (pending[k.ID] > 0 && k.Status != "error") || e.busyHelpers(k.ID, 1) || e.ModelWaitOf(k.ID) != nil { // (waiting for its model, it carries on by itself: modelwait.go)
+		if e.busy(k.ID) || working(&k) || (pending[k.ID] > 0 && k.Status != "error") || e.busyHelpers(k.ID, 1) || e.consultEnding(&k) || e.ModelWaitOf(k.ID) != nil { // (waiting for its model, it carries on by itself: modelwait.go)
 			return kids, true
 		}
 	}
 	return kids, false
+}
+
+// consultEnding: the word that this consult ended is on its way: it's being shut down, or it's a
+// stage whose turn ended (consultTurnEnded asks it for its report or ends it).
+func (e *Engine) consultEnding(k *store.Thread) bool {
+	closing := k.Consult == consultEnded && time.Since(time.UnixMilli(k.Updated)) < time.Minute
+	return (closing || k.Consult == consultWorking && consultStage(k) != "") && e.consultRec(k.ID).Outcome == ""
 }
 
 // sayIdleNow: wait_for_messages may answer at once that no helper is at work, unless it just
@@ -1361,6 +1397,10 @@ func (e *Engine) spawnPrepared(parent *store.Thread, role, task, modelID, effort
 	}
 	if err := e.st.CreateThread(child); err != nil {
 		return nil, err
+	}
+	if err := e.stagesAtStart(child); err != nil { // (without it, it would be held to none)
+		_ = e.st.SetThreadStatus(child.ID, "error")
+		return nil, fmt.Errorf("couldn't record the project's stages for it: %w", err)
 	}
 	if made != nil {
 		made(child)
