@@ -352,12 +352,9 @@ func (e *Engine) SetEnabledModels(ctx context.Context, providerID string, ids []
 	return e.providerModels(pv.ID)
 }
 
-// modelInUse says what uses a model ("" when nothing does): the default advisor, a project's
-// default, agent, fallback or advisor, or a chat that isn't archived.
+// modelInUse says what uses a model ("" when nothing does): a project's
+// default, agent or fallback model, a stage agent of it, or a chat that isn't archived.
 func (e *Engine) modelInUse(modelID string) string {
-	if e.AdvisorModel() == modelID {
-		return "the server's default advisor"
-	}
 	ps, _ := e.st.Projects()
 	for _, p := range ps {
 		if p.DefaultModel == modelID {
@@ -369,8 +366,10 @@ func (e *Engine) modelInUse(modelID string) string {
 		if p.DefaultAgentModel == modelID {
 			return "project " + p.Name + " (its agent model)"
 		}
-		if p.Advisor == modelID {
-			return "project " + p.Name + " (its advisor)"
+		for _, name := range store.StageNames {
+			if p.Stages.Slot(name).Model == modelID {
+				return "project " + p.Name + " (its " + name + ")"
+			}
 		}
 		ts, _ := e.st.Threads(p.ID)
 		for _, t := range ts {

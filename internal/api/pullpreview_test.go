@@ -60,7 +60,7 @@ func pullPreviewAPI(t *testing.T, media mediaRT) (http.Handler, string) {
 	if err := st.PutConnection(conn); err != nil {
 		t.Fatal(err)
 	}
-	p := &store.Project{Name: "demo", Advisor: "off", Repos: []store.Repo{{Name: "app", URL: "https://github.com/me/app", Conn: conn.ID}}}
+	p := &store.Project{Name: "demo", Repos: []store.Repo{{Name: "app", URL: "https://github.com/me/app", Conn: conn.ID}}}
 	if err := st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}

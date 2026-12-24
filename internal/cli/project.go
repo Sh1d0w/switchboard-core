@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 func projectFlags(fs *flag.FlagSet) (bootstrap, hook, model, network, allow *string, env, repos *multi) {
@@ -28,6 +30,7 @@ func projectFlags(fs *flag.FlagSet) (bootstrap, hook, model, network, allow *str
 	fs.String("fallback-model", "", "")
 	fs.String("agent-model", "", "")
 	fs.String("advisor", "", "")
+	fs.Var(&multi{}, "stage", "")
 	return
 }
 
@@ -65,12 +68,34 @@ func projectBody(fs *flag.FlagSet, bootstrap, hook, model, network, allow *strin
 	if set["agent-model"] {
 		body["default_agent_model"] = fs.Lookup("agent-model").Value.String()
 	}
-	if set["advisor"] { // a model id, off, or default (the server's)
+	if set["advisor"] { // (the advisor slot's model alone: a model id, or off)
 		v := fs.Lookup("advisor").Value.String()
-		if v == "default" {
-			v = ""
+		if v == "default" { // (a server below level 3 has a default one, asked for with "")
+			if have, err := serverLevel(); err != nil {
+				return nil, err
+			} else if have > 0 && have < 3 {
+				v = ""
+			}
 		}
 		body["advisor"] = v
+	}
+	if set["stage"] {
+		if err := needLevel(3, "stage agents"); err != nil {
+			return nil, err
+		}
+		stages := map[string]any{}
+		for _, s := range *fs.Lookup("stage").Value.(*multi) {
+			name, v, ok := strings.Cut(s, "=")
+			if !ok || v == "" || !slices.Contains(store.StageNames, name) {
+				return nil, fmt.Errorf("--stage wants SLOT=MODEL[:EFFORT] or SLOT=none (slots: %s), got %q", strings.Join(store.StageNames, ", "), s)
+			}
+			model, effort, err := stageValue(v)
+			if err != nil {
+				return nil, err
+			}
+			stages[name] = map[string]string{"model": model, "effort": effort}
+		}
+		body["stages"] = stages
 	}
 	if set["machine-label"] {
 		body["machine_labels"] = []string(*fs.Lookup("machine-label").Value.(*multi))
@@ -103,6 +128,30 @@ func projectBody(fs *flag.FlagSet, bootstrap, hook, model, network, allow *strin
 		body["repos"] = list
 	}
 	return body, nil
+}
+
+// stageValue reads --stage's MODEL[:EFFORT]. A model's own id may end in ":high" as well
+// (OpenRouter's variants), so the server's list decides what the whole of it names.
+func stageValue(v string) (model, effort string, err error) {
+	if v == "none" || v == "off" {
+		return "", "", nil
+	}
+	i := strings.LastIndex(v, ":")
+	if i < 0 {
+		return v, "", nil
+	}
+	var ms []struct {
+		ID string `json:"id"`
+	}
+	if err := call("GET", "/models", nil, &ms); err != nil {
+		return "", "", err
+	}
+	for _, m := range ms {
+		if m.ID == v {
+			return v, "", nil
+		}
+	}
+	return v[:i], v[i+1:], nil
 }
 
 // repoArg reads --repo [name=]url[#branch]: "#branch" sets the branch the project works on

@@ -58,7 +58,7 @@ func TestOperatorProposalKinds(t *testing.T) {
 		{"set_model_context", s.model, "32768", "100", "Change", func() bool { return model().Caps.ContextUser == 32768 }},
 		{"set_project_models", s.p.ID, `{"fallback_model": "` + s.model + `"}`, `{"fallback_model": "nope/none"}`, "Change Harbor Lights · Fallback model", func() bool { return project().FallbackModel == s.model }},
 		{"set_project_effort", s.p.ID, "high", "turbo", "Change Harbor Lights · Default effort", func() bool { return project().DefaultEffort == "high" }},
-		{"set_project_advisor", s.p.ID, "off", "nope/none", "Change Harbor Lights · Advisor", func() bool { return project().Advisor == "off" }},
+		{"set_project_stage", s.p.ID, `{"stage": "tester", "model": "` + s.model + `"}`, `{"stage": "cook", "model": "` + s.model + `"}`, "Change Harbor Lights · Tester", func() bool { return project().Stages.Tester.Model == s.model }},
 		{"set_project_resources", s.p.ID, `{"docker": "off"}`, `{"docker": "maybe"}`, "Change Harbor Lights · Docker for agents", func() bool { return project().Docker == "off" }},
 		{"set_project_machines", s.p.ID, `["gpu"]`, "", "Change Harbor Lights · Machines", func() bool { return strings.Join(project().MachineLabels, ",") == "gpu" }},
 		{"tighten_project_permissions", s.p.ID, `{"permission": "ask", "network": "restricted", "allow": ["github.com"]}`, `{"permission": "auto"}`, "Tighten Harbor Lights",
@@ -68,7 +68,6 @@ func TestOperatorProposalKinds(t *testing.T) {
 			}},
 		{"set_machine_limits", store.LocalMachine, `{"capacity": 9}`, `{"capacity": 0}`, "Change", func() bool { m, _ := s.e.st.Machine(store.LocalMachine); return m.Capacity == 9 }},
 		{"disable_automation", auto.ID, "", "", "Turn off Nightly", func() bool { x, _ := s.e.st.Automation(auto.ID); return !x.Enabled }},
-		{"set_advisor_model", "server", s.model, "nope/none", "Change Server · Server's advisor", func() bool { return s.e.AdvisorModel() == s.model }},
 		{"stop_chat", s.chat.ID, "", "", "Stop Booking regression tests", func() bool {
 			th, _ := s.e.st.Thread(s.chat.ID)
 			return th.Status == "stopped" && chatSaid(s.chat.ID, "Stopped by Operator, approved by you.")
@@ -90,7 +89,7 @@ func TestOperatorProposalKinds(t *testing.T) {
 	}
 	for _, x := range cases {
 		scope := s.p.ID
-		if tg := opKinds[x.kind].target; tg == "model" || tg == "machine" || tg == "server" {
+		if tg := opKinds[x.kind].target; tg == "model" || tg == "machine" {
 			// what every project shares is a Server conversation's to propose, never a project's
 			if _, err := s.e.opProposal(ctx, s.conv(t, s.p.ID), x.kind, x.target, x.value, "why"); err == nil || !strings.Contains(err.Error(), "Server conversation") {
 				t.Errorf("%s from a project conversation: %v", x.kind, err)
@@ -288,7 +287,7 @@ func TestOperatorProposalLifecycle(t *testing.T) {
 
 	// at most two waiting
 	a, _ := s.e.opProposal(ctx, c, "set_project_effort", s.p.ID, "high", "why")
-	b, _ := s.e.opProposal(ctx, c, "set_project_advisor", s.p.ID, "off", "why")
+	b, _ := s.e.opProposal(ctx, c, "set_project_stage", s.p.ID, `{"stage": "advisor", "model": "`+s.model+`"}`, "why")
 	if a == nil || b == nil {
 		t.Fatal("two proposals")
 	}
@@ -382,35 +381,19 @@ func TestOperatorProposalWarning(t *testing.T) {
 	if !strings.Contains(p.Warning, "cloud · api.cloud.example") || !strings.Contains(p.Warning, "Harbor Lights") {
 		t.Errorf("warning: %q", p.Warning)
 	}
-	q, err := s.e.opProposal(ctx, c, "set_project_advisor", s.p.ID, s.model, "why")
+	q, err := s.e.opProposal(ctx, c, "set_project_stage", s.p.ID, `{"stage": "advisor", "model": "`+s.model+`"}`, "why")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if q.Warning != "" {
 		t.Errorf("a local model warned: %q", q.Warning)
 	}
-	sc := s.conv(t, "")
-	r, err := s.e.opProposal(ctx, sc, "set_advisor_model", "server", cloud.ID+"/big", "why")
+	r, err := s.e.opProposal(ctx, s.conv(t, s.p.ID), "set_project_stage", s.p.ID, `{"stage": "reviewer", "model": "`+cloud.ID+`/big"}`, "why")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(r.Warning, "server's advisor") {
-		t.Errorf("server advisor: %q", r.Warning)
-	}
-	// a project's advisor left to the server's default goes where that model is
-	if _, err := s.e.ChangeAdvisorModel(cloud.ID + "/big"); err != nil {
-		t.Fatal(err)
-	}
-	off := advisorOff
-	if _, err := s.e.PatchProject(ctx, s.p.ID, ProjectPatch{Advisor: &off}); err != nil {
-		t.Fatal(err)
-	}
-	d, err := s.e.opProposal(ctx, s.conv(t, s.p.ID), "set_project_advisor", s.p.ID, "", "why")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(d.Warning, "api.cloud.example") {
-		t.Errorf("the server's default advisor, on another provider: %q", d.Warning)
+	if !strings.Contains(r.Warning, "api.cloud.example") || r.Changes[0].Before != "none" || r.Changes[0].After != "big ("+cloud.ID+"/big)" {
+		t.Errorf("a reviewer on another provider: %q %+v", r.Warning, r.Changes)
 	}
 	// every provider the change adds is named, not only the first field's
 	far, err := s.e.st.CreateProvider("far", KindAnthropic, "https://api.far.example/v1", "k2")

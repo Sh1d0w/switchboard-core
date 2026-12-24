@@ -134,12 +134,13 @@ swbctl approve <inbox-id> [--always] | deny <inbox-id>
 swbctl project set <id> [project flags]             change only the settings you name
       project flags: [--repo [name=]url[#branch]]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
                      [--env K=V]... [--network open|restricted|none] [--allow host,*.host,@npm]
-                     [--machine-label L]... [--fallback-model ID] [--advisor ID|off|default]
-                     [--agent-model ID|""]
+                     [--machine-label L]... [--fallback-model ID] [--agent-model ID|""]
+                     [--stage SLOT=MODEL[:EFFORT]|SLOT=none]... [--advisor ID|off]
                      (--fallback-model: switch to it when the provider keeps rate limiting;
                       --agent-model: the model agents start on unless one is named; "" the
                       model of the chat that starts them;
-                      --advisor: the model its agents and plain chats consult, none, or the server's)
+                      --stage: a stage agent, SLOT planner, advisor, tester or reviewer: its model and
+                      reasoning effort (none set unless you do); --advisor: the advisor's model alone)
 swbctl project list | show <id>
 swbctl project secret <id> <NAME> [--value-stdin] [--scope chat|start|build]
                                                        the value: asked for without echo on a terminal,
@@ -166,7 +167,6 @@ swbctl provider add <name> --kind anthropic|openai|google|openrouter|claude-subs
 swbctl provider enable <id> <model>...              the OpenRouter models to offer (others stay in its catalog)
 swbctl provider list | rm <id>`, plain(providerCmd)},
 		{"models", "Models and providers", `swbctl models [--test <model-id>] [--resolve NAME]   list models / run the capability test / resolve a name`, plain(modelsCmd)},
-		{"advisor", "Models and providers", `swbctl advisor [set <model-id> | off]               the server's default advisor (projects may choose their own)`, plain(advisorCmd)},
 
 		{"memory", "Memory, skills and artifacts", `swbctl memory <project-id> [path]
 swbctl memory tidy <project-id> [--wait]            tidy memory now: merge duplicates, drop stale facts

@@ -44,9 +44,7 @@ func TestAdvisorGuest(t *testing.T) {
 	e, opus, _, agent := consultSetup(t)
 	e.consultSeams = &consultSeams{config: (&configLog{}).add}
 	consultEndWait.setFor(t, 100*time.Millisecond)
-	if err := e.SetAdvisorModel(opus); err != nil {
-		t.Fatal(err)
-	}
+	setAdvisor(t, e, agent.ProjectID, opus)
 	done, g := adviseAsync(t, e, agent)
 	if g.ModelID != opus || g.Kind != "sub" || g.Role != "consult" || g.ParentID != agent.ID {
 		t.Errorf("guest: %+v", g)
@@ -126,7 +124,7 @@ func TestAdvisorGuestTurnEnds(t *testing.T) {
 	e, opus, _, agent := consultSetup(t)
 	e.consultSeams = &consultSeams{config: (&configLog{}).add}
 	consultEndWait.setFor(t, 100*time.Millisecond)
-	_ = e.SetAdvisorModel(opus)
+	setAdvisor(t, e, agent.ProjectID, opus)
 	done, g := adviseAsync(t, e, agent)
 	waitConsult(t, e, g.ID, consultWorking)
 	e.Emit(g.ProjectID, g.ID, "assistant_text", map[string]any{"text": "Check the lock order in cache.go."}, false)

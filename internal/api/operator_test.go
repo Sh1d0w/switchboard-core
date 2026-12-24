@@ -264,9 +264,9 @@ func TestOperatorWritesRefuseWebPages(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := &store.OpProposal{ConversationID: conv.ID, Kind: "set_advisor_model", Title: "Change Server · Server's advisor",
-		Target: store.OpTarget{Type: "server", ID: "server", Name: "Server"}, Changes: []store.OpChange{}, Effects: []string{},
-		Note: "why", Plan: json.RawMessage(`{"before":{"advisor_model":""},"after":{"advisor_model":"none/such"}}`), Expires: time.Now().Add(time.Hour).UnixMilli()}
+	p := &store.OpProposal{ConversationID: conv.ID, Kind: "set_model_label", Title: "Change m · Display name",
+		Target: store.OpTarget{Type: "model", ID: "none/such", Name: "m"}, Changes: []store.OpChange{}, Effects: []string{},
+		Note: "why", Plan: json.RawMessage(`{"before":{"label":""},"after":{"label":"Such"}}`), Expires: time.Now().Add(time.Hour).UnixMilli()}
 	if err := st.AddOpProposal(p, 2); err != nil {
 		t.Fatal(err)
 	}

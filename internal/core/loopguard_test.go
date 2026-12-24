@@ -145,7 +145,7 @@ func TestLoopGuardLeavesWorkAlone(t *testing.T) {
 // the grace counts from the advice.
 func TestLoopGuardConsultsTheAdvisor(t *testing.T) {
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	a.answer = "Change course: the backend change isn't in your tree; ask your coordinator."
 	h, _ := a.e.st.Thread(a.helper.ID)
 	rt := &threadRT{id: h.ID, ch: make(chan struct{})}
@@ -313,7 +313,7 @@ func TestLoopGuardAdvisesWithoutWorkspace(t *testing.T) {
 	loopWorkWait = 50 * time.Millisecond
 	t.Cleanup(func() { loopWorkWait = old })
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	a.answer = "Stop grepping."
 	h, _ := a.e.st.Thread(a.helper.ID)
 	rt := &threadRT{id: h.ID, ch: make(chan struct{})}
@@ -335,7 +335,7 @@ func TestLoopGuardAdvisesWithoutWorkspace(t *testing.T) {
 // to the advisor, and a later /interject hands the advice over.
 func TestLoopGuardWorkspaceThroughTheRunnerAPI(t *testing.T) {
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	a.answer = "Set the version in the test build."
 	h, _ := a.e.st.Thread(a.helper.ID)
 	rt := &threadRT{id: h.ID, ch: make(chan struct{}), machine: store.LocalMachine, started: time.Now()}
@@ -409,7 +409,7 @@ func TestLoopGuardDroppedWarningDoesntCount(t *testing.T) {
 	loopWorkWait = 0
 	t.Cleanup(func() { loopWorkWait = old })
 	a := newAdvisorSetup(t)
-	_ = a.e.SetAdvisorModel(a.advisor)
+	a.setProject(t, a.advisor)
 	h, _ := a.e.st.Thread(a.helper.ID)
 	rt := &threadRT{id: h.ID, ch: make(chan struct{})}
 	a.e.loopWatch(rt, h, "run_started", nil)

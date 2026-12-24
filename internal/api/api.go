@@ -877,9 +877,10 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	})
 	// Archived chats are deleted on their own this many days after they were archived or
 	// last active (0: never).
-	// The server's default advisor model ("" for none); a project can choose another or none.
+	// Apps before level 3 ask for the server's default advisor: there is none any more (each
+	// project sets its own stage agents), so it reads as none and can't be set.
 	h("GET /api/v1/settings/advisor", func(w http.ResponseWriter, r *http.Request) error {
-		writeJSON(w, 200, map[string]string{"model": a.e.AdvisorModel()})
+		writeJSON(w, 200, map[string]string{"model": ""})
 		return nil
 	})
 	h("PUT /api/v1/settings/advisor", func(w http.ResponseWriter, r *http.Request) error {
@@ -889,11 +890,10 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		model, err := a.e.ChangeAdvisorModel(req.Model)
-		if err != nil {
-			return err
+		if strings.TrimSpace(req.Model) != "" {
+			return errors.New("the server has no default advisor any more: choose one for each project, in Project settings (Stage agents, or Advisor in an older app)")
 		}
-		writeJSON(w, 200, map[string]string{"model": model})
+		writeJSON(w, 200, map[string]string{"model": ""})
 		return nil
 	})
 	h("GET /api/v1/settings/retention", func(w http.ResponseWriter, r *http.Request) error {

@@ -2,7 +2,10 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
@@ -25,7 +28,9 @@ type ProjectPatch struct {
 	// chats run only on machines with all of these labels
 	MachineLabels *[]string `json:"machine_labels"`
 	FallbackModel *string   `json:"fallback_model"`
-	// the advisor its chats consult: "" the server's default, "off" none, or a model id
+	// its stage agents, by slot (store.StageNames): one left out stays, null is none
+	Stages map[string]*StagePatch `json:"stages"`
+	// the advisor slot's model alone, for apps before level 3 ("" or "off": none); Stages wins
 	Advisor *string `json:"advisor"`
 	// its chats' reasoning effort when they set none (for models that take it); "" the model's
 	DefaultEffort *string `json:"default_effort"`
@@ -43,6 +48,13 @@ type ProjectPatch struct {
 	Browser      *string `json:"browser"`
 	BrowserShape *string `json:"browser_shape"`
 	BrowserWebGL *bool   `json:"browser_webgl"`
+}
+
+// StagePatch is a stage slot as it will be, whole: its model ("" none; required, so that an
+// effort on its own never clears one) and effort ("" the default).
+type StagePatch struct {
+	Model  *string `json:"model"`
+	Effort string  `json:"effort"`
 }
 
 // apply checks the patch's fields and sets them on p.
@@ -173,17 +185,25 @@ func (req ProjectPatch) apply(p *store.Project, st *store.Store) error {
 		}
 		p.DefaultAgentModel = v
 	}
-	if req.Advisor != nil {
+	if _, given := req.Stages["advisor"]; req.Advisor != nil && !given {
 		v := strings.TrimSpace(*req.Advisor)
-		if v != "" && v != "off" {
-			if _, err := st.Model(v); err != nil {
-				return fmt.Errorf("unknown advisor model %q (use a model id, \"off\", or empty for the server's default)", v)
-			}
-			if err := CheckAdvisor(st, v); err != nil {
-				return err
-			}
+		if v == "off" {
+			v = ""
+		} else if v == "default" { // (what swbctl took for the server's)
+			return errors.New("there is no server-wide advisor any more: name a model, or off for none")
 		}
-		p.Advisor = v
+		slot := StagePatch{Model: &v}
+		if m, err := st.Model(v); err == nil && m.Caps.HasEffort(p.Stages.Advisor.Effort) {
+			slot.Effort = p.Stages.Advisor.Effort
+		}
+		if err := slot.apply(p, st, "advisor"); err != nil {
+			return err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(req.Stages)) {
+		if err := req.Stages[name].apply(p, st, name); err != nil {
+			return err
+		}
 	}
 	if req.DefaultEffort != nil {
 		if err := ValidEffortLevel(*req.DefaultEffort); err != nil {
@@ -194,6 +214,46 @@ func (req ProjectPatch) apply(p *store.Project, st *store.Store) error {
 	if p.Name == "" {
 		return fmt.Errorf("name is required")
 	}
+	return nil
+}
+
+// apply checks a stage slot and sets it on p (nil: none).
+func (sp *StagePatch) apply(p *store.Project, st *store.Store, name string) error {
+	slot := p.Stages.Slot(name)
+	if slot == nil {
+		return fmt.Errorf("unknown stage %q (%s)", name, strings.Join(store.StageNames, ", "))
+	}
+	if sp == nil {
+		*slot = store.StageAgent{}
+		return nil
+	}
+	if sp.Model == nil {
+		return fmt.Errorf("%s: model is required (\"\" for none)", name)
+	}
+	v := store.StageAgent{Model: strings.TrimSpace(*sp.Model), Effort: strings.TrimSpace(sp.Effort)}
+	if v.Model == "" {
+		if v.Effort != "" {
+			return fmt.Errorf("%s: an effort needs a model", name)
+		}
+		*slot = v
+		return nil
+	}
+	m, err := st.Model(v.Model)
+	if err != nil {
+		return fmt.Errorf("unknown %s model %q", name, v.Model)
+	}
+	if name == "advisor" { // (it may answer without tools)
+		err = CheckAdvisor(st, v.Model)
+	} else if !CanRunAgents(*m) {
+		err = fmt.Errorf("%s can't run agents (it doesn't use tools, or is an embedding model)", m.Name)
+	}
+	if err == nil && v.Effort != "" {
+		err = effortOK(m, v.Effort)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: %w", name, err)
+	}
+	*slot = v
 	return nil
 }
 
@@ -244,10 +304,11 @@ func (e *Engine) CreateProject(ctx context.Context, req ProjectPatch) (*store.Pr
 
 // projectChange is a checked ProjectPatch: the project as it will be, and what it was.
 type projectChange struct {
-	p                                                *store.Project
-	before                                           []store.Repo
-	permission, advisor, agentModel, docker, android string
-	browser                                          bool // (its browser was on: browserOn)
+	p                                       *store.Project
+	before                                  []store.Repo
+	permission, agentModel, docker, android string
+	stages                                  store.Stages
+	browser                                 bool // (its browser was on: browserOn)
 }
 
 // checkProjectPatch checks all of a patch against the project as it is now, saving nothing:
@@ -258,7 +319,7 @@ func (e *Engine) checkProjectPatch(ctx context.Context, id string, req ProjectPa
 		return nil, err
 	}
 	c := &projectChange{p: p, before: p.Repos,
-		permission: p.Permission, advisor: p.Advisor, agentModel: p.DefaultAgentModel, docker: p.Docker, android: p.Android, browser: browserOn(p)}
+		permission: p.Permission, stages: p.Stages, agentModel: p.DefaultAgentModel, docker: p.Docker, android: p.Android, browser: browserOn(p)}
 	if err := req.apply(p, e.st); err != nil {
 		return nil, err
 	}
@@ -282,7 +343,7 @@ func (e *Engine) CheckProjectPatch(ctx context.Context, id string, req ProjectPa
 
 // PatchProject checks a change to a project's settings and saves it, then puts it into effect:
 // every app and machine hears of it, Docker and Android devices switch, running chats reload
-// for a new permission mode or advisor (after their current turn), and a changed bootstrap
+// for a new permission mode or stage agents (after their current turn), and a changed bootstrap
 // script builds the image again. It returns the project as saved.
 func (e *Engine) PatchProject(ctx context.Context, id string, req ProjectPatch) (*store.Project, error) {
 	// One patch at a time per project, through the save and the sweep of the removed
@@ -319,9 +380,9 @@ func (e *Engine) PatchProject(ctx context.Context, id string, req ProjectPatch) 
 	if browserOn(p) != c.browser {
 		e.BrowserSwitched(p)
 	}
-	// running chats switch modes, or learn of their advisor (its tool and instructions), after
+	// running chats switch modes, or learn of their stage agents (tools and instructions), after
 	// their current turn
-	if p.Permission != c.permission || p.Advisor != c.advisor {
+	if p.Permission != c.permission || p.Stages != c.stages {
 		e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID })
 	} else if p.DefaultAgentModel != c.agentModel { // (those that start agents: their models list names it)
 		e.ReloadAgents(func(t *store.Thread) bool { return t.ProjectID == p.ID && e.CanSpawn(t) })

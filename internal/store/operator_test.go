@@ -312,7 +312,7 @@ func TestDeleteProjectReachesOperator(t *testing.T) {
 	if _, err := s.ResolveOpProposal(prop.ID, OpApplied, "approve", ""); err != nil {
 		t.Fatal(err)
 	}
-	waiting := opProposal(t, s, server, "set_project_advisor", "project", p.ID, p.ID)
+	waiting := opProposal(t, s, server, "set_project_stage", "project", p.ID, p.ID)
 	if _, err := s.DeleteProject(p.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -63,7 +63,7 @@ the same panel for an existing project).
 | Environment | **Secrets** | Once the project exists: write-only values, masked in every transcript, with a scope: **Chat** (the agent can read it), **Start** (only the start hook), **Build** (only the bootstrap). |
 | Models | **Default model** | The model new chats use. |
 | Models | **When rate-limited** | When its provider keeps limiting requests: wait and retry, or switch to another model. |
-| Models | **Advisor** | The server's default, off, or a model of its own (see [The advisor](../concepts/advisor.md)). |
+| Stage agents | **Planner**, **Advisor**, **Tester**, **Reviewer** | A model and an effort for each stage of its agents' work; none by default (see [Stage agents](../concepts/stage-agents.md)). |
 | Permissions | **Commands and edits** | **Run freely** (default) or **Ask me first**: every command and file edit waits for your approval. |
 | Network & tools | **Network** | **Full internet**, an **Allowlist** with presets, or **No network**. Your LAN and tailnet are always blocked. |
 | Network & tools | **Connected tools** | Once the project exists: which [connected tools](../concepts/connected-tools.md) its agents may use. |

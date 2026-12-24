@@ -186,12 +186,13 @@ Projects
   swbctl project set <id> [project flags]             change only the settings you name
       project flags: [--repo [name=]url[#branch]]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
                      [--env K=V]... [--network open|restricted|none] [--allow host,*.host,@npm]
-                     [--machine-label L]... [--fallback-model ID] [--advisor ID|off|default]
-                     [--agent-model ID|""]
+                     [--machine-label L]... [--fallback-model ID] [--agent-model ID|""]
+                     [--stage SLOT=MODEL[:EFFORT]|SLOT=none]... [--advisor ID|off]
                      (--fallback-model: switch to it when the provider keeps rate limiting;
                       --agent-model: the model agents start on unless one is named; "" the
                       model of the chat that starts them;
-                      --advisor: the model its agents and plain chats consult, none, or the server's)
+                      --stage: a stage agent, SLOT planner, advisor, tester or reviewer: its model and
+                      reasoning effort (none set unless you do); --advisor: the advisor's model alone)
   swbctl project list | show <id>
   swbctl project secret <id> <NAME> [--value-stdin] [--scope chat|start|build]
                                                        the value: asked for without echo on a terminal,
@@ -219,7 +220,6 @@ Models and providers
   swbctl provider enable <id> <model>...              the OpenRouter models to offer (others stay in its catalog)
   swbctl provider list | rm <id>
   swbctl models [--test <model-id>] [--resolve NAME]   list models / run the capability test / resolve a name
-  swbctl advisor [set <model-id> | off]               the server's default advisor (projects may choose their own)
 
 Memory, skills and artifacts
   swbctl memory <project-id> [path]
@@ -482,8 +482,8 @@ secrets and chats.
 ```text
 swbctl project create <name> [--repo name=url[#branch]]... [--model ID] [--bootstrap-file F]
                      [--start-hook-file F] [--env K=V]... [--network open|restricted|none]
-                     [--allow LIST] [--machine-label L]... [--fallback-model ID] [--advisor ID|off|default]
-                     [--agent-model ID]
+                     [--allow LIST] [--machine-label L]... [--fallback-model ID] [--agent-model ID]
+                     [--stage SLOT=MODEL[:EFFORT]|SLOT=none]... [--advisor ID|off]
 ```
 
 This creates a project with `POST /api/v1/projects` and prints its id. If the name is several
@@ -501,6 +501,8 @@ words, they're joined.
 | `--machine-label L` | `machine_labels` | Chats run only on machines that have all these labels. Repeat it for more. |
 | `--fallback-model ID` | `fallback_model` | A model to switch to when the provider keeps rate limiting. |
 | `--agent-model ID` | `default_agent_model` | The model agents start on unless the user names one. `""` (the default): the model of the chat that starts them. |
+| `--stage SLOT=MODEL[:EFFORT]` | `stages` | A [stage agent](../concepts/stage-agents.md): `SLOT` is `planner`, `advisor`, `tester` or `reviewer`. Repeat it for more; `SLOT=none` clears one, and stages you don't name stay. Without `:EFFORT` the effort is the default. A model whose id itself ends in `:something` is taken whole. |
+| `--advisor ID\|off` | `advisor` | The advisor stage's model alone; its effort stays when the model takes it. |
 
 When the project has a default model, the server also creates its main chat (the orchestrator).
 
@@ -2039,15 +2041,3 @@ Every command the program dispatches, with the REST call it makes:
 | `machine list` | `GET /api/v1/machines` |
 | `machine drain`, `machine resume`, `machine docker-no-vm`, `machine image-cache` | `PATCH /api/v1/machines/{id}` |
 | `machine rm` | `DELETE /api/v1/machines/{id}` |
-
-## `swbctl advisor`
-
-```sh
-swbctl advisor                 # the server's default advisor
-swbctl advisor set <model-id>  # choose it
-swbctl advisor off             # none (projects can still choose their own)
-```
-
-A project chooses its own with `swbctl project set <id> --advisor <model-id>|off|default`. See [The advisor](../concepts/advisor.md).
-
-<!-- source: internal/cli (advisorCmd, projectBody) -->

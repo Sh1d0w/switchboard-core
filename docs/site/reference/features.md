@@ -48,7 +48,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 | `PLACE` | Placement (where chats run) | | | |
 | `AUTO` | Automations | | `SEC` | Client-side safety |
 | `SEARCH` | Web search | | `MCP` | Connected tools |
-| `ADV` | The advisor | | `RES` | Chat resources: Docker for agents |
+| `ADV` | The advisor (and `STAGE`, the stage agents) | | `RES` | Chat resources: Docker for agents |
 | `OPS` | Operator | | | |
 
 
@@ -1205,7 +1205,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### PROJ-001 · Create and edit a project
 
-- **Behaviour:** Name, repositories (URL, or picked from GitHub/GitLab with search), bootstrap script, start hook, variables, commands and edits (run freely / ask first), runs on (labels), network (open / allowlist with presets / none), default model, agent model, fallback model, advisor, and a **Connected tools** section (MCP-005, MCP-006, MCP-015, MCP-016). Under Network, a line lists the hosts the project's chats also reach through Switchboard's connected tools: "Also reachable through Switchboard: mcp.atlassian.com (Jira)" (MCP-009). In the desktop app it's a panel like Settings, its sections on the left: **Project** (General: name and repositories; Image: build status, log, Rebuild and the bootstrap script; Environment: start hook, variables, secrets), **Agents** (Models: default, agent model, when rate-limited, advisor; Permissions: commands and edits; Network & tools: network, allowlist presets and hosts, connected tools), **Running** (Machines: labels, and which machines fit them; Automations) and the **Danger zone** (delete). It's one form saved at once (Save, Ctrl+S): what's typed in one section stays while another is open, the sections with unsaved changes carry a dot, and the footer says "Unsaved changes". A new project opens on General with the name focused; Enter or Create project creates it, and Automations, the Danger zone, secrets and connected tools wait until it exists. Removing a repository from the list cleans its data on the save: its mirror is moved to the project's `removed/` folder (kept — it may hold branches agents published but never pushed — and never mounted by a container; one a running chat still holds waits for that chat), its upstream copy and push staging are deleted, and its recorded tips go with it. A chat that was already started keeps its own `/work` checkout until it is deleted or moved — but its `upstream` remote for the removed repository stops working as soon as the copy is deleted. Renaming a repository (the same URL under a new name) is a removal and a fresh add: the new name starts from the remote, without the old name's mirror history.
+- **Behaviour:** Name, repositories (URL, or picked from GitHub/GitLab with search), bootstrap script, start hook, variables, commands and edits (run freely / ask first), runs on (labels), network (open / allowlist with presets / none), default model, agent model, fallback model, stage agents (STAGE-001), and a **Connected tools** section (MCP-005, MCP-006, MCP-015, MCP-016). Under Network, a line lists the hosts the project's chats also reach through Switchboard's connected tools: "Also reachable through Switchboard: mcp.atlassian.com (Jira)" (MCP-009). In the desktop app it's a panel like Settings, its sections on the left: **Project** (General: name and repositories; Image: build status, log, Rebuild and the bootstrap script; Environment: start hook, variables, secrets), **Agents** (Models: default, agent model, when rate-limited; Stage agents; Permissions: commands and edits; Network & tools: network, allowlist presets and hosts, connected tools), **Running** (Machines: labels, and which machines fit them; Automations) and the **Danger zone** (delete). It's one form saved at once (Save, Ctrl+S): what's typed in one section stays while another is open, the sections with unsaved changes carry a dot, and the footer says "Unsaved changes". A new project opens on General with the name focused; Enter or Create project creates it, and Automations, the Danger zone, secrets and connected tools wait until it exists. Removing a repository from the list cleans its data on the save: its mirror is moved to the project's `removed/` folder (kept — it may hold branches agents published but never pushed — and never mounted by a container; one a running chat still holds waits for that chat), its upstream copy and push staging are deleted, and its recorded tips go with it. A chat that was already started keeps its own `/work` checkout until it is deleted or moved — but its `upstream` remote for the removed repository stops working as soon as the copy is deleted. Renaming a repository (the same URL under a new name) is a removal and a fresh add: the new name starts from the remote, without the old name's mirror history.
 - **Acceptance:** every field round-trips (create, reopen, same values) and invalid input shows the server's error; an edit survives switching sections and only the sections it touched are marked; a variables line that isn't `KEY=VALUE` is flagged under the field and Save opens Environment with the error; the network preset chips are the server's (`GET /presets`), with each preset's hosts on hover; the Network line lists `mcp_reach` from `GET /projects/{id}` (each `host (name)`, comma separated) and is hidden when it's empty.
 - **API / events / tools:** API: `POST /projects`, `GET`/`PATCH /projects/{id}` (`mcp_reach`, `mcp_hosts`), `GET /presets`, `GET /connections/{id}/repos`.
 - **Desktop:** **New project** in the sidebar; Ctrl+P → Project settings.
@@ -1297,7 +1297,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Behaviour:** Set a model's context size and its input, cached and output prices.
 - **Acceptance:** values outside the server's ranges are refused and saved values show on the model's row.
 - **API / events / tools:** API: `PATCH /models/{id}`.
-- **Desktop:** Settings → Models → a row's ⋯ menu → **Name, prices and context**. The provider's header says once what all its models share (tools, vision, reasoning, and the smallest context); a row adds only what differs (a larger or unknown context, a capability the others lack). Older versions of a family fold under the newest ("N older models"); the default, the advisor and a failing model never fold.
+- **Desktop:** Settings → Models → a row's ⋯ menu → **Name, prices and context**. The provider's header says once what all its models share (tools, vision, reasoning, and the smallest context); a row adds only what differs (a larger or unknown context, a capability the others lack). Older versions of a family fold under the newest ("N older models"); the default and a failing model never fold.
 - **Parity:** Desktop ✅ · Android ✅ (the same shared line, ⋯ menu and fold) · swbctl ☐
 
 ### MODEL-004 · Rate-limit fallback
@@ -1361,7 +1361,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 ### MODEL-011 · Claude subscription
 
 - **Behaviour:** a provider kind (`claude-subscription`) for a Claude Pro or Max plan: its key is the one-year token `claude setup-token` prints, at Anthropic's fixed address. Agents on its models run the official Claude Code (pinned, downloaded once per machine from npm and checked by size and SHA-256, mounted read-only at `/sb/claude`) as the model of OpenCode's Claude Agent provider: OpenCode stays the agent loop, with Switchboard's tools, approvals and network rules. The token never enters a container: Claude Code there is signed in with a placeholder that the gateway swaps for the token, and sends nothing but `POST /v1/messages` (`CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC`); the gateway also forwards `/v1/messages/count_tokens` and `/v1/messages/evaluate_safeguards` (the one `/v1/messages/` subpath the pinned binary names, for those Claude Code announces from 2027-01-05), never as the chat's context or a compaction, and refuses and logs any other. While one is set up, every chat's container gets Claude Code (a model switch or a consult agent on it needs no restart); idle containers restart into or out of it at their next message. Switchboard's own calls never use it: chat titles (the chat keeps its first words), model tests and Operator (refused). Its models can be the advisor: the advice runs as a read-only guest agent through Claude Code (ADV-003). Adding it or replacing its token is the Owner's, with a confirmation (`POST`/`PATCH /providers`); every paired device reads its token's end. The token's end (a year after it was saved) shows on the provider. **Terms caveat:** Anthropic's [legal and compliance page](https://code.claude.com/docs/en/legal-and-compliance) says plan sign-ins are for ordinary use of Claude Code and Anthropic's own apps, and that third parties may not store or intermediate plan tokens or route requests through them; Switchboard stores the token and its gateway intermediates it, so the docs say so (the add form shows no terms caveat, by the user's decision of 2026-12-18), and recommend an API key for shared servers and automations. See [Use your Claude subscription](../how-to/claude-subscription.md).
-- **Acceptance:** an API key, an empty token or another address is refused; the provider lists the pinned Claude Code's models and its token's end; a chat on one answers through Claude Code with the token swapped in at the gateway (checked against a mock of Anthropic's API; not checked with a live token); a chat on another model starts when Claude Code can't be downloaded, one on the subscription doesn't; setting one of its models as Operator's model is refused; as the advisor (server or project, also through an Operator proposal) it is taken, and its advice comes from a guest agent; replacing the token starts its year again.
+- **Acceptance:** an API key, an empty token or another address is refused; the provider lists the pinned Claude Code's models and its token's end; a chat on one answers through Claude Code with the token swapped in at the gateway (checked against a mock of Anthropic's API; not checked with a live token); a chat on another model starts when Claude Code can't be downloaded, one on the subscription doesn't; setting one of its models as Operator's model is refused; as the advisor (also through an Operator proposal) it is taken, and its advice comes from a guest agent; replacing the token starts its year again.
 - **API / events / tools:** API: `POST /providers` (`kind` `claude-subscription`), `PATCH /providers/{id}` (`api_key`), `GET /providers` (`key_set`, `expires`); events: `provider`, `rate_limited`.
 - **Desktop:** Settings → Models → Add a provider → Anthropic → Claude subscription (the token field and how to get it); the provider card shows the token's end and **Replace token**.
 - **Parity:** Desktop ✅ (no terms caveat on the add form, by the user's decision of 2026-12-18) · Android ☐ (switchboard-android#61, open: Settings → Models: Anthropic → Connect with → Claude subscription, the row's token end, Replace token, no Test, not an advisor) · swbctl ✅ (`provider add --kind claude-subscription --key-stdin`, `provider list` shows `expires`)
@@ -2556,19 +2556,18 @@ See [The advisor](../concepts/advisor.md).
 
 ### ADV-001 · The server's default advisor
 
-- **Behaviour:** One model (or none) that agents and plain chats consult for a second opinion, unless their project chooses otherwise.
-- **Acceptance:** an unknown model is refused; the choice survives a restart; every app hears of a change (`advisor`); a model used as the advisor can't be switched off in OpenRouter's list.
-- **API / events / tools:** API: `GET`/`PUT /settings/advisor` (`{"model"}`); events: `advisor`; swbctl: `advisor [set <model> | off]`.
-- **Desktop:** Settings → Models → Advisor (None, or a model; **Use** saves it; follows changes from other apps).
-- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
+- **Status:** removed with API level 3: every project sets its own advisor, or has none (STAGE-001).
+- **API / events / tools:** API: `GET /settings/advisor` answers none and `PUT` refuses a model, for apps before level 3.
+- **Desktop:** on a server below level 3 only: Settings → Models → Advisor.
+- **Parity:** Desktop n/a · Android n/a · swbctl n/a (`advisor` removed)
 
 ### ADV-002 · A project's advisor, or none
 
-- **Behaviour:** Each project picks **Server default**, **Off for this project**, or a model of its own.
-- **Acceptance:** `advisor` is `""`, `"off"` or a model id; an unknown model is refused; off refuses the next call at once; running chats of the project reload their tools and instructions after their current turn (so do those on the server's default when it changes); a removed model means no advisor; the dialog keeps the choice when the server's default arrives after it opened.
-- **API / events / tools:** API: `advisor` on `PATCH /projects/{id}` (and in the project); swbctl: `project set <id> --advisor <model>|off|default`.
-- **Desktop:** Project settings → Models → Advisor (the server's default is named in the first option).
-- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅
+- **Behaviour:** Each project picks a model and an effort for its advisor, or none (the default): the advisor row of Stage agents (STAGE-001).
+- **Acceptance:** none refuses the next call at once; running chats of the project reload their tools and instructions after their current turn; a removed model means no advisor; the advice runs at the stage's effort, else the project's default when the model takes it.
+- **API / events / tools:** API: `stages.advisor` on `PATCH /projects/{id}`, or `advisor` (its model alone); swbctl: `project set <id> --stage advisor=<model>[:<effort>]`, `--advisor <model>|off`.
+- **Desktop:** Project settings → Stage agents → Advisor (a server below level 3: Models → Advisor).
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅
 
 ### ADV-003 · Consulting the advisor
 
@@ -2612,6 +2611,28 @@ See [The advisor](../concepts/advisor.md).
 - **Parity:** server-side.
 
 <!-- source: internal/core/advisor.go, internal/core/ctl.go, internal/api/api.go, runner/git.ts, runner/mcp.ts, internal/cli, Sh1d0w/switchboard:src (chatmodel.cpp, MessageDelegate.qml, ProjectDialog.qml) -->
+
+## STAGE: stage agents
+
+See [Stage agents](../concepts/stage-agents.md).
+
+### STAGE-001 · A project's stage agents
+
+- **Behaviour:** Project settings → Stage agents has a row for the planner, the advisor, the tester and the reviewer, in that order: a model from the one picker (first choice "None", the default) and an effort from that model's own levels.
+- **Acceptance:** all four round-trip between the apps and `swbctl`; planner, tester and reviewer offer only models that can run agents, and the server refuses another; the effort list follows the model, is disabled when it has no levels, and a model change keeps the effort only when the new model has it; Save sends only the stages that changed, so another device's change to another stage stays; a stage whose model is gone shows it as not available and doesn't stop the form from saving something else; a model a stage uses can't be switched off in its provider's list; running chats learn of a change after their current turn.
+- **API / events / tools:** API: `stages` on projects and `PATCH /projects/{id}` (API level 3); events: `project`; Operator: `set_project_stage`; swbctl: `project set <id> --stage <slot>=<model>[:<effort>]|none`.
+- **Desktop:** Project settings → Stage agents.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅
+
+### STAGE-002 · Stage agents on an older server
+
+- **Behaviour:** On a server below API level 3 the Stage agents section isn't there, and the advisor stays in Project settings → Models and Settings → Models as before.
+- **Acceptance:** the section is hidden at level 2 and shown at level 3; at level 2 the advisor row reads and saves `advisor`; at level 3 neither advisor row in Models is shown.
+- **API / events / tools:** `api` in `GET /whoami`.
+- **Desktop:** Project settings.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
+
+<!-- source: internal/store/stages.go, internal/core/projectpatch.go, Sh1d0w/switchboard:src/ProjectDialog.qml, switchboard-android feature/project AgentsSections.kt, Form.kt -->
 
 ## OPS: Operator
 
@@ -2678,7 +2699,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **Acceptance:**
   - a change is checked as its API route checks it when proposed, and refused when it changes nothing;
   - at most 2 wait per conversation; one expires after 24 hours; deleting its conversation cancels it;
-  - a project conversation proposes changes to its project only (its settings, automations and chats): a model, a machine and the server's advisor, which every project shares, are a server conversation's to propose;
+  - a project conversation proposes changes to its project only (its settings, automations and chats): a model and a machine, which every project shares, are a server conversation's to propose;
   - a number that isn't whole where the setting takes whole ones (a capacity, an image cache, a context size) is refused, and so is a value that holds a credential, what looks like one, or an invisible character: the card shows exactly what is applied;
   - approving applies it under one lock through the API's own Engine method, unless the values changed since it was proposed (`stale`: nothing applied; for a chat, its state or whether it's archived) or it expired; applying again answers 409; every answer leaves an audit row;
   - at boot only the proposal the user had approved when the server stopped is settled: `applied` when its change is in place, waiting again when it isn't, `failed` for a chat's stop or restart (which can't be read back); a change the user made by hand never turns a card `applied`;

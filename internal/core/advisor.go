@@ -6,13 +6,14 @@ package core
 // the agent's account of it (a stuck agent misreads its own situation) and hands it to a
 // read-only consult guest on the advisor's model in the chat's container (advisorguest.go), so
 // any model that runs agents advises, a Claude subscription's included, and reads the files it
-// needs. The project chooses the model, or none; by default the server's.
+// needs. The project chooses the model (its advisor stage slot); unset, it has no advisor.
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -21,30 +22,13 @@ import (
 )
 
 const (
-	advisorSetting = "advisor_model" // the server's default advisor model ("": none)
-	advisorOff     = "off"           // a project's advisor: none
 	// a loop guard, not a budget: an agent consults on a plan, when stuck or when asked
 	maxConsultsPerTurn = 6
 	advisorTimeout     = 270 * time.Second // the guest's start and its reading included; under the agent's MCP timeout (mcpRequestTimeout)
 	advisorMaxTokens   = 8000              // reasoning models think first
+	advisorDeepTokens  = 20000             // at high effort and up, where most of the budget may go to thinking
 	adviceSituations   = "plan, stuck or asked"
 )
-
-// AdvisorModel is the server's default advisor model ("" for none).
-func (e *Engine) AdvisorModel() string { return e.st.Setting(advisorSetting) }
-
-// SetAdvisorModel sets the server's default advisor ("" for none).
-func (e *Engine) SetAdvisorModel(id string) error {
-	if id != "" {
-		if _, err := e.st.Model(id); err != nil {
-			return fmt.Errorf("unknown model %q", id)
-		}
-		if err := CheckAdvisor(e.st, id); err != nil {
-			return err
-		}
-	}
-	return e.st.SetSetting(advisorSetting, id)
-}
 
 // CheckAdvisor refuses a model that can't advise: one that neither runs agents (the guest) nor
 // answers Switchboard's own call (a Claude subscription's model without tools can't exist, so
@@ -60,28 +44,9 @@ func CheckAdvisor(st *store.Store, id string) error {
 	return nil
 }
 
-// ChangeAdvisorModel sets the server's default advisor ("" for none) as Settings and Operator
-// do, and puts it into effect: running chats of the projects on the server's default learn of
-// it (after their current turn), and every app's settings follow. It returns the advisor now.
-func (e *Engine) ChangeAdvisorModel(id string) (string, error) {
-	before := e.AdvisorModel()
-	if err := e.SetAdvisorModel(strings.TrimSpace(id)); err != nil {
-		return "", err
-	}
-	now := e.AdvisorModel()
-	if now != before {
-		e.ReloadAgents(func(t *store.Thread) bool {
-			p, err := e.st.Project(t.ProjectID)
-			return err == nil && p.Advisor == ""
-		})
-	}
-	e.Emit("", "", "advisor", map[string]string{"model": now}, true)
-	return now, nil
-}
-
-// advisorFor is the advisor a chat may consult: its project's, or the server's; none for the
-// coordinator (it only delegates), a memory tidy, a project that turned it off, or a model
-// that was removed.
+// advisorFor is the advisor a chat may consult: its project's; none for the
+// coordinator (it only delegates), a memory tidy, a project that set none, or a model that
+// was removed.
 func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, bool) {
 	if (t.Kind != "sub" && t.Kind != "chat") || e.isTidy(t) {
 		return nil, nil, false
@@ -90,17 +55,10 @@ func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, boo
 		return nil, nil, false
 	}
 	p, err := e.st.Project(t.ProjectID)
-	if err != nil || p.Advisor == advisorOff {
+	if err != nil || p.Stages.Advisor.Model == "" {
 		return nil, nil, false
 	}
-	id := p.Advisor
-	if id == "" {
-		id = e.AdvisorModel()
-	}
-	if id == "" {
-		return nil, nil, false
-	}
-	m, err := e.st.Model(id)
+	m, err := e.st.Model(p.Stages.Advisor.Model)
 	if err != nil {
 		return nil, nil, false
 	}
@@ -112,6 +70,25 @@ func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, boo
 		return nil, nil, false
 	}
 	return m, pv, true
+}
+
+// stageEffort is the effort a project's stage agent runs at on model m: its slot's, else the
+// project's default (effortFor, as a chat's own).
+func (e *Engine) stageEffort(projectID, stage string, m *store.Model) string {
+	p, err := e.st.Project(projectID)
+	if err != nil {
+		return ""
+	}
+	return effortFor(&store.Thread{Effort: p.Stages.Slot(stage).Effort}, m, p)
+}
+
+// advisorBudget is the direct call's output tokens. (OpenRouter gives thinking 80-95% of them
+// from high effort on; a self-hosted model's context may be small.)
+func advisorBudget(pv *store.Provider, effort string) int {
+	if (pv.Kind == KindOpenRouter || pv.Kind == KindAnthropic) && slices.Contains([]string{"high", "xhigh", "max"}, effort) {
+		return advisorDeepTokens
+	}
+	return advisorMaxTokens
 }
 
 // (when to consult is the prompt's "The advisor" section: advisorSection)
@@ -340,7 +317,8 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 		// no guest (a model without tools, a chat one can't start from): Switchboard's own call
 		// (never a subscription's)
 		var used tokenUsage
-		ans, used, err = completeWith(ctx, pv, m.Name, advisorSystem+advisorNoFiles, brief, advisorMaxTokens)
+		effort := e.stageEffort(t.ProjectID, "advisor", m)
+		ans, used, err = completeWith(ctx, pv, m.Name, effort, advisorSystem+advisorNoFiles, brief, advisorBudget(pv, effort))
 		if err == nil {
 			e.recordUsage(t, m, used.Normalise(pv.Kind)) // the chat's to pay, like its own requests
 		}

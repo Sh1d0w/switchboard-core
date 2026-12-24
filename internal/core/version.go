@@ -32,7 +32,8 @@ func SameBuild(other string) bool {
 // allowed yet. Apps from another repository (Android) compare it, never Build.
 // 2: @model in a chat other than the coordinator asks a consult agent instead of switching
 // the chat's model (threads' consult, the consult events, end-consult).
-const APIVersion = 2
+// 3: a project's stage agents (its stages); the server's default advisor is gone.
+const APIVersion = 3
 
 // APIMin is the oldest client level this server still serves, in /health and /whoami as
 // "api_min": a client that declares a lower level (Switchboard-Client-Api) gets 426. It is

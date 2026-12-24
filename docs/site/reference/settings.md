@@ -18,7 +18,6 @@ These apply to every project on the server. They are stored in the server's data
 | Setting | Default | Where in the app | API / CLI |
 |---|---|---|---|
 | Model providers (name, kind, address, API key) | none | Settings → Models → Add a provider | `POST /api/v1/providers`, `swbctl provider add` |
-| Default advisor (the model agents and plain chats consult) | none | Settings → Models → Advisor; per project: Project settings → Models → Advisor | `PUT /api/v1/settings/advisor` with `model`; `advisor` on `PATCH /projects/{id}`. See [The advisor](../concepts/advisor.md) |
 | Operator (the server's assistant): on, its model, its daily token cap | on, no model (off until one is chosen), 2,000,000 tokens a day | Settings → Operator | `PUT /api/v1/operator/settings` with `enabled`, `model_id`, `daily_cap`. See [Operator](../concepts/operator.md) |
 | Docker for agents: new machines set it up | off | Settings → Docker & devices | `PUT /api/v1/settings/resources` with `docker_keep` |
 | Docker without a VM (weaker isolation), per machine without KVM | off | Settings → Machines (the machine), Settings → Docker & devices | `PATCH /api/v1/machines/{id}` with `docker_no_vm` ([how-to](../how-to/docker-for-agents.md#docker-without-a-vm)) |
@@ -214,7 +213,7 @@ Open **Project settings** from the gear in the project chat's header (or Ctrl+P 
 | Agent model | `default_agent_model` | empty (the model of the chat that starts them) | Models → Agent model | `--agent-model ID` |
 | Fallback model | `fallback_model` | empty (wait and retry) | Models → When rate-limited | `--fallback-model ID` |
 | Default effort | `default_effort` | empty (the model's default) | Models → Default effort | none (`PATCH /api/v1/projects/{id}`) |
-| Advisor | `advisor` | empty (the server's default) | Models → Advisor | `--advisor <model>\|off\|default` |
+| [Stage agents](../concepts/stage-agents.md): planner, advisor, tester, reviewer | `stages` (`advisor`: the advisor's model alone) | none, each | Stage agents | `--stage <slot>=<model>[:<effort>]\|none`, `--advisor <model>\|off` |
 | Automations | separate routes | none | Automations (Ctrl+A); project settings → Automations lists the project's | `swbctl automation add` |
 | Connected tools: which servers, its own servers, and each tool's policy | separate routes (`PUT`/`DELETE /api/v1/projects/{id}/mcp/{server}`, `POST /api/v1/mcp/servers` with `scope`) | the servers on everywhere | Network & tools → Connected tools (applies at once) | `swbctl project mcp on`, `off`, `policy`; `swbctl mcp add --scope` |
 | Skills | separate route | the built-in `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video`, `video-edit`, `graphics`, `documents` and `skill-creator` skills | the chat's Skills pill → Skills view (Ctrl+P → Skills) | `swbctl skill save`, `swbctl skill rm` |

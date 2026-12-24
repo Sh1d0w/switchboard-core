@@ -1,6 +1,6 @@
 ---
 title: The advisor
-description: A stronger model that agents and plain chats consult for a second opinion, on their plan, when stuck, or when you ask — and that reviews their finished work before they hand it over; what it sees, what it costs, and how to set it per server and per project.
+description: A stronger model that agents and plain chats consult for a second opinion, on their plan, when stuck, or when you ask — and that reviews their finished work before they hand it over; what it sees, what it costs, and how to set it per project.
 sidebar_position: 7.5
 tags: [concepts, agents, models]
 ---
@@ -169,11 +169,15 @@ answer. A consultation may run for up to 270 seconds, the guest's start included
 
 | Where | What |
 |---|---|
-| **Settings → Models → Advisor** (the server's default) | A model, or **None**, then **Use**. `swbctl advisor set <model>` / `swbctl advisor off`; `PUT /api/v1/settings/advisor`. |
-| **Project settings → Models → Advisor** | **Server default**, **Off for this project**, or a model of its own. `swbctl project set <id> --advisor <model>\|off\|default`; `advisor` on `PATCH /projects/{id}`. |
+| **Project settings → Stage agents → Advisor** | A model and its effort, or **None** (the default). |
+| `swbctl project set <id> --stage advisor=<model>[:<effort>]` | The same; `--stage advisor=none` for none. `--advisor <model>\|off` sets the model alone. |
+| `PATCH /projects/{id}` | `stages.advisor` (`model`, `effort`). `advisor` is its model alone, for older apps: `"off"` or `""` for none. |
+
+It's one of the project's [stage agents](stage-agents.md). There is no server-wide default: a
+project that sets no advisor has none.
 
 Changing the setting takes effect at once for consultations (turning it off refuses the next
 call), and running chats it affects reload their tools and instructions after their current turn. A model in use as an advisor can't be switched off in OpenRouter's model list. If its
 provider is removed, chats simply have no advisor until you pick another.
 
-<!-- source: internal/core/advisor.go (advisorFor, SetAdvisorModel), internal/api/api.go (settings/advisor, projectReq.Advisor), internal/core/openrouter.go (modelInUse), internal/cli, Sh1d0w/switchboard:src/ProjectDialog.qml -->
+<!-- source: internal/core/advisor.go (advisorFor), internal/core/projectpatch.go, internal/core/openrouter.go (modelInUse), internal/cli, Sh1d0w/switchboard:src/ProjectDialog.qml -->
