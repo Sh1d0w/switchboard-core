@@ -454,14 +454,7 @@ func (e *Engine) pushStaged(ctx context.Context, t *store.Thread, p *store.Proje
 		case strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "fetch first"):
 			return nil, fmt.Errorf("%s on %s has commits this branch doesn't; merge upstream/%s first", target, r.Name, target)
 		case githubWorkflowsRefusal(msg):
-			file, hint := "", ""
-			if m := githubWorkflowFile.get().FindStringSubmatch(msg); m != nil {
-				file = " (" + m[1] + ")"
-			}
-			if c, err := e.repoConnection(r); err == nil {
-				hint = workflowsRefused(c)
-			}
-			return nil, fmt.Errorf("GitHub refused to update %s: it changes a GitHub Actions workflow%s, which needs the Workflows permission%s", target, file, hint)
+			return nil, e.workflowPushRefused(r, target, msg)
 		case strings.Contains(msg, "remote rejected") || strings.Contains(msg, "protected"):
 			return nil, fmt.Errorf("the remote refused to update %s (it may be a protected branch): %s", target, redactURL(msg))
 		case strings.Contains(msg, "403") || strings.Contains(msg, "denied") || strings.Contains(msg, "not allowed"):
@@ -473,6 +466,18 @@ func (e *Engine) pushStaged(ctx context.Context, t *store.Thread, p *store.Proje
 	res := &PushResult{Repo: r.Name, Branch: target, Commit: sha, URL: webBranchURL(r.URL, target)}
 	e.Emit(p.ID, t.ID, "pushed", res, false)
 	return res, nil
+}
+
+// workflowPushRefused: which workflow GitHub refused a push for, and where to allow it.
+func (e *Engine) workflowPushRefused(r store.Repo, target, msg string) error {
+	file, hint := "", ""
+	if m := githubWorkflowFile.get().FindStringSubmatch(msg); m != nil {
+		file = " (" + m[1] + ")"
+	}
+	if c, err := e.repoConnection(r); err == nil {
+		hint = workflowsRefused(c)
+	}
+	return fmt.Errorf("GitHub refused to update %s: it changes a GitHub Actions workflow%s, which needs the Workflows permission%s", target, file, hint)
 }
 
 // Push stages the chat's branch now and publishes it to target (default: the chat's own

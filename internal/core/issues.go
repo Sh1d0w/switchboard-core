@@ -752,7 +752,7 @@ func githubWorkflowsRefusal(msg string) bool {
 	return strings.Contains(msg, "refusing to allow") && strings.Contains(msg, "workflow")
 }
 
-var githubWorkflowFile = lazyRegexp("workflow `([^`\\s]+)`")
+var githubWorkflowFile = lazyRegexp("workflow `([^`]+)`")
 
 // githubWorkflowsHint says how to grant it: apps created before the manifest asked for
 // Workflows lack it until it's added on the app and accepted on each installation.

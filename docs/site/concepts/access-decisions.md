@@ -51,7 +51,7 @@ it as the checklist for that work.
   bootstrap secret). An upgraded server keeps serving unpaired clients while it's in `optional`
   or `grace` mode (warned, logged); a claimed server refuses them (`401 pair_required`). What
   is *still* open to any unpaired caller, or to any paired Device-scope device, is what the
-  rows below record. See [Security model](security-model.md#device-auth).
+  rows below record. See [Security model](security-model.md#who-can-reach-the-server).
 
 So the open surface is "devices on your tailnet or mesh". That's acceptable for one person's
 mesh and is exactly what accounts must close before Switchboard is shared.

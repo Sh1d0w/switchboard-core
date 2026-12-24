@@ -1408,7 +1408,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### GIT-004 · Push and pull request results
 
-- **Behaviour:** Cards for "Pushed … to …" and "Opened pull request #N" (or merge request) with a link.
+- **Behaviour:** Cards for "Pushed … to …" and "Opened pull request #N" (or merge request) with a link. A push or merge GitHub refuses because it changes a workflow names the missing Workflows permission and links to where to grant it.
 - **Acceptance:** each card links to the remote branch or pull request.
 - **API / events / tools:** events: `pushed`, `pull_request`; tools: `push_branch`, `open_pull_request`.
 - **Desktop:** transcript.

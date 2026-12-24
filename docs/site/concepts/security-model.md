@@ -392,9 +392,9 @@ the image another machine runs: each builds and runs its own, and none pushes an
 - **The run line is a check on mistakes, not on a hostile agent.** The agent's shell runs as
   the same user as the runner in its container, so a deliberately hostile agent could send
   the runner's events over `ctl.sock` itself and make its report's run line claim tests it
-  didn't run. Permissions are not affected: beyond the draft of its own branch, pushes, pull
-  requests and approvals still need your message or your answer. Read the diff of work you
-  don't trust.
+  didn't run. Permissions are not affected: it can still open and update only its own
+  pull request without asking; every other push, pull request and approval needs your message or
+  your answer. Read the diff of work you don't trust.
 - **What an agent pushes, your CI may run before you review it.** A started agent's draft goes out
   without asking, and a workflow that runs on push or on pull requests runs the branch's code. With
   the GitHub App's **Workflows** permission the agent can change the workflow itself too, and so
