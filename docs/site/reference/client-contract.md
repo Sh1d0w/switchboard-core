@@ -115,7 +115,7 @@ Until the client is connected and has at least one provider and one project, the
 | `GET /api/v1/whoami` | `{"version", "api", "api_min", "arch", "updatable", "restartable", "url", "network", "security"}`: the server's build, its CPU (`amd64`, `arm64`), whether it can replace its own binary, whether it can restart itself, its main public URL, how it's reached (below), and its device auth state (`security`, below). `api` is the client API level (`core.APIVersion`, an integer; missing from servers older than it). `api_min` is the oldest client level the server still serves (`core.APIMin`; missing from servers older than it: treat it as equal to `api`). Additive features say they're there with a key of their own, no level: `"feed": true` (the Dashboard's feed), `"log": true` (`GET /log`, the server's own log), `"operator": true` (Operator: [its contract](operator.md)), `"pull_preview": true` (a request's preview, media and merge: below, **Ready to merge**), `"pull_review": true` (its diff, its conversation and commenting on it: same place), `"usage_report": true` (`GET /usage/report`: usage over time and the Claude plans' limits), `"update_one_confirm": true` (an update's uploads are staging and its `POST /server/update` is the one confirmed request: below, **Update server**); a server without the key hasn't the feature |
 | `GET /api/v1/whoami` → `security` | `{"mode", "claimed", "grace_until", "grace_expired", "claim_available"[, "device"]}` (`device` — `{"id", "name", "scope", "caps"}`, the caller's own — only for a paired caller): the server's device auth mode (`none` — a server that doesn't check devices — `locked`, `optional`, `grace`, `enforced`), whether an Owner device exists, when the grace was planned to end (ms; 0: none) and whether it has — a banner's date: nothing is cut off at it, the Owner ends the grace — and whether a claim is possible (a server with no Owner yet: it can be claimed with the bootstrap secret). **`network` is trimmed for unpaired callers** (a server in `grace` or `optional` mode answers unpaired requests, but not with its network map): a client reads `security` to know what it is, and on a `401 {"error": "pair_required"}` (or `device_revoked`: drop the token first) to open its pairing screen |
 
-Every API response also carries `Switchboard-Api: <api_min>-<api>` (today `1-2`), the host
+Every API response also carries `Switchboard-Api: <api_min>-<api>` (today `1-3`), the host
 guard's `421 unknown host` included. A client may send `Switchboard-Client-Api: <its level>` on
 every request, streams included. When it does and its level is below `api_min`, the server
 answers `426 Upgrade Required` with
@@ -124,7 +124,7 @@ answers `426 Upgrade Required` with
 versions (other methods on them don't). `/machine/…` never answers 426: machines are matched by
 `protocol` and build. Without the header (or with a value that isn't a whole number) the request
 is served as before. `swbctl` and the desktop send it on every request and the event stream
-(the desktop: `Switchboard-Client-Api: 2`); Android sends its `SERVER_API` on every request
+(the desktop: `Switchboard-Client-Api: 3`); Android sends its `SERVER_API` on every request
 too (since 1.0.0). Both apps follow the same rules:
 
 - `GET /whoami` goes first, before anything else is loaded. Its `api` and `api_min` decide the
@@ -188,7 +188,7 @@ Servers older than the network modes answer without `network`: hide the section.
 
 <!-- source: internal/api/api.go (whoami); internal/api/network.go (Network.Summary); internal/listen/status.go; internal/api/update.go:70-73; Sh1d0w/switchboard:src/ServerPane.qml -->
 
-The desktop compares API levels, not versions (`Backend::compareApi`): it speaks `C = 2` (3 once the swbctl it pins speaks it) and works with servers from `C_min = 1` on, against the server's `api_min`..`api` from `/whoami` (no `api_min`: `api_min = api`, while a present `api_min` of 0 is taken as given; no `api`, or one ≤ 0: no comparison):
+The desktop compares API levels, not versions (`Backend::compareApi`): it speaks `C = 3` and works with servers from `C_min = 1` on, against the server's `api_min`..`api` from `/whoami` (no `api_min`: `api_min = api`, while a present `api_min` of 0 is taken as given; no `api`, or one ≤ 0: no comparison):
 
 - `C < api_min`: `app-too-old`. `api < C_min`: `server-too-old`.
 - `C < api`: `app-older`. `api < C`: `server-older`. Equal: `same`.
@@ -220,6 +220,7 @@ The API levels so far:
 |---|---|---|
 | 1 | 2026-11-30 | (the first level) |
 | 2 | 2026-12-08 | `@model` in a chat other than the coordinator asks a **consult agent** instead of switching the chat's model (no `handoff` for it): threads carry `consult` (`handover`, `working`, `ended`); the events `consult`, `consult_ack`, `consult_changes`, `consult_freed`; `POST /threads/{id}/end-consult`; an ended consult refuses messages and un-archiving. See [Consult agents](#consult-agents). |
+| 3 | 2026-12-24 | A project's [stage agents](../concepts/stage-agents.md): `stages` on projects and `PATCH /projects/{id}`; `advisor` stays as the advisor stage's model, and the server has no default advisor. See [The API levels so far](./versions.md#the-api-levels-so-far). |
 
 <!-- source: Sh1d0w/switchboard:src/backend.cpp (compareApi, serverUpdate, updateServer, updateRefusal, tooOld); Sh1d0w/switchboard:src/backend.h (clientApi, clientApiMin); Sh1d0w/switchboard:src/semver.cpp; Sh1d0w/switchboard:src/ServerPane.qml; Sh1d0w/switchboard:src/VersionBlock.qml; Sh1d0w/switchboard:src/Sidebar.qml; scripts/version.sh; internal/api/update.go; internal/api/compat.go; docs/site/reference/versions.md -->
 
