@@ -125,7 +125,7 @@ imperative, link the issue") and every agent follows them.
   It needs an agent; ask it to have one do it.
 - **The push was rejected by the remote**: branch protection, or the GitHub App isn't
   installed on that repository. Check the installation on GitHub.
-- **"it changes a GitHub Actions workflow, which needs the Workflows permission"**: the GitHub App
+- **"it changes a GitHub Actions workflow (…), which needs the Workflows permission"**: the GitHub App
   was created before Switchboard asked for it, or the token lacks it.
   [Add it to the app](connect-git-hosts.md#add-a-permission-to-an-app-you-created-earlier), or
   edit the token, and push again.

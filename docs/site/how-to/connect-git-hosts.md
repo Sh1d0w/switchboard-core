@@ -106,7 +106,7 @@ that changes a workflow is refused. You don't need to reinstall or reconnect it:
    hour; a push or merge refused for a missing Workflows permission drops it, so the next one
    uses a new token.
 
-<!-- source: internal/core/upstream.go (workflowsRefused); internal/core/issues.go (githubWorkflowsHint) -->
+<!-- source: internal/core/upstream.go (workflowPushRefused); internal/core/issues.go (workflowsRefused, githubWorkflowsHint) -->
 
 ### Give the app Switchboard's icon
 
