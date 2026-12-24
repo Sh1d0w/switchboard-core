@@ -564,7 +564,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				if queued > 0 {
 					return e.waitSummaryQueued(queued), nil
 				}
-				return e.waitSummary(t), nil
+				return e.waitSummary(ctx, t), nil
 			}
 			if s := e.consultSeams; s != nil && s.beforeIdle != nil {
 				s.beforeIdle()
@@ -578,11 +578,11 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				}
 			}
 			if !busy && (len(kids) > 0 || queued > 0) && rt.sayIdleNow() {
-				markIdle(ctx)
 				if queued > 0 { // nothing else is on its way: say so now, not after the timeout
+					markIdle(ctx)
 					return e.waitSummaryQueued(queued), nil
 				}
-				return e.waitSummary(t), nil // nothing is on its way: don't sit out the timeout
+				return e.waitSummary(ctx, t), nil // nothing is on its way: don't sit out the timeout
 			}
 			select {
 			case <-ch:
@@ -1295,7 +1295,7 @@ func markIdle(ctx context.Context) {
 // waitSummary is wait_for_messages' answer when nothing came. With no helper at work (none
 // running, starting or with messages waiting to start it) nothing is on its way: saying
 // "wait again" then kept an orchestrator waiting on idle helpers for good.
-func (e *Engine) waitSummary(t *store.Thread) string {
+func (e *Engine) waitSummary(ctx context.Context, t *store.Thread) string {
 	kids, busy := e.helpersAtWork(t)
 	if len(kids) == 0 {
 		return "No new messages yet."
@@ -1326,6 +1326,7 @@ func (e *Engine) waitSummary(t *store.Thread) string {
 	if t.Kind == "sub" { // a helper with helpers of its own answers to its parent
 		next = "Finish your task with what they gave you (team_status shows what each said) and report it, or tell your parent what you need."
 	}
+	markIdle(ctx)
 	return "No new messages. None of your agents is working (" + strings.Join(s, "; ") + "), so nothing is on its way from them: " +
 		"don't wait again. " + e.deliveredReports(t) + next + " If an agent (or anyone else) writes later, its message starts a new turn for you."
 }

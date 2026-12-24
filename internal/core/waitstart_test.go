@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -141,14 +142,18 @@ func TestWaitIdleFlag(t *testing.T) {
 	if r := wait(); !r.Idle || !strings.Contains(r.Text, "None of your agents is working") {
 		t.Fatalf("nobody works: %+v", r)
 	}
-	if r := wait(); r.Idle {
-		t.Errorf("told a moment ago, answered at once again: %+v", r)
+	atOnce := func() bool { start := time.Now(); wait(); return time.Since(start) < 900*time.Millisecond }
+	if atOnce() {
+		t.Error("told a moment ago, answered at once again")
+	}
+	if r := wait(); !r.Idle { // (a start under way as its time ran out: the runner asks again)
+		t.Errorf("nobody works, at its timeout: %+v", r)
 	}
 	if _, err := s.call(s.agent, "send_message", map[string]any{"to": s.lead.ID, "text": "which branch?"}); err != nil {
 		t.Fatal(err)
 	}
-	if r := wait(); r.Idle {
-		t.Errorf("waiting for its parent's answer, sent away: %+v", r)
+	if atOnce() {
+		t.Error("waiting for its parent's answer, sent away at once")
 	}
 	s.edit(s.agent.ID, "app/main.go")
 	id := s.mustAsk(t, stageTester)
@@ -157,8 +162,8 @@ func TestWaitIdleFlag(t *testing.T) {
 	}
 	s.e.endConsult(id, outcomeCancelled, "the user ended it")
 	_ = s.e.st.DropMail(s.agent.ID)
-	if r := wait(); !r.Idle {
-		t.Errorf("after a start, the word that nobody works waits out the timeout: %+v", r)
+	if !atOnce() {
+		t.Error("after a start, the word that nobody works waits out the timeout")
 	}
 	_ = s.e.st.PutMail(&store.Mail{ThreadID: s.agent.ID, Kind: "user", FromThread: "user", Body: "go on"})
 	if r := wait(); r.Idle || !strings.Contains(r.Text, "go on") {
