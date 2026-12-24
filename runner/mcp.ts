@@ -27,7 +27,7 @@ const REPO_TOOLS = new Set([
 const READS_CALLS = new Set(["report", "advise", "request_consult", "open_pull_request", "push_branch"]);
 
 const starts = new Starts();
-const waiting = new Map<unknown, { cancelled: boolean }>(); // (the waits not answered yet, by their call)
+const waiting = new Map<unknown, AbortController>(); // (the waits not answered yet, by their call)
 
 const send = (msg: unknown) => process.stdout.write(JSON.stringify(msg) + "\n");
 const reply = (id: unknown, result: unknown) => send({ jsonrpc: "2.0", id, result });
@@ -76,8 +76,7 @@ function withImage(id: unknown, r: { text: string; isError: boolean; image?: str
 async function handle(msg: any) {
   const { id, method, params } = msg;
   if (id === undefined) {
-    const w = method === "notifications/cancelled" ? waiting.get(params?.requestId) : undefined;
-    if (w) w.cancelled = true;
+    if (method === "notifications/cancelled") waiting.get(params?.requestId)?.abort(); // (the server takes its messages back)
     return;
   }
   let mediaOut = "", mediaTmp = ""; // (upload_media: the file streamed, and a re-encoded copy's folder)
@@ -267,12 +266,12 @@ async function handle(msg: any) {
         // the server reads the agent's tool calls for these (report: its run line and check;
         // advise: the work so far): the runner sends the latest first (outbox.ts)
         if (ready || READS_CALLS.has(name)) await flushRunner(FLUSH || undefined);
-        const post = (a: Record<string, unknown>) => ctl("POST", "/tool", { name, args: a });
+        const post = (a: Record<string, unknown>, signal?: AbortSignal) => ctl("POST", "/tool", { name, args: a }, signal);
         let r;
         if (name === "wait_for_messages") {
-          const w = { cancelled: false };
+          const w = new AbortController();
           waiting.set(id, w);
-          r = await starts.wait(args, post, () => w.cancelled).finally(() => waiting.delete(id));
+          r = await starts.wait(args, (a) => post(a, w.signal), w.signal).finally(() => waiting.delete(id));
         } else r = await post(args);
         // a chat holds a few files no call has named yet, the oldest going past that: a file that
         // went is streamed again, once

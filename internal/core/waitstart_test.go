@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -127,46 +128,46 @@ func TestWaitIdleFlag(t *testing.T) {
 	setRT(s.e, s.agent.ID, s.rt)
 	s.endedConsult(t)
 	h := s.e.ctlHandler(s.rt)
-	wait := func() (r struct {
+	wait := func(secs int) (r struct {
 		Text string `json:"text"`
 		Idle bool   `json:"idle"`
 	}) {
 		t.Helper()
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, httptest.NewRequest("POST", "/tool", strings.NewReader(`{"name":"wait_for_messages","args":{"timeout_seconds":1}}`)))
+		h.ServeHTTP(w, httptest.NewRequest("POST", "/tool", strings.NewReader(fmt.Sprintf(`{"name":"wait_for_messages","args":{"timeout_seconds":%d}}`, secs))))
 		if err := json.Unmarshal(w.Body.Bytes(), &r); err != nil {
 			t.Fatalf("%v: %s", err, w.Body)
 		}
 		return r
 	}
-	if r := wait(); !r.Idle || !strings.Contains(r.Text, "None of your agents is working") {
+	if r := wait(1); !r.Idle || !strings.Contains(r.Text, "None of your agents is working") {
 		t.Fatalf("nobody works: %+v", r)
 	}
-	atOnce := func() bool { start := time.Now(); wait(); return time.Since(start) < 900*time.Millisecond }
-	if atOnce() {
+	took := func(secs int) time.Duration { start := time.Now(); wait(secs); return time.Since(start) }
+	if took(1) < time.Second {
 		t.Error("told a moment ago, answered at once again")
 	}
-	if r := wait(); !r.Idle { // (a start under way as its time ran out: the runner asks again)
+	if r := wait(1); !r.Idle { // (a start under way as its time ran out: the runner asks again)
 		t.Errorf("nobody works, at its timeout: %+v", r)
 	}
 	if _, err := s.call(s.agent, "send_message", map[string]any{"to": s.lead.ID, "text": "which branch?"}); err != nil {
 		t.Fatal(err)
 	}
-	if atOnce() {
+	if took(1) < time.Second {
 		t.Error("waiting for its parent's answer, sent away at once")
 	}
 	s.edit(s.agent.ID, "app/main.go")
 	id := s.mustAsk(t, stageTester)
-	if r := wait(); r.Idle || !strings.Contains(r.Text, id) {
+	if r := wait(1); r.Idle || !strings.Contains(r.Text, id) {
 		t.Errorf("with a consult started: %+v", r)
 	}
 	s.e.endConsult(id, outcomeCancelled, "the user ended it")
 	_ = s.e.st.DropMail(s.agent.ID)
-	if !atOnce() {
+	if took(30) > 15*time.Second {
 		t.Error("after a start, the word that nobody works waits out the timeout")
 	}
 	_ = s.e.st.PutMail(&store.Mail{ThreadID: s.agent.ID, Kind: "user", FromThread: "user", Body: "go on"})
-	if r := wait(); r.Idle || !strings.Contains(r.Text, "go on") {
+	if r := wait(1); r.Idle || !strings.Contains(r.Text, "go on") {
 		t.Errorf("a message: %+v", r)
 	}
 }

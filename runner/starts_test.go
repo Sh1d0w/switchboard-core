@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"io"
 	"net"
@@ -16,7 +17,7 @@ import (
 
 // startsMCP is mcp.ts on a control socket tool answers. send writes calls in one go, as an
 // agent's calls of one step come; answers gives each call's text by its id.
-func startsMCP(t *testing.T, tool func(name string, args map[string]any) map[string]any) (send func(...string), answers func(n int) map[int]string) {
+func startsMCP(t *testing.T, tool func(ctx context.Context, name string) map[string]any) (send func(...string), answers func(n int) map[int]string) {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -33,12 +34,11 @@ func startsMCP(t *testing.T, tool func(name string, args map[string]any) map[str
 			return
 		}
 		var body struct {
-			Name string         `json:"name"`
-			Args map[string]any `json:"args"`
+			Name string `json:"name"`
 		}
 		b, _ := io.ReadAll(r.Body)
 		_ = json.Unmarshal(b, &body)
-		_ = json.NewEncoder(w).Encode(tool(body.Name, body.Args))
+		_ = json.NewEncoder(w).Encode(tool(r.Context(), body.Name))
 	})}
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { _ = srv.Close() })
@@ -105,7 +105,7 @@ func TestWaitGoesAfterStarts(t *testing.T) {
 	for _, name := range []string{"request_consult", "spawn_agent", "send_message"} {
 		t.Run(name, func(t *testing.T) {
 			waited, registered := make(chan struct{}), make(chan struct{})
-			send, answers := startsMCP(t, func(tool string, _ map[string]any) map[string]any {
+			send, answers := startsMCP(t, func(_ context.Context, tool string) map[string]any {
 				if tool == name {
 					select { // (a wait that doesn't hold back gets here first)
 					case <-waited:
@@ -134,7 +134,7 @@ func TestWaitGoesAfterStarts(t *testing.T) {
 func TestWaitAsksAgainAfterStart(t *testing.T) {
 	started := make(chan struct{})
 	waits := 0
-	send, answers := startsMCP(t, func(tool string, _ map[string]any) map[string]any {
+	send, answers := startsMCP(t, func(_ context.Context, tool string) map[string]any {
 		if tool == "request_consult" {
 			close(started)
 			return map[string]any{"text": "Started"}
@@ -151,7 +151,7 @@ func TestWaitAsksAgainAfterStart(t *testing.T) {
 	}
 
 	// with no start, the word that nobody works stands
-	send, answers = startsMCP(t, func(string, map[string]any) map[string]any {
+	send, answers = startsMCP(t, func(context.Context, string) map[string]any {
 		return map[string]any{"text": noneWork, "idle": true}
 	})
 	send(callWait)
@@ -164,7 +164,7 @@ func TestWaitAsksAgainAfterStart(t *testing.T) {
 func TestWaitCancelledBehindStart(t *testing.T) {
 	inStart, release := make(chan struct{}), make(chan struct{})
 	waits := make(chan struct{}, 1)
-	send, answers := startsMCP(t, func(tool string, _ map[string]any) map[string]any {
+	send, answers := startsMCP(t, func(_ context.Context, tool string) map[string]any {
 		switch tool {
 		case "request_consult":
 			close(inStart)
@@ -189,7 +189,30 @@ func TestWaitCancelledBehindStart(t *testing.T) {
 	}
 }
 
-// A start that hangs holds a wait back only so long, and the wait doesn't say nobody works.
+// A wait cancelled while the server holds it drops its request: the server keeps the messages.
+func TestWaitCancelledAtServer(t *testing.T) {
+	inWait, gone := make(chan struct{}), make(chan struct{})
+	send, answers := startsMCP(t, func(ctx context.Context, _ string) map[string]any {
+		close(inWait)
+		<-ctx.Done()
+		close(gone)
+		return map[string]any{"text": "the report"}
+	})
+	send(callWait)
+	<-inWait
+	send(`{"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":2}}`)
+	if got := answers(1); got[2] != "Interrupted." {
+		t.Errorf("answers: %v", got)
+	}
+	select {
+	case <-gone:
+	case <-time.After(30 * time.Second):
+		t.Error("its request stayed")
+	}
+}
+
+// A start that hangs holds a wait back only so long, and the wait doesn't say nobody works. The
+// hold counts for the wait's time: with it on top, the longest would near the MCP client's limit.
 func TestWaitBehindHangingStart(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -201,7 +224,7 @@ const s = new Starts(50);
 s.track(new Promise(() => {}));
 const secs = [];
 const post = (idle) => async (args) => { secs.push(args.timeout_seconds); return { status: 200, json: { text: "server", idle } }; };
-const idle = await s.wait({ timeout_seconds: 30 }, post(true), () => false);
+const idle = await s.wait({ timeout_seconds: 30 }, post(true), new AbortController().signal);
 const over = new Starts(50);
 let refuse, asks = 0;
 const refused = await over.wait({ timeout_seconds: 30 }, async (args) => {
@@ -210,16 +233,22 @@ const refused = await over.wait({ timeout_seconds: 30 }, async (args) => {
   await new Promise((r) => setTimeout(r, 80));
   refuse();
   return { status: 200, json: { text: "nobody", idle: true } };
-}, () => false);
-const busy = await s.wait({ timeout_seconds: 30 }, post(false), () => false);
-console.log(JSON.stringify({ idle: /still starting/.test(idle.json.text), busy: busy.json.text, refused: refused.json.text, secs: secs.every((n) => n > 0 && n <= 30) }));
+}, new AbortController().signal);
+const busy = await s.wait({ timeout_seconds: 30 }, post(false), new AbortController().signal);
+const capped = [];
+const held = new Starts(1100);
+held.track(new Promise(() => {}));
+for (const t of [1000, undefined]) {
+  await held.wait(t ? { timeout_seconds: t } : {}, async (a) => { capped.push(a.timeout_seconds); return { status: 200, json: {} }; }, new AbortController().signal);
+}
+console.log(JSON.stringify({ capped: capped[0] <= 239 && capped[1] <= 89, idle: /still starting/.test(idle.json.text), busy: busy.json.text, refused: refused.json.text, secs: secs.every((n) => n > 0 && n <= 30) }));
 process.exit(0);
 `
 	out, err := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script).CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, out)
 	}
-	if got, want := strings.TrimSpace(string(out)), `{"idle":true,"busy":"server","refused":"nobody, after 1","secs":true}`; got != want {
+	if got, want := strings.TrimSpace(string(out)), `{"capped":true,"idle":true,"busy":"server","refused":"nobody, after 1","secs":true}`; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }

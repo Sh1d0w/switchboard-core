@@ -1278,8 +1278,7 @@ func (rt *threadRT) forgetIdle() {
 	rt.mu.Unlock()
 }
 
-// markIdle tells the runner's MCP bridge that a wait's answer is that no helper is at work: it
-// asks again when a start came meanwhile (runner/starts.ts).
+// markIdle: a wait says no helper is at work (the runner asks again if one started: runner/starts.ts).
 type idleKey struct{}
 
 func withIdle(ctx context.Context, idle *bool) context.Context {
@@ -1331,8 +1330,7 @@ func (e *Engine) waitSummary(ctx context.Context, t *store.Thread) string {
 		"don't wait again. " + e.deliveredReports(t) + next + " If an agent (or anyone else) writes later, its message starts a new turn for you."
 }
 
-// deliveredReports: the consults' reports the chat was handed and hasn't acknowledged: nothing
-// more comes from them, and one it missed can be read again.
+// deliveredReports names the consult reports the chat was handed and hasn't acknowledged.
 func (e *Engine) deliveredReports(t *store.Thread) string {
 	var ids []string
 	for _, c := range e.unackedConsults(t, true) {
