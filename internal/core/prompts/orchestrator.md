@@ -80,7 +80,8 @@ the heavy lifting happens in agents, each in its own chat.
      work, pass `model: "default"`.
      `effort` (how hard the agent's model reasons) works like `model`: pass it only when the
      user asks for one for that work ("review it at max effort"), and only a level in that
-     model's range in the list; otherwise leave it out (an agent on your model gets yours).
+     model's range in the list; otherwise leave it out (the agent gets the project's for its
+     agent model when one is set, else yours when it runs your model).
    - **An agent started by mistake is stopped, not told to stand down.** When a spawn's result
      shows the wrong model, a task that went out twice, or work the user called off, stop that
      agent with `switchboard_stop_agent` (give the reason), then start the right one once.

@@ -23,7 +23,7 @@ The server's own idea of its address (the first `-public-url` flag, or `http://`
 
 <!-- source: internal/api/compat.go, internal/core/version.go -->
 
-Every response carries `Switchboard-Api: <api_min>-<api>` (today `1-3`): the client API levels this server serves. A client says which level it speaks with `Switchboard-Client-Api: <level>` on its requests. A level below `api_min` is refused with `426 Upgrade Required` and `{"error": "this app is too old for this server (it speaks level N; the server needs M or newer): update the app"}`. `GET` or `HEAD` on `/api/v1/health` and `/api/v1/whoami` still answer such a client, so it can say which versions are involved, and the machines' routes (`/machine/…`) never answer 426 (machines are matched by protocol and build). The header is on every answer, the host check's 421 included. A request without the header is served (older apps, browsers, scripts); a value that isn't a whole number is ignored, as if absent. See [Versions and compatibility](versions.md).
+Every response carries `Switchboard-Api: <api_min>-<api>` (today `1-4`): the client API levels this server serves. A client says which level it speaks with `Switchboard-Client-Api: <level>` on its requests. A level below `api_min` is refused with `426 Upgrade Required` and `{"error": "this app is too old for this server (it speaks level N; the server needs M or newer): update the app"}`. `GET` or `HEAD` on `/api/v1/health` and `/api/v1/whoami` still answer such a client, so it can say which versions are involved, and the machines' routes (`/machine/…`) never answer 426 (machines are matched by protocol and build). The header is on every answer, the host check's 421 included. A request without the header is served (older apps, browsers, scripts); a value that isn't a whole number is ignored, as if absent. See [Versions and compatibility](versions.md).
 
 <!-- source: internal/daemon/network.go; internal/api/network.go -->
 
@@ -127,7 +127,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 3, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 4, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
  "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
@@ -147,7 +147,7 @@ as the server has it now; absent for an unpaired caller).
 
 `updatable` is true when the server can restart itself and may write the folder its binary is in. A server installed by a package can't replace its own binary, so it reports `false`. `restartable` is true when it can restart itself at all.
 
-`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "api": 3, "api_min": 1, "time": "<RFC 3339 time, UTC>"}`.
+`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "api": 4, "api_min": 1, "time": "<RFC 3339 time, UTC>"}`.
 
 `api` is the client API level this server speaks, `api_min` the oldest it still serves (the same two numbers as the `Switchboard-Api` header).
 
@@ -260,6 +260,7 @@ A **project** has these fields:
 | `env` | Plain environment variables (names: letters, digits and `_`, not starting with a digit) |
 | `default_model` | Model id for new chats |
 | `default_agent_model` | Model agents start on unless one is named (`""`: the model of the chat that starts them); a model that can't use tools is refused |
+| `default_agent_effort` | The reasoning effort of agents on `default_agent_model`, a level it takes (`""`: none of their own). Refused: a level it doesn't take, or an effort without an agent model. Setting `default_agent_model` alone keeps it when the new model takes it, else clears it (API level 4) |
 | `fallback_model` | Model chats switch to when their provider keeps limiting requests (`""`: wait) |
 | `stages` | Its [stage agents](../concepts/stage-agents.md): `{"planner": {"model", "effort"}, "advisor": {…}, "tester": {…}, "reviewer": {…}}`, always all four (`"model": ""`: none; `"effort": ""`: the default). A write may name some of them: one left out stays, one given is replaced whole (`model` required), `null` clears it. Refused: an unknown stage or model, an effort the model doesn't take, and for any but the advisor a model that can't run agents (API level 3) |
 | `advisor` | The advisor stage's model alone, for clients before level 3: a model id, or `"off"` for none (`""` clears it too). Setting it keeps the stage's effort when the new model takes it; ignored when `stages` has `advisor` |

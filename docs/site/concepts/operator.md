@@ -109,7 +109,7 @@ Operator can propose:
 | Change | Applies as |
 |---|---|
 | A model's display name, prices or context size | Settings → Models |
-| A project's models (default, agents', fallback), default effort, stage agents, Docker or Android for agents, machine labels | Project settings |
+| A project's models (default, agents', fallback), default effort, the agent model's effort, stage agents, Docker or Android for agents, machine labels | Project settings |
 | Tighter project permissions: Ask instead of Auto, a stricter network, fewer allowed domains | Project settings (only ever stricter) |
 | A machine's capacity or image cache | Settings → Machines |
 | Turning an automation off | Automations |

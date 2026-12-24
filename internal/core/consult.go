@@ -393,7 +393,7 @@ func (e *Engine) requestConsult(rt *threadRT, t *store.Thread, task, model strin
 	if err := e.agentConsultCap(t, rt); err != nil {
 		return "", err
 	}
-	id, err := e.consultModel(t, model)
+	id, effort, err := e.consultModel(t, model)
 	if err != nil {
 		return "", err
 	}
@@ -401,7 +401,7 @@ func (e *Engine) requestConsult(rt *threadRT, t *store.Thread, task, model strin
 		return "", err
 	}
 	c := &store.Thread{ProjectID: t.ProjectID, ParentID: t.ID, Kind: "sub", Role: "consult", Title: fallbackTitle("consult", task),
-		ModelID: id, Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID} // (no branch of its own: it works on its host's)
+		ModelID: id, Effort: effort, Repos: t.Repos, Status: "starting", Consult: consultHandover, MachineID: host.MachineID} // (no branch of its own: it works on its host's)
 	if err := e.st.CreateThread(c); err != nil {
 		return "", err
 	}
@@ -466,18 +466,22 @@ func (e *Engine) agentConsultCap(t *store.Thread, rt *threadRT) error {
 // consultModel is the model an agent-requested consult runs on: the one named, else the
 // project's advisor when it can run agents, else the project's default agent model, else the
 // asker's own model — spawnModel's chain (modelres.go), with the advisor in between. A
-// no-tools advisor falls through to the next link instead of failing.
-func (e *Engine) consultModel(t *store.Thread, requested string) (string, error) {
+// no-tools advisor falls through to the next link instead of failing. With it, the agent
+// model's effort when it runs on that model, except as the advisor.
+func (e *Engine) consultModel(t *store.Thread, requested string) (id, effort string, err error) {
 	if s := strings.TrimSpace(requested); s != "" {
-		return e.resolveForChat(t, s)
+		if id, err = e.resolveForChat(t, s); err != nil {
+			return "", "", err
+		}
+		return id, e.agentEffort(t.ProjectID, id), nil
 	}
 	if m, _, ok := e.advisorFor(t); ok && CanRunAgents(*m) {
-		return m.ID, nil
+		return m.ID, "", nil
 	}
-	if m := e.agentModel(t.ProjectID); m != "" {
-		return m, nil
+	if id = e.agentModel(t.ProjectID); id == "" {
+		id = t.ModelID
 	}
-	return t.ModelID, nil
+	return id, e.agentEffort(t.ProjectID, id), nil
 }
 
 // consultLiveGate refuses the asker's report while a consult agent it asked itself

@@ -164,8 +164,8 @@ catalog say which; a self-hosted model that reasons takes low, medium and high),
 the model chip itself: five bars and the level in effect after the model's name. Click the chip for **Default**
 and the levels, low to high (the model picker has the same row, to switch both at once). It applies from the chat's next model request and re-reads
 the conversation once. Switching to a model that doesn't take the chat's effort clears it.
-**Project settings → Default effort** sets one for chats that have none, used only with models
-that take that level. Switchboard's gateway adds it to each request (Anthropic:
+**Project settings → Models → Default model** has one beside the model, for chats that have none,
+used only with models that take that level. Switchboard's gateway adds it to each request (Anthropic:
 `output_config.effort`; OpenRouter: `reasoning.effort`; self-hosted: `reasoning_effort`);
 without one, nothing is sent and the vendor's or the server's default holds.
 
@@ -182,7 +182,11 @@ doesn't override it. **Same as the chat that starts them** (the default) keeps a
 model of the chat that started them. If the model is later removed or can't use tools, agents
 fall back to that.
 
-`swbctl project set <id> --agent-model <model-id>` (`--agent-model ""` clears it)
+The effort beside it (one of that model's levels) is the one those agents run at. **Default** gives
+them none of their own: the effort of the chat that starts them when they run its model, else the
+project's default effort when their model takes it, else the model's own.
+
+`swbctl project set <id> --agent-model <model-id> --agent-effort <level>` (`""` clears either)
 
 <!-- source: internal/core/modelres.go (spawnModel, agentModel); Sh1d0w/switchboard:src/ProjectDialog.qml -->
 

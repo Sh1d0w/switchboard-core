@@ -29,6 +29,7 @@ func projectFlags(fs *flag.FlagSet) (bootstrap, hook, model, network, allow *str
 	fs.Var(&multi{}, "machine-label", "")
 	fs.String("fallback-model", "", "")
 	fs.String("agent-model", "", "")
+	fs.String("agent-effort", "", "")
 	fs.String("advisor", "", "")
 	fs.Var(&multi{}, "stage", "")
 	return
@@ -67,6 +68,12 @@ func projectBody(fs *flag.FlagSet, bootstrap, hook, model, network, allow *strin
 	}
 	if set["agent-model"] {
 		body["default_agent_model"] = fs.Lookup("agent-model").Value.String()
+	}
+	if set["agent-effort"] {
+		if err := needLevel(4, "effort for the agent model"); err != nil {
+			return nil, err
+		}
+		body["default_agent_effort"] = fs.Lookup("agent-effort").Value.String()
 	}
 	if set["advisor"] { // (the advisor slot's model alone: a model id, or off)
 		v := fs.Lookup("advisor").Value.String()

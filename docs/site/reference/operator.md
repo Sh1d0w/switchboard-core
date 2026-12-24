@@ -109,7 +109,7 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 | `set_model_label` | model | Display name |
 | `set_model_prices` | model | Input, output and cached input price |
 | `set_model_context` | model | Context size |
-| `set_project_models` | project | Default model, agent model, fallback model |
+| `set_project_models` | project | Default model, agent model and its effort, fallback model |
 | `set_project_effort` | project | Default effort |
 | `set_project_stage` | project | Planner, Advisor, Tester or Reviewer (one a proposal): its model and effort |
 | `set_project_resources` | project | Docker for agents, Android devices, Browser for agents |

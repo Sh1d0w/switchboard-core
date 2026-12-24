@@ -54,13 +54,14 @@ composer's **model chip**, after the model's name (a small gauge and "High", or
 "Default"); click or tap the chip, or press **Ctrl+P** → Switch model on the desktop, and the model picker's effort row sets it,
 with **Default** and the levels the model takes (low, medium, high, xhigh, max…), ← and →
 to choose (desktop), alone or with another model at once. A project's **Default effort**
-(project settings) applies to chats that set none, when their model takes that level.
+(project settings → Models, beside the default model) applies to chats that set none, when their
+model takes that level; the agent model has an effort of its own beside it, for the agents that run it.
 Changing it re-reads the conversation once (the provider's prompt cache doesn't carry over).
 
 A self-hosted model takes low, medium and high once its capability test saw it reason (the
 **reasoning** chip). Switchboard sends the level as `reasoning_effort`, which OpenAI-compatible
 servers read. **Default** sends none, so the server's own default holds; some servers then
-barely reason, so set a project's **Default effort** for them (or the server's own default:
+barely reason, so set an effort on the chat, or beside the project's default or agent model when it is one of them (or the server's own default:
 squid5090 takes `--effort`).
 
 More effort isn't always better for an agent. In a small eval of inkling-2-mini fixing two real

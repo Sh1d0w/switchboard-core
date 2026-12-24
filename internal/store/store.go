@@ -324,6 +324,8 @@ ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""
 	{`ALTER TABLE projects ADD COLUMN stages TEXT NOT NULL DEFAULT '{}'`,
 		`UPDATE projects SET stages=json_object('advisor', json_object('model', advisor, 'effort', '')) WHERE advisor NOT IN ('', 'off');
 DELETE FROM settings WHERE key='advisor_model'`},
+	// the reasoning effort of a project's agent model
+	{`ALTER TABLE projects ADD COLUMN default_agent_effort TEXT NOT NULL DEFAULT ''`, ""},
 }
 
 type Store struct {
@@ -1082,6 +1084,9 @@ type Project struct {
 	// DefaultAgentModel: the model agents start on when spawn_agent names none ("": the
 	// model of the chat that starts them).
 	DefaultAgentModel string `json:"default_agent_model"`
+	// DefaultAgentEffort: the reasoning effort of agents on DefaultAgentModel ("": none of their
+	// own); a level that model takes, and "" without one.
+	DefaultAgentEffort string `json:"default_agent_effort"`
 	// Docker: "off" when its agents may not run Docker, "on" when set on ("": on, the default; internal/chatvm).
 	// In JSON: "on" or "off", with docker_default (MarshalJSON)
 	Docker string `json:"docker"`
@@ -1116,7 +1121,7 @@ type Project struct {
 	Created     int64  `json:"created"`
 }
 
-const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,stages,default_effort,default_agent_model,build_machine,build_machine_name,build_seconds,build_reason,docker,android,android_api,android_profile,browser,browser_shape,browser_webgl`
+const projectCols = `id,name,repos,bootstrap,start_hook,env,default_model,network,allow,image,image_hash,build_status,build_log,created,permission,machine_labels,fallback_model,stages,default_effort,default_agent_model,default_agent_effort,build_machine,build_machine_name,build_seconds,build_reason,docker,android,android_api,android_profile,browser,browser_shape,browser_webgl`
 
 // BrowserDefaultKey is the server's default for its projects' browser ("0": off; anything
 // else, or none: on).
@@ -1184,7 +1189,7 @@ func (p *Project) UnmarshalJSON(b []byte) error {
 func scanProject(sc interface{ Scan(...any) error }) (*Project, error) {
 	var p Project
 	var env, repos, allow, labels, stages string
-	if err := sc.Scan(&p.ID, &p.Name, &repos, &p.Bootstrap, &p.StartHook, &env, &p.DefaultModel, &p.Network, &allow, &p.Image, &p.ImageHash, &p.BuildStatus, &p.BuildLog, &p.Created, &p.Permission, &labels, &p.FallbackModel, &stages, &p.DefaultEffort, &p.DefaultAgentModel,
+	if err := sc.Scan(&p.ID, &p.Name, &repos, &p.Bootstrap, &p.StartHook, &env, &p.DefaultModel, &p.Network, &allow, &p.Image, &p.ImageHash, &p.BuildStatus, &p.BuildLog, &p.Created, &p.Permission, &labels, &p.FallbackModel, &stages, &p.DefaultEffort, &p.DefaultAgentModel, &p.DefaultAgentEffort,
 		&p.BuildMachine, &p.BuildMachineName, &p.BuildSeconds, &p.BuildReason, &p.Docker, &p.Android, &p.AndroidAPI, &p.AndroidProfile,
 		&p.Browser, &p.BrowserShape, &p.BrowserWebGL); err != nil {
 		return nil, err
@@ -1229,8 +1234,8 @@ func (s *Store) CreateProject(p *Project) error {
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
 	stages, _ := json.Marshal(p.Stages)
-	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		p.ID, p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Created, p.Permission, string(labels), p.FallbackModel, string(stages), p.DefaultEffort, p.DefaultAgentModel,
+	_, err := s.db.Exec(`INSERT INTO projects(`+projectCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		p.ID, p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Created, p.Permission, string(labels), p.FallbackModel, string(stages), p.DefaultEffort, p.DefaultAgentModel, p.DefaultAgentEffort,
 		p.BuildMachine, p.BuildMachineName, p.BuildSeconds, p.BuildReason, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile, p.Browser, p.BrowserShape, p.BrowserWebGL)
 	p.browserDefaultOff = s.browserDefaultOffLocked()
 	return err
@@ -1244,8 +1249,8 @@ func (s *Store) UpdateProject(p *Project) error {
 	allow, _ := json.Marshal(nonNilStrings(p.Allow))
 	labels, _ := json.Marshal(nonNilStrings(p.MachineLabels))
 	stages, _ := json.Marshal(p.Stages)
-	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,stages=?,default_effort=?,default_agent_model=?,docker=?,android=?,android_api=?,android_profile=?,browser=?,browser_shape=?,browser_webgl=? WHERE id=?`,
-		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, string(stages), p.DefaultEffort, p.DefaultAgentModel, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile,
+	_, err := s.db.Exec(`UPDATE projects SET name=?,repos=?,bootstrap=?,start_hook=?,env=?,default_model=?,network=?,allow=?,image=?,image_hash=?,build_status=?,build_log=?,permission=?,machine_labels=?,fallback_model=?,stages=?,default_effort=?,default_agent_model=?,default_agent_effort=?,docker=?,android=?,android_api=?,android_profile=?,browser=?,browser_shape=?,browser_webgl=? WHERE id=?`,
+		p.Name, string(repos), p.Bootstrap, p.StartHook, string(env), p.DefaultModel, p.Network, string(allow), p.Image, p.ImageHash, p.BuildStatus, p.BuildLog, p.Permission, string(labels), p.FallbackModel, string(stages), p.DefaultEffort, p.DefaultAgentModel, p.DefaultAgentEffort, p.Docker, p.Android, p.AndroidAPI, p.AndroidProfile,
 		p.Browser, p.BrowserShape, p.BrowserWebGL, p.ID)
 	return err
 }

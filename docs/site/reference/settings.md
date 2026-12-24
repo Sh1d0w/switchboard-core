@@ -211,9 +211,10 @@ Open **Project settings** from the gear in the project chat's header (or Ctrl+P 
 | Allowlist | `allow` | none | Network & tools → Allowlist (presets and other hosts) | `--allow host,*.host,@npm` |
 | Default model | `default_model` | the first model that can use tools | Models → Default model | `--model ID` |
 | Agent model | `default_agent_model` | empty (the model of the chat that starts them) | Models → Agent model | `--agent-model ID` |
+| Agent model's effort | `default_agent_effort` | empty (none of its own) | Models → Agent model, beside the model | `--agent-effort LEVEL` |
 | Fallback model | `fallback_model` | empty (wait and retry) | Models → When rate-limited | `--fallback-model ID` |
-| Default effort | `default_effort` | empty (the model's default) | Models → Default effort | none (`PATCH /api/v1/projects/{id}`) |
-| [Stage agents](../concepts/stage-agents.md): planner, advisor, tester, reviewer | `stages` (`advisor`: the advisor's model alone) | none, each | Stage agents | `--stage <slot>=<model>[:<effort>]\|none`, `--advisor <model>\|off` |
+| Default effort | `default_effort` | empty (the model's default) | Models → Default model, beside the model | none (`PATCH /api/v1/projects/{id}`) |
+| [Stage agents](../concepts/stage-agents.md): planner, advisor, tester, reviewer | `stages` (`advisor`: the advisor's model alone) | none, each | Models → Stage agents | `--stage <slot>=<model>[:<effort>]\|none`, `--advisor <model>\|off` |
 | Automations | separate routes | none | Automations (Ctrl+A); project settings → Automations lists the project's | `swbctl automation add` |
 | Connected tools: which servers, its own servers, and each tool's policy | separate routes (`PUT`/`DELETE /api/v1/projects/{id}/mcp/{server}`, `POST /api/v1/mcp/servers` with `scope`) | the servers on everywhere | Network & tools → Connected tools (applies at once) | `swbctl project mcp on`, `off`, `policy`; `swbctl mcp add --scope` |
 | Skills | separate route | the built-in `bootstrap`, `code-review`, `html-artifact`, `plan-format`, `design-canvas`, `record-flows`, `motion-video`, `video-edit`, `graphics`, `documents` and `skill-creator` skills | the chat's Skills pill → Skills view (Ctrl+P → Skills) | `swbctl skill save`, `swbctl skill rm` |
@@ -355,7 +356,9 @@ The fallback model is used when a chat's provider keeps limiting requests: a wai
 
 ### Default effort
 
-The reasoning effort the project's chats use when they set none of their own: one of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or empty for the model's own default. It applies only to chats whose model takes that level (a model's `caps.efforts`); others send no effort. A chat's own effort (the model picker's effort row) wins over it.
+The reasoning effort the project's chats use when they set none of their own: one of `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or empty for the model's own default. It applies only to chats whose model takes that level (a model's `caps.efforts`); others send no effort. A chat's own effort (the model picker's effort row) wins over it. The apps offer the default model's levels.
+
+The agent model has an effort of its own (`default_agent_effort`), one of that model's levels: agents started on it get it as theirs. Empty, an agent on the model of the chat that starts it gets that chat's effort, and any other the default effort above.
 
 <!-- source: internal/core/effort.go (effortFor), internal/api/api.go (projectReq.DefaultEffort) -->
 

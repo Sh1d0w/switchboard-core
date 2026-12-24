@@ -186,11 +186,11 @@ Projects
   swbctl project set <id> [project flags]             change only the settings you name
       project flags: [--repo [name=]url[#branch]]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
                      [--env K=V]... [--network open|restricted|none] [--allow host,*.host,@npm]
-                     [--machine-label L]... [--fallback-model ID] [--agent-model ID|""]
+                     [--machine-label L]... [--fallback-model ID] [--agent-model ID|""] [--agent-effort LEVEL|""]
                      [--stage SLOT=MODEL[:EFFORT]|SLOT=none]... [--advisor ID|off]
                      (--fallback-model: switch to it when the provider keeps rate limiting;
                       --agent-model: the model agents start on unless one is named; "" the
-                      model of the chat that starts them;
+                      model of the chat that starts them; --agent-effort: that model's reasoning effort;
                       --stage: a stage agent, SLOT planner, advisor, tester or reviewer: its model and
                       reasoning effort (none set unless you do); --advisor: the advisor's model alone)
   swbctl project list | show <id>
@@ -501,6 +501,7 @@ words, they're joined.
 | `--machine-label L` | `machine_labels` | Chats run only on machines that have all these labels. Repeat it for more. |
 | `--fallback-model ID` | `fallback_model` | A model to switch to when the provider keeps rate limiting. |
 | `--agent-model ID` | `default_agent_model` | The model agents start on unless the user names one. `""` (the default): the model of the chat that starts them. |
+| `--agent-effort LEVEL` | `default_agent_effort` | The agent model's reasoning effort, a level it takes. `""` (the default): none of its own. Needs a server of API level 4. |
 | `--stage SLOT=MODEL[:EFFORT]` | `stages` | A [stage agent](../concepts/stage-agents.md): `SLOT` is `planner`, `advisor`, `tester` or `reviewer`. Repeat it for more; `SLOT=none` clears one, and stages you don't name stay. Without `:EFFORT` the effort is the default. A model whose id itself ends in `:something` is taken whole. |
 | `--advisor ID\|off` | `advisor` | The advisor stage's model alone; its effort stays when the model takes it. |
 

@@ -254,8 +254,8 @@ does), answer from this map; don't search code or start an agent for it:
   and model), **Export** (chats as JSON Lines in a zip).
 - **Project settings** (Ctrl+P → Project settings): **General** (name, repositories), **Image** (bootstrap script,
   build), **Environment** (start hook, variables, secrets), **Models** (default and agent model,
-  effort, when rate-limited), **Stage agents** (planner, advisor, tester, reviewer: a model and an
-  effort each, none by default), **Permissions** (run freely or ask first), **Network &
+  each with its effort; when rate-limited; the stage agents: planner, advisor, tester, reviewer, a
+  model and an effort each, none by default), **Permissions** (run freely or ask first), **Network &
   tools** (network, connected tools), **Machines**, **Automations**, **Danger zone**.
   The bootstrap script you can read yourself (`project_bootstrap`: the script, its build state
   and the end of the last build log) and, when the user asks, change: `project_bootstrap_save`
