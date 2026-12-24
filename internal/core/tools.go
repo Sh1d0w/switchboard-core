@@ -492,6 +492,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		deadline := time.NewTimer(time.Duration(timeout) * time.Second)
 		defer deadline.Stop()
 		gen := rt.generation()
+		timedOut := false
 		for {
 			ch := rt.wait()
 			if rt.generation() != gen { // the chat was stopped; leave the cancel for the runner
@@ -559,6 +560,12 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				}
 				// mail waiting for the next turn, already pointed at this turn: no idle summary
 			}
+			if timedOut {
+				if queued > 0 {
+					return e.waitSummaryQueued(queued), nil
+				}
+				return e.waitSummary(t), nil
+			}
 			if s := e.consultSeams; s != nil && s.beforeIdle != nil {
 				s.beforeIdle()
 			}
@@ -580,10 +587,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			select {
 			case <-ch:
 			case <-deadline.C:
-				if queued > 0 {
-					return e.waitSummaryQueued(queued), nil
-				}
-				return e.waitSummary(t), nil
+				timedOut = true // (a last look at the mail: it may have come just now)
 			case <-ctx.Done():
 				return "Interrupted.", nil
 			}

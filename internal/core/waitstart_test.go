@@ -46,6 +46,22 @@ func TestWaitReportLandsMidCheck(t *testing.T) {
 	}
 }
 
+// A report that came as a wait's time ran out is handed over, not left for a later turn.
+func TestWaitLastLookAtTimeout(t *testing.T) {
+	s := newStageRig(t, stageTester)
+	s.edit(s.agent.ID, "app/main.go")
+	id := s.mustAsk(t, stageTester)
+	s.e.consultSeams.beforeIdle = func() { // (the chat has no live runtime: its report signals nobody)
+		s.e.consultSeams.beforeIdle = nil
+		if err := s.report(id, "pass"); err != nil {
+			t.Error(err)
+		}
+	}
+	if out := s.wait(t); !strings.Contains(out, "looked at it") {
+		t.Errorf("the wait: %q", out)
+	}
+}
+
 // A consult that failed counts as at work until its asker's word of it is written.
 func TestConsultEndingUntilTold(t *testing.T) {
 	s := newStageRig(t, stageTester)
