@@ -454,7 +454,11 @@ func (e *Engine) pushStaged(ctx context.Context, t *store.Thread, p *store.Proje
 		case strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "fetch first"):
 			return nil, fmt.Errorf("%s on %s has commits this branch doesn't; merge upstream/%s first", target, r.Name, target)
 		case githubWorkflowsRefusal(msg):
-			return nil, e.workflowsRefused(ctx, r, target)
+			hint := ""
+			if c, _, err := e.hostToken(ctx, r); err == nil {
+				hint = e.workflowsRefused(c)
+			}
+			return nil, fmt.Errorf("GitHub refused to update %s: it changes a GitHub Actions workflow, which needs the Workflows permission%s", target, hint)
 		case strings.Contains(msg, "remote rejected") || strings.Contains(msg, "protected"):
 			return nil, fmt.Errorf("the remote refused to update %s (it may be a protected branch): %s", target, redactURL(msg))
 		case strings.Contains(msg, "403") || strings.Contains(msg, "denied") || strings.Contains(msg, "not allowed"):
@@ -466,16 +470,6 @@ func (e *Engine) pushStaged(ctx context.Context, t *store.Thread, p *store.Proje
 	res := &PushResult{Repo: r.Name, Branch: target, Commit: sha, URL: webBranchURL(r.URL, target)}
 	e.Emit(p.ID, t.ID, "pushed", res, false)
 	return res, nil
-}
-
-// workflowsRefused explains a push GitHub refused for want of the Workflows permission.
-func (e *Engine) workflowsRefused(ctx context.Context, r store.Repo, target string) error {
-	hint := ""
-	if c, _, err := e.hostToken(ctx, r); err == nil {
-		hint = githubWorkflowsHint(c)
-		e.ForgetConnection(c.ID) // (a cached token keeps the permissions it was made with)
-	}
-	return fmt.Errorf("GitHub refused to update %s: it changes a GitHub Actions workflow, which needs the Workflows permission%s", target, hint)
 }
 
 // Push stages the chat's branch now and publishes it to target (default: the chat's own

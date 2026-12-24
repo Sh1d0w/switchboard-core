@@ -554,6 +554,9 @@ func (e *Engine) MergePull(ctx context.Context, projectID, repo string, n int, s
 		}
 		if err := httpJSON(ctx, "PUT", fmt.Sprintf("%s/repos/%s/%s/pulls/%d/merge", githubAPI, owner, name, n), ghHeaders(token, "token"),
 			map[string]any{"merge_method": method, "sha": sha}, &m); err != nil {
+			if githubWorkflowsRefusal(err.Error()) {
+				err = fmt.Errorf("%w%s", err, e.workflowsRefused(c))
+			}
 			return nil, e.hostRefusal(ctx, projectID, repo, n, err)
 		}
 		if !m.Merged {

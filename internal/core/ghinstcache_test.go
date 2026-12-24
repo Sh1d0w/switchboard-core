@@ -120,11 +120,11 @@ func TestGitHubInstallationIsRemembered(t *testing.T) {
 		t.Fatalf("lookups after a change on GitHub: %d, want 5", lookups.Load())
 	}
 
-	// a push refused for want of the Workflows permission says where to grant it, and the next
-	// one asks for a new token: the cached one never gains a permission accepted since
+	// a push or merge refused for want of the Workflows permission says where to grant it, and
+	// the next one asks for a new token: the cached one never gains a permission accepted since
 	n := mints.Load()
-	if err := e.workflowsRefused(ctx, repo("app"), "sb/t1"); !strings.Contains(err.Error(), "/settings/apps/sb-app/permissions") {
-		t.Fatalf("workflows refusal: %v", err)
+	if h := e.workflowsRefused(c); !strings.Contains(h, "/settings/apps/sb-app/permissions") {
+		t.Fatalf("workflows refusal: %s", h)
 	}
 	if token("app"); mints.Load() != n+1 {
 		t.Fatalf("after the refusal: %d token requests, want one more than %d", mints.Load(), n)

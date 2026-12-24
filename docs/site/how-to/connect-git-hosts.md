@@ -96,9 +96,9 @@ that changes a workflow is refused. You don't need to reinstall or reconnect it:
    Installed GitHub Apps** (an organization: its **Settings → GitHub Apps**), click
    **Configure** next to the app, and review and accept the requested permissions. GitHub also
    emails the account's owner. Until then the app keeps its old permissions.
-4. Push again. For up to an hour Switchboard may still hold a GitHub token made before the
-   change; a push refused for a missing Workflows permission drops it, so the next push uses a
-   new one.
+4. Try again. For up to an hour Switchboard may still hold a GitHub token made before the
+   change; a push or merge refused for a missing Workflows permission drops it, so the next one
+   uses a new token.
 
 <!-- source: internal/core/upstream.go (workflowsRefused); internal/core/issues.go (githubWorkflowsHint) -->
 

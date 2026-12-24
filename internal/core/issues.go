@@ -105,7 +105,7 @@ func (e *Engine) issueTool(ctx context.Context, t *store.Thread, name string, a 
 		if statusOf(err) == 403 {
 			hint := githubIssuesHint
 			if githubWorkflowsRefusal(err.Error()) { // (merging a request that changes a workflow)
-				hint = githubWorkflowsHint
+				hint = e.workflowsRefused
 			}
 			err = fmt.Errorf("%w%s", err, hint(c))
 		}
@@ -762,6 +762,14 @@ func githubWorkflowsHint(c *store.Connection) string {
 		return " (give the token Workflows read/write, or a classic token the workflow scope: edit it at https://github.com/settings/personal-access-tokens, then try again)"
 	}
 	return fmt.Sprintf(" (set Workflows to Read and write at %s/permissions, accept the new permission on the app's installation, then try again)", githubAppSettings(c.Account, sec))
+}
+
+// workflowsRefused is the hint for a push or merge GitHub just refused for want of the
+// permission. It forgets the connection's cached token, which keeps the permissions it was made
+// with: the next try gets one with what was accepted since.
+func (e *Engine) workflowsRefused(c *store.Connection) string {
+	e.ForgetConnection(c.ID)
+	return githubWorkflowsHint(c)
 }
 
 // prRepoTools work on the chat's own work in one repository; when the agent names none, the
