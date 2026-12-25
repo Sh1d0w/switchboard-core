@@ -8,6 +8,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -1573,6 +1574,10 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 	for {
 		select {
 		case <-r.Context().Done():
+			if ev := farewell(r.Context(), sub.C); ev != nil {
+				add(ev)
+				flush()
+			}
 			return nil
 		case <-ping.C:
 			buf.WriteString(": ping\n\n")
@@ -1619,6 +1624,26 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 			if closed {
 				return nil
 			}
+		}
+	}
+}
+
+// farewell is the word a revoked or demoted device's stream ends with (nil none). guardStream can
+// see the change before the hub closes the stream with it, so it's waited for a moment; nothing
+// else goes to a caller without access.
+func farewell(ctx context.Context, c chan *store.Event) *store.Event {
+	if context.Cause(ctx) != errAccessLost {
+		return nil
+	}
+	late := time.After(time.Second)
+	for {
+		select {
+		case ev, ok := <-c:
+			if !ok || ev.Type == "auth.revoked" || ev.Type == "auth.demoted" {
+				return ev
+			}
+		case <-late:
+			return nil
 		}
 	}
 }

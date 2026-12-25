@@ -206,3 +206,25 @@ func TestStreamEndsWhenDeviceRevoked(t *testing.T) {
 		t.Error("the stream ended without the auth.revoked event")
 	}
 }
+
+// The guard may see a revoke before the hub closes the stream: the stream still says why it ends,
+// and sends nothing else.
+func TestStreamFarewell(t *testing.T) {
+	lost, cancel := context.WithCancelCause(context.Background())
+	cancel(errAccessLost)
+	c := make(chan *store.Event, 2)
+	go func() {
+		c <- &store.Event{ID: 1, Type: "agent_message"}
+		time.Sleep(20 * time.Millisecond)
+		c <- &store.Event{Type: "auth.revoked"}
+		close(c)
+	}()
+	if ev := farewell(lost, c); ev == nil || ev.Type != "auth.revoked" {
+		t.Errorf("a revoked device's last word: %+v", ev)
+	}
+	gone, stop := context.WithCancel(context.Background())
+	stop()
+	if ev := farewell(gone, make(chan *store.Event)); ev != nil {
+		t.Errorf("a client that left: %+v", ev)
+	}
+}

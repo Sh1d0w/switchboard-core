@@ -551,7 +551,7 @@ func (a *API) guardStream(r *http.Request) (*http.Request, func()) {
 		return r, func() {}
 	}
 	pattern, sc := a.resolveScope(r)
-	ctx, cancel := context.WithCancel(r.Context())
+	ctx, cancel := context.WithCancelCause(r.Context())
 	allowed := func() bool {
 		_, code, _ := a.authorize(r, pattern, sc)
 		// a store that can't be read is not a verdict: the stream goes on until it can say
@@ -562,7 +562,7 @@ func (a *API) guardStream(r *http.Request) (*http.Request, func()) {
 		defer t.Stop()
 		changed := am.Changed()
 		if !allowed() {
-			cancel()
+			cancel(errAccessLost)
 			return
 		}
 		for {
@@ -575,13 +575,16 @@ func (a *API) guardStream(r *http.Request) (*http.Request, func()) {
 			// (the next wake-up is taken before the check: a change during it isn't missed)
 			changed = am.Changed()
 			if !allowed() {
-				cancel()
+				cancel(errAccessLost)
 				return
 			}
 		}
 	}()
-	return r.WithContext(ctx), cancel
+	return r.WithContext(ctx), func() { cancel(nil) }
 }
+
+// errAccessLost: guardStream ended the request, its caller may no longer make it.
+var errAccessLost = errors.New("access lost")
 
 // unpairedRefusal says what an unpaired caller (no token at all) is refused (true: refuse
 // with the body, 401). The hardening's own admin surface is refused in every mode — no
