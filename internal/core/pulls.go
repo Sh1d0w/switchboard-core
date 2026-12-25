@@ -768,7 +768,7 @@ func gitlabMRStatus(ctx context.Context, baseURL, cloneURL, token string, iid, s
 			st.Checks = "passing"
 		case "failed", "canceled":
 			st.Checks, st.Failing = "failing", []string{"pipeline " + mr.HeadPipeline.Status}
-		case "skipped", "manual":
+		case "skipped":
 			st.Checks = "none"
 		default:
 			st.Checks = "pending"

@@ -563,8 +563,10 @@ func gitlabChecks(ctx context.Context, proj string, h map[string]string, pl *git
 		out.State = "passing"
 	case "failed", "canceled":
 		out.State = "failing"
-	case "skipped", "manual":
+	case "skipped":
 		out.State = "none"
+	case "manual":
+		out.State, out.Note = "pending", "the pipeline waits for a manual job"
 	default:
 		out.State = "pending"
 	}

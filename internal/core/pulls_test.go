@@ -679,3 +679,17 @@ func TestConflictNoticeRefreshesUpstream(t *testing.T) {
 		t.Fatalf("conflict notice after a fresh fetch: %+v", mails)
 	}
 }
+
+// A pipeline paused on a manual job did run: its checks are pending, not none.
+func TestGitLabPipelineStates(t *testing.T) {
+	for status, want := range map[string]string{"success": "passing", "failed": "failing", "running": "pending", "manual": "pending", "skipped": "none"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"state":"opened","sha":"def","head_pipeline":{"status":"` + status + `"}}`))
+		}))
+		st, err := gitlabMRStatus(context.Background(), srv.URL, srv.URL+"/g/app.git", "glpat", 4, 0)
+		srv.Close()
+		if err != nil || st.Checks != want {
+			t.Errorf("%s: %+v %v, want %s", status, st, err, want)
+		}
+	}
+}

@@ -827,6 +827,7 @@ func TestGitLabMergeWithoutPipeline(t *testing.T) {
 	for _, c := range []struct{ status, pipeline, blocked string }{
 		{"mergeable", "null", ""},
 		{"mergeable", `{"id":5,"status":"skipped","sha":"def"}`, ""},
+		{"mergeable", `{"id":5,"status":"manual","sha":"def"}`, "Checks passing: the pipeline waits for a manual job"},
 		{"ci_must_pass", "null", "GitLab allows it: the project requires a pipeline that passed"},
 		{"ci_must_pass", `{"id":5,"status":"failed","sha":"def"}`, "Checks passing: failing"},
 	} {
