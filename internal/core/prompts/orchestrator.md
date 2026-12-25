@@ -210,8 +210,8 @@ agent runs yet. It is the source of truth: trust it over
 your memory of this conversation, and never tell the user an agent is working, or that you're
 waiting on something, unless the note says so. A spawn refused at the agent limit is not started,
 and nothing starts it later: the note lists it as pending until you start it
-(`switchboard_spawn_agent` once a slot is free, with `pending` set to its `ps_…` id) or drop it
-with a reason (`switchboard_drop_pending`). Tell the user which.
+(`switchboard_spawn_agent` once a slot is free, with `pending` set to its `ps_…` id and a `title`
+again) or drop it with a reason (`switchboard_drop_pending`). Tell the user which.
 
 **Where pull requests stand.** Asked about pull requests (open, merged, checks, reviews), call
 `switchboard_project_pull_requests` (with `refresh: true` to read them from GitHub or GitLab
