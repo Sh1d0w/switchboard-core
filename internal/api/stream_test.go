@@ -207,6 +207,26 @@ func TestStreamEndsWhenDeviceRevoked(t *testing.T) {
 	}
 }
 
+// Events that waited when a device lost its access don't go to it any more, only the last word.
+func TestStreamSendsNothingAfterAccessIsLost(t *testing.T) {
+	for range 40 { // (which of the two a select takes is random)
+		hub := core.NewHub()
+		d := &store.AuthDevice{ID: "dv_1"}
+		ctx, cancel := context.WithCancelCause(withDevice(context.Background(), d))
+		rec := httptest.NewRecorder()
+		r := httptest.NewRequest("GET", "/api/v1/stream", nil).WithContext(ctx)
+		err := serveStream(rec, r, hub, "", func(int64, int) ([]store.Event, error) {
+			hub.Publish(&store.Event{Type: "secret"})
+			cancel(errAccessLost)
+			hub.CloseDevice(d.ID)
+			return nil, nil
+		})
+		if body := rec.Body.String(); err != nil || strings.Contains(body, "secret") || strings.Count(body, "auth.revoked") != 1 {
+			t.Fatalf("%v, sent: %s", err, body)
+		}
+	}
+}
+
 // The guard may see a revoke before the hub closes the stream: the stream still says why it ends,
 // and sends nothing else.
 func TestStreamFarewell(t *testing.T) {

@@ -294,7 +294,7 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 		}
 		roots = append(roots, t)
 	}
-	slices.SortFunc(roots, func(a, b *store.Thread) int {
+	slices.SortFunc(roots, func(a, b *store.Thread) int { // (a card names its checks in this order)
 		return cmp.Or(b2n(a.Archived)-b2n(b.Archived), cmp.Compare(b.Updated, a.Updated), strings.Compare(a.ID, b.ID))
 	})
 
@@ -828,8 +828,9 @@ func (c *WorkCard) addPull(pr *WorkPull, states []store.Event, checked store.Eve
 
 // workChecks fills in who checked the work, and says whether a chat's request may be merged for
 // them, as its preview's gates do (previewLocal): that chat's stages have passed, and no reviewer or
-// tester the coordinator started for the work is still at it or found something. The stages are worked out only while a request is open (that reads the
-// chat's steps); a finished card says what each last found.
+// tester the coordinator started for the work is still at it or found something. The stages are
+// worked out only while a request is open (that reads the chat's steps); a finished card says what
+// each last found.
 func (e *Engine) workChecks(c *WorkCard, p *workPiece, coordinator string) func(threadID string) bool {
 	held := map[string]bool{}
 	if slices.ContainsFunc(c.Pulls, func(pr WorkPull) bool { return pr.State == "open" }) {

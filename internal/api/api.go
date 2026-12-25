@@ -1569,15 +1569,21 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 	if !flush() {
 		return nil
 	}
+	end := func(ev *store.Event) { // the request is over; ev: taken from the hub already (nil none)
+		if !lastWord(ev) {
+			ev = farewell(r.Context(), sub.C)
+		}
+		if ev != nil {
+			add(ev)
+			flush()
+		}
+	}
 	ping := time.NewTicker(20 * time.Second)
 	defer ping.Stop()
 	for {
 		select {
 		case <-r.Context().Done():
-			if ev := farewell(r.Context(), sub.C); ev != nil {
-				add(ev)
-				flush()
-			}
+			end(nil)
 			return nil
 		case <-ping.C:
 			buf.WriteString(": ping\n\n")
@@ -1591,6 +1597,10 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 				if buf.Len() > 0 {
 					flush()
 				}
+				return nil
+			}
+			if r.Context().Err() != nil { // (both were there: a caller without access gets no more events)
+				end(ev)
 				return nil
 			}
 			// this event and those already waiting (up to 256 KB) go with one flush
@@ -1628,6 +1638,11 @@ func serveStream(w http.ResponseWriter, r *http.Request, hub *core.Hub, project 
 	}
 }
 
+// lastWord: ev tells a device its stream ends because its access did.
+func lastWord(ev *store.Event) bool {
+	return ev != nil && (ev.Type == "auth.revoked" || ev.Type == "auth.demoted")
+}
+
 // farewell is the word a revoked or demoted device's stream ends with (nil none). guardStream can
 // see the change before the hub closes the stream with it, so it's waited for a moment; nothing
 // else goes to a caller without access.
@@ -1639,7 +1654,7 @@ func farewell(ctx context.Context, c chan *store.Event) *store.Event {
 	for {
 		select {
 		case ev, ok := <-c:
-			if !ok || ev.Type == "auth.revoked" || ev.Type == "auth.demoted" {
+			if !ok || lastWord(ev) {
 				return ev
 			}
 		case <-late:
