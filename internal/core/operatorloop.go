@@ -22,9 +22,9 @@ import (
 
 // A turn answers the messages that were waiting: the conversation so far goes to Operator's
 // model with its tools; each tool it calls runs here and its result goes back, step after step,
-// until it answers without calling one, or a limit ends the turn: 10 minutes, 300,000 input
-// tokens (each step resends the context, and each counts), the daily cap, or a model that sends
-// nothing for 2 minutes. Stop cancels the turn at once, the model's request with it.
+// until it answers without calling one, or a limit ends the turn: 10 minutes, the daily cap
+// (each step resends the context, and each counts), a context its own calls fill, or a model
+// that sends nothing for 2 minutes. Stop cancels the turn at once, the model's request with it.
 //
 // The context stays small: tool results older than the newest opKeepResults are sent as
 // one-line stubs (the model calls a tool again when it needs one), and near the model's context
@@ -48,7 +48,6 @@ type opTurnState struct {
 	m     *store.Model
 	pv    *store.Provider
 	from  int64 // the first message this turn added (older ones are earlier turns')
-	input int64 // input tokens so far, every step's
 	tests int   // test_model calls so far
 	posts int   // feed posts so far
 }
@@ -90,11 +89,8 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 	ctx, cancel := context.WithTimeoutCause(ctx, opTurnLimit, errOpTimeLimit)
 	defer cancel()
 	for {
-		switch {
-		case e.opCapReached():
+		if e.opCapReached() {
 			return "cap", "Operator has used its tokens for today (its daily cap in Settings → Operator). It can carry on after midnight, or once the cap is raised."
-		case t.input >= opMaxTurnInput:
-			return "cap", fmt.Sprintf("This turn reached its limit of %s input tokens. Ask again to carry on from here.", groupDigits(opMaxTurnInput))
 		}
 		msgs, err := t.history(ctx)
 		if err != nil {
@@ -272,21 +268,16 @@ func opCause(ctx context.Context, err error) error {
 	return err
 }
 
-// charge records a step's usage (Operator's own: no project, the conversation as its thread)
-// and counts its input toward the turn's limit. An endpoint that answered (wrote tokens' worth)
-// without telling its usage, as some self-hosted ones do, is charged the estimate, so the
-// daily cap counts its requests too; a request that failed before any answer is charged nothing.
+// charge records a step's usage (Operator's own: no project, the conversation as its thread).
+// An endpoint that answered (wrote tokens' worth) without telling its usage, as some self-hosted
+// ones do, is charged the estimate, so the daily cap counts its requests too; a request that
+// failed before any answer is charged nothing.
 func (t *opTurnState) charge(raw llm.Usage, estimate, wrote int64) {
 	u := raw.Normalise(providerOf(t.pv).Kind)
 	if u.Input+u.Output+u.Cached+u.CacheWrite == 0 && wrote > 0 {
 		u.Input, u.Output = estimate, wrote
 	}
 	t.e.opRecordUsage(t.c.ID, t.m, u)
-	if in := u.Input + u.Cached + u.CacheWrite; in > 0 {
-		t.input += in
-	} else {
-		t.input += estimate
-	}
 }
 
 func (e *Engine) opRecordUsage(conv string, m *store.Model, u tokenUsage) {
@@ -471,8 +462,7 @@ func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 }
 
 // contextLimit is the context a step may fill: the model's, opContextMax at most (a model that
-// takes a million tokens would be sent them at every step, and a turn's input limit would end
-// it after one).
+// takes a million tokens would be sent them at every step).
 func (t *opTurnState) contextLimit() int {
 	limit, _ := t.m.Caps.ContextLimit()
 	return min(limit, opContextMax)

@@ -113,7 +113,6 @@ func TestOperatorToolCallsUnlimited(t *testing.T) {
 	for name, steps := range map[string]int{"many steps": 50, "one step": 1} {
 		t.Run(name, func(t *testing.T) {
 			s := newOpSetup(t, KindCompatible)
-			s.fake.inTok = 1000 // (well under the turn's input limit)
 			for range steps {
 				s.fake.script(opStep{calls: slices.Repeat([]opFakeCall{call}, total/steps)})
 			}
@@ -150,7 +149,6 @@ func TestOperatorTurnFillsContext(t *testing.T) {
 	if err := s.e.st.SetModelContext(s.model, 32000); err != nil {
 		t.Fatal(err)
 	}
-	s.fake.inTok = 1000 // (so the turn's input limit doesn't end it first)
 	s.fake.loop = &opStep{calls: slices.Repeat([]opFakeCall{opCallOf("list_models", map[string]any{})}, 30)}
 	c := s.conv(t, "")
 	s.ask(t, c.ID, "first") // (with nothing before it to summarise)
@@ -169,17 +167,24 @@ func TestOperatorTurnFillsContext(t *testing.T) {
 	}
 }
 
-// The caps: a turn's input tokens, its time, the idle watchdog, the daily cap.
+// The caps: a turn's time, the idle watchdog, the daily cap; its input tokens have none.
 func TestOperatorCaps(t *testing.T) {
 	t.Run("input", func(t *testing.T) {
 		s := newOpSetup(t, KindCompatible)
 		s.fake.inTok = 200_000
-		s.fake.loop = &opStep{calls: []opFakeCall{opCallOf("list_models", map[string]any{})}}
+		s.fake.script(slices.Repeat([]opStep{{calls: []opFakeCall{opCallOf("list_models", map[string]any{})}}}, 20)...)
+		none := int64(0)
+		if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{DailyCap: &none}); err != nil {
+			t.Fatal(err)
+		}
 		c := s.conv(t, "")
-		s.ask(t, c.ID, "loop")
+		s.ask(t, c.ID, "read on")
 		evs := s.events(t, c.ID)
-		if f := opFinished(t, evs); f.p["reason"] != "cap" || !strings.Contains(f.p["note"].(string), "300,000 input tokens") || len(opOf(evs, "tool_call")) != 2 {
+		if f := opFinished(t, evs); f.p["reason"] != "done" || f.p["note"] != nil || len(opOf(evs, "tool_call")) != 20 {
 			t.Errorf("finished: %v after %d calls", f.p, len(opOf(evs, "tool_call")))
+		}
+		if used := s.e.opUsedToday(); used < 21*200_000 { // (still counted for the day)
+			t.Errorf("used today: %d", used)
 		}
 	})
 	t.Run("time", func(t *testing.T) {
