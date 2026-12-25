@@ -725,7 +725,8 @@ curl -s -X PATCH "$SB/api/v1/feed/fi_0a1b2c3d4e" -H 'Content-Type: application/j
 
 A card is an agent the coordinator started, with every chat under it, and the reviewers, testers and
 planners the coordinator started whose task names exactly that agent (its chat's id, its branch or
-its request's URL; a bare `#12` doesn't count). The coordinator's own waiting question is a card of
+its request's URL; a bare `#12` doesn't count, nor does work archived over 30 days ago named beside
+current work). The coordinator's own waiting question is a card of
 kind `coordinator`. `chat` must be a project's coordinator (`400` otherwise; `404` for a chat of
 another project).
 
@@ -756,9 +757,9 @@ has the last word.
 
 A mark only moves forward, and `through` is what the client had before it, so news that came after it
 read the list stays new. Marks are the server's, shared by every device. Work done before a server
-first had Work cards isn't new. An archived agent's card stays
-30 days, and longer while a check of it is unarchived. One in Earlier goes 7 days after it was archived
-(and only the latest 20 stay), unless an unarchived check of it hasn't come good. There are at most 60
+first had Work cards isn't new. An archived agent's card stays 30 days, and longer while a check of it
+is unarchived or was archived in the last 30 days. One in Earlier goes 7 days after it was archived (and
+only the latest 20 stay), unless an unarchived check of it hasn't come good. There are at most 60
 cards of work that is unarchived or has an unarchived check, and 60 of the rest, by the latest change of
 the work or a check of it, and one more for each further one that asks something.
 
