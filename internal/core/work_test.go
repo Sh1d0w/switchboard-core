@@ -169,8 +169,12 @@ func TestWorkSeenKeepsLaterNews(t *testing.T) {
 	if b.see(a.ID); b.card(a.ID).New {
 		t.Error("still new once seen")
 	}
-	if _, err := b.e.MarkWorkSeen(b.p.ID, b.coord.ID, map[string]int64{"t_other": 1}); err == nil {
+	if _, err := b.e.MarkWorkSeen(b.p.ID, b.coord.ID, map[string]int64{b.thread(a.ID, "sub", "helper", "Its own agent").ID: 1}); err == nil {
 		t.Error("marked a chat that isn't a card")
+	}
+	b.report(a, "Third result is in.", "")
+	if n, err := b.e.MarkWorkSeen(b.p.ID, b.coord.ID, map[string]int64{"t_deleted": 1, a.ID: b.card(a.ID).Through}); err != nil || n != 1 {
+		t.Errorf("a card deleted since the list was read: %d marked, %v, want the other one marked", n, err)
 	}
 }
 

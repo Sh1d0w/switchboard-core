@@ -221,9 +221,10 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 				c.Pulls = append(c.Pulls, WorkPull{PullRequest: pulls[i]})
 			}
 		}
-		e.fillCard(&c, p, chat.ID, timers, len(evs) >= workEvents)
+		busy := e.workBusy(p, timers)
+		e.fillCard(&c, p, chat.ID, busy, len(evs) >= workEvents)
 		setSeen(&c, marks, baseline)
-		c.Group = groupOf(&c, e.workBusy(p, timers))
+		c.Group = groupOf(&c, busy)
 		v.Cards = append(v.Cards, c)
 	}
 	if c := e.coordinatorCard(chat, asks, own); c != nil {
@@ -523,14 +524,13 @@ func (c *WorkCard) addAsks(evs []store.Event) {
 	}
 }
 
-func (e *Engine) fillCard(c *WorkCard, p *workPiece, coordinator string, timers map[string]bool, cut bool) {
+func (e *Engine) fillCard(c *WorkCard, p *workPiece, coordinator string, busy, cut bool) {
 	c.Proof, c.CheckedBy, c.News = []WorkMedia{}, []stageState{}, []WorkItem{}
 	c.Artifacts, c.Pulls = nonNilSlice(c.Artifacts), nonNilSlice(c.Pulls)
 	c.Asks = nonNilSlice(c.Asks)
 	if after := e.endingTurnAs(p.root.ID); after != "" && working(&p.root) {
 		c.Status = after
 	}
-	busy := e.workBusy(p, timers)
 	items := e.todosOf(&p.root)
 	if len(items) > 0 {
 		s := &WorkSteps{Total: len(items)}
@@ -861,7 +861,14 @@ func (e *Engine) MarkWorkSeen(projectID, chatID string, through map[string]int64
 		if id == chatID {
 			continue
 		}
-		if t, err := e.st.Thread(id); err != nil || t.ParentID != chatID {
+		t, err := e.st.Thread(id)
+		if errors.Is(err, store.ErrNotFound) {
+			continue // (deleted since the list was read: the others are marked still)
+		}
+		if err != nil {
+			return 0, err
+		}
+		if t.ParentID != chatID {
 			return 0, fmt.Errorf("%q isn't a card of this chat", clip(id, 40))
 		}
 	}
