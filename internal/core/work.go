@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -161,7 +162,15 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	if err != nil {
 		return nil, err
 	}
-	pieces = newestPieces(pieces)
+	asked := []string{chat.ID}
+	for _, p := range pieces {
+		asked = slices.AppendSeq(asked, maps.Keys(p.members))
+	}
+	asks, err := e.st.OpenInboxOf(asked)
+	if err != nil {
+		return nil, err
+	}
+	pieces = newestPieces(pieces, asks)
 	marks, baseline, err := e.st.WorkMarks(projectID)
 	if err != nil {
 		return nil, err
@@ -182,10 +191,6 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	for _, ev := range evs {
 		p := of[ev.ThreadID]
 		p.evs = append(p.evs, ev)
-	}
-	asks, err := e.st.OpenInboxOf(append(ids, chat.ID))
-	if err != nil {
-		return nil, err
 	}
 	arts, err := e.st.ArtifactsOf(ids)
 	if err != nil {
@@ -318,18 +323,31 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 	return out, nil
 }
 
-// newestPieces: as many as there are cards for, the live and the finished counted apart. (Cut only
+// newestPieces: as many as there are cards for, the live and the finished counted apart, by the
+// latest change of the work or a check of it; one that asks something always has its card. (Cut only
 // here: a check that found something holds its work's request however many agents came after it.)
-func newestPieces(all []*workPiece) []*workPiece {
-	var n [2]int
-	var out []*workPiece
+func newestPieces(all []*workPiece, asks []store.InboxItem) []*workPiece {
+	asking := map[string]bool{}
+	for _, it := range asks {
+		asking[it.ThreadID] = true
+	}
+	latest, live, needed := map[*workPiece]int64{}, map[*workPiece]bool{}, map[*workPiece]bool{}
 	for _, p := range all {
-		if i := b2n(p.root.Archived); n[i] < workLive {
-			n[i]++
-			out = append(out, p)
+		for _, t := range append([]*store.Thread{&p.root}, p.folded...) {
+			latest[p] = max(latest[p], t.Updated)
+			live[p] = live[p] || !t.Archived
+		}
+		for id := range p.members {
+			needed[p] = needed[p] || asking[id]
 		}
 	}
-	return out
+	slices.SortStableFunc(all, func(a, b *workPiece) int { return cmp.Compare(latest[b], latest[a]) })
+	var n [2]int
+	return slices.DeleteFunc(all, func(p *workPiece) bool {
+		i := b2n(live[p])
+		n[i]++
+		return n[i] > workLive && !needed[p]
+	})
 }
 
 func addTree(m map[string]*store.Thread, t *store.Thread, kids map[string][]*store.Thread) {
@@ -488,16 +506,19 @@ func arrangeWork(cards []WorkCard, threads []store.Thread, now time.Time) []Work
 		return cmp.Or(cmp.Compare(slices.Index(workGroups, a.Group), slices.Index(workGroups, b.Group)),
 			cmp.Compare(b.Updated, a.Updated), strings.Compare(a.ID, b.ID))
 	})
-	archived := map[string]int64{}
+	archived, live := map[string]int64{}, map[string]bool{}
 	for i := range threads {
 		if threads[i].Archived {
 			archived[threads[i].ID] = threads[i].Updated
+		} else {
+			live[threads[i].ID] = true
 		}
 	}
+	open := func(s stageState) bool { return live[s.Consult] && !s.startedOK() } // (a check that stopped, say)
 	n, old := 0, now.Add(-workEarlierFor).UnixMilli()
 	return slices.DeleteFunc(cards, func(c WorkCard) bool {
 		at, done := archived[c.ID]
-		if c.Group != workEarlier || !done {
+		if c.Group != workEarlier || !done || slices.ContainsFunc(c.CheckedBy, open) {
 			return false
 		}
 		n++

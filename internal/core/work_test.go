@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -453,6 +454,72 @@ func TestWorkFailedCheckOutlastsTheCards(t *testing.T) {
 	}
 	if c := b.card(a.ID); c.Pulls[0].Ready || len(c.CheckedBy) != 1 {
 		t.Errorf("the card forgot the failed review: %+v", c.CheckedBy)
+	}
+}
+
+// Older work keeps its card while a check of it is new, or while any of its chats asks something,
+// however many agents came later; the cards are capped all the same.
+func TestWorkNewsOnOldWorkKeepsItsCard(t *testing.T) {
+	for _, archived := range []bool{false, true} {
+		for name, tc := range map[string]struct {
+			act  func(b *workBench, a, rev *store.Thread)
+			late bool // the reviewer comes after the many
+			want func(c WorkCard) bool
+		}{
+			"a reviewer asks": {func(b *workBench, _, rev *store.Thread) { b.ask(rev, "Is this in scope?") }, true,
+				func(c WorkCard) bool { return c.Group == workNeeds && len(c.Asks) == 1 }},
+			"a reviewer works": {func(b *workBench, _, rev *store.Thread) { _ = b.e.st.SetThreadStatus(rev.ID, "running") }, true,
+				func(c WorkCard) bool { return c.Group == workWorking }},
+			"a reviewer failed it": {func(b *workBench, _, rev *store.Thread) {
+				b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
+			}, true, func(c WorkCard) bool { return c.NewKind == "check" && !c.Pulls[0].Ready }},
+			"a reviewer stopped": {func(b *workBench, _, rev *store.Thread) { _ = b.e.st.SetThreadStatus(rev.ID, "error") }, true,
+				func(c WorkCard) bool { return c.CheckedBy[0].State == stageBlocked }},
+			"an old reviewer asked": {func(b *workBench, _, rev *store.Thread) { b.ask(rev, "Is this in scope?") }, false,
+				func(c WorkCard) bool { return c.Group == workNeeds && len(c.Asks) == 1 }},
+			"the work itself asked": {func(b *workBench, a, _ *store.Thread) { b.ask(a, "Which one?") }, false,
+				func(c WorkCard) bool { return c.Group == workNeeds && len(c.Asks) == 1 }},
+		} {
+			t.Run(fmt.Sprintf("%s, the work archived %v", name, archived), func(t *testing.T) {
+				b := newWorkBench(t)
+				archive := func(th *store.Thread) {
+					if archived {
+						if err := b.e.st.SetArchived(th.ID, true); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				many := func() {
+					time.Sleep(2 * time.Millisecond)
+					for range workLive + 7 {
+						archive(b.agent("implementer", "Later", "y"))
+					}
+					time.Sleep(2 * time.Millisecond)
+				}
+				a := b.agent("implementer", "API", "x")
+				pr := b.pull(a, 214, nil)
+				archive(a)
+				if tc.late {
+					many()
+				}
+				rev := b.agent("reviewer", "Review", "Review "+pr.URL)
+				tc.act(b, a, rev)
+				if !tc.late {
+					many()
+				}
+				v := b.view()
+				i := slices.IndexFunc(v.Cards, func(c WorkCard) bool { return c.ID == a.ID })
+				if i < 0 {
+					t.Fatalf("no card among %d (needs %d)", len(v.Cards), v.Counts.Needs)
+				}
+				if !tc.want(v.Cards[i]) {
+					t.Errorf("card: group %s, new %s, asks %d, checked by %+v", v.Cards[i].Group, v.Cards[i].NewKind, len(v.Cards[i].Asks), v.Cards[i].CheckedBy)
+				}
+				if n := len(v.Cards); n > workLive+1 {
+					t.Errorf("%d cards", n)
+				}
+			})
+		}
 	}
 }
 
