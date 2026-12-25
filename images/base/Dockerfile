@@ -14,10 +14,10 @@ ARG NODE=node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3
 # release's SHA256SUMS. (The slim image has no curl: Node's fetch downloads it.) To move on,
 # change OPENCODE and both sums together.
 FROM ${NODE} AS opencode
-ARG OPENCODE=2.5.1
+ARG OPENCODE=2.6.3
 RUN case "$(uname -m)" in \
-      x86_64) v=x64-baseline sum=44fb9fb3de611c98ea42a1f5b5fc016952044f69afafd392b86f867b64291def ;; \
-      aarch64) v=arm64 sum=6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372 ;; \
+      x86_64) v=x64-baseline sum=26959fd66d96c5d9241d308725a98abfdece1937174198f5a400418b2f4a7d30 ;; \
+      aarch64) v=arm64 sum=f540910c70ee7c5e2cc866c2bf7c2877a1f53bdf40e2b110ec0fdc8c643915b0 ;; \
       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
  && NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/opencode.tgz", Buffer.from(b)))' \
       "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE}/opencode-linux-$v.tar.gz" \

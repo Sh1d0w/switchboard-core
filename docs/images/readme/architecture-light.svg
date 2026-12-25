@@ -198,8 +198,8 @@ text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helveti
 <rect class="box-green" x="892" y="224" width="284" height="92" rx="14"/>
 <g class="ic-green" transform="translate(908,240)"><circle cx="6" cy="6" r="2.5"/><circle cx="6" cy="18" r="2.5"/><circle cx="18" cy="9" r="2.5"/><path d="M6 8.5v7M18 11.5c0 4-6 3-11 5"/></g>
 <text class="h3" x="942" y="258">GitHub · GitLab</text>
-<text class="s mu" x="908" y="284">clones; pushes and pull requests</text>
-<text class="s mu" x="908" y="303">only with your OK</text>
+<text class="s mu" x="908" y="284">clones; agents' draft pull requests;</text>
+<text class="s mu" x="908" y="303">other pushes need your OK</text>
 <rect class="box-pink" x="892" y="352" width="284" height="212" rx="14"/>
 <g class="ic-pink" transform="translate(908,368)"><path d="M7 18h10a4 4 0 0 0 .5-8 6 6 0 0 0-11.5 1.5A3.3 3.3 0 0 0 7 18z"/></g>
 <text class="h3" x="942" y="386">Model providers</text>

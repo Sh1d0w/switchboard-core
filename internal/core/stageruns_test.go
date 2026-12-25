@@ -978,11 +978,9 @@ func TestStageTurnWithoutReport(t *testing.T) {
 	s.e.stageTurnEnded(c, s.e.consultRec(id))
 	waitFor(t, func() bool {
 		c, _ := s.e.st.Thread(id)
-		return c.Consult == consultEnded && s.e.consultRec(id).Outcome != ""
+		_, busy := s.e.helpersAtWork(s.agent) // (until its asker is told)
+		return c.Consult == consultEnded && s.e.consultRec(id).Outcome != "" && !busy
 	})
-	if _, busy := s.e.helpersAtWork(s.agent); busy {
-		t.Error("an ended stage still counts as at work")
-	}
 	s.check(t, "tester missing")
 }
 

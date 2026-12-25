@@ -74,8 +74,8 @@ over one event stream, so work keeps going when your laptop sleeps, and every de
 the same state.
 
 **The container is the sandbox.** Inside it, agents work freely. What leaves it is guarded:
-pushes and pull requests need your permission, the network follows your policy, and secrets
-are scoped.
+started agents push only their own work, as a draft pull request, and any other push needs your
+permission; the network follows your policy; secrets are scoped.
 
 **No accounts, no tokens.** The server listens on `127.0.0.1` and is reachable from other
 devices over your private mesh only: `tailscale serve` on your tailnet, or a listener bound to

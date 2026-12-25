@@ -38,7 +38,8 @@ func str(desc string) map[string]any { return map[string]any{"type": "string", "
 
 var allTools = []ToolDef{
 	{"spawn_agent", "Start an agent with its own container and git branch to do one self-contained task. Returns the agent's id. Its report, and any question it has, arrive as messages: a coordinator ends its turn and is woken by them; another agent waits with wait_for_messages. More work on what an agent you started already did (a fix, a screenshot or video of it, more tests) goes to that agent with send_message instead while it can take it (a coordinator's state note says so on its line): it goes on in its own workspace and branch, with what it learned.",
-		obj(map[string]any{"role": str("Short role name, e.g. 'tester', 'backend', 'reviewer'"), "task": str("Complete task description: goal, relevant files, constraints, definition of done"), "model": str("Optional: a model id or name from \"Models you can give agents\" (e.g. 'Opus 5.5'), or the id in a model the user mentioned ([model \"…\" on account \"…\", id \"…\"] in the user's own message). Left out: the project's default agent model, or yours when none is set; in the coordinator, the model the user mentioned when no agent was started on it yet (with several, or once one runs it, name the model). \"default\": that default although the user mentioned a model (work the mention isn't for)"),
+		obj(map[string]any{"role": str("Short role name, e.g. 'tester', 'backend', 'reviewer'"), "task": str("Complete task description: goal, relevant files, constraints, definition of done"), "title": str("Optional: the agent's title, which the user sees: 2 to 6 words naming the work (e.g. 'Fix login redirect'), without constraints such as read-only (those go in the task). Give one: without it, an agent on a Claude subscription is titled with its task's first line, cut short"),
+			"model":   str("Optional: a model id or name from \"Models you can give agents\" (e.g. 'Opus 5.5'), or the id in a model the user mentioned ([model \"…\" on account \"…\", id \"…\"] in the user's own message). Left out: the project's default agent model, or yours when none is set; in the coordinator, the model the user mentioned when no agent was started on it yet (with several, or once one runs it, name the model). \"default\": that default although the user mentioned a model (work the mention isn't for)"),
 			"effort":  map[string]any{"type": "string", "enum": effortLevels, "description": "Optional: the agent's reasoning effort, only when the user asked for one; a level its model takes (\"Models you can give agents\" lists them). Left out: the project's effort for its default agent model when it runs that and one is set, else yours when it runs your model, else its model's default"},
 			"pending": str("Optional: the id of the pending spawn (ps_…, from Switchboard's state note) this agent is for, when you start one; it's then no longer listed. Without it, only a pending spawn with the very same task is")}, "role", "task")},
 	{"stop_agent", "Stop an agent you started, and its own agents, as the user's Stop does: its turn ends, its waiting messages and timers go, and it stays stopped. Its workspace and branch are kept; a message from you brings it back. Use it for an agent that shouldn't go on: started by mistake (the wrong model, the same task twice), or work the user called off. Never message an agent to 'stand down' instead. Then tell the user.",
@@ -401,12 +402,20 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		raw, _ = json.Marshal(a)
 	}
 	switch name {
+	case "spawn_agent", "request_consult": // (not send_message: one to its parent gives no agent work)
+		defer rt.forgetIdle()
+	}
+	switch name {
 	case "spawn_agent":
 		model, why, err := e.spawnModelArg(t, s("model"), s("pending"))
 		if err != nil {
 			return "", err
 		}
-		child, err := e.spawnPrepared(t, s("role"), s("task"), model, s("effort"), e.passOn(t), nil, nil, true)
+		var prep func(*store.Thread)
+		if title := titleReply(s("title")); title != "" {
+			prep = func(c *store.Thread) { c.Title = title }
+		}
+		child, err := e.spawnPrepared(t, s("role"), s("task"), model, s("effort"), e.passOn(t), prep, nil, true)
 		if errors.Is(err, errAgentLimit) && leanChat(t) && s("task") != "" { // tracked, not queued (state.go)
 			role, task := s("role"), s("task")
 			if p, perr := e.st.PendingSpawn(strings.TrimSpace(s("pending"))); perr == nil && p.ThreadID == t.ID {
@@ -431,6 +440,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			if p := e.pendingStarted(t, child, s("task"), s("pending")); p != nil {
 				out += fmt.Sprintf(" It takes the place of pending spawn %s%s, which is no longer listed.", p.ID, roleTag(p.Role))
 			}
+		}
+		if s("title") != "" && prep == nil {
+			out += " The title you gave wasn't used: a title is 2 to 6 plain words, no paths, code or sentences."
 		}
 		out += e.spawnModelLine(t, child, why)
 		if t.Kind == "orchestrator" && rt != nil {
@@ -488,6 +500,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		deadline := time.NewTimer(time.Duration(timeout) * time.Second)
 		defer deadline.Stop()
 		gen := rt.generation()
+		timedOut := false
 		for {
 			ch := rt.wait()
 			if rt.generation() != gen { // the chat was stopped; leave the cancel for the runner
@@ -555,20 +568,41 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				}
 				// mail waiting for the next turn, already pointed at this turn: no idle summary
 			}
-			kids, busy := e.helpersAtWork(t)
-			if !busy && (len(kids) > 0 || queued > 0) && rt.sayIdleNow() {
-				if queued > 0 { // nothing else is on its way: say so now, not after the timeout
+			if timedOut {
+				if queued > 0 {
 					return e.waitSummaryQueued(queued), nil
 				}
-				return e.waitSummary(t), nil // nothing is on its way: don't sit out the timeout
+				out, _ := e.waitSummary(ctx, t)
+				return out, nil
+			}
+			if s := e.consultSeams; s != nil && s.beforeIdle != nil {
+				s.beforeIdle()
+			}
+			kids, busy := e.helpersAtWork(t)
+			if !busy {
+				select {
+				case <-ch: // (a report came since the look at the mail, and its agent is done)
+					continue
+				default:
+				}
+			}
+			if !busy && (len(kids) > 0 || queued > 0) && rt.sayIdleNow() {
+				if queued > 0 { // nothing else is on its way: say so now, not after the timeout
+					markIdle(ctx)
+					return e.waitSummaryQueued(queued), nil
+				}
+				if s := e.consultSeams; s != nil && s.beforeSummary != nil {
+					s.beforeSummary()
+				}
+				if out, busy := e.waitSummary(ctx, t); !busy {
+					return out, nil // nothing is on its way: don't sit out the timeout
+				}
+				rt.forgetIdle() // (an agent started since the look: wait for it)
 			}
 			select {
 			case <-ch:
 			case <-deadline.C:
-				if queued > 0 {
-					return e.waitSummaryQueued(queued), nil
-				}
-				return e.waitSummary(t), nil
+				timedOut = true // (a last look at the mail: it may have come just now)
 			case <-ctx.Done():
 				return "Interrupted.", nil
 			}
@@ -1226,6 +1260,9 @@ func (e *Engine) helpersAtWork(t *store.Thread) ([]store.Thread, bool) {
 // consultEnding: the word that this consult ended is on its way: it's being shut down, or it's a
 // stage whose turn ended (consultTurnEnded asks it for its report or ends it).
 func (e *Engine) consultEnding(k *store.Thread) bool {
+	if _, on := e.consultWatch.Load("ending:" + k.ID); on { // (its asker isn't told yet)
+		return true
+	}
 	closing := k.Consult == consultEnded && time.Since(time.UnixMilli(k.Updated)) < time.Minute
 	return (closing || k.Consult == consultWorking && consultStage(k) != "") && e.consultRec(k.ID).Outcome == ""
 }
@@ -1246,13 +1283,36 @@ func (rt *threadRT) sayIdleNow() bool {
 	return true
 }
 
-// waitSummary is wait_for_messages' answer when nothing came. With no helper at work (none
-// running, starting or with messages waiting to start it) nothing is on its way: saying
-// "wait again" then kept an orchestrator waiting on idle helpers for good.
-func (e *Engine) waitSummary(t *store.Thread) string {
+// forgetIdle: an agent was started: the last word that none is at work no longer counts.
+func (rt *threadRT) forgetIdle() {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.toldIdle = time.Time{}
+	rt.mu.Unlock()
+}
+
+// markIdle: a wait says no helper is at work (the runner asks again if one started: runner/starts.ts).
+type idleKey struct{}
+
+func withIdle(ctx context.Context, idle *bool) context.Context {
+	return context.WithValue(ctx, idleKey{}, idle)
+}
+
+func markIdle(ctx context.Context) {
+	if p, ok := ctx.Value(idleKey{}).(*bool); ok {
+		*p = true
+	}
+}
+
+// waitSummary is wait_for_messages' answer when nothing came, and whether a helper is at work.
+// With no helper at work (none running, starting or with messages waiting to start it) nothing
+// is on its way: saying "wait again" then kept an orchestrator waiting on idle helpers for good.
+func (e *Engine) waitSummary(ctx context.Context, t *store.Thread) (string, bool) {
 	kids, busy := e.helpersAtWork(t)
 	if len(kids) == 0 {
-		return "No new messages yet."
+		return "No new messages yet.", false
 	}
 	var s []string
 	archived := 0
@@ -1272,16 +1332,30 @@ func (e *Engine) waitSummary(t *store.Thread) string {
 	}
 	if busy {
 		if leanChat(t) { // (a coordinator is woken by its agents' messages: no need to sit waiting)
-			return "No new messages yet. Agents: " + strings.Join(s, "; ") + ". End your turn: their reports and questions start a new turn for you."
+			return "No new messages yet. Agents: " + strings.Join(s, "; ") + ". End your turn: their reports and questions start a new turn for you.", true
 		}
-		return "No new messages yet. Agents: " + strings.Join(s, "; ") + ". Call wait_for_messages again to keep waiting."
+		return "No new messages yet. Agents: " + strings.Join(s, "; ") + ". Call wait_for_messages again to keep waiting.", true
 	}
 	next := "Answer the user now (team_status shows what each agent last said) and end your turn."
 	if t.Kind == "sub" { // a helper with helpers of its own answers to its parent
 		next = "Finish your task with what they gave you (team_status shows what each said) and report it, or tell your parent what you need."
 	}
+	markIdle(ctx)
 	return "No new messages. None of your agents is working (" + strings.Join(s, "; ") + "), so nothing is on its way from them: " +
-		"don't wait again. " + next + " If an agent (or anyone else) writes later, its message starts a new turn for you."
+		"don't wait again. " + e.deliveredReports(t) + next + " If an agent (or anyone else) writes later, its message starts a new turn for you.", false
+}
+
+// deliveredReports names the consult reports the chat was handed and hasn't acknowledged.
+func (e *Engine) deliveredReports(t *store.Thread) string {
+	var ids []string
+	for _, c := range e.unackedConsults(t, true) {
+		ids = append(ids, fmt.Sprintf("%s%s (mail #%d)", c.ID, roleTag(c.Role), e.consultRec(c.ID).Report))
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	return "You were already given the report of " + strings.Join(ids, ", ") + ": if you don't have it, read it again with switchboard_read_mail " +
+		"and its mail id; act on it, then call switchboard_ack_consult. "
 }
 
 // leanChat: a project's main chat, its orchestrator, which gives all code work to helpers.
@@ -1346,7 +1420,7 @@ func (e *Engine) spawnWith(parent *store.Thread, role, task, modelID string, gra
 
 // spawnPrepared is spawnWith; prep, when given, completes the helper before it's stored
 // (an automation's run: its title, automation and repositories are written with it, so
-// nothing can start it without them).
+// nothing can start it without them; spawn_agent's title).
 // effort is the agent's reasoning effort: a level its model takes, or "" for the project's for
 // its default agent model, else its parent's when it runs the parent's model (else none).
 // userFiles (a spawn_agent call): a task naming no file gets the user's latest ones (handFiles),
@@ -1390,10 +1464,14 @@ func (e *Engine) spawnPrepared(parent *store.Thread, role, task, modelID, effort
 		role = "agent"
 	}
 	// (a helper of a chat limited to some repositories, such as an automation's run, is too)
-	child := &store.Thread{ProjectID: parent.ProjectID, ParentID: parent.ID, Kind: "sub", Role: role, Title: fallbackTitle(role, task), ModelID: modelID,
+	child := &store.Thread{ProjectID: parent.ProjectID, ParentID: parent.ID, Kind: "sub", Role: role, ModelID: modelID,
 		Repos: parent.Repos, Effort: effort, Status: "starting"}
 	if prep != nil {
 		prep(child)
+	}
+	untitled := child.Title == ""
+	if untitled {
+		child.Title = fallbackTitle(role, task)
 	}
 	if err := e.st.CreateThread(child); err != nil {
 		return nil, err
@@ -1405,7 +1483,7 @@ func (e *Engine) spawnPrepared(parent *store.Thread, role, task, modelID, effort
 	if made != nil {
 		made(child)
 	}
-	if child.Automation == "" { // (an automation's run is titled after it)
+	if child.Automation == "" && untitled { // (an automation's run is titled after it; a title spawn_agent gave stays)
 		e.autoTitle(child, task)
 	}
 	e.Emit(child.ProjectID, child.ID, "thread", child, false)

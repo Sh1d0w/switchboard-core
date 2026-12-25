@@ -672,6 +672,9 @@ func githubPRStatus(ctx context.Context, cloneURL, token string, number, seenRev
 		if runsErr != nil && st.Checks != "failing" {
 			st.Checks, st.Failing = "unknown", nil
 		}
+		if statusErr != nil && st.Checks == "none" { // (as githubChecks)
+			st.Checks = "unknown"
+		}
 	}
 	// reviews: each reviewer's latest decision, and how many reviews and comments there are
 	var reviews []struct {
@@ -768,7 +771,7 @@ func gitlabMRStatus(ctx context.Context, baseURL, cloneURL, token string, iid, s
 			st.Checks = "passing"
 		case "failed", "canceled":
 			st.Checks, st.Failing = "failing", []string{"pipeline " + mr.HeadPipeline.Status}
-		case "skipped", "manual":
+		case "skipped":
 			st.Checks = "none"
 		default:
 			st.Checks = "pending"

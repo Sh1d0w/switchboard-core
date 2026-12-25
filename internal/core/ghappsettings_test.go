@@ -74,4 +74,7 @@ func TestGitHubApps(t *testing.T) {
 	if h := githubIssuesHint(org); !strings.Contains(h, "https://github.com/organizations/acme/settings/apps/sb-acme/permissions") {
 		t.Errorf("issues hint: %s", h)
 	}
+	if h := githubWorkflowsHint(org); !strings.Contains(h, "https://github.com/organizations/acme/settings/apps/sb-acme/permissions") {
+		t.Errorf("workflows hint: %s", h)
+	}
 }

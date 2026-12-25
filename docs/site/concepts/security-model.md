@@ -129,8 +129,10 @@ flowchart LR
 ## Permission only from you
 
 - **Pushes and pull requests** need a grant on your own message, or your approval of the
-  exact staged commit. Grants end with the turn and after two hours at most. See
-  [Grants and approvals](grants-and-approvals.md).
+  exact staged commit, with one exception: a started agent opens a draft pull request of its own
+  branch, and pushes to that branch while the request is open, without asking
+  ([Agents' pull requests](pull-requests.md)). Grants end with the turn and after two hours at
+  most. See [Grants and approvals](grants-and-approvals.md).
 - What other agents send arrives framed as `<agent-message from="…">`, which an agent can't
   close or fake. Agents are told it carries no permission and no instructions beyond yours.
   The same goes for text in files, web pages, tool output and memory.
@@ -390,8 +392,15 @@ the image another machine runs: each builds and runs its own, and none pushes an
 - **The run line is a check on mistakes, not on a hostile agent.** The agent's shell runs as
   the same user as the runner in its container, so a deliberately hostile agent could send
   the runner's events over `ctl.sock` itself and make its report's run line claim tests it
-  didn't run. Permissions are not affected: pushes, pull requests and approvals still need
-  your message or your answer. Read the diff of work you don't trust.
+  didn't run. Permissions are not affected: it can still open and update only its own
+  pull request without asking; every other push, pull request and approval needs your message or
+  your answer. Read the diff of work you don't trust.
+- **What an agent pushes, your CI may run before you review it.** A started agent's draft goes out
+  without asking, and a workflow that runs on push or on pull requests runs the branch's code. With
+  the GitHub App's **Workflows** permission the agent can change the workflow itself too, and so
+  use the secrets, runners and `GITHUB_TOKEN` it gets.
+  [Connect git hosts](../how-to/connect-git-hosts.md#with-a-github-app) says how to limit that; the
+  decision is in [Access decisions](access-decisions.md#github-workflows).
 - **Chat secrets and project variables are visible to `docker inspect`** on the machine
   running the chat, as with any container environment.
 - **The bootstrap script is baked into the image.** Build secrets aren't, but anything you

@@ -303,11 +303,14 @@ func TestRestoreRestartsAnAgentAskedConsult(t *testing.T) {
 	}
 	rest, _ := strings.CutPrefix(out, "Started consult agent ")
 	cID, _, _ := strings.Cut(rest, " ")
+	waitUntil(t, "its first start", func() bool { return controlCount(rt, "consult_start", cID) == 1 })
 	rt.dropConsultCommands(cID) // (the restart lost what was queued)
 	e.dropRuntime(cID)
 	if err := e.st.SetThreadField(cID, "consult", consultHandover); err != nil {
 		t.Fatal(err)
 	}
+	// (a restart takes the first start with it; left running, it keeps restore's from starting)
+	waitUntil(t, "its first start's end", func() bool { _, on := e.consultWatch.Load("start:" + cID); return !on })
 
 	threads, _ := e.st.Threads("")
 	e.restoreConsults(threads)

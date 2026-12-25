@@ -46,8 +46,9 @@ flowchart LR
 - **Isolation by default.** Containers have no network of their own. They reach models only
   through a gateway that adds the key, and the internet only through a proxy that enforces
   your policy and always blocks your LAN and mesh.
-- **You stay in charge of what leaves.** Agents can't push or open pull requests unless your
-  own message allowed it, or you approve the exact commit.
+- **You stay in charge of what leaves.** Started agents open draft pull requests of their own
+  branch. Any other push or pull request needs your own message to allow it, or your approval of
+  the exact commit.
 - **Memory that lasts.** Project rules and facts live on the server as markdown with git
   history, shared by every chat and model.
 - **Your machines.** Add Linux machines to a pool; chats spread across them.

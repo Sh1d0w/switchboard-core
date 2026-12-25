@@ -22,10 +22,9 @@ import (
 
 // A turn answers the messages that were waiting: the conversation so far goes to Operator's
 // model with its tools; each tool it calls runs here and its result goes back, step after step,
-// until it answers without calling one, or a limit ends the turn: 30 tool calls, 10 minutes,
-// 300,000 input tokens (each step resends the context, and each counts), the daily cap, or a
-// model that sends nothing for 2 minutes. Stop cancels the turn at once, the model's request
-// with it.
+// until it answers without calling one, or a limit ends the turn: 10 minutes, the daily cap
+// (each step resends the context, and each counts), a context its own calls fill, or a model
+// that sends nothing for 2 minutes. Stop cancels the turn at once, the model's request with it.
 //
 // The context stays small: tool results older than the newest opKeepResults are sent as
 // one-line stubs (the model calls a tool again when it needs one), and near the model's context
@@ -49,8 +48,6 @@ type opTurnState struct {
 	m     *store.Model
 	pv    *store.Provider
 	from  int64 // the first message this turn added (older ones are earlier turns')
-	input int64 // input tokens so far, every step's
-	calls int   // tool calls so far
 	tests int   // test_model calls so far
 	posts int   // feed posts so far
 }
@@ -92,11 +89,8 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 	ctx, cancel := context.WithTimeoutCause(ctx, opTurnLimit, errOpTimeLimit)
 	defer cancel()
 	for {
-		switch {
-		case e.opCapReached():
+		if e.opCapReached() {
 			return "cap", "Operator has used its tokens for today (its daily cap in Settings → Operator). It can carry on after midnight, or once the cap is raised."
-		case t.input >= opMaxTurnInput:
-			return "cap", fmt.Sprintf("This turn reached its limit of %s input tokens. Ask again to carry on from here.", groupDigits(opMaxTurnInput))
 		}
 		msgs, err := t.history(ctx)
 		if err != nil {
@@ -118,11 +112,9 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 		case len(msg.Calls) == 0:
 			return "done", ""
 		}
-		if !t.runCalls(ctx, msg.Calls) {
-			if ctx.Err() != nil {
-				return t.ended(ctx, ctx.Err())
-			}
-			return "cap", fmt.Sprintf("This turn reached its limit of %d tool calls. Ask again to carry on from here.", opMaxToolCalls)
+		t.runCalls(ctx, msg.Calls)
+		if ctx.Err() != nil {
+			return t.ended(ctx, ctx.Err())
 		}
 	}
 }
@@ -155,8 +147,8 @@ func (t *opTurnState) ended(ctx context.Context, err error) (string, string) {
 		return "cap", fmt.Sprintf("This turn reached its limit of %d minutes. Ask again to carry on from here.", int(opTurnLimit/time.Minute))
 	case errors.Is(cause, errOpIdle):
 		return "error", fmt.Sprintf("The model sent nothing for %d seconds, so the turn was given up. Ask again, or check the model in Settings → Models.", int(opIdleWait/time.Second))
-	case errors.Is(cause, errOpTooLong):
-		return "cap", errOpTooLong.Error()
+	case errors.Is(cause, errOpTooLong), errors.Is(cause, errOpTurnFull):
+		return "cap", cause.Error()
 	case t.e.bgCtx.Err() != nil:
 		return "restart", "The server is stopping. Ask again once it's back."
 	}
@@ -165,6 +157,9 @@ func (t *opTurnState) ended(ctx context.Context, err error) (string, string) {
 
 // errOpTooLong: the conversation can't be made to fit the model's context any more.
 var errOpTooLong = errors.New("This conversation no longer fits the model's context, even summarised. Start a new conversation.")
+
+// errOpTurnFull: the turn's own steps fill the model's context; the next turn summarises them.
+var errOpTurnFull = errors.New("This turn's tool calls no longer fit the model's context. Ask again to carry on from here.")
 
 // addMessages adds the turn's waiting messages to the conversation, the first with what the
 // turn starts from: how Operator's proposals ended since its last turn, and the chat the
@@ -273,21 +268,16 @@ func opCause(ctx context.Context, err error) error {
 	return err
 }
 
-// charge records a step's usage (Operator's own: no project, the conversation as its thread)
-// and counts its input toward the turn's limit. An endpoint that answered (wrote tokens' worth)
-// without telling its usage, as some self-hosted ones do, is charged the estimate, so the
-// daily cap counts its requests too; a request that failed before any answer is charged nothing.
+// charge records a step's usage (Operator's own: no project, the conversation as its thread).
+// An endpoint that answered (wrote tokens' worth) without telling its usage, as some self-hosted
+// ones do, is charged the estimate, so the daily cap counts its requests too; a request that
+// failed before any answer is charged nothing.
 func (t *opTurnState) charge(raw llm.Usage, estimate, wrote int64) {
 	u := raw.Normalise(providerOf(t.pv).Kind)
 	if u.Input+u.Output+u.Cached+u.CacheWrite == 0 && wrote > 0 {
 		u.Input, u.Output = estimate, wrote
 	}
 	t.e.opRecordUsage(t.c.ID, t.m, u)
-	if in := u.Input + u.Cached + u.CacheWrite; in > 0 {
-		t.input += in
-	} else {
-		t.input += estimate
-	}
 }
 
 func (e *Engine) opRecordUsage(conv string, m *store.Model, u tokenUsage) {
@@ -338,22 +328,16 @@ func (t *opTurnState) answered(msg llm.Message) error {
 	return nil
 }
 
-// runCalls runs the model's tool calls, in its order, and stores their results; false when the
-// turn must end first (its tool calls' limit, or its context ended), every call answered.
-func (t *opTurnState) runCalls(ctx context.Context, calls []llm.ToolCall) bool {
+// runCalls runs the model's tool calls, in its order, and stores their results; once the turn's
+// context ends, the rest are answered without running.
+func (t *opTurnState) runCalls(ctx context.Context, calls []llm.ToolCall) {
 	for i, call := range calls {
 		if ctx.Err() != nil {
 			t.unanswered(calls, i, "Not run: the turn ended.")
-			return false
+			return
 		}
-		if t.calls >= opMaxToolCalls {
-			t.unanswered(calls, i, fmt.Sprintf("Not run: this turn reached its limit of %d tool calls.", opMaxToolCalls))
-			return false
-		}
-		t.calls++
 		t.e.opCall(ctx, t, call)
 	}
-	return true
 }
 
 // unanswered answers calls[from:] with a failure that says why, so the conversation can go on
@@ -467,6 +451,10 @@ func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 		if estimateTokens(msgs)+estimateTokensText(c.Summary) <= budget {
 			return opWithSummary(c.Summary, msgs), nil
 		}
+		stepped := func(m llm.Message) bool { return m.Role == llm.RoleAssistant }
+		if len(ids) > 0 && ids[0] >= t.from && slices.ContainsFunc(msgs, stepped) {
+			return nil, errOpTurnFull
+		}
 		if summarised || !t.summarise(ctx, c, msgs, ids) {
 			return nil, errOpTooLong
 		}
@@ -474,8 +462,7 @@ func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 }
 
 // contextLimit is the context a step may fill: the model's, opContextMax at most (a model that
-// takes a million tokens would be sent them at every step, and a turn's input limit would end
-// it after one).
+// takes a million tokens would be sent them at every step).
 func (t *opTurnState) contextLimit() int {
 	limit, _ := t.m.Caps.ContextLimit()
 	return min(limit, opContextMax)

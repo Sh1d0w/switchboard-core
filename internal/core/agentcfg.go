@@ -264,11 +264,9 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 		// skill: OpenCode's own skills come from files an agent can write (the workspace, its
 		// home); Switchboard's skill tool serves the project's instead
 		"permission": perms,
-		// summarise the conversation as it fills the context (at compactAt of it). An agent's old
-		// tool output (builds, test runs) is pruned first; a coordinator's isn't: its tool results
-		// are small, each prune rewrites the conversation (the provider's cache of it is lost:
-		// 130-230k tokens read again), and refresh.go starts it afresh well before compaction
-		"compaction": map[string]any{"auto": true, "prune": !leanChat(t), "reserved": compactReserve(chatContext, chatOutput)},
+		// summarise the conversation as it fills the context (at compactAt of it); refresh.go
+		// starts a coordinator's afresh well before that
+		"compaction": map[string]any{"auto": true, "reserved": compactReserve(chatContext, chatOutput)},
 		// messages that arrive mid-turn are handed over after each tool call; shell commands stay
 		// in the foreground (runner/opencode-plugin)
 		"plugins": []map[string]string{{"package": "/sb/runner/opencode-plugin"}},

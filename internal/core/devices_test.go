@@ -405,8 +405,14 @@ func TestWatchScreenLocal(t *testing.T) {
 		bufs = append(bufs, b)
 		go func() { _ = e.WatchScreen(ctx, th.ID, b, func() {}) }()
 	}
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && (bufs[3].len() == 0 || e.viewers(th.ID) < 4); time.Sleep(20 * time.Millisecond) {
-	}
+	waitUntil(t, "four viewers with a record each", func() bool {
+		for _, b := range bufs {
+			if _, _, err := chatdev.ReadRecord(strings.NewReader(b.str())); err != nil {
+				return false
+			}
+		}
+		return e.viewers(th.ID) == 4
+	})
 	if err := e.WatchScreen(ctx, th.ID, &flushBuf{}, func() {}); !errors.Is(err, ErrScreenTooMany) {
 		t.Fatalf("fifth: %v", err)
 	}

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1240" height="620" viewBox="0 0 1240 620" role="img" aria-labelledby="t d">
 <title id="t">How the coordinator works</title>
-<desc id="d">You ask the coordinator, the project's main chat. It plans (a todo list, or a planner agent's plan) and starts agents, each with its own model, container and branch. Agents report back, ask you through Needs you, and open draft pull requests with your OK. In an agent's chat, @model asks a consult agent that works in the same container and reports back. The coordinator accepts verified work into the project's base branch and reports to you.</desc>
+<desc id="d">You ask the coordinator, the project's main chat. It plans (a todo list, or a planner agent's plan) and starts agents, each with its own model, container and branch. Agents report back, ask you through Needs you, and open draft pull requests of their own work; any other push needs your OK. In an agent's chat, @model asks a consult agent that works in the same container and reports back. The coordinator accepts verified work into the project's base branch and reports to you.</desc>
 <style>
 text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helvetica,Arial,sans-serif;fill:#1f2328}
 .m{font-family:ui-monospace,SFMono-Regular,'SF Mono',Menlo,Consolas,'Liberation Mono',monospace}
@@ -152,8 +152,8 @@ text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','Noto Sans',Helveti
 <text class="h3" x="1074" y="206">GitLab</text>
 <text class="xs mu" x="1074" y="240">draft PRs, ready</text>
 <text class="xs mu" x="1074" y="259">once verified;</text>
-<text class="xs mu" x="1074" y="278">pushes only with</text>
-<text class="xs mu" x="1074" y="297">your OK</text>
+<text class="xs mu" x="1074" y="278">other pushes</text>
+<text class="xs mu" x="1074" y="297">need your OK</text>
 <path class="ln-green" d="M994,172 L1054,172" marker-end="url(#ah-green)"/>
 <path class="ln-green" d="M994,300 L1054,300" marker-end="url(#ah-green)"/>
 <path class="lnd-amber" d="M940,492 L940,513" marker-end="url(#ah-amber)" marker-start="url(#ah-amber)"/>

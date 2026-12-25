@@ -453,6 +453,8 @@ func (e *Engine) pushStaged(ctx context.Context, t *store.Thread, p *store.Proje
 		switch {
 		case strings.Contains(msg, "non-fast-forward") || strings.Contains(msg, "fetch first"):
 			return nil, fmt.Errorf("%s on %s has commits this branch doesn't; merge upstream/%s first", target, r.Name, target)
+		case githubWorkflowsRefusal(msg):
+			return nil, e.workflowPushRefused(r, target, msg)
 		case strings.Contains(msg, "remote rejected") || strings.Contains(msg, "protected"):
 			return nil, fmt.Errorf("the remote refused to update %s (it may be a protected branch): %s", target, redactURL(msg))
 		case strings.Contains(msg, "403") || strings.Contains(msg, "denied") || strings.Contains(msg, "not allowed"):
@@ -464,6 +466,18 @@ func (e *Engine) pushStaged(ctx context.Context, t *store.Thread, p *store.Proje
 	res := &PushResult{Repo: r.Name, Branch: target, Commit: sha, URL: webBranchURL(r.URL, target)}
 	e.Emit(p.ID, t.ID, "pushed", res, false)
 	return res, nil
+}
+
+// workflowPushRefused: which workflow GitHub refused a push for, and where to allow it.
+func (e *Engine) workflowPushRefused(r store.Repo, target, msg string) error {
+	file, hint := "", ""
+	if m := githubWorkflowFile.get().FindStringSubmatch(msg); m != nil {
+		file = " (" + m[1] + ")"
+	}
+	if c, err := e.repoConnection(r); err == nil {
+		hint = workflowsRefused(c)
+	}
+	return fmt.Errorf("GitHub refused to update %s: it changes a GitHub Actions workflow%s, which needs the Workflows permission%s", target, file, hint)
 }
 
 // Push stages the chat's branch now and publishes it to target (default: the chat's own
@@ -687,20 +701,29 @@ func gitlabMR(ctx context.Context, baseURL, cloneURL, token, source, target, tit
 // gitlabDraftTitle: a merge request GitLab treats as a draft ("Draft:", "[Draft]", "(Draft)").
 var gitlabDraftTitle = lazyRegexp(`(?i)^\s*(draft:|\[draft\]|\(draft\))`)
 
-// hostToken returns the connection and an API token for a repository.
-func (e *Engine) hostToken(ctx context.Context, r store.Repo) (*store.Connection, string, error) {
+// repoConnection returns the connection that serves a repository.
+func (e *Engine) repoConnection(r store.Repo) (*store.Connection, error) {
 	u, err := url.Parse(r.URL)
 	if err != nil || u.Scheme != "https" {
-		return nil, "", fmt.Errorf("repositories from a connection must use an https:// URL")
+		return nil, fmt.Errorf("repositories from a connection must use an https:// URL")
 	}
 	c, err := e.st.Connection(r.Conn)
 	if err != nil {
 		if c, err = e.connectionForHost(u.Host); err != nil {
-			return nil, "", err
+			return nil, err
 		}
 	}
 	if !connectionServes(c, u.Host) {
-		return nil, "", fmt.Errorf("%s is not served by the %s connection", u.Host, c.Kind)
+		return nil, fmt.Errorf("%s is not served by the %s connection", u.Host, c.Kind)
+	}
+	return c, nil
+}
+
+// hostToken returns the connection and an API token for a repository.
+func (e *Engine) hostToken(ctx context.Context, r store.Repo) (*store.Connection, string, error) {
+	c, err := e.repoConnection(r)
+	if err != nil {
+		return nil, "", err
 	}
 	switch c.Kind {
 	case "github":

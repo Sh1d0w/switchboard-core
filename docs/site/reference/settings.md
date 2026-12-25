@@ -272,7 +272,7 @@ curl -X PUT http://127.0.0.1:7777/api/v1/projects/pj_abc/secrets/NPM_TOKEN \
 
 ### Commands and edits (ask mode)
 
-- `auto` ("Run freely", the default): agents run commands and edit files without asking. Each chat's container is its sandbox, and pushes still need your permission.
+- `auto` ("Run freely", the default): agents run commands and edit files without asking. Each chat's container is its sandbox, and a started agent opens a draft pull request for its own work, and keeps it up to date, without asking you. Any other push needs your permission.
 - `ask` ("Ask me first"): every command and file edit waits for your approval in the chat and the inbox. Unanswered requests are denied after 30 minutes, and when the chat stops or the server restarts.
 
 Running chats switch modes after their current turn. `swbctl` has no flag for this; use the app or `PATCH /api/v1/projects/{id}` with `{"permission": "ask"}`.
@@ -559,8 +559,8 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 | What | Value | Source |
 |---|---|---|
 | Context size when unknown | 128,000 tokens | `internal/store/store.go:235-238` |
-| Room kept for a reply | a quarter of the context, at most 32,768 tokens | `internal/core/agentcfg.go:33-34` |
-| Compaction | on: the conversation is summarised as it nears the limit, old tool output pruned first | `internal/core/agentcfg.go:96-99`, `internal/core/agentcfg.go:133-134` |
+| Room kept for a reply | a quarter of the context, at most 32,768 tokens; on a Claude subscription it only sets when the conversation is summarised, and Claude Code sets the reply's length | `internal/core/agentcfg.go` (`outputLimit`) |
+| Compaction | on: the conversation is summarised as it nears the limit | `internal/core/agentcfg.go` (`compactAt`, `compactReserve`) |
 | `RULES.md` given to every agent | whole, up to 16,000 bytes; past that, a note of how many rules are left out | `internal/core/memlayout.go` (`maxRulesPreamble`) |
 | Memory recalled with a message | at most 3 passages, 1,800 bytes (700 each), from the first 1,500 bytes of the message | `internal/core/memrecall.go` |
 | A report in the work log | about 2,400 bytes | `internal/core/worklog.go` (`workEntryMax`) |

@@ -63,8 +63,10 @@ that names vendor-side MCP servers is refused.
 
 ### Can an agent push to GitHub on its own?
 
-No. Pushes and pull requests need a grant on your own message (the **Allow** chips) or your
-approval of the exact commit. See [Grants and approvals](concepts/grants-and-approvals.md).
+Only its own work, as a draft: an agent the coordinator started opens a draft pull request of its
+own branch, and keeps that branch up to date, without asking. Any other push or pull request needs
+a grant on your own message (the **Allow** chips) or your approval of the exact commit. See
+[Grants and approvals](concepts/grants-and-approvals.md).
 
 ### Can I use my Claude or ChatGPT subscription?
 

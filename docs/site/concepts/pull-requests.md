@@ -88,11 +88,8 @@ same change — and in your report, so one request doesn't double-report the sam
 
 Reading checks needs the GitHub App's **Checks** and **Commit statuses** read permissions. An app
 created before this feature lacks them, and its requests show checks as **unknown**; state,
-conflicts and reviews still work. To add them:
-1. Open GitHub → Settings → Developer settings → GitHub Apps → your Switchboard app →
-   Permissions & events.
-2. Set **Checks: Read** and **Commit statuses: Read**, then save.
-3. Accept the change on the installation when GitHub asks.
+conflicts and reviews still work. To add them, follow
+[Add a permission to an app you created earlier](../how-to/connect-git-hosts.md#add-a-permission-to-an-app-you-created-earlier).
 
 A new app gets both from the start.
 
@@ -129,8 +126,9 @@ A new app gets both from the start.
 - **Ready to merge.** Click a request to preview it in the app: its description with its
   screenshots and videos, commits, files, checks (a failing one with its annotations, or on
   GitLab the end of its log), reviews and threads, the chat that opened it, and its sibling
-  requests in the order to merge them. The gate strip says what a merge needs: checks
-  passing, no conflicts, out of draft, the tester's and the reviewer's pass when the project sets them,
+  requests in the order to merge them. The gate strip says what a merge needs: no check
+  failing, still running or unreadable (a commit no checks ran on can merge, unless the host
+  requires one), no conflicts, out of draft, the tester's and the reviewer's pass when the project sets them,
   no changes requested and every thread resolved. **Merge** works only when all hold, and
   only at the commit you saw: when the agent pushes again, the app asks you to review the new
   commit first. Nothing merges without your click.
