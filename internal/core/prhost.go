@@ -285,6 +285,10 @@ func githubChecks(ctx context.Context, base string, h map[string]string, sha str
 		out.State = "unknown"
 		out.Note = "the connection can't read check runs (a fine-grained token needs Checks: read)"
 	}
+	if statusErr != nil && out.State == "none" { // (a failed status may be among the unread ones)
+		out.State = "unknown"
+		out.Note = "the connection can't read commit statuses (it needs Commit statuses: read)"
+	}
 	return out
 }
 
@@ -527,6 +531,9 @@ func gitlabPreview(ctx context.Context, baseURL, cloneURL, token string, iid int
 		}
 	})
 	wg.Wait()
+	if out.Checks.State == "none" && (mr.MergeStatus == "ci_must_pass" || mr.MergeStatus == "ci_still_running") {
+		out.hostBlock = "the project requires a pipeline that passed"
+	}
 	return out, nil
 }
 

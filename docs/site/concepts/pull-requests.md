@@ -126,8 +126,9 @@ A new app gets both from the start.
 - **Ready to merge.** Click a request to preview it in the app: its description with its
   screenshots and videos, commits, files, checks (a failing one with its annotations, or on
   GitLab the end of its log), reviews and threads, the chat that opened it, and its sibling
-  requests in the order to merge them. The gate strip says what a merge needs: checks
-  passing, no conflicts, out of draft, the tester's and the reviewer's pass when the project sets them,
+  requests in the order to merge them. The gate strip says what a merge needs: no check
+  failing or still running (a commit no checks ran on can merge, unless the host requires
+  one), no conflicts, out of draft, the tester's and the reviewer's pass when the project sets them,
   no changes requested and every thread resolved. **Merge** works only when all hold, and
   only at the commit you saw: when the agent pushes again, the app asks you to review the new
   commit first. Nothing merges without your click.

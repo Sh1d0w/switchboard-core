@@ -416,9 +416,13 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 	case advisor == "":
 		advisor = "No advisor set"
 	}
+	checks := PRGate{Key: "checks", OK: p.Checks.State == "passing", Label: "Checks passing"}
+	if p.Checks.State == "none" { // (a check the host requires is its own block: the host gate)
+		checks.OK, checks.Label, checks.Detail = true, "No checks ran", "no checks ran on this commit"
+	}
 	g := []PRGate{
 		{Key: "open", OK: p.State == "open", Label: "Open", Detail: map[bool]string{true: "", false: "it is " + p.State}[p.State == "open"]},
-		{Key: "checks", OK: p.Checks.State == "passing", Label: "Checks passing"},
+		checks,
 		{Key: "conflict", OK: !p.conflict(), Label: "No conflicts"},
 		{Key: "draft", OK: !p.Draft, Label: "Ready for review"},
 		{Key: "advisor", OK: true, Label: advisor}, // (kept for older apps: a set reviewer is what a merge waits for)
@@ -459,8 +463,6 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 				if p.Checks.Note != "" {
 					g[i].Detail = p.Checks.Note
 				}
-			case "none":
-				g[i].Detail = "no checks ran on this commit (none set up for the repository?)"
 			default:
 				g[i].Detail = "unknown"
 				if p.Checks.Note != "" {
