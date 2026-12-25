@@ -123,7 +123,7 @@ type WorkItem struct {
 	TS    int64  `json:"ts"`
 	Kind  string `json:"kind"`
 	Text  string `json:"text"`
-	State string `json:"state,omitempty"`
+	State string `json:"state,omitempty"` // check: its verdict; proof: image, video or application
 	Marks bool   `json:"marks"`
 }
 
@@ -580,6 +580,7 @@ func (e *Engine) fillCard(c *WorkCard, p *workPiece, coordinator string, timers 
 			}
 			// (an agent still at work shows more by the minute: its report is the news)
 			c.add(ev, "proof", cmp.Or(clip(firstLine(m.Caption), workOutcome), m.Name), !busy)
+			c.News[len(c.News)-1].State, _, _ = strings.Cut(m.Mime, "/")
 		case "pull_request", "pr_status":
 			var pr store.PullRequest
 			if json.Unmarshal(ev.Payload, &pr) != nil {
@@ -622,6 +623,9 @@ func (e *Engine) fillCard(c *WorkCard, p *workPiece, coordinator string, timers 
 		c.Error = clip(firstLine(m.Message), 300)
 		if lastErr.ID != 0 {
 			c.add(lastErr, "stopped", "Stopped on an error", true)
+			if lastErr.TS > c.ReportAt {
+				c.Outcome = clip(c.Error, workOutcome)
+			}
 		}
 	}
 

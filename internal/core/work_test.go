@@ -214,8 +214,8 @@ func TestWorkNews(t *testing.T) {
 	}
 	b.e.Emit(b.p.ID, a.ID, "error", map[string]string{"message": "The model refused\nmore"}, false)
 	_ = b.e.st.SetThreadStatus(a.ID, "error")
-	if c := b.card(a.ID); c.NewKind != "stopped" || c.Error != "The model refused" {
-		t.Errorf("stopped: new for %q, error %q", c.NewKind, c.Error)
+	if c := b.card(a.ID); c.NewKind != "stopped" || c.Error != "The model refused" || c.Outcome != c.Error {
+		t.Errorf("stopped: new for %q, error %q, outcome %q", c.NewKind, c.Error, c.Outcome)
 	}
 }
 
