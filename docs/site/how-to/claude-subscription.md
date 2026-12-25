@@ -83,7 +83,7 @@ project's default or its agent model as you would any other.
   `POST /v1/messages` against the mock. These variables
   (`CLAUDE_CODE_*`, `DISABLE_*`, `OPENCODE_CLAUDE_PATH`) are set in every chat while a
   subscription exists and win over a project's own variables of the same name.
-- **Claude Code sets a reply's length** (up to 128,000 tokens with the pinned version), for
+- **Claude Code sets a reply's length** (up to its own maximum for the model), for
   coordinators too: the room Switchboard keeps for a reply only sets when the conversation is
   summarised.
 - **One pinned version.** Switchboard downloads the Claude Code release it was built with
