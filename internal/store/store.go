@@ -403,6 +403,9 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(feedSchema); err != nil { // the project's feed (feed.go)
 		return nil, fmt.Errorf("feed schema: %w", err)
 	}
+	if _, err := db.Exec(workSchema); err != nil { // Work cards' read marks (work.go)
+		return nil, fmt.Errorf("work schema: %w", err)
+	}
 	if _, err := db.Exec(netGrantSchema); err != nil { // network requests' chat grants and their audit (netgrant.go)
 		return nil, fmt.Errorf("net grants schema: %w", err)
 	}

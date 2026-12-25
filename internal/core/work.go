@@ -1,0 +1,905 @@
+package core
+
+// Work cards: a coordinator's work, one card for each agent it started, with everything done
+// for that agent's task folded in (its tester, reviewer, planner and own agents). A card is
+// put together on every read from what's stored already (chats, events, inbox, requests,
+// artifacts); only the read mark is its own (store/work.go). Nothing here merges or asks the
+// host: a request's preview decides whether it can be merged (prpreview.go).
+
+import (
+	"cmp"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+const (
+	workLive        = 60                  // cards of agents not archived, at most
+	workEarlierFor  = 7 * 24 * time.Hour  // finished work the user has seen stays listed this long
+	workEarlierMax  = 20                  // ... and this many
+	workFinishedFor = 30 * 24 * time.Hour // finished work the user hasn't seen
+	workEvents      = 4000
+	workNews        = 20
+	workProof       = 12
+	workReport      = 6000
+	workOutcome     = 160
+	workNotifyAfter = 300 * time.Millisecond
+)
+
+// A card's group, in the order the apps list them.
+const (
+	workNeeds   = "needs"
+	workReady   = "ready"
+	workNew     = "new"
+	workWorking = "working"
+	workEarlier = "earlier"
+)
+
+var workGroups = []string{workNeeds, workReady, workNew, workWorking, workEarlier}
+
+// WorkView is what GET /projects/{id}/work answers.
+type WorkView struct {
+	Chat   string     `json:"chat"`
+	SeenAt int64      `json:"seen_at"` // when the user last marked any of these cards (ms, 0 never)
+	Counts WorkCounts `json:"counts"`
+	Cards  []WorkCard `json:"cards"`
+}
+
+// WorkCounts: Ready counts requests, the others cards.
+type WorkCounts struct {
+	Needs   int `json:"needs"`
+	Ready   int `json:"ready"`
+	New     int `json:"new"`
+	Working int `json:"working"`
+}
+
+type WorkCard struct {
+	ID         string            `json:"id"` // the agent's chat; the coordinator's own when Kind is "coordinator"
+	Kind       string            `json:"kind"`
+	Title      string            `json:"title"`
+	Role       string            `json:"role,omitempty"`
+	Status     string            `json:"status"`
+	ModelID    string            `json:"model_id"`
+	Started    int64             `json:"started"`
+	Updated    int64             `json:"updated"` // its latest news
+	Group      string            `json:"group"`
+	New        bool              `json:"new"`
+	NewKind    string            `json:"new_kind,omitempty"` // the kind of the news that matters most
+	Outcome    string            `json:"outcome"`            // one line of plain text
+	Report     string            `json:"report,omitempty"`   // markdown
+	ReportCut  bool              `json:"report_cut,omitempty"`
+	ReportAt   int64             `json:"report_at,omitempty"`
+	Error      string            `json:"error,omitempty"`
+	Steps      *WorkSteps        `json:"steps,omitempty"`
+	Proof      []WorkMedia       `json:"proof"` // the newest first
+	ProofTotal int               `json:"proof_total"`
+	Artifacts  []store.Artifact  `json:"artifacts"`
+	Pulls      []WorkPull        `json:"pulls"`
+	Asks       []store.InboxItem `json:"asks"`
+	CheckedBy  []stageState      `json:"checked_by"`
+	News       []WorkItem        `json:"news"` // the newest first
+	Seen       int64             `json:"seen"` // the event it's seen up to: newer news is new
+	SeenAt     int64             `json:"seen_at"`
+	Through    int64             `json:"through"` // what marking it seen sends back
+}
+
+type WorkSteps struct {
+	Done  int    `json:"done"`
+	Total int    `json:"total"`
+	Now   string `json:"now,omitempty"`
+}
+
+// WorkMedia is a picture, video or document an agent showed, as its media event has it.
+type WorkMedia struct {
+	SHA     string          `json:"sha"`
+	Mime    string          `json:"mime"`
+	Name    string          `json:"name"`
+	Size    int64           `json:"size,omitempty"`
+	Caption string          `json:"caption,omitempty"`
+	W       int             `json:"w,omitempty"`
+	H       int             `json:"h,omitempty"`
+	Poster  json.RawMessage `json:"poster,omitempty"`
+	Preview json.RawMessage `json:"preview,omitempty"`
+	TS      int64           `json:"ts"`
+}
+
+// WorkPull is a request with Ready: nothing Switchboard has stored stands in the way of
+// merging it. Its preview reads the host and has the last word.
+type WorkPull struct {
+	store.PullRequest
+	Ready bool `json:"ready"`
+}
+
+// WorkItem is one thing that happened. Marks: it makes the card new.
+type WorkItem struct {
+	ID    int64  `json:"id"`
+	TS    int64  `json:"ts"`
+	Kind  string `json:"kind"`
+	Text  string `json:"text"`
+	State string `json:"state,omitempty"`
+	Marks bool   `json:"marks"`
+}
+
+// workKinds: the news that makes a card new, the most important first.
+var workKinds = []string{"question", "approval", "stopped", "checks_failing", "report", "pull_ready", "pull_merged", "proof"}
+
+// ErrNotCoordinator: Work cards are a coordinator's.
+var ErrNotCoordinator = errors.New("work cards belong to a project's coordinator chat")
+
+// workPiece is one card's chats and what was read of them.
+type workPiece struct {
+	root    store.Thread
+	members map[string]*store.Thread // the root's tree, with the chats folded into it
+	folded  []*store.Thread          // agents the coordinator started to check this one
+	evs     []store.Event
+}
+
+// Work puts together a coordinator's cards.
+func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
+	chat, err := e.workChat(projectID, chatID)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	threads, err := e.st.Threads(projectID)
+	if err != nil {
+		return nil, err
+	}
+	pulls, err := e.st.PullRequests(projectID, "")
+	if err != nil {
+		return nil, err
+	}
+	pieces, err := e.workPieces(chat, threads, pulls, now)
+	if err != nil {
+		return nil, err
+	}
+	marks, baseline, err := e.st.WorkMarks(projectID)
+	if err != nil {
+		return nil, err
+	}
+	of := map[string]*workPiece{}
+	ids := []string{chat.ID}
+	for _, p := range pieces {
+		for id := range p.members {
+			of[id] = p
+			ids = append(ids, id)
+		}
+	}
+	slices.Sort(ids)
+	evs, err := e.st.WorkEvents(ids, []string{"agent_message", "media", "pull_request", "pr_status", "question", "approval", "artifact", "consult", "consult_ack", "error"}, workEvents)
+	if err != nil {
+		return nil, err
+	}
+	var own []store.Event // the coordinator's questions
+	for _, ev := range evs {
+		if p := of[ev.ThreadID]; p != nil {
+			p.evs = append(p.evs, ev)
+		} else if ev.Type == "question" || ev.Type == "approval" {
+			own = append(own, ev)
+		}
+	}
+	asks, err := e.st.OpenInboxOf(ids)
+	if err != nil {
+		return nil, err
+	}
+	arts, err := e.st.ArtifactsOf(ids)
+	if err != nil {
+		return nil, err
+	}
+	timers := map[string]bool{}
+	if tms, err := e.st.ProjectTimers(projectID); err == nil {
+		for _, tm := range tms {
+			timers[tm.ThreadID] = true
+		}
+	}
+
+	v := &WorkView{Chat: chat.ID, Cards: []WorkCard{}}
+	for _, p := range pieces {
+		c := WorkCard{ID: p.root.ID, Kind: "agent", Title: p.root.Title, Role: p.root.Role, Status: p.root.Status, ModelID: p.root.ModelID, Started: p.root.Created}
+		for _, it := range asks {
+			if of[it.ThreadID] == p {
+				c.Asks = append(c.Asks, it)
+			}
+		}
+		if len(c.Asks) == 0 && e.isTidy(&p.root) {
+			continue // (the memory tidy's own work isn't the user's: only what it asks)
+		}
+		for _, a := range arts {
+			if of[a.ThreadID] == p {
+				c.Artifacts = append(c.Artifacts, a)
+			}
+		}
+		for i := range pulls {
+			if of[pulls[i].ThreadID] == p {
+				c.Pulls = append(c.Pulls, WorkPull{PullRequest: pulls[i]})
+			}
+		}
+		e.fillCard(&c, p, chat.ID, timers, len(evs) >= workEvents)
+		setSeen(&c, marks, baseline)
+		c.Group = groupOf(&c, e.workBusy(p, timers))
+		v.Cards = append(v.Cards, c)
+	}
+	if c := e.coordinatorCard(chat, asks, own); c != nil {
+		setSeen(c, marks, baseline)
+		c.Group = workNeeds
+		v.Cards = append(v.Cards, *c)
+	}
+	v.Cards = arrangeWork(v.Cards, threads, now)
+	for i := range v.Cards {
+		c := &v.Cards[i]
+		v.SeenAt = max(v.SeenAt, c.SeenAt)
+		switch c.Group {
+		case workNeeds:
+			v.Counts.Needs++
+		case workWorking:
+			v.Counts.Working++
+		}
+		if c.New {
+			v.Counts.New++
+		}
+		for _, pr := range c.Pulls {
+			if pr.Ready {
+				v.Counts.Ready++
+			}
+		}
+	}
+	return v, nil
+}
+
+func (e *Engine) workChat(projectID, chatID string) (*store.Thread, error) {
+	t, err := e.st.Thread(chatID)
+	if err != nil {
+		return nil, err
+	}
+	if t.ProjectID != projectID {
+		return nil, store.ErrNotFound
+	}
+	if t.Kind != "orchestrator" || t.ParentID != "" {
+		return nil, ErrNotCoordinator
+	}
+	return t, nil
+}
+
+// workPieces: the coordinator's agents, each with the chats whose work is part of its own.
+func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest, now time.Time) ([]*workPiece, error) {
+	kids := map[string][]*store.Thread{}
+	for i := range threads {
+		if t := &threads[i]; t.ParentID != "" {
+			kids[t.ParentID] = append(kids[t.ParentID], t)
+		}
+	}
+	var live, finished []*store.Thread
+	for _, t := range kids[chat.ID] {
+		switch {
+		case isConsult(t): // (the coordinator's own second opinion)
+		case !t.Archived:
+			live = append(live, t)
+		case t.Updated >= now.Add(-workFinishedFor).UnixMilli():
+			finished = append(finished, t)
+		}
+	}
+	newest := func(a, b *store.Thread) int {
+		return cmp.Or(cmp.Compare(b.Updated, a.Updated), strings.Compare(a.ID, b.ID))
+	}
+	slices.SortFunc(live, newest)
+	slices.SortFunc(finished, newest)
+	roots := append(live[:min(len(live), workLive)], finished[:min(len(finished), workLive)]...)
+
+	into, err := e.checkersOf(chat, roots, kids, pulls)
+	if err != nil {
+		return nil, err
+	}
+	var out []*workPiece
+	at := map[string]*workPiece{}
+	for _, t := range roots {
+		if into[t.ID] == "" {
+			p := &workPiece{root: *t, members: map[string]*store.Thread{}}
+			addTree(p.members, t, kids)
+			at[t.ID] = p
+			out = append(out, p)
+		}
+	}
+	for _, t := range roots {
+		if p := at[into[t.ID]]; p != nil {
+			addTree(p.members, t, kids)
+			p.folded = append(p.folded, t)
+		}
+	}
+	return out, nil
+}
+
+func addTree(m map[string]*store.Thread, t *store.Thread, kids map[string][]*store.Thread) {
+	if m[t.ID] != nil {
+		return
+	}
+	m[t.ID] = t
+	for _, k := range kids[t.ID] {
+		addTree(m, k, kids)
+	}
+}
+
+// checkerStage: the part an agent has in another's work, by its role ("" none).
+func checkerStage(role string) string {
+	switch r := strings.ToLower(role); {
+	case strings.Contains(r, "review"):
+		return stageReviewer
+	case r == stageTester || strings.HasSuffix(r, "-tester") || r == "qa":
+		return stageTester
+	case r == stagePlanner || strings.HasSuffix(r, "-planner"):
+		return stagePlanner
+	}
+	return ""
+}
+
+// checkersOf: the coordinator's reviewers, testers and planners whose task names exactly one
+// other agent of its (its chat, its branch or its request's address), and that agent. One that
+// names none or several has a card of its own, as does one that names a bare #12: that could
+// be another repository's.
+func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[string][]*store.Thread, pulls []store.PullRequest) (map[string]string, error) {
+	into := map[string]string{}
+	checkers := map[string]bool{}
+	for _, t := range roots {
+		if checkerStage(t.Role) != "" {
+			checkers[t.ID] = true
+		}
+	}
+	if len(checkers) == 0 {
+		return into, nil
+	}
+	names := map[string][]string{} // each other agent's names in a task
+	for _, t := range roots {
+		if checkers[t.ID] {
+			continue
+		}
+		tree := map[string]*store.Thread{}
+		addTree(tree, t, kids)
+		names[t.ID] = []string{t.ID}
+		for i := range pulls {
+			if tree[pulls[i].ThreadID] != nil && pulls[i].URL != "" {
+				names[t.ID] = append(names[t.ID], pulls[i].URL)
+			}
+		}
+	}
+	evs, err := e.st.RecentEvents(chat.ID, []string{"subagent_started"}, 500)
+	if err != nil {
+		return nil, err
+	}
+	for _, ev := range evs {
+		var p struct{ Child, Task string }
+		if json.Unmarshal(ev.Payload, &p) != nil || !checkers[p.Child] {
+			continue
+		}
+		var hit []string
+		for id, ns := range names {
+			if slices.ContainsFunc(ns, func(n string) bool { return namesIn(p.Task, n) }) {
+				hit = append(hit, id)
+			}
+		}
+		if len(hit) == 1 {
+			into[p.Child] = hit[0]
+		}
+	}
+	return into, nil
+}
+
+// namesIn: text has name as a whole word: …/pull/21 isn't named by …/pull/214.
+func namesIn(text, name string) bool {
+	word := func(c byte) bool {
+		return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+	}
+	for at := 0; ; {
+		i := strings.Index(text[at:], name)
+		if i < 0 {
+			return false
+		}
+		i += at
+		end := i + len(name)
+		if (i == 0 || !word(text[i-1])) && (end == len(text) || !word(text[end])) {
+			return true
+		}
+		at = i + 1
+	}
+}
+
+// workBusy: the work goes on: a chat of it is at work, or will be by itself.
+func (e *Engine) workBusy(p *workPiece, timers map[string]bool) bool {
+	for id, t := range p.members {
+		if t.Archived || t.Consult == consultEnded {
+			continue
+		}
+		if working(t) {
+			if after := e.endingTurnAs(id); after != "" && after != "running" && after != "starting" {
+				continue // (reported, its turn ending)
+			}
+			return true
+		}
+		if timers[id] || e.ModelWaitOf(id) != nil {
+			return true
+		}
+		if t.Status == "idle" {
+			if n, _ := e.st.StartingMail(id); n > 0 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func setSeen(c *WorkCard, marks map[string]store.WorkMark, baseline int64) {
+	c.Seen = baseline
+	if m, ok := marks[c.ID]; ok {
+		c.Seen, c.SeenAt = max(m.Event, baseline), m.TS
+	}
+	for _, n := range c.News {
+		if n.Marks && n.ID > c.Seen {
+			c.New = true
+			if c.NewKind == "" || slices.Index(workKinds, n.Kind) < slices.Index(workKinds, c.NewKind) {
+				c.NewKind = n.Kind
+			}
+		}
+	}
+	if len(c.News) > workNews {
+		c.News = c.News[:workNews]
+	}
+}
+
+func groupOf(c *WorkCard, busy bool) string {
+	switch {
+	case len(c.Asks) > 0:
+		return workNeeds
+	case slices.ContainsFunc(c.Pulls, func(p WorkPull) bool { return p.Ready }):
+		return workReady
+	case busy:
+		return workWorking
+	case c.New:
+		return workNew
+	}
+	return workEarlier
+}
+
+// arrangeWork sorts the cards into their groups, the latest news first, and drops the finished
+// ones seen long ago.
+func arrangeWork(cards []WorkCard, threads []store.Thread, now time.Time) []WorkCard {
+	slices.SortStableFunc(cards, func(a, b WorkCard) int {
+		return cmp.Or(cmp.Compare(slices.Index(workGroups, a.Group), slices.Index(workGroups, b.Group)),
+			cmp.Compare(b.Updated, a.Updated), strings.Compare(a.ID, b.ID))
+	})
+	archived := map[string]int64{}
+	for i := range threads {
+		if threads[i].Archived {
+			archived[threads[i].ID] = threads[i].Updated
+		}
+	}
+	n, old := 0, now.Add(-workEarlierFor).UnixMilli()
+	return slices.DeleteFunc(cards, func(c WorkCard) bool {
+		at, done := archived[c.ID]
+		if c.Group != workEarlier || !done {
+			return false
+		}
+		n++
+		return n > workEarlierMax || at < old
+	})
+}
+
+// coordinatorCard: the coordinator's own question, while it waits (nil otherwise).
+func (e *Engine) coordinatorCard(chat *store.Thread, asks []store.InboxItem, evs []store.Event) *WorkCard {
+	c := WorkCard{ID: chat.ID, Kind: "coordinator", Title: chat.Title, Status: chat.Status, ModelID: chat.ModelID, Started: chat.Created,
+		Proof: []WorkMedia{}, Artifacts: []store.Artifact{}, Pulls: []WorkPull{}, CheckedBy: []stageState{}, News: []WorkItem{}}
+	for _, it := range asks {
+		if it.ThreadID == chat.ID {
+			c.Asks = append(c.Asks, it)
+			c.Updated = max(c.Updated, it.Created)
+		}
+	}
+	if len(c.Asks) == 0 {
+		return nil
+	}
+	c.addAsks(evs)
+	return &c
+}
+
+func (c *WorkCard) add(ev store.Event, kind, text string, marks bool) {
+	c.News = append(c.News, WorkItem{ID: ev.ID, TS: ev.TS, Kind: kind, Text: text, Marks: marks})
+}
+
+// addAsks: the questions and approvals asked, the newest first; one still waiting marks.
+func (c *WorkCard) addAsks(evs []store.Event) {
+	for _, ev := range slices.Backward(evs) {
+		if ev.Type != "question" && ev.Type != "approval" {
+			continue
+		}
+		var p struct{ ID string }
+		_ = json.Unmarshal(ev.Payload, &p)
+		open := slices.ContainsFunc(c.Asks, func(it store.InboxItem) bool { return it.ID == p.ID })
+		c.add(ev, ev.Type, map[string]string{"question": "Asked you a question", "approval": "Asked for your approval"}[ev.Type], open)
+		c.Through = max(c.Through, ev.ID)
+	}
+}
+
+func (e *Engine) fillCard(c *WorkCard, p *workPiece, coordinator string, timers map[string]bool, cut bool) {
+	c.Proof, c.CheckedBy, c.News = []WorkMedia{}, []stageState{}, []WorkItem{}
+	c.Artifacts, c.Pulls = nonNilSlice(c.Artifacts), nonNilSlice(c.Pulls)
+	c.Asks = nonNilSlice(c.Asks)
+	if after := e.endingTurnAs(p.root.ID); after != "" && working(&p.root) {
+		c.Status = after
+	}
+	busy := e.workBusy(p, timers)
+	items := e.todosOf(&p.root)
+	if len(items) > 0 {
+		s := &WorkSteps{Total: len(items)}
+		for _, it := range items {
+			switch it.Status {
+			case "completed", "cancelled":
+				s.Done++
+			case "in_progress":
+				s.Now = cmp.Or(s.Now, clip(firstLine(it.Content), workOutcome))
+			}
+		}
+		c.Steps = s
+	}
+
+	c.addAsks(p.evs)
+	byKey := map[string][]store.Event{} // each request's states, the newest first
+	shown := map[string]bool{}
+	var checked, lastErr store.Event
+	for _, ev := range slices.Backward(p.evs) {
+		c.Through = max(c.Through, ev.ID)
+		switch ev.Type {
+		case "agent_message":
+			var m struct {
+				From, To, Text, Outcome string
+			}
+			if json.Unmarshal(ev.Payload, &m) != nil || m.From != ev.ThreadID || m.To != coordinator {
+				continue // (what this chat received, or a report inside the piece)
+			}
+			if ev.ThreadID != p.root.ID {
+				c.add(ev, "check", titleCase(cmp.Or(checkerStage(p.members[ev.ThreadID].Role), "agent"))+" reported", false)
+				continue
+			}
+			c.add(ev, "report", "Reported its result", true)
+			if c.ReportAt == 0 {
+				c.setReport(ev, m.Text, m.Outcome)
+			}
+		case "media":
+			var m WorkMedia
+			if json.Unmarshal(ev.Payload, &m) != nil || m.SHA == "" || shown[m.SHA] {
+				continue
+			}
+			shown[m.SHA] = true
+			m.TS = ev.TS
+			c.ProofTotal++
+			if len(c.Proof) < workProof {
+				c.Proof = append(c.Proof, m)
+			}
+			// (an agent still at work shows more by the minute: its report is the news)
+			c.add(ev, "proof", cmp.Or(clip(firstLine(m.Caption), workOutcome), m.Name), !busy)
+		case "pull_request", "pr_status":
+			var pr store.PullRequest
+			if json.Unmarshal(ev.Payload, &pr) != nil {
+				continue
+			}
+			k := pullKey(pr.Repo, pr.Number)
+			byKey[k] = append(byKey[k], ev)
+		case "artifact":
+			var a struct{ Title, Action string }
+			_ = json.Unmarshal(ev.Payload, &a)
+			c.add(ev, "artifact", map[bool]string{true: "Wrote ", false: "Updated "}[a.Action == "created"]+a.Title, false)
+		case "consult":
+			var s struct{ State, Stage, Verdict string }
+			if json.Unmarshal(ev.Payload, &s) != nil || s.Stage == "" || s.State != "reported" {
+				continue
+			}
+			if checked.ID == 0 && s.Stage != stagePlanner {
+				checked = ev
+			}
+			c.add(ev, "check", stageNews(s.Stage, s.Verdict), false)
+			c.News[len(c.News)-1].State = s.Verdict
+		case "consult_ack": // (a stage counts from here)
+			var s struct{ Child string }
+			_ = json.Unmarshal(ev.Payload, &s)
+			if k := p.members[s.Child]; checked.ID == 0 && k != nil && (consultStage(k) == stageTester || consultStage(k) == stageReviewer) {
+				checked = ev
+			}
+		case "error":
+			if ev.ThreadID == p.root.ID && lastErr.ID == 0 {
+				lastErr = ev
+			}
+		}
+	}
+	if cut && c.ReportAt == 0 {
+		e.lateReport(c, p, coordinator)
+	}
+	if c.Status == "error" && e.ModelWaitOf(p.root.ID) == nil {
+		var m struct{ Message string }
+		_ = json.Unmarshal(lastErr.Payload, &m)
+		c.Error = clip(firstLine(m.Message), 300)
+		if lastErr.ID != 0 {
+			c.add(lastErr, "stopped", "Stopped on an error", true)
+		}
+	}
+
+	stagesOK := e.workChecks(c, p)
+	for i := range c.Pulls {
+		pr := &c.Pulls[i]
+		pr.Ready = stagesOK && pullReady(&pr.PullRequest)
+		c.addPull(pr, byKey[pullKey(pr.Repo, pr.Number)], checked)
+	}
+	slices.SortStableFunc(c.Pulls, func(a, b WorkPull) int { // open ones first, the newest first in each
+		return cmp.Or(cmp.Compare(b2n(b.State == "open"), b2n(a.State == "open")), cmp.Compare(b.Created, a.Created))
+	})
+	slices.SortStableFunc(c.News, func(a, b WorkItem) int { return cmp.Compare(b.ID, a.ID) })
+	c.Updated = cmp.Or(c.ReportAt, p.root.Created)
+	if len(c.News) > 0 {
+		c.Updated = max(c.Updated, c.News[0].TS)
+	}
+}
+
+func pullKey(repo string, n int) string { return fmt.Sprintf("%s#%d", repo, n) }
+
+func b2n(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func nonNilSlice[T any](s []T) []T {
+	if s == nil {
+		return []T{}
+	}
+	return s
+}
+
+func titleCase(s string) string {
+	if s == "" {
+		return s
+	}
+	r := []rune(s)
+	return strings.ToUpper(string(r[0])) + string(r[1:])
+}
+
+func stageNews(stage, verdict string) string {
+	switch verdict {
+	case verdictPass:
+		return titleCase(stage) + " passed the work"
+	case verdictFail:
+		return titleCase(stage) + " found something to fix"
+	}
+	return titleCase(stage) + " reported"
+}
+
+func (c *WorkCard) setReport(ev store.Event, text, outcome string) {
+	c.Report, c.ReportAt = text, ev.TS
+	if r := []rune(text); len(r) > workReport {
+		c.Report, c.ReportCut = string(r[:workReport]), true
+	}
+	c.Outcome = cmp.Or(outcomeLine(outcome), reportOutcome(text))
+}
+
+// lateReport finds a report older than the events that were read.
+func (e *Engine) lateReport(c *WorkCard, p *workPiece, coordinator string) {
+	ev, err := e.st.LatestEventWith(p.root.ID, "agent_message", map[string]string{"from": p.root.ID, "to": coordinator, "kind": "report"})
+	if err != nil {
+		return
+	}
+	var m struct{ Text, Outcome string }
+	if json.Unmarshal(ev.Payload, &m) != nil {
+		return
+	}
+	c.setReport(*ev, m.Text, m.Outcome)
+	c.add(*ev, "report", "Reported its result", true)
+	c.Through = max(c.Through, ev.ID)
+}
+
+// pullReady: what the stored request itself says for a merge; the gates in prGates that need no
+// answer from the host, read the same way.
+func pullReady(pr *store.PullRequest) bool {
+	return pr.State == "open" && !pr.Draft && !pr.Conflict && !pr.ChangesRequested && (pr.Checks == "passing" || pr.Checks == "none")
+}
+
+// addPull adds a request's news: opened, its checks failing, ready to merge, merged or closed.
+// states: its events, the newest first. checked: the latest word of a stage on this work.
+func (c *WorkCard) addPull(pr *WorkPull, states []store.Event, checked store.Event) {
+	name := fmt.Sprintf("%s #%d", pr.Repo, pr.Number)
+	var opened, ready, failing, closed store.Event
+	draft := false
+	for _, ev := range slices.Backward(states) {
+		if ev.Type == "pull_request" {
+			var o struct{ Draft bool }
+			if opened.ID == 0 {
+				_ = json.Unmarshal(ev.Payload, &o)
+				opened, draft = ev, o.Draft
+			}
+			continue
+		}
+		var s store.PullRequest
+		if json.Unmarshal(ev.Payload, &s) != nil {
+			continue
+		}
+		since := func(at *store.Event, now bool) {
+			if !now {
+				*at = store.Event{}
+			} else if at.ID == 0 {
+				*at = ev
+			}
+		}
+		since(&ready, pullReady(&s))
+		since(&failing, s.State == "open" && s.Checks == "failing")
+		since(&closed, s.State != "open")
+	}
+	if opened.ID != 0 {
+		c.add(opened, "pull_opened", "Opened "+name+map[bool]string{true: " as a draft", false: ""}[draft], false)
+	}
+	switch {
+	case pr.State == "merged" && closed.ID != 0:
+		c.add(closed, "pull_merged", name+" was merged", true)
+	case pr.State == "closed" && closed.ID != 0:
+		c.add(closed, "pull_closed", name+" was closed", false)
+	case pr.Checks == "failing" && failing.ID != 0:
+		c.add(failing, "checks_failing", "Checks fail on "+name, true)
+	case pr.Ready && ready.ID != 0:
+		if checked.ID > ready.ID { // (the request was in order before its reviewer passed it)
+			ready = checked
+		}
+		c.add(ready, "pull_ready", name+" is ready to merge", true)
+	}
+}
+
+// workChecks fills in who checked the work, and says whether the stages its request waits for
+// have passed. The stages are worked out only while a request is open (that reads the chat's
+// steps); a finished card says what each last found.
+func (e *Engine) workChecks(c *WorkCard, p *workPiece) bool {
+	ok := true
+	if slices.ContainsFunc(c.Pulls, func(pr WorkPull) bool { return pr.State == "open" }) {
+		seen := map[string]bool{}
+		for _, pr := range c.Pulls {
+			if pr.State != "open" || seen[pr.ThreadID] || p.members[pr.ThreadID] == nil {
+				continue
+			}
+			seen[pr.ThreadID] = true
+			states, err := e.stageStates(p.members[pr.ThreadID], nil)
+			if err != nil { // (not known to have passed: not ready)
+				log.Printf("work card %s: its stages: %v", p.root.ID, err)
+				ok = false
+			}
+			for _, s := range states {
+				ok = ok && s.ok()
+				if s.Stage != stagePlanner && s.State != stageNotNeeded {
+					c.CheckedBy = append(c.CheckedBy, s)
+				}
+			}
+		}
+	} else if rec, there, err := e.stageRec(p.root.ID); err != nil {
+		log.Printf("work card %s: its stages: %v", p.root.ID, err)
+	} else if there {
+		for _, stage := range []string{stageTester, stageReviewer} {
+			for _, r := range slices.Backward(rec.Runs) {
+				if r.Stage == stage && r.reported() {
+					c.CheckedBy = append(c.CheckedBy, stageState{Stage: stage, Consult: r.Consult,
+						State: map[bool]string{true: stagePassed, false: stageFailed}[r.Verdict == verdictPass]})
+					break
+				}
+			}
+		}
+	}
+	for _, t := range p.folded {
+		stage := checkerStage(t.Role)
+		if stage == stagePlanner {
+			continue
+		}
+		s := stageState{Stage: stage, State: "reported", Consult: t.ID}
+		if working(t) {
+			s.State = stageRunning
+		} else if !e.reported(t) {
+			s.State = stageWaiting
+		}
+		c.CheckedBy = append(c.CheckedBy, s)
+	}
+	return ok
+}
+
+// outcomeLine is an agent's own one-line outcome, as plain text.
+func outcomeLine(s string) string {
+	return clip(unmarked(strings.Join(strings.Fields(s), " ")), workOutcome)
+}
+
+var (
+	workMarks = lazyRegexp("^[#>*+\\-\\s]+|[*_`]{1,3}")
+	workLink  = lazyRegexp(`\[([^\]]*)\]\([^)]*\)`)
+	workLead  = lazyRegexp(`(?i)^(done|complete[d]?|finished|result|summary|outcome|changes|status)\s*([.:!—–-]+\s*|$)`)
+)
+
+func unmarked(s string) string {
+	return strings.TrimSpace(workMarks.ReplaceAllString(workLink.ReplaceAllString(s, "$1"), ""))
+}
+
+// reportOutcome is the outcome of a report written without one: its first line that says
+// something, up to the end of its first sentence.
+func reportOutcome(text string) string {
+	code := false
+	for _, ln := range strings.Split(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(ln), "```") {
+			code = !code
+			continue
+		}
+		if code || strings.HasPrefix(strings.TrimSpace(ln), "|") {
+			continue
+		}
+		ln = unmarked(ln)
+		ln = strings.TrimSpace(workLead.ReplaceAllString(ln, ""))
+		if len(strings.Fields(ln)) < 3 { // (a heading: "Changes")
+			continue
+		}
+		if i := strings.Index(ln, ". "); i > 20 {
+			ln = ln[:i]
+		}
+		return clip(titleCase(strings.TrimSuffix(ln, ".")), workOutcome)
+	}
+	return ""
+}
+
+// ---------- read marks and live updates ----------
+
+// MarkWorkSeen marks a coordinator's cards seen up to the events the user had before them, and
+// tells their other devices.
+func (e *Engine) MarkWorkSeen(projectID, chatID string, through map[string]int64) (int, error) {
+	if _, err := e.workChat(projectID, chatID); err != nil {
+		return 0, err
+	}
+	for id := range through {
+		if id == chatID {
+			continue
+		}
+		if t, err := e.st.Thread(id); err != nil || t.ParentID != chatID {
+			return 0, fmt.Errorf("%q isn't a card of this chat", clip(id, 40))
+		}
+	}
+	n, err := e.st.MarkWorkSeen(projectID, through)
+	if n > 0 {
+		e.Emit(projectID, "", "work", map[string]string{"project": projectID}, true)
+	}
+	return n, err
+}
+
+// workChanges: the events after which a card may read differently.
+var workChanges = map[string]bool{"status": true, "thread": true, "thread_deleted": true, "todo_update": true, "question": true, "answer": true,
+	"approval": true, "approval_resolved": true, "agent_message": true, "media": true, "artifact": true, "artifacts_deleted": true, "pull_request": true,
+	"pr_status": true, "consult": true, "consult_ack": true, "error": true, "subagent_started": true}
+
+// workNotifier gathers a burst of changes into one `work` event per project.
+type workNotifier struct {
+	mu  sync.Mutex
+	due map[string]bool
+}
+
+// workChanged tells the apps, a moment later, that a project's cards changed.
+func (e *Engine) workChanged(projectID, typ string) {
+	if projectID == "" || !workChanges[typ] {
+		return
+	}
+	n := &e.workNote
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.due[projectID] {
+		return
+	}
+	if n.due == nil {
+		n.due = map[string]bool{}
+	}
+	n.due[projectID] = true
+	time.AfterFunc(workNotifyAfter, func() {
+		n.mu.Lock()
+		delete(n.due, projectID)
+		n.mu.Unlock()
+		if e.bgCtx.Err() == nil {
+			e.Emit(projectID, "", "work", map[string]string{"project": projectID}, true)
+		}
+	})
+}

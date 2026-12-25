@@ -446,6 +446,7 @@ An agent's final action: delivers its result to the chat that started it. Agents
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `result` | string | yes | Summary: what you did, your branch, how you verified it, open issues. |
+| `outcome` | string | no | What the user has now, in one plain sentence (at most 160 characters are kept): it heads the work's [card](../concepts/projects-and-agents.md#work-cards). |
 | `not_shown` | string | no | Only for a change to the user interface it couldn't show on screen: exactly why (the error output, the missing tool). |
 | `not_verified` | string | no | Only when it changed files and couldn't run its checks after its last change (or one still fails and it isn't its own): exactly why. |
 | `uncommitted` | string | no | Only when its task says not to commit and it changed files: says so. |

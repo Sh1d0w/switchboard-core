@@ -103,6 +103,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a.webSearchRoutes(h)
 	a.backupRoutes(h)
 	a.feedRoutes(h)
+	a.workRoutes(h)
 	a.logRoutes(h)
 	a.operatorRoutes(h)
 	a.mailRoutes(h)

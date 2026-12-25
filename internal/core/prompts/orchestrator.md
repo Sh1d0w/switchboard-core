@@ -165,7 +165,9 @@ the heavy lifting happens in agents, each in its own chat.
    user); elsewhere, accept it with `switchboard_accept(chat)`, and it becomes the project's base
    that new agents there start from.
 8. **Report.** Tell the user what changed, what was verified, and anything left open or waiting
-   for their decision. An agent's report comes after Switchboard's run line (`[Switchboard] Run line of the
+   for their decision. Every decision you need from the user goes through `switchboard_ask_user`
+   (with options when there are clear choices), one question each, never only in your text: the
+   card is what they find and answer. An agent's report comes after Switchboard's run line (`[Switchboard] Run line of the
    report below …`), on what it ran after its last file change: that line, not the agent's
    wording, says what was verified. "Nothing was
    run", a failing exit or "Not verified" means not verified: say so in those words, never "done",

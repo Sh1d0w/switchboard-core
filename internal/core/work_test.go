@@ -1,0 +1,407 @@
+package core
+
+import (
+	"encoding/json"
+	"errors"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+type workBench struct {
+	*testing.T
+	e     *Engine
+	p     *store.Project
+	coord *store.Thread
+}
+
+func newWorkBench(t *testing.T) *workBench {
+	e := newTestEngine(t)
+	p := &store.Project{Name: "Storefront"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	b := &workBench{t, e, p, nil}
+	b.coord = b.thread("", "orchestrator", "", "Storefront")
+	return b
+}
+
+func (b *workBench) thread(parent, kind, role, title string) *store.Thread {
+	b.Helper()
+	th := &store.Thread{ProjectID: b.p.ID, ParentID: parent, Kind: kind, Role: role, Title: title, Status: "idle"}
+	if err := b.e.st.CreateThread(th); err != nil {
+		b.Fatal(err)
+	}
+	return th
+}
+
+// agent: one the coordinator started with a task.
+func (b *workBench) agent(role, title, task string) *store.Thread {
+	b.Helper()
+	th := b.thread(b.coord.ID, "sub", role, title)
+	b.e.Emit(b.p.ID, b.coord.ID, "subagent_started", map[string]string{"child": th.ID, "task": task}, false)
+	return th
+}
+
+func (b *workBench) report(th *store.Thread, text, outcome string) {
+	for _, id := range []string{th.ID, b.coord.ID} {
+		b.e.Emit(b.p.ID, id, "agent_message", map[string]string{"from": th.ID, "to": b.coord.ID, "kind": "report", "text": text, "outcome": outcome}, false)
+	}
+	b.e.Emit(b.p.ID, b.coord.ID, "subagent_finished", map[string]string{"child": th.ID}, false)
+}
+
+func (b *workBench) pull(th *store.Thread, n int, set func(*store.PullRequest)) *store.PullRequest {
+	b.Helper()
+	pr := &store.PullRequest{ThreadID: th.ID, Repo: "storefront", ProjectID: b.p.ID, Kind: "pull_request", Number: n, Title: th.Title,
+		URL: "https://github.com/acme/storefront/pull/" + strconv.Itoa(n), State: "open", Checks: "passing"}
+	if err := b.e.st.PutPullRequest(pr); err != nil {
+		b.Fatal(err)
+	}
+	b.move(th, pr, set)
+	return pr
+}
+
+func (b *workBench) move(th *store.Thread, pr *store.PullRequest, set func(*store.PullRequest)) {
+	b.Helper()
+	pr.State, pr.Checks = "open", "passing"
+	if set != nil {
+		set(pr)
+	}
+	if err := b.e.st.UpdatePullRequest(pr); err != nil {
+		b.Fatal(err)
+	}
+	b.e.emitPullStatus(th, pr)
+}
+
+func (b *workBench) ask(th *store.Thread, q string) *store.InboxItem {
+	b.Helper()
+	it := &store.InboxItem{ProjectID: b.p.ID, ThreadID: th.ID, Kind: "question", Body: q}
+	if err := b.e.st.PutInbox(it); err != nil {
+		b.Fatal(err)
+	}
+	b.e.Emit(b.p.ID, th.ID, "question", map[string]string{"id": it.ID, "text": q}, false)
+	return it
+}
+
+func (b *workBench) view() *WorkView {
+	b.Helper()
+	v, err := b.e.Work(b.p.ID, b.coord.ID)
+	if err != nil {
+		b.Fatal(err)
+	}
+	return v
+}
+
+func (b *workBench) card(id string) WorkCard {
+	b.Helper()
+	for _, c := range b.view().Cards {
+		if c.ID == id {
+			return c
+		}
+	}
+	b.Fatalf("no card for %s", id)
+	return WorkCard{}
+}
+
+func (b *workBench) see(id string) {
+	b.Helper()
+	if _, err := b.e.MarkWorkSeen(b.p.ID, b.coord.ID, map[string]int64{id: b.card(id).Through}); err != nil {
+		b.Fatal(err)
+	}
+}
+
+// Each group, in the order the apps list them, and the counts above them.
+func TestWorkGroups(t *testing.T) {
+	b := newWorkBench(t)
+	busy := b.agent("implementer", "Tests", "Write tests")
+	_ = b.e.st.SetThreadStatus(busy.ID, "running")
+	_ = b.e.st.SetTodos(busy.ID, json.RawMessage(`[{"content":"Pay","status":"completed"},{"content":"Decline a payment","status":"in_progress"}]`))
+	seen := b.agent("implementer", "Dates", "Show dates")
+	b.report(seen, "Each item says when it arrives.", "")
+	b.see(seen.ID)
+	fresh := b.agent("implementer", "Promo", "Cut a promo")
+	b.report(fresh, "Twelve seconds, silent.", "12 s cut, silent, ready to post")
+	ready := b.agent("implementer", "API", "Speed it up")
+	b.report(ready, "It is fast.", "")
+	b.pull(ready, 214, nil)
+	asks := b.agent("implementer", "Coupon", "Fix it")
+	b.ask(asks, "Should codes ignore case?")
+
+	v := b.view()
+	var got []string
+	for _, c := range v.Cards {
+		got = append(got, c.Title+":"+c.Group)
+	}
+	if want := "Coupon:needs API:ready Promo:new Tests:working Dates:earlier"; strings.Join(got, " ") != want {
+		t.Errorf("cards = %v\nwant %s", got, want)
+	}
+	if v.Counts != (WorkCounts{Needs: 1, Ready: 1, New: 3, Working: 1}) {
+		t.Errorf("counts = %+v", v.Counts)
+	}
+	if c := b.card(fresh.ID); c.Outcome != "12 s cut, silent, ready to post" || c.NewKind != "report" {
+		t.Errorf("promo: outcome %q, new for %q", c.Outcome, c.NewKind)
+	}
+	if s := b.card(busy.ID).Steps; s == nil || s.Done != 1 || s.Total != 2 || s.Now != "Decline a payment" {
+		t.Errorf("steps = %+v", s)
+	}
+	if c := b.card(asks.ID); len(c.Asks) != 1 || c.NewKind != "question" {
+		t.Errorf("coupon: %d questions, new for %q", len(c.Asks), c.NewKind)
+	}
+}
+
+// News after the list was read stays new when that list is marked seen.
+func TestWorkSeenKeepsLaterNews(t *testing.T) {
+	b := newWorkBench(t)
+	a := b.agent("implementer", "API", "x")
+	b.report(a, "First result is in.", "")
+	read := b.card(a.ID).Through
+	b.report(a, "Second result is in.", "")
+	if _, err := b.e.MarkWorkSeen(b.p.ID, b.coord.ID, map[string]int64{a.ID: read}); err != nil {
+		t.Fatal(err)
+	}
+	c := b.card(a.ID)
+	if !c.New || c.Group != workNew || c.Outcome != "Second result is in" {
+		t.Errorf("after marking the first list: new %v, %s, %q", c.New, c.Group, c.Outcome)
+	}
+	if b.see(a.ID); b.card(a.ID).New {
+		t.Error("still new once seen")
+	}
+	if _, err := b.e.MarkWorkSeen(b.p.ID, b.coord.ID, map[string]int64{"t_other": 1}); err == nil {
+		t.Error("marked a chat that isn't a card")
+	}
+}
+
+// What makes a card new, and what doesn't.
+func TestWorkNews(t *testing.T) {
+	b := newWorkBench(t)
+	a := b.agent("implementer", "API", "x")
+	media := func(sha string) {
+		b.e.Emit(b.p.ID, a.ID, "media", map[string]string{"sha": sha, "mime": "image/png", "name": sha + ".png", "caption": "The cart"}, false)
+	}
+	expect := func(what string, isNew bool, kind string) {
+		t.Helper()
+		if c := b.card(a.ID); c.New != isNew || c.NewKind != kind {
+			t.Errorf("%s: new %v for %q, want %v for %q", what, c.New, c.NewKind, isNew, kind)
+		}
+		b.see(a.ID)
+	}
+	expect("just started", false, "")
+	_ = b.e.st.SetThreadStatus(a.ID, "running")
+	media("a")
+	expect("a picture while it works", false, "")
+	_ = b.e.st.SetThreadStatus(a.ID, "idle")
+	media("b")
+	expect("a picture afterwards", true, "proof")
+	pr := b.pull(a, 7, func(p *store.PullRequest) { p.Draft = true })
+	expect("a draft", false, "")
+	b.move(a, pr, func(p *store.PullRequest) { p.Draft, p.Checks = true, "failing" })
+	expect("checks turned failing", true, "checks_failing")
+	b.move(a, pr, func(p *store.PullRequest) { p.Draft, p.Checks, p.Reviews = true, "failing", 1 })
+	expect("still failing", false, "")
+	b.move(a, pr, func(p *store.PullRequest) { p.Draft = false })
+	expect("ready", true, "pull_ready")
+	b.move(a, pr, func(p *store.PullRequest) { p.State = "merged" })
+	expect("merged", true, "pull_merged")
+	it := b.ask(a, "Which one?")
+	if err := b.e.AnswerInbox(it.ID, "This one"); err != nil {
+		t.Fatal(err)
+	}
+	if c := b.card(a.ID); c.New || c.Group == workNeeds {
+		t.Errorf("an answered question: new %v, %s", c.New, c.Group)
+	}
+	b.e.Emit(b.p.ID, a.ID, "error", map[string]string{"message": "The model refused\nmore"}, false)
+	_ = b.e.st.SetThreadStatus(a.ID, "error")
+	if c := b.card(a.ID); c.NewKind != "stopped" || c.Error != "The model refused" {
+		t.Errorf("stopped: new for %q, error %q", c.NewKind, c.Error)
+	}
+}
+
+// A request is ready only when nothing stored stands in the way of merging it.
+func TestWorkPullReady(t *testing.T) {
+	for name, tc := range map[string]struct {
+		set  func(*store.PullRequest)
+		want bool
+	}{
+		"in order":          {func(*store.PullRequest) {}, true},
+		"no checks":         {func(p *store.PullRequest) { p.Checks = "none" }, true},
+		"draft":             {func(p *store.PullRequest) { p.Draft = true }, false},
+		"conflict":          {func(p *store.PullRequest) { p.Conflict = true }, false},
+		"changes requested": {func(p *store.PullRequest) { p.ChangesRequested = true }, false},
+		"checks running":    {func(p *store.PullRequest) { p.Checks = "pending" }, false},
+		"checks unknown":    {func(p *store.PullRequest) { p.Checks = "unknown" }, false},
+		"merged":            {func(p *store.PullRequest) { p.State = "merged" }, false},
+	} {
+		pr := &store.PullRequest{State: "open", Checks: "passing"}
+		tc.set(pr)
+		if got := pullReady(pr); got != tc.want {
+			t.Errorf("%s: ready %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// A project's reviewer that hasn't run keeps a request out of Ready to merge, as it keeps the
+// preview's gate shut; its verdict is news from the moment it's acknowledged.
+func TestWorkReadyWaitsForStages(t *testing.T) {
+	b := newWorkBench(t)
+	a := b.agent("implementer", "API", "x")
+	b.e.Emit(b.p.ID, a.ID, "tool_call", map[string]any{"id": "1", "title": "edit", "kind": "edit", "status": "completed", "input": `{"path":"/work/storefront/a.go"}`}, false)
+	set := map[string]any{"model": "m1"}
+	if err := b.e.st.SetSetting(stagesKey(a.ID), `{"slots":["reviewer"]}`); err != nil {
+		t.Fatal(err)
+	}
+	p, _ := b.e.st.Project(b.p.ID)
+	raw, _ := json.Marshal(map[string]any{"reviewer": set})
+	_ = json.Unmarshal(raw, &p.Stages)
+	if err := b.e.st.UpdateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	b.pull(a, 7, nil)
+	c := b.card(a.ID)
+	if c.Pulls[0].Ready || c.Group == workReady {
+		t.Errorf("ready while its reviewer hasn't run: %+v", c.CheckedBy)
+	}
+	if len(c.CheckedBy) != 1 || c.CheckedBy[0].Stage != stageReviewer {
+		t.Errorf("checked by %+v, want the reviewer", c.CheckedBy)
+	}
+}
+
+// The agent's own testers and agents are part of its card, and so is a reviewer the coordinator
+// started for exactly this work; any other has a card of its own.
+func TestWorkFolding(t *testing.T) {
+	b := newWorkBench(t)
+	a := b.agent("implementer", "API", "x")
+	other := b.agent("implementer", "Coupon", "y")
+	b.pull(a, 214, nil)
+	b.pull(other, 21, nil)
+	tester := b.thread(a.ID, "sub", "tester", "Tester")
+	b.e.Emit(b.p.ID, tester.ID, "media", map[string]string{"sha": "s1", "mime": "video/mp4", "name": "cart.mp4"}, false)
+	byURL := b.agent("reviewer", "Review 214", "Review https://github.com/acme/storefront/pull/214 in depth.")
+	byBranch := b.agent("code-reviewer", "Review branch", "Review sb/"+a.ID+".")
+	b.report(byURL, "Two small notes, nothing blocking.", "")
+	bare := b.agent("reviewer", "Review #214", "Review PR #214")
+	both := b.agent("reviewer", "Review both", "Review "+a.ID+" and "+other.ID)
+
+	cards := map[string]WorkCard{}
+	for _, c := range b.view().Cards {
+		cards[c.ID] = c
+	}
+	if len(cards) != 4 || cards[bare.ID].ID == "" || cards[both.ID].ID == "" {
+		t.Fatalf("cards = %d, want the two agents, and the reviewers that name none or both", len(cards))
+	}
+	c := cards[a.ID]
+	if c.ProofTotal != 1 {
+		t.Errorf("proof = %d, want its tester's video", c.ProofTotal)
+	}
+	if len(c.CheckedBy) != 2 || c.CheckedBy[0].Consult == c.CheckedBy[1].Consult {
+		t.Fatalf("checked by %+v, want both reviewers", c.CheckedBy)
+	}
+	for _, s := range c.CheckedBy {
+		if want := map[string]string{byURL.ID: "reported", byBranch.ID: stageWaiting}[s.Consult]; s.State != want {
+			t.Errorf("reviewer %s: %s, want %s", s.Consult, s.State, want)
+		}
+	}
+	if len(cards[other.ID].CheckedBy) != 0 {
+		t.Errorf("…/pull/214 was taken for …/pull/21")
+	}
+	if _, err := b.e.Work(b.p.ID, a.ID); !errors.Is(err, ErrNotCoordinator) {
+		t.Errorf("an agent's own cards: %v", err)
+	}
+	if _, err := b.e.Work("p_other", b.coord.ID); !errors.Is(err, store.ErrNotFound) {
+		t.Errorf("another project's chat: %v", err)
+	}
+}
+
+// The coordinator has a card only while its own question waits.
+func TestWorkCoordinatorQuestion(t *testing.T) {
+	b := newWorkBench(t)
+	if v := b.view(); len(v.Cards) != 0 {
+		t.Fatalf("cards = %v, want none", v.Cards)
+	}
+	it := b.ask(b.coord, "Which one first?")
+	c := b.card(b.coord.ID)
+	if c.Kind != "coordinator" || c.Group != workNeeds || !c.New {
+		t.Errorf("card = %+v", c)
+	}
+	if b.see(c.ID); b.card(c.ID).New {
+		t.Error("still new once seen")
+	}
+	if err := b.e.AnswerInbox(it.ID, "The API"); err != nil {
+		t.Fatal(err)
+	}
+	if v := b.view(); len(v.Cards) != 0 {
+		t.Errorf("cards after the answer = %v", v.Cards)
+	}
+}
+
+// Finished work stays in Earlier for a while, unseen work longer; open agents always.
+func TestArrangeWork(t *testing.T) {
+	now := time.Now()
+	ago := func(days int) int64 { return now.AddDate(0, 0, -days).UnixMilli() }
+	var threads []store.Thread
+	var cards []WorkCard
+	add := func(id, group string, archived bool, days int) {
+		threads = append(threads, store.Thread{ID: id, Archived: archived, Updated: ago(days)})
+		cards = append(cards, WorkCard{ID: id, Group: group, Updated: ago(days)})
+	}
+	add("open", workEarlier, false, 40)
+	add("unseen", workNew, true, 9)
+	add("old", workEarlier, true, 8)
+	for i := range workEarlierMax + 3 {
+		add("done"+strconv.Itoa(i), workEarlier, true, 1)
+	}
+	got := map[string]bool{}
+	for _, c := range arrangeWork(cards, threads, now) {
+		got[c.ID] = true
+	}
+	if !got["open"] || !got["unseen"] || got["old"] || len(got) != workEarlierMax+2 {
+		t.Errorf("kept %d: %v", len(got), got)
+	}
+}
+
+func TestReportOutcome(t *testing.T) {
+	for text, want := range map[string]string{
+		"Done: checkout answers in 240 ms. The cart loads in one query.":    "Checkout answers in 240 ms",
+		"**Done.**\n\n## Changes\n- The field reads `e.data` too":           "The field reads e.data too",
+		"## Summary\n\nSee [the plan](artifact:ar_1) for the steps left.\n": "See the plan for the steps left",
+		"```\ngo test ./... all of it\n```\nEvery test passes now":          "Every test passes now",
+		"Done":            "",
+		"élan is back on": "Élan is back on",
+	} {
+		if got := reportOutcome(text); got != want {
+			t.Errorf("reportOutcome(%q) = %q, want %q", text, got, want)
+		}
+	}
+	if got := outcomeLine("  **12 s cut**,\n silent "); got != "12 s cut, silent" {
+		t.Errorf("outcomeLine = %q", got)
+	}
+}
+
+// A burst of changes is one `work` event for the project.
+func TestWorkChangedGathers(t *testing.T) {
+	b := newWorkBench(t)
+	sub := b.e.hub.Subscribe(b.p.ID)
+	defer b.e.hub.Unsubscribe(sub)
+	for range 5 {
+		b.e.workChanged(b.p.ID, "media")
+	}
+	b.e.workChanged(b.p.ID, "assistant_delta") // (no card shows it)
+	n := &b.e.workNote
+	pending := func() int { n.mu.Lock(); defer n.mu.Unlock(); return len(n.due) }
+	if pending() != 1 {
+		t.Fatalf("%d events due, want 1", pending())
+	}
+	select {
+	case ev := <-sub.C:
+		if ev.Type != "work" || !ev.Ephemeral {
+			t.Errorf("event = %+v, want an ephemeral work", ev)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("no work event")
+	}
+	if pending() != 0 {
+		t.Error("another is due without a change")
+	}
+}

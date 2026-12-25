@@ -46,6 +46,7 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 		`DELETE FROM pending_spawns WHERE thread_id IN ` + in,         // (pending.go)
 		`DELETE FROM open_mentions WHERE thread_id IN ` + in,          // (mentions.go)
 		`DELETE FROM timers WHERE thread_id IN ` + in,                 // (timers.go)
+		`DELETE FROM work_seen WHERE thread_id IN ` + in,              // (work.go)
 		`DELETE FROM build_attempts WHERE thread_id IN ` + in,         // (buildattempts.go: its starts' build logs go with it)
 		`UPDATE feed_items SET thread_id='' WHERE thread_id IN ` + in, // (feed.go: a posted item outlives its chat)
 		`DELETE FROM artifact_versions WHERE artifact_id IN (SELECT id FROM artifacts WHERE thread_id IN ` + in + `)`,
@@ -117,6 +118,7 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		`DELETE FROM pull_requests WHERE project_id=?`,
 		`DELETE FROM pending_spawns WHERE project_id=?`,
 		`DELETE FROM feed_items WHERE project_id=?`,
+		`DELETE FROM work_seen WHERE project_id=?`,
 		`DELETE FROM net_grant_log WHERE project_id=?`, // its network decisions' audit goes with it (netgrant.go)
 		`DELETE FROM mcp_project_servers WHERE project_id=?1 OR server_id IN (SELECT id FROM mcp_servers WHERE project_id=?1)`,
 		`DELETE FROM mcp_tool_policy WHERE project_id=?1 OR server_id IN (SELECT id FROM mcp_servers WHERE project_id=?1)`,

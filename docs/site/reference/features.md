@@ -406,6 +406,19 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Android:** the Dashboard's card above "Moving now" (`app/.../dashboard/DashboardScreen.kt`), the same groups, kinds and actions.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
+### CHAT-022 · Work cards
+
+- **Behaviour:** The coordinator's Overview has a Work tab and section: what its agents did, one card for each piece of work, with the agent's tester, reviewer and planner folded in. Groups: Needs you, Ready to merge, New results, Working, Earlier. A card has the outcome in a line, the proof, the requests with their checks, the artifacts, who checked it and, where one waits, the question to answer. A card is new until it's opened or **Mark all seen** is pressed, on every device.
+- **Acceptance:**
+  - a card's news (a report, a question, failing checks, a request ready or merged, proof added after the work, an agent stopped on an error) makes it new; what an agent shows while it works doesn't;
+  - news that arrives after the list was read stays new when that list is marked seen;
+  - **Review and merge** opens the request's preview, and nothing merges from a card;
+  - a server without `"work": true` keeps the panel's Agents and Pull requests sections.
+- **API / events / tools:** API: `GET /projects/{id}/work`, `POST /projects/{id}/work/seen` (additive: `/whoami` carries `"work": true`); events: `work` (ephemeral); tools: `report` (`outcome`). See the [client contract](client-contract.md#work-cards).
+- **Desktop:** `WorkPanel.qml` (with `WorkCard`, `WorkDetail`) over the window, from the Overview panel's Work tab or section.
+- **Android:** the Work screen and a card's screen, from the Overview panel or sheet.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
+
 ## TRANS: transcript
 
 

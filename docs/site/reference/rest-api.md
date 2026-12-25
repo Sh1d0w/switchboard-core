@@ -127,7 +127,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 4, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 4, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "work": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
  "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
@@ -151,7 +151,7 @@ as the server has it now; absent for an unpaired caller).
 
 `api` is the client API level this server speaks, `api_min` the oldest it still serves (the same two numbers as the `Switchboard-Api` header).
 
-`feed` and `log` say the server has [the feed](#the-feed) and its own log (below): both are additive, so no API level marks them, and a server that doesn't say one hasn't it.
+`feed`, `work` and `log` say the server has [the feed](#the-feed), [Work cards](#work-cards) and its own log (below): all are additive, so no API level marks them, and a server that doesn't say one hasn't it.
 
 ### The server's log
 
@@ -715,6 +715,51 @@ curl -s -X PATCH "$SB/api/v1/feed/fi_0a1b2c3d4e" -H 'Content-Type: application/j
 ```
 
 <!-- source: internal/api/feed.go, internal/store/feed.go, internal/core/feed.go -->
+
+## Work cards
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/projects/{id}/work?chat=<coordinator>` | A coordinator's work, one card a piece: `{chat, seen_at, counts, cards}` |
+| `POST` | `/api/v1/projects/{id}/work/seen` | Mark cards seen: `{"chat": "t…", "cards": [{"id": "t…", "through": 812}]}`; answers `{"changed": n}` |
+
+A card is an agent the coordinator started, with every chat under it, and the reviewers, testers and
+planners the coordinator started whose task names exactly that agent (its chat's id, its branch or
+its request's URL; a bare `#12` doesn't count). The coordinator's own waiting question is a card of
+kind `coordinator`. `chat` must be a project's coordinator (`400` otherwise; `404` for a chat of
+another project).
+
+`counts` is `{needs, ready, new, working}`: `ready` counts requests, the others cards. The cards come
+in the order the apps show them: by `group` (`needs`, `ready`, `new`, `working`, `earlier`), the
+latest news first.
+
+| Field | What it is |
+| --- | --- |
+| `id`, `kind`, `title`, `role`, `status`, `model_id`, `started`, `updated` | The agent's chat (`kind` `agent` or `coordinator`); `updated` is its latest news |
+| `group`, `new`, `new_kind` | Its group; whether something happened since it was seen, and the most important kind of it |
+| `outcome`, `report`, `report_cut`, `report_at` | The result in one line of plain text (the report's `outcome`, else its first line that says something), and the latest report (markdown, cut at 6,000 characters) |
+| `error` | Why it stopped, when its status is `error` |
+| `steps` | Its todo list: `{done, total, now}` |
+| `proof`, `proof_total` | The latest 12 files its chats attached, as `media` events have them, and how many there are |
+| `artifacts`, `pulls`, `asks` | Its artifacts (no content), its requests (as `GET /projects/{id}/pulls`, with `ready`) and its waiting inbox items (as `GET /inbox`) |
+| `checked_by` | The testers and reviewers: `{stage, state, detail, thread_id}` |
+| `news` | The latest 20 things that happened, newest first: `{id, ts, kind, text, state, marks}`; `marks` says it makes the card new |
+| `seen`, `seen_at`, `through` | The event the card is seen up to, when that was, and what to send back to mark it seen |
+
+`ready` on a request means nothing Switchboard has stored stands in the way of a merge: open, not a
+draft, no conflict, no changes requested, checks passing (or none), and the project's stages passed.
+It is not the merge's own check: `GET …/preview` reads the host again and has every gate.
+
+A mark only moves forward, and `through` is what the client had before it, so news that came after it
+read the list stays new. Marks are the server's, shared by every device. Work done before a server
+first had Work cards isn't new. An archived agent's card stays 7 days once seen (the latest 20), 30
+days while it isn't.
+
+A change to any card goes out as one ephemeral `work` event per project and burst (see
+[Events](events.md#work-the-agents-produce)): read the list again. Work cards are additive: no API
+level was raised, and `/whoami` says `"work": true`.
+
+<!-- source: internal/api/work.go, internal/core/work.go, internal/store/work.go -->
 
 ## Automations
 
