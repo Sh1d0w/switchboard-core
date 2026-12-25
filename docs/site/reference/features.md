@@ -1242,7 +1242,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **API / events / tools:** API: `DELETE /projects/{id}`; events: `project_deleted`.
 - **Desktop:** Project settings → Danger zone → Delete project… → Delete project.
 - **Android:** the same.
-- **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`project rm`)
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`project rm`)
 
 ### PROJ-006 · Repositories the policy doesn't allow
 
@@ -1912,7 +1912,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **API / events / tools:** API: `POST /projects/{id}/archive/delete`; events: `archive_deleted`.
 - **Desktop:** hover Archived · N → Delete archived chats… → Delete chats.
 - **Android:** the trash icon on Archived · N → Delete chats.
-- **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 
 ### LIFE-005 · Retention
 
