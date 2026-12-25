@@ -523,6 +523,49 @@ func TestWorkNewsOnOldWorkKeepsItsCard(t *testing.T) {
 	}
 }
 
+// Work archived long ago has no card, until a new check of it: that one holds its request too.
+func TestWorkCheckedAgainLongAfter(t *testing.T) {
+	b := newWorkBench(t)
+	a := b.agent("implementer", "API", "x")
+	pr := b.pull(a, 214, nil)
+	age := func(th *store.Thread) {
+		t.Helper()
+		if err := b.e.st.SetArchived(th.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		(&doneTree{e: b.e}).age(t, th.ID)
+	}
+	age(a)
+	if n := len(b.view().Cards); n != 0 {
+		t.Errorf("%d cards of work archived long ago", n)
+	}
+	rev := b.agent("reviewer", "Review", "Review "+pr.URL)
+	b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
+	if c := b.card(a.ID); c.Pulls[0].Ready || len(c.CheckedBy) != 1 {
+		t.Errorf("the card: ready %v, checked by %+v", c.Pulls[0].Ready, c.CheckedBy)
+	}
+	if b.preview(pr).Mergeable {
+		t.Error("the preview may merge what the review failed")
+	}
+	age(rev)
+	if n := len(b.view().Cards); n != 0 || !b.preview(pr).Mergeable {
+		t.Errorf("%d cards, or a hold, for a check archived long ago", n)
+	}
+}
+
+func TestNamedIn(t *testing.T) {
+	names := map[string]string{"t0123456789": "a", "https://h/o/r/pull/21": "a", "https://h/o/r/pull/214": "b"}
+	for text, want := range map[string][]string{
+		"": nil, "Review PR #21": nil, "sb/t0123456789.": {"a"}, "xt0123456789": nil, "t01234567890": nil,
+		"See https://h/o/r/pull/214/files": {"b"}, "(https://h/o/r/pull/21)": {"a"}, "https://h/o/r/pull/2145": nil,
+		"„https://h/o/r/pull/21“ and t0123456789": {"a"}, "t0123456789, then https://h/o/r/pull/214": {"a", "b"},
+	} {
+		if got := namedIn(text, names); !slices.Equal(got, want) {
+			t.Errorf("%q names %v, want %v", text, got, want)
+		}
+	}
+}
+
 // Only an agent the coordinator started to review or test is offered a verdict, and may leave it out.
 func TestStartedCheckersVerdict(t *testing.T) {
 	b := newWorkBench(t)

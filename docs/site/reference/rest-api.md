@@ -749,7 +749,7 @@ latest news first.
 `ready` on a request means nothing Switchboard has stored stands in the way of a merge: open, not a
 draft, no conflict, no changes requested, checks passing (or none), the project's stages passed,
 and no reviewer or tester the coordinator started for this work still at it or failing it (until it reports
-again, or another of its kind started after that fail does, with or without a verdict). One
+again, or another of its kind started after that fail does, with or without a verdict). A check
 archived for 30 days, or with 500 agents started after it, no longer counts.
 The preview holds a merge for the same stages, reviewers and testers; it also reads the host again, and
 has the last word.
@@ -758,8 +758,8 @@ A mark only moves forward, and `through` is what the client had before it, so ne
 read the list stays new. Marks are the server's, shared by every device. Work done before a server
 first had Work cards isn't new. An archived agent's card stays 7 days once seen (the latest 20), 30
 days while it isn't; or as long as an unarchived check of it hasn't come good. There are at most 60 cards of
-unarchived work and 60 of archived, by the latest change of the work or a check of it, and one more for
-each further one that asks something.
+work that is unarchived or has an unarchived check, and 60 of the rest, by the latest change of the work
+or a check of it, and one more for each further one that asks something.
 
 A change to any card goes out as one ephemeral `work` event per project and burst (see
 [Events](events.md#work-the-agents-produce)): read the list again. Work cards are additive: no API

@@ -283,22 +283,20 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 			kids[t.ParentID] = append(kids[t.ParentID], t)
 		}
 	}
-	var live, finished []*store.Thread
+	old := now.Add(-workFinishedFor).UnixMilli()
+	var roots []*store.Thread
 	for _, t := range kids[chat.ID] {
-		switch {
-		case isConsult(t): // (the coordinator's own second opinion)
-		case !t.Archived:
-			live = append(live, t)
-		case t.Updated >= now.Add(-workFinishedFor).UnixMilli():
-			finished = append(finished, t)
+		if isConsult(t) { // (the coordinator's own second opinion)
+			continue
 		}
+		if t.Archived && t.Updated < old && checkerStage(t.Role) != "" { // (its word is too old to count)
+			continue
+		}
+		roots = append(roots, t)
 	}
-	newest := func(a, b *store.Thread) int {
-		return cmp.Or(cmp.Compare(b.Updated, a.Updated), strings.Compare(a.ID, b.ID))
-	}
-	slices.SortFunc(live, newest)
-	slices.SortFunc(finished, newest)
-	roots := append(live, finished...)
+	slices.SortFunc(roots, func(a, b *store.Thread) int {
+		return cmp.Or(b2n(a.Archived)-b2n(b.Archived), cmp.Compare(b.Updated, a.Updated), strings.Compare(a.ID, b.ID))
+	})
 
 	into, err := e.checkersOf(chat, roots, kids, pulls)
 	if err != nil {
@@ -320,7 +318,20 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 			p.folded = append(p.folded, t)
 		}
 	}
-	return out, nil
+	// (finished work goes with time, but not while a check of it is newer or still open)
+	return slices.DeleteFunc(out, func(p *workPiece) bool {
+		at, live := p.latest()
+		return !live && at < old
+	}), nil
+}
+
+// latest: when the work or a check of it last changed, and whether any of them isn't archived.
+func (p *workPiece) latest() (at int64, live bool) {
+	at, live = p.root.Updated, !p.root.Archived
+	for _, t := range p.folded {
+		at, live = max(at, t.Updated), live || !t.Archived
+	}
+	return at, live
 }
 
 // newestPieces: as many as there are cards for, the live and the finished counted apart, by the
@@ -333,10 +344,7 @@ func newestPieces(all []*workPiece, asks []store.InboxItem) []*workPiece {
 	}
 	latest, live, needed := map[*workPiece]int64{}, map[*workPiece]bool{}, map[*workPiece]bool{}
 	for _, p := range all {
-		for _, t := range append([]*store.Thread{&p.root}, p.folded...) {
-			latest[p] = max(latest[p], t.Updated)
-			live[p] = live[p] || !t.Archived
-		}
+		latest[p], live[p] = p.latest()
 		for id := range p.members {
 			needed[p] = needed[p] || asking[id]
 		}
@@ -388,18 +396,22 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 	if len(checkers) == 0 {
 		return into, nil
 	}
-	names := map[string][]string{} // each other agent's names in a task
+	names := map[string]string{} // what names another agent in a task → the agent
+	of := map[string]string{}    // a chat → the agent whose tree it's in
 	for _, t := range roots {
 		if checkers[t.ID] {
 			continue
 		}
+		names[t.ID] = t.ID
 		tree := map[string]*store.Thread{}
 		addTree(tree, t, kids)
-		names[t.ID] = []string{t.ID}
-		for i := range pulls {
-			if tree[pulls[i].ThreadID] != nil && pulls[i].URL != "" {
-				names[t.ID] = append(names[t.ID], pulls[i].URL)
-			}
+		for id := range tree {
+			of[id] = t.ID
+		}
+	}
+	for i := range pulls {
+		if id := of[pulls[i].ThreadID]; id != "" && pulls[i].URL != "" {
+			names[pulls[i].URL] = id
 		}
 	}
 	evs, err := e.st.RecentEvents(chat.ID, []string{"subagent_started"}, 500)
@@ -411,36 +423,42 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 		if json.Unmarshal(ev.Payload, &p) != nil || !checkers[p.Child] {
 			continue
 		}
-		var hit []string
-		for id, ns := range names {
-			if slices.ContainsFunc(ns, func(n string) bool { return namesIn(p.Task, n) }) {
-				hit = append(hit, id)
-			}
-		}
-		if len(hit) == 1 {
+		if hit := namedIn(p.Task, names); len(hit) == 1 {
 			into[p.Child] = hit[0]
 		}
 	}
 	return into, nil
 }
 
-// namesIn: text has name as a whole word: …/pull/21 isn't named by …/pull/214.
-func namesIn(text, name string) bool {
-	word := func(c byte) bool {
-		return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
-	}
-	for at := 0; ; {
-		i := strings.Index(text[at:], name)
-		if i < 0 {
+// namedIn: the agents text names, by a chat's id or a request's address, each a whole word:
+// …/pull/21 isn't named by …/pull/214.
+func namedIn(text string, names map[string]string) []string {
+	word := func(i int) bool {
+		if i < 0 || i >= len(text) {
 			return false
 		}
-		i += at
-		end := i + len(name)
-		if (i == 0 || !word(text[i-1])) && (end == len(text) || !word(text[end])) {
-			return true
-		}
-		at = i + 1
+		c := text[i]
+		return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
 	}
+	var hit []string
+	for i := range len(text) {
+		if !word(i) || word(i-1) {
+			continue
+		}
+		address := strings.HasPrefix(text[i:], "http")
+		for end := i + 1; end <= len(text) && end-i <= 300 && text[end-1] > ' '; end++ {
+			if word(end) {
+				continue
+			}
+			if id := names[text[i:end]]; id != "" && !slices.Contains(hit, id) {
+				hit = append(hit, id)
+			}
+			if !address {
+				break
+			}
+		}
+	}
+	return hit
 }
 
 // workBusy: the work goes on: a chat of it is at work, or will be by itself.
