@@ -261,6 +261,8 @@ export default {
       if (!run) return; // (not a call of the shell tool's)
       if (queue!.length === 0) waiting.delete(event.command);
       run.started = Date.now();
+      // (again: OpenCode 2.6 cuts the call's to 10 minutes, then backgrounds it; it reads this one after)
+      event.timeout = run.timeout + SHELL_GRACE;
       // exec: timeout takes the shell's place, so a Stop that ends the shell's process group ends it
       event.command = wrapCommand(event.command, event.shell || "bash", Math.ceil(run.timeout / 1000), undefined, (f) => (run.file = f));
     });

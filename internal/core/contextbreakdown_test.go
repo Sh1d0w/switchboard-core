@@ -517,8 +517,8 @@ func TestClassifyInstructionsEndAtTheLastDate(t *testing.T) {
 	}
 }
 
-// The instruction-marker layout OpenCode builds, pinned. Read from OpenCode 2.4.5's
-// SessionContext (the binary on this host, not a captured request): it joins the context
+// The instruction-marker layout OpenCode builds, pinned. Read from OpenCode 2.6.3's
+// SessionContext (its source, not a captured request): it joins the context
 // sections with blank lines, in this order: MCP, references, skills, machines, the
 // instruction files — "Instructions from: <path>" each — then the built-ins, "Today's date:
 // …" and the environment, then the rest; so the files come before the date block.
