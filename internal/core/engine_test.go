@@ -531,6 +531,7 @@ func TestSpawnTitle(t *testing.T) {
 		{"subscription, none", sub.ID, "", "READ-ONLY investigation", 0},
 		{"subscription, not a title", sub.ID, long, "READ-ONLY investigation", 0},
 		{"api", api.ID, "Agent title cause", "Agent title cause", 0},
+		{"api, the task's first line", api.ID, "READ-ONLY investigation; do not change code", "READ-ONLY investigation", 0},
 		{"api, none", api.ID, "", "Title by model", 1},
 		{"api, not a title", api.ID, long, "Title by model", 1},
 	} {

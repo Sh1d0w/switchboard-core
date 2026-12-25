@@ -1454,10 +1454,14 @@ func (e *Engine) spawnPrepared(parent *store.Thread, role, task, modelID, effort
 		role = "agent"
 	}
 	// (a helper of a chat limited to some repositories, such as an automation's run, is too)
-	child := &store.Thread{ProjectID: parent.ProjectID, ParentID: parent.ID, Kind: "sub", Role: role, Title: fallbackTitle(role, task), ModelID: modelID,
+	child := &store.Thread{ProjectID: parent.ProjectID, ParentID: parent.ID, Kind: "sub", Role: role, ModelID: modelID,
 		Repos: parent.Repos, Effort: effort, Status: "starting"}
 	if prep != nil {
 		prep(child)
+	}
+	untitled := child.Title == ""
+	if untitled {
+		child.Title = fallbackTitle(role, task)
 	}
 	if err := e.st.CreateThread(child); err != nil {
 		return nil, err
@@ -1469,7 +1473,7 @@ func (e *Engine) spawnPrepared(parent *store.Thread, role, task, modelID, effort
 	if made != nil {
 		made(child)
 	}
-	if child.Automation == "" && child.Title == fallbackTitle(role, task) { // (an automation's run is titled after it; a title spawn_agent gave stays)
+	if child.Automation == "" && untitled { // (an automation's run is titled after it; a title spawn_agent gave stays)
 		e.autoTitle(child, task)
 	}
 	e.Emit(child.ProjectID, child.ID, "thread", child, false)
