@@ -273,7 +273,7 @@ Open **Skills** (Ctrl+P → Skills, or the **Skills** pill in the chat's dock; o
 opens over the window, and stays open while a skill is being edited) to view, create, edit and delete skills. Built-in skills are read-only; **Copy to project** makes an editable copy that
 replaces the built-in one.
 
-![The Skills tab: a built-in skill and a project skill](../assets/skills-panel.png)
+![The Skills view: the project's own skill, and the built-in ones folded](../assets/skills-panel.png)
 
 From the terminal:
 
