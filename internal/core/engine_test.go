@@ -528,10 +528,10 @@ func TestSpawnTitle(t *testing.T) {
 		asked                       int32
 	}{
 		{"subscription", sub.ID, "\"Agent title cause.\"", "Agent title cause", 0},
-		{"subscription, none", sub.ID, "", "READ-ONLY investigation", 0},
-		{"subscription, not a title", sub.ID, long, "READ-ONLY investigation", 0},
+		{"subscription, none", sub.ID, "", "READ-ONLY investigation; do not change code", 0},
+		{"subscription, not a title", sub.ID, long, "READ-ONLY investigation; do not change code", 0},
 		{"api", api.ID, "Agent title cause", "Agent title cause", 0},
-		{"api, the task's first line", api.ID, "READ-ONLY investigation; do not change code", "READ-ONLY investigation", 0},
+		{"api, the task's first line", api.ID, "READ-ONLY investigation; do not change code", "READ-ONLY investigation; do not change code", 0},
 		{"api, none", api.ID, "", "Title by model", 1},
 		{"api, not a title", api.ID, long, "Title by model", 1},
 	} {
@@ -555,8 +555,11 @@ func TestSpawnTitle(t *testing.T) {
 			if k < 0 {
 				t.Fatalf("no agent in %q", out)
 			}
-			if got := kids[k].Title; !strings.HasPrefix(got, c.want) || asked.Load() != c.asked {
+			if got := kids[k].Title; got != c.want || asked.Load() != c.asked {
 				t.Errorf("title %q, want %q; model asked %d times, want %d", got, c.want, asked.Load(), c.asked)
+			}
+			if refused := strings.Contains(out, "The title you gave wasn't used"); refused != (c.title == long) {
+				t.Errorf("says the title wasn't used: %v (%s)", refused, out)
 			}
 			evs, _ := e.st.Events("", kids[k].ID, 0, 100)
 			if !slices.ContainsFunc(evs, func(ev store.Event) bool {

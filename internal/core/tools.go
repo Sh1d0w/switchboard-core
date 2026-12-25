@@ -38,7 +38,7 @@ func str(desc string) map[string]any { return map[string]any{"type": "string", "
 
 var allTools = []ToolDef{
 	{"spawn_agent", "Start an agent with its own container and git branch to do one self-contained task. Returns the agent's id. Its report, and any question it has, arrive as messages: a coordinator ends its turn and is woken by them; another agent waits with wait_for_messages. More work on what an agent you started already did (a fix, a screenshot or video of it, more tests) goes to that agent with send_message instead while it can take it (a coordinator's state note says so on its line): it goes on in its own workspace and branch, with what it learned.",
-		obj(map[string]any{"role": str("Short role name, e.g. 'tester', 'backend', 'reviewer'"), "task": str("Complete task description: goal, relevant files, constraints, definition of done"), "title": str("Optional: the agent's title, which the user sees: 2 to 6 words naming the work (e.g. 'Fix login redirect'), without constraints such as read-only (those go in the task). Left out: a title made from the task"),
+		obj(map[string]any{"role": str("Short role name, e.g. 'tester', 'backend', 'reviewer'"), "task": str("Complete task description: goal, relevant files, constraints, definition of done"), "title": str("Optional: the agent's title, which the user sees: 2 to 6 words naming the work (e.g. 'Fix login redirect'), without constraints such as read-only (those go in the task). Give one: without it, an agent on a Claude subscription is titled with its task's first line, cut short"),
 			"model":   str("Optional: a model id or name from \"Models you can give agents\" (e.g. 'Opus 5.5'), or the id in a model the user mentioned ([model \"…\" on account \"…\", id \"…\"] in the user's own message). Left out: the project's default agent model, or yours when none is set; in the coordinator, the model the user mentioned when no agent was started on it yet (with several, or once one runs it, name the model). \"default\": that default although the user mentioned a model (work the mention isn't for)"),
 			"effort":  map[string]any{"type": "string", "enum": effortLevels, "description": "Optional: the agent's reasoning effort, only when the user asked for one; a level its model takes (\"Models you can give agents\" lists them). Left out: the project's effort for its default agent model when it runs that and one is set, else yours when it runs your model, else its model's default"},
 			"pending": str("Optional: the id of the pending spawn (ps_…, from Switchboard's state note) this agent is for, when you start one; it's then no longer listed. Without it, only a pending spawn with the very same task is")}, "role", "task")},
@@ -440,6 +440,9 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			if p := e.pendingStarted(t, child, s("task"), s("pending")); p != nil {
 				out += fmt.Sprintf(" It takes the place of pending spawn %s%s, which is no longer listed.", p.ID, roleTag(p.Role))
 			}
+		}
+		if s("title") != "" && prep == nil {
+			out += " The title you gave wasn't used: a title is 2 to 6 plain words, no paths, code or sentences."
 		}
 		out += e.spawnModelLine(t, child, why)
 		if t.Kind == "orchestrator" && rt != nil {
@@ -1410,7 +1413,7 @@ func (e *Engine) spawnWith(parent *store.Thread, role, task, modelID string, gra
 
 // spawnPrepared is spawnWith; prep, when given, completes the helper before it's stored
 // (an automation's run: its title, automation and repositories are written with it, so
-// nothing can start it without them).
+// nothing can start it without them; spawn_agent's title).
 // effort is the agent's reasoning effort: a level its model takes, or "" for the project's for
 // its default agent model, else its parent's when it runs the parent's model (else none).
 // userFiles (a spawn_agent call): a task naming no file gets the user's latest ones (handFiles),
