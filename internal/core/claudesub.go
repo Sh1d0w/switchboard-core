@@ -139,8 +139,17 @@ func claudeSubEnv() []string {
 
 // agentProvider is OpenCode's provider entry for a kind that runs on one of OpenCode's built-in
 // providers (k.agent), and its id: Claude Agent takes the gateway's address without the version
-// path (Claude Code adds /v1/messages) and the chat's models as configured ones.
+// path (Claude Code adds /v1/messages) and the chat's models as configured ones. They have no
+// output limit: OpenCode 2.6 makes it Claude Code's max_tokens, and Claude Code fails a reply
+// that passes it (without one it asks for the model's own, as before).
 func agentProvider(k providerKind, base string, models map[string]any) (string, map[string]any) {
+	for _, m := range models {
+		if entry, ok := m.(map[string]any); ok {
+			if limit, ok := entry["limit"].(map[string]int); ok {
+				delete(limit, "output")
+			}
+		}
+	}
 	return k.agent, map[string]any{"options": map[string]any{"baseURL": base}, "models": models}
 }
 

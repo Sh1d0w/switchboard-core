@@ -559,8 +559,8 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 | What | Value | Source |
 |---|---|---|
 | Context size when unknown | 128,000 tokens | `internal/store/store.go:235-238` |
-| Room kept for a reply | a quarter of the context, at most 32,768 tokens | `internal/core/agentcfg.go:33-34` |
-| Compaction | on: the conversation is summarised as it nears the limit, old tool output pruned first | `internal/core/agentcfg.go:96-99`, `internal/core/agentcfg.go:133-134` |
+| Room kept for a reply | a quarter of the context, at most 32,768 tokens; on a Claude subscription it only sets when the conversation is summarised, and Claude Code sets the reply's length | `internal/core/agentcfg.go` (`outputLimit`) |
+| Compaction | on: the conversation is summarised as it nears the limit | `internal/core/agentcfg.go` (`compactAt`, `compactReserve`) |
 | `RULES.md` given to every agent | whole, up to 16,000 bytes; past that, a note of how many rules are left out | `internal/core/memlayout.go` (`maxRulesPreamble`) |
 | Memory recalled with a message | at most 3 passages, 1,800 bytes (700 each), from the first 1,500 bytes of the message | `internal/core/memrecall.go` |
 | A report in the work log | about 2,400 bytes | `internal/core/worklog.go` (`workEntryMax`) |

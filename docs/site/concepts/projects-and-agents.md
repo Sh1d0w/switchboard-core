@@ -244,9 +244,10 @@ parent's published branch. It:
   branch is published just before, and Switchboard records the commits the report was made
   at (what the coordinator's `accept` takes).
 
-Agents are titled from their task, appear under the project in the sidebar, and are
-**archived** when they finish. The title is the first line of the task at first, then a
-2-to-6-word name the agent's own model writes. That request hands it the task as quoted
+Agents appear under the project in the sidebar and are **archived** when they finish. The chat
+that starts an agent can give it a title of 2 to 6 words. Without one, the title is the first
+line of the task at first, then a 2-to-6-word name the agent's own model writes (a Claude
+subscription's isn't asked: the first line stays). That request hands it the task as quoted
 material to name, not to do, and an answer that reads like work on the task (a code block,
 JSON, "I'll start by…", "Let me…", or more than ten words) is thrown away: the agent keeps
 the first-line title. A small model given the bare task used to start on it, and its first

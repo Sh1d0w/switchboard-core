@@ -256,6 +256,12 @@ func TestClaudeSubChatConfig(t *testing.T) {
 	if cfg.Model != "claude-agent/claude-sonnet-5-5" || ca.Models["claude-sonnet-5-5"] == nil {
 		t.Errorf("model %q, models %v", cfg.Model, ca.Models)
 	}
+	for n, m := range ca.Models { // (an output limit would cut Claude Code's replies: agentProvider)
+		lim, _ := m["limit"].(map[string]any)
+		if lim["context"] == nil || lim["output"] != nil {
+			t.Errorf("%s: limit %v, want a context and no output", n, lim)
+		}
+	}
 	spec, err := e.chatSpec(context.Background(), th, p)
 	if err != nil {
 		t.Fatal(err)

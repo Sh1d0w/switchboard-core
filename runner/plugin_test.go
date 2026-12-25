@@ -56,6 +56,13 @@ await before(bev);
 const cev = { command: bev.input.command, shell: "bash", env: {} };
 await create(cev);
 await run("sh", { content: [{ type: "text", text: "y".repeat(51000) }], metadata: { truncated: true }, output: { exitCode: 124 } });
+// a timeout past the 10 minutes OpenCode allows a foreground call: set again where it isn't cut
+const lev = { tool: "shell", id: "long", input: { command: "make", timeout: 1200000 } };
+await before(lev);
+const lcev = { command: lev.input.command, shell: "bash", env: {}, timeout: 600000 };
+await create(lcev);
+await run("long", { content: [{ type: "text", text: "ok" }], metadata: { truncated: false }, output: { exitCode: 0 } });
+out.long.timeout = lcev.timeout;
 console.log(JSON.stringify(out));
 srv.close();
 `
@@ -66,7 +73,10 @@ srv.close();
 	if err != nil {
 		t.Fatalf("%v: %s", err, raw)
 	}
-	var got map[string]struct{ URL, Text string }
+	var got map[string]struct {
+		URL, Text string
+		Timeout   int
+	}
 	if err := json.Unmarshal(raw, &got); err != nil {
 		t.Fatalf("%v: %s", err, raw)
 	}
@@ -105,5 +115,8 @@ srv.close();
 	sh := got["sh"].Text
 	if !strings.Contains(sh, "ran past its timeout of 1 s") || !strings.Contains(sh, "MAIL") || b >= 51200 || b < 50500 {
 		t.Errorf("a timed-out shell call near the cap: room %d, text end %q", b, sh[max(0, len(sh)-300):])
+	}
+	if got["long"].Timeout != 1_230_000 {
+		t.Errorf("a 20 minute shell call: OpenCode's timeout %d ms, want 1230000 (after ours)", got["long"].Timeout)
 	}
 }

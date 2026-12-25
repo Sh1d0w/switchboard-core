@@ -229,7 +229,7 @@ func compactionPrompt(messages json.RawMessage) (ask, lead bool) {
 }
 
 const (
-	compactionAsk  = "You MUST summarize the conversation above into a structured summary" // 2.x (2.4.3, 2.5.1)
+	compactionAsk  = "You MUST summarize the conversation above into a structured summary" // 2.x (2.4.3 to 2.6.3)
 	compactionLead = "Here is the conversation so far:"                                    // 1.19.6
 )
 
