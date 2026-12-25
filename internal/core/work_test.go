@@ -362,6 +362,12 @@ func TestWorkReadyWaitsForStartedReviewer(t *testing.T) {
 	is("the next one called off", false, false, stageSkipped, stageFailed)
 	set(second, "idle")
 	is("reviewing again", false, false, stageWaiting, stageFailed)
+	verdict(first, "")
+	b.see(a.ID)
+	is("the first reports again, without a verdict", false, false, stageWaiting, stageFailed)
+	verdict(second, "")
+	b.see(a.ID)
+	is("the next one gave no verdict", false, false, checkReported, stageFailed)
 	verdict(second, verdictPass)
 	is("passed", true, true, stagePassed)
 }
@@ -385,6 +391,9 @@ func TestStartedCheckersVerdict(t *testing.T) {
 		if v, err := b.e.stageVerdict(rev, map[string]any{"verdict": in}); v != want || err != nil {
 			t.Errorf("verdict %q = %q, %v", in, v, err)
 		}
+	}
+	if _, err := b.e.stageVerdict(rev, map[string]any{"verdict": "maybe"}); err == nil {
+		t.Error("an unknown verdict was taken")
 	}
 	if v, err := b.e.stageVerdict(impl, map[string]any{"verdict": "fail"}); v != "" || err != nil {
 		t.Errorf("an implementer's verdict = %q, %v", v, err)

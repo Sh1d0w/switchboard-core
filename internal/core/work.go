@@ -815,7 +815,8 @@ func (e *Engine) workChecks(c *WorkCard, p *workPiece, coordinator string) bool 
 const checkReported = "reported"
 
 // foldedChecks: how the reviewers and testers the coordinator started stand. One that reported
-// before another of its kind was started, and reported too, no longer counts.
+// before another of its kind was started, and reported too, no longer counts; one that found
+// something counts until a pass, as a report may come without a verdict.
 func (e *Engine) foldedChecks(folded []*store.Thread, coordinator string) []stageState {
 	type check struct {
 		stageState
@@ -834,6 +835,11 @@ func (e *Engine) foldedChecks(folded []*store.Thread, coordinator string) []stag
 		case err == nil:
 			_ = json.Unmarshal(ev.Payload, &m)
 			k.reported = ev.TS
+			if m.Verdict == "" {
+				if at := e.standingFail(t.ID, coordinator); at > 0 {
+					m.Verdict, k.reported = verdictFail, at
+				}
+			}
 		case !errors.Is(err, store.ErrNotFound): // (not known to have passed: not ready)
 			log.Printf("work card: %s's report: %v", t.ID, err)
 			all = append(all, k)
@@ -860,13 +866,28 @@ func (e *Engine) foldedChecks(folded []*store.Thread, coordinator string) []stag
 	var out []stageState
 	for _, k := range all {
 		again := k.reported > 0 && k.State != stageRunning && k.State != stageWaiting && slices.ContainsFunc(all, func(o check) bool {
-			return o.Stage == k.Stage && o.started > k.reported && o.reported > 0
+			return o.Stage == k.Stage && o.started > k.reported && o.reported > 0 && (k.State != stageFailed || o.State == stagePassed)
 		})
 		if !again {
 			out = append(out, k.stageState)
 		}
 	}
 	return out
+}
+
+// standingFail: when a checker last failed the work, if no later pass of its own took that back (0 none).
+func (e *Engine) standingFail(id, coordinator string) int64 {
+	last := func(verdict string) store.Event {
+		ev, err := e.st.LatestEventWith(id, "agent_message", map[string]string{"from": id, "to": coordinator, "kind": "report", "verdict": verdict})
+		if err != nil {
+			return store.Event{}
+		}
+		return *ev
+	}
+	if fail := last(verdictFail); fail.ID > last(verdictPass).ID {
+		return fail.TS
+	}
+	return 0
 }
 
 // workStageCache keeps what stageStates answered for the cards: it reads thousands of a chat's

@@ -1012,7 +1012,10 @@ func (e *Engine) stageVerdict(t *store.Thread, a map[string]any) (string, error)
 	stage := consultStage(t)
 	v, _ := a["verdict"].(string)
 	v = strings.ToLower(strings.TrimSpace(v))
-	if e.startedChecker(t) != "" && (v == "" || v == verdictPass || v == verdictFail) {
+	if e.startedChecker(t) != "" {
+		if v != "" && v != verdictPass && v != verdictFail {
+			return "", errors.New("verdict is \"pass\" or \"fail\", or left out when your task wasn't to review or test another agent's work")
+		}
 		return v, nil
 	}
 	if stage == "" || stage == stagePlanner {
