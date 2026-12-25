@@ -934,6 +934,7 @@ type consultSeams struct {
 	beforeLaunch func(id string)                        // startGuest, between its looks and launchGuest
 	lookup       func(id string) (*store.Thread, error) // reading a chat (threadFor: ctlHandler, hostOf, takeBackGuest): a store failing
 	record       func(key string) (string, error)       // reading a consult's record (consultRecErr): a store failing
+	beforeIdle   func()                                 // wait_for_messages, between its look at the mail and its look at who works
 }
 
 // localHostUp: whether a local chat's container runs; err: Docker couldn't tell.
@@ -1349,6 +1350,8 @@ func consultOutcome(status string) string {
 // short), under the consult's lock: its runner stopped, its record and the chats told.
 func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone, cut bool) {
 	id := c.ID
+	e.consultWatch.Store("ending:"+id, true)
+	defer e.consultWatch.Delete("ending:" + id)
 	// nothing reaches it any more, and nothing it waited on stays
 	e.starts.giveUp(id)
 	_ = e.st.DropMail(id)

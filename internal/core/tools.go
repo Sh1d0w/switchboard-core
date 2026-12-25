@@ -401,6 +401,10 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		raw, _ = json.Marshal(a)
 	}
 	switch name {
+	case "spawn_agent", "request_consult": // (not send_message: one to its parent gives no agent work)
+		defer rt.forgetIdle()
+	}
+	switch name {
 	case "spawn_agent":
 		model, why, err := e.spawnModelArg(t, s("model"), s("pending"))
 		if err != nil {
@@ -488,6 +492,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		deadline := time.NewTimer(time.Duration(timeout) * time.Second)
 		defer deadline.Stop()
 		gen := rt.generation()
+		timedOut := false
 		for {
 			ch := rt.wait()
 			if rt.generation() != gen { // the chat was stopped; leave the cancel for the runner
@@ -555,20 +560,34 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				}
 				// mail waiting for the next turn, already pointed at this turn: no idle summary
 			}
-			kids, busy := e.helpersAtWork(t)
-			if !busy && (len(kids) > 0 || queued > 0) && rt.sayIdleNow() {
-				if queued > 0 { // nothing else is on its way: say so now, not after the timeout
+			if timedOut {
+				if queued > 0 {
 					return e.waitSummaryQueued(queued), nil
 				}
-				return e.waitSummary(t), nil // nothing is on its way: don't sit out the timeout
+				return e.waitSummary(ctx, t), nil
+			}
+			if s := e.consultSeams; s != nil && s.beforeIdle != nil {
+				s.beforeIdle()
+			}
+			kids, busy := e.helpersAtWork(t)
+			if !busy {
+				select {
+				case <-ch: // (a report came since the look at the mail, and its agent is done)
+					continue
+				default:
+				}
+			}
+			if !busy && (len(kids) > 0 || queued > 0) && rt.sayIdleNow() {
+				if queued > 0 { // nothing else is on its way: say so now, not after the timeout
+					markIdle(ctx)
+					return e.waitSummaryQueued(queued), nil
+				}
+				return e.waitSummary(ctx, t), nil // nothing is on its way: don't sit out the timeout
 			}
 			select {
 			case <-ch:
 			case <-deadline.C:
-				if queued > 0 {
-					return e.waitSummaryQueued(queued), nil
-				}
-				return e.waitSummary(t), nil
+				timedOut = true // (a last look at the mail: it may have come just now)
 			case <-ctx.Done():
 				return "Interrupted.", nil
 			}
@@ -1226,6 +1245,9 @@ func (e *Engine) helpersAtWork(t *store.Thread) ([]store.Thread, bool) {
 // consultEnding: the word that this consult ended is on its way: it's being shut down, or it's a
 // stage whose turn ended (consultTurnEnded asks it for its report or ends it).
 func (e *Engine) consultEnding(k *store.Thread) bool {
+	if _, on := e.consultWatch.Load("ending:" + k.ID); on { // (its asker isn't told yet)
+		return true
+	}
 	closing := k.Consult == consultEnded && time.Since(time.UnixMilli(k.Updated)) < time.Minute
 	return (closing || k.Consult == consultWorking && consultStage(k) != "") && e.consultRec(k.ID).Outcome == ""
 }
@@ -1246,10 +1268,33 @@ func (rt *threadRT) sayIdleNow() bool {
 	return true
 }
 
+// forgetIdle: an agent was started: the last word that none is at work no longer counts.
+func (rt *threadRT) forgetIdle() {
+	if rt == nil {
+		return
+	}
+	rt.mu.Lock()
+	rt.toldIdle = time.Time{}
+	rt.mu.Unlock()
+}
+
+// markIdle: a wait says no helper is at work (the runner asks again if one started: runner/starts.ts).
+type idleKey struct{}
+
+func withIdle(ctx context.Context, idle *bool) context.Context {
+	return context.WithValue(ctx, idleKey{}, idle)
+}
+
+func markIdle(ctx context.Context) {
+	if p, ok := ctx.Value(idleKey{}).(*bool); ok {
+		*p = true
+	}
+}
+
 // waitSummary is wait_for_messages' answer when nothing came. With no helper at work (none
 // running, starting or with messages waiting to start it) nothing is on its way: saying
 // "wait again" then kept an orchestrator waiting on idle helpers for good.
-func (e *Engine) waitSummary(t *store.Thread) string {
+func (e *Engine) waitSummary(ctx context.Context, t *store.Thread) string {
 	kids, busy := e.helpersAtWork(t)
 	if len(kids) == 0 {
 		return "No new messages yet."
@@ -1280,8 +1325,22 @@ func (e *Engine) waitSummary(t *store.Thread) string {
 	if t.Kind == "sub" { // a helper with helpers of its own answers to its parent
 		next = "Finish your task with what they gave you (team_status shows what each said) and report it, or tell your parent what you need."
 	}
+	markIdle(ctx)
 	return "No new messages. None of your agents is working (" + strings.Join(s, "; ") + "), so nothing is on its way from them: " +
-		"don't wait again. " + next + " If an agent (or anyone else) writes later, its message starts a new turn for you."
+		"don't wait again. " + e.deliveredReports(t) + next + " If an agent (or anyone else) writes later, its message starts a new turn for you."
+}
+
+// deliveredReports names the consult reports the chat was handed and hasn't acknowledged.
+func (e *Engine) deliveredReports(t *store.Thread) string {
+	var ids []string
+	for _, c := range e.unackedConsults(t, true) {
+		ids = append(ids, fmt.Sprintf("%s%s (mail #%d)", c.ID, roleTag(c.Role), e.consultRec(c.ID).Report))
+	}
+	if len(ids) == 0 {
+		return ""
+	}
+	return "You were already given the report of " + strings.Join(ids, ", ") + ": if you don't have it, read it again with switchboard_read_mail " +
+		"and its mail id; act on it, then call switchboard_ack_consult. "
 }
 
 // leanChat: a project's main chat, its orchestrator, which gives all code work to helpers.
