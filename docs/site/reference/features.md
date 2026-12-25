@@ -550,7 +550,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 - **Behaviour:**
   - Every request carries the whole conversation, so the harness keeps it small and reads it rarely.
-    - Agents use their model's whole window and compact at 92.5% of it (earlier when a small window needs more room for a reply: the reserve is never less than the reply's room plus the largest tool step). The coordinator keeps 8k for a reply, since its conversation lives long and it only plans and delegates; its context gauge shows its window.
+    - Agents use their model's whole window and compact at 92.5% of it (earlier when a small window needs more room for a reply: the reserve is never less than the reply's room plus the largest tool step). The coordinator keeps 8k for a reply, since its conversation lives long and it only plans and delegates (on a Claude subscription these sizes only set when it compacts: a reply's length is Claude Code's own); its context gauge shows its window.
     - The coordinator acknowledges, then ends its turn, rather than waiting in a loop: its agents' reports, their questions and the user's messages start new turns.
     - An approval that was carried out ("approved and done") is a note: it goes with the coordinator's next turn rather than starting one.
     - So that nothing is left hanging, an agent whose turn ends before it reported, without a word to its coordinator, or whose start fails, makes Switchboard tell the coordinator (with the agent's last words), which then tells the user.

@@ -144,7 +144,11 @@ func claudeSubEnv() []string {
 // that passes it (without one it asks for the model's own, as before).
 func agentProvider(k providerKind, base string, models map[string]any) (string, map[string]any) {
 	for _, m := range models {
-		delete(m.(map[string]any)["limit"].(map[string]int), "output")
+		if entry, ok := m.(map[string]any); ok {
+			if limit, ok := entry["limit"].(map[string]int); ok {
+				delete(limit, "output")
+			}
+		}
 	}
 	return k.agent, map[string]any{"options": map[string]any{"baseURL": base}, "models": models}
 }

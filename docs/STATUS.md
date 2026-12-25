@@ -122,8 +122,9 @@ were not re-reviewed.
 
 OpenCode compacts a conversation only when it knows the model's context size, so every
 model now has one (endpoint-reported, user-set, or a 128k default) with room for the reply
-(a quarter of the context, at most 32k). Compaction is explicit in the agent config (auto,
-with old tool output pruned first). The gateway recognises OpenCode's compaction request
+(a quarter of the context, at most 32k; on a Claude subscription that only sets when it
+compacts, and Claude Code sets the reply's length). Compaction is explicit in the agent
+config (auto). The gateway recognises OpenCode's compaction request
 (its "anchored summary" prompt) and tells the chat, which folds the summary into a
 "Context compacted" line. Verified live with a 24k limit: the agent compacted and finished
 its task. Per-chat stats (context used, tokens/s, time to first token) come from the

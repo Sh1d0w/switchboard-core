@@ -105,7 +105,8 @@ Every model has a context size: what the endpoint reports, the one you set, or a
 **128k** (shown as `ctx ?`). Set it with the `ctx` field next to the model (4,096 to
 10,000,000 tokens; empty uses the endpoint's).
 
-Agents keep room for a reply (a quarter of the context, at most 32k tokens). As the
+Agents keep room for a reply (a quarter of the context, at most 32k tokens; on a Claude
+subscription a reply can be longer, up to Claude Code's own limit). As the
 conversation nears the limit, the agent summarises it and carries on; the chat shows a
 "Context compacted…" line you can expand. Changing a model's context size reloads running
 chats' agents after their current turn, keeping the conversation.
