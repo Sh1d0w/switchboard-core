@@ -402,6 +402,15 @@ func TestStartedCheckersVerdict(t *testing.T) {
 	}
 }
 
+func TestCheckerStage(t *testing.T) {
+	for role, want := range map[string]string{"reviewer": stageReviewer, "Code Reviewer": stageReviewer, "security-review": stageReviewer,
+		"qa": stageTester, "web-tester": stageTester, "planner": stagePlanner, "preview-builder": "", "review-tooling": "", "implementer": "", "": ""} {
+		if got := checkerStage(role); got != want {
+			t.Errorf("role %q = %q, want %q", role, got, want)
+		}
+	}
+}
+
 // stagedProject sets a reviewer stage.
 func (b *workBench) stagedProject() {
 	b.Helper()

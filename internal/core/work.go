@@ -329,8 +329,8 @@ func addTree(m map[string]*store.Thread, t *store.Thread, kids map[string][]*sto
 
 // checkerStage: the part an agent has in another's work, by its role ("" none).
 func checkerStage(role string) string {
-	switch r := strings.ToLower(role); {
-	case strings.Contains(r, "review"):
+	switch r := strings.Join(strings.Fields(strings.ToLower(role)), "-"); {
+	case r == "review" || r == stageReviewer || strings.HasSuffix(r, "-review") || strings.HasSuffix(r, "-reviewer"):
 		return stageReviewer
 	case r == stageTester || strings.HasSuffix(r, "-tester") || r == "qa":
 		return stageTester
