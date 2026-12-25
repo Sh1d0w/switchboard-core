@@ -1190,6 +1190,9 @@ Unless `allow_other` is false (always true for `text`), **Something else…** op
 
 Behaviour to copy:
 
+- The question is plain text, line breaks kept, in which only [artifact links](#artifact-links) and the ids of chats the app knows are links (no other markdown). An artifact link shows the artifact's own title, from the open project's list; an artifact that isn't in it (another project's, a deleted one) keeps the agent's wording, and a link with none its id. A click or tap opens it, with the pointing hand over it on the desktop.
+- In **Needs you**, a link in another project's question opens that project and the question's chat first (only the open project's artifacts open).
+- Where a question shows as plain text (the Dashboard's and the Overview panel's rows, a notification), each artifact link is its name alone, by the same rule.
 - One answer per question: after sending, the card is disabled. If it is still pending 6 s later, it becomes usable again (the answer didn't go through).
 - What was ticked or typed survives the card being rebuilt, kept in memory per inbox id (not saved), and is dropped once answered.
 - A card is pending while its event status is pending and its id is in the inbox. Not pending and no answer: "No longer waiting for an answer." Answered: chosen options stay highlighted, other options are dimmed, and "You answered: …" shows for `text`, `confirm`, or an answer that isn't one of the options.
