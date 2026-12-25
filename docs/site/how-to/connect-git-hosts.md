@@ -41,16 +41,30 @@ asking only for:
 
 | Permission | Why |
 |---|---|
-| **Contents** · read & write | Clone the repositories you allow, and push agents' branches when you say so |
+| **Contents** · read & write | Clone the repositories you allow, and push the agents' branches ([what needs your permission](push-and-prs.md)) |
 | **Pull requests** · read & write | Open pull requests for finished work, and follow them |
 | **Issues** · read & write | Read and comment on issues |
+| **Workflows** · read & write | Push branches that change GitHub Actions workflows (`.github/workflows`) |
 | **Checks** · read | See whether a pull request's checks pass ([Agents' pull requests](../concepts/pull-requests.md)) |
 | **Commit statuses** · read | The same, for CI that reports statuses |
 | **Metadata** · read | List those repositories |
 
-An app created before Issues, Checks and Commit statuses were added lacks them. In that case
-add them under your app's **Permissions & events** on GitHub and accept the change. Until
-then, checks show as unknown.
+**Workflows lets an agent's push change what GitHub Actions runs.** GitHub may run a changed
+workflow as soon as the branch is pushed, before anyone reviews it. The run gets the secrets the
+repository can use (its own and those its organization shares with it), its self-hosted runners,
+and a `GITHUB_TOKEN`. Started agents push their own branch as a draft pull request without
+asking.
+
+- **To limit it:** protect the default branch, keep the repository's default workflow permission
+  read-only (**Settings → Actions → General**), and keep sensitive secrets in GitHub environments
+  that need a reviewer.
+- **To stop agents changing the workflow files,** set **Workflows** to **No access** on your app:
+  pushes that change one are then refused, and everything else works. Workflows that run a
+  branch's code (its tests, its build scripts) still run what an agent pushed.
+
+Switchboard doesn't ask for **Actions**: that separate permission is for starting, re-running
+and cancelling workflow runs, which it has no tool for. A workflow that runs on push or on pull
+requests starts by itself.
 
 <!-- source: internal/core/connections.go (GitHubManifest) -->
 
@@ -72,6 +86,27 @@ Switchboard reads the app's installations live with the app's key, so repositori
 to the installation on GitHub show up without reconnecting.
 
 <!-- source: internal/api/api.go (connectRoutes) -->
+
+### Add a permission to an app you created earlier
+
+GitHub never gives an existing app new permissions by itself. An app created before Issues,
+Checks, Commit statuses or Workflows were added lacks them: checks show as unknown, and a push
+that changes a workflow is refused. You don't need to reinstall or reconnect it:
+
+1. On GitHub, open **Settings → Developer settings → GitHub Apps**, click **Edit** next to your
+   Switchboard app, then **Permissions & events**. (An organization's app is under the
+   organization's settings.)
+2. Under **Repository permissions**, set what's missing from the table above, such as
+   **Workflows: Read and write**, and click **Save changes**.
+3. Accept it on every account the app is installed on: open **Settings → Applications →
+   Installed GitHub Apps** (an organization: its **Settings → GitHub Apps**), click
+   **Configure** next to the app, and review and accept the requested permissions. GitHub also
+   emails the account's owner. Until then the app keeps its old permissions.
+4. Try again. Switchboard may still hold a GitHub token made before the change, for up to an
+   hour; a push or merge refused for a missing Workflows permission drops it, so the next one
+   uses a new token.
+
+<!-- source: internal/core/upstream.go (workflowPushRefused); internal/core/issues.go (workflowsRefused, githubWorkflowsHint) -->
 
 ### Give the app Switchboard's icon
 
@@ -127,6 +162,7 @@ with a token below. See [Who agents' commits are by](push-and-prs.md#who-agents-
    | **Contents** · read & write | Clone and push agents' branches |
    | **Pull requests** · read & write | Open pull requests for finished work |
    | **Issues** · read & write | Read and comment on issues |
+   | **Workflows** · read & write | Optional: push branches that change GitHub Actions workflows |
    | **Commit statuses** · read | See results that CI reports as statuses |
    | **Metadata** · read | List those repositories (GitHub adds it by itself) |
 

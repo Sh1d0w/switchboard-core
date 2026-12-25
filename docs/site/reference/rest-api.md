@@ -969,7 +969,7 @@ A **connection** is `{id, kind, name, base_url, account, created, ready, detail,
 - `expires` (a token): unix seconds when it expires; absent when it never does. `expiry`: `soon` (within 7 days), `expired`, or absent.
 - `ready` is false, with `error` saying why, when a GitHub App isn't installed anywhere, or when GitHub rejects a token (revoked, expired, or a classic token without the `repo` scope). A token is checked with GitHub at most once a minute (at most 5 seconds each; a rate limit or an unreachable GitHub doesn't count against it).
 
-`POST /api/v1/connections/github/token` takes `{"name": "Work", "token": "github_pat_..."}`. The token is checked with GitHub (its account and expiry; a classic token needs the `repo` scope) and answers `201` with the connection. A fine-grained token needs, on the repositories it's for: Contents read and write, Pull requests read and write, Issues read and write, Commit statuses read.
+`POST /api/v1/connections/github/token` takes `{"name": "Work", "token": "github_pat_..."}`. The token is checked with GitHub (its account and expiry; a classic token needs the `repo` scope) and answers `201` with the connection. A fine-grained token needs, on the repositories it's for: Contents read and write, Pull requests read and write, Issues read and write, Commit statuses read; and Workflows read and write to push changes to GitHub Actions workflows.
 
 `PATCH /api/v1/connections/{id}` takes `{"name": "Personal"}`, `{"token": "..."}` or both, and answers `200` with the connection. A new token is checked first and must be the same account's (GitHub or GitLab); a GitHub App connection has no token to replace. The name and the token change together or not at all.
 

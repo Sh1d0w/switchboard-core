@@ -1,6 +1,6 @@
 ---
 title: Push and open pull requests
-description: Get agents' work onto GitHub or GitLab, with your permission on the message or an approval of the exact commit.
+description: Get agents' work onto GitHub or GitLab, as the agents' own draft pull requests, with your permission on the message, or by approving the exact commit.
 sidebar_position: 8
 tags: [how-to, git]
 ---
@@ -18,6 +18,11 @@ container. They ask Switchboard instead, with two tools:
 <!-- source: internal/core/tools.go:74-77,395-425 -->
 
 You need a [connected Git host](connect-git-hosts.md) for the repository.
+
+**An agent the coordinator started needs no permission for its own work:** it opens a draft pull
+request of its own branch, and pushes to that branch while the request is open
+([Agents' pull requests](../concepts/pull-requests.md)). The rest of this page is for everything
+else: a plain chat, another branch, or a request that isn't a draft.
 
 ## The quick way: allow it in your message
 
@@ -45,15 +50,15 @@ branch.
 The coordinator has no branch, so it can't push. Ask it anyway: *"Merge the agents' work,
 run the tests, and open a PR."* With the chips on your message, it passes your permission on
 to the integrator agent it starts for this, which pushes its own branch without asking.
-Without the chips, the approval card appears in the coordinator's tree, and the coordinator
-hears the result.
+Without the chips, the integrator can still open its own draft; anything else becomes an approval
+card in the coordinator's tree, and the coordinator hears the result.
 
 <!-- source: internal/core/tools.go:353-356; internal/core/base.go:38-48 -->
 
 ## Without permission: approve the exact commit
 
-If your message didn't allow it, or the agent wants to push to a branch other than its own,
-you get an **approval card** in the chat and under **Needs you**:
+If your message didn't allow it (and it isn't a started agent's own draft), or the agent wants to
+push to a branch other than its own, you get an **approval card** in the chat and under **Needs you**:
 
 - it names the repository, branch and the **exact commit** Switchboard staged;
 - **Show changes** unfolds that commit's diff, read from Switchboard's staged copy: what
@@ -120,5 +125,9 @@ imperative, link the issue") and every agent follows them.
   It needs an agent; ask it to have one do it.
 - **The push was rejected by the remote**: branch protection, or the GitHub App isn't
   installed on that repository. Check the installation on GitHub.
+- **"it changes a GitHub Actions workflow (…), which needs the Workflows permission"**: the GitHub App
+  was created before Switchboard asked for it, or the token lacks it.
+  [Add it to the app](connect-git-hosts.md#add-a-permission-to-an-app-you-created-earlier), or
+  edit the token, and push again.
 - **No chips appear**: they show only when your text mentions push, publish, a pull request,
   a merge request, PR or MR.

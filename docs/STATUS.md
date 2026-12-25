@@ -99,7 +99,8 @@ were not re-reviewed.
 ## Git hosts, pushing and pull requests
 
 - **Connections** (Settings → Git): GitHub via a private GitHub App created from the user's
-  account (manifest flow; Contents + Pull requests write, Metadata read); installations are read
+  account (manifest flow; Contents, Pull requests, Issues and Workflows write, Metadata, Checks and
+  Commit statuses read); installations are read
   live with the app's key. GitLab via a personal access token (`api`, `read_repository`,
   `write_repository`; https only). Tokens are pinned to their own host and reach git only through
   `GIT_CONFIG_*` env of one command; they never enter containers.
@@ -112,7 +113,8 @@ were not re-reviewed.
   the chat's own branch is force-updated.
 - **Permission**: the user's message carries it (composer chips, `swbctl send --allow push,pr`) and
   it lasts exactly for the turn that message starts. Without it — or for any branch other than
-  the chat's own — the user gets an approval card bound to the exact staged commit.
+  the chat's own — the user gets an approval card bound to the exact staged commit. A started
+  agent's draft of its own branch, and pushes to it while the request is open, need neither.
 - **PR/MR**: GitHub pull requests and GitLab merge requests via their APIs, including the
   "already open" case.
 

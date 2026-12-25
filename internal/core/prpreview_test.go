@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -123,6 +124,7 @@ type previewHost struct {
 	merged                          map[string]any
 	fail                            string // a path that answers 500
 	mergeStatus                     int    // the host's answer to the merge (0: 200)
+	mergeMessage                    string // what it says with mergeStatus ("": a missing check)
 	commitReads                     int
 	signed                          *signedHost // body_html also carries a signed image (a new jwt each read)
 }
@@ -228,7 +230,8 @@ func (f *previewHost) handler(t *testing.T) http.Handler {
 			b, _ := io.ReadAll(r.Body)
 			if f.mergeStatus != 0 {
 				w.WriteHeader(f.mergeStatus)
-				_, _ = w.Write([]byte(`{"message":"Required status check \"build\" is expected."}`))
+				b, _ := json.Marshal(map[string]string{"message": cmp.Or(f.mergeMessage, `Required status check "build" is expected.`)})
+				_, _ = w.Write(b)
 				return
 			}
 			_ = json.Unmarshal(b, &f.merged)
@@ -770,6 +773,19 @@ func TestChecksGatePendingNote(t *testing.T) {
 		g, _, _ := prGates(p)
 		if g[1].Key != "checks" || g[1].Detail != want {
 			t.Errorf("note %q: %+v", note, g[1])
+		}
+	}
+}
+
+// A merge GitHub refuses because the request changes a workflow says which permission is missing.
+func TestMergePullRefusedForWorkflows(t *testing.T) {
+	for _, status := range []int{403, 405, 422} {
+		f := &previewHost{head: "abc123", checks: "passing", mergeable: "clean", review: "APPROVED", mergeStatus: status,
+			mergeMessage: "refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope"}
+		e, p := previewFixture(t, f)
+		_, err := e.MergePull(context.Background(), p.ID, "app", 9, "abc123", "squash")
+		if err == nil || !strings.Contains(err.Error(), "the workflow scope at https://github.com/settings/tokens") {
+			t.Errorf("%d: got %v", status, err)
 		}
 	}
 }

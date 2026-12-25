@@ -67,7 +67,7 @@ manage the daemon.
 
 **GitHub**:
 1. Pick the GitHub card → **Create app on GitHub**. Your browser opens GitHub; confirm the
-   app name. It's private to your account (Contents and Pull requests read & write).
+   app name. It's private to your account (Contents, Pull requests, Issues and Workflows read & write).
 2. GitHub then asks where to install it: choose all or some repositories.
 3. Come back to Switchboard: the steps tick over to “Ready” by themselves.
 

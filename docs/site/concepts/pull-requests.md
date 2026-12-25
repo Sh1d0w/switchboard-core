@@ -88,11 +88,8 @@ same change — and in your report, so one request doesn't double-report the sam
 
 Reading checks needs the GitHub App's **Checks** and **Commit statuses** read permissions. An app
 created before this feature lacks them, and its requests show checks as **unknown**; state,
-conflicts and reviews still work. To add them:
-1. Open GitHub → Settings → Developer settings → GitHub Apps → your Switchboard app →
-   Permissions & events.
-2. Set **Checks: Read** and **Commit statuses: Read**, then save.
-3. Accept the change on the installation when GitHub asks.
+conflicts and reviews still work. To add them, follow
+[Add a permission to an app you created earlier](../how-to/connect-git-hosts.md#add-a-permission-to-an-app-you-created-earlier).
 
 A new app gets both from the start.
 

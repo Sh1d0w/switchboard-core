@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -158,8 +159,10 @@ func TestGitHubSetupNames(t *testing.T) {
 		t.Fatal("state is single use")
 	}
 	perms := GitHubManifest("https://x")["default_permissions"].(map[string]string)
-	if perms["issues"] != "write" {
-		t.Fatalf("manifest lacks issues: %v", perms)
+	want := map[string]string{"contents": "write", "pull_requests": "write", "issues": "write", "workflows": "write",
+		"metadata": "read", "checks": "read", "statuses": "read"}
+	if !maps.Equal(perms, want) {
+		t.Fatalf("manifest permissions: %v, want %v", perms, want)
 	}
 }
 

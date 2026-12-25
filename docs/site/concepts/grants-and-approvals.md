@@ -8,8 +8,12 @@ tags: [concepts, security, git]
 # Grants and approvals
 
 Agents work freely inside their containers, but publishing code to GitHub or GitLab leaves
-the sandbox. Switchboard lets that happen in exactly two ways: **your message granted it**,
-or **you approved the exact commit**.
+the sandbox. Switchboard lets that happen in two ways: **your message granted it**, or **you
+approved the exact commit**.
+
+One thing needs neither: a started agent opens a **draft** pull request of its **own branch**, and
+pushes to that branch while the request is open ([Agents' pull requests](pull-requests.md)). An
+automation's agents don't: they follow the automation's own switches.
 
 ## Why permission comes from your message, not the agent
 
@@ -63,8 +67,8 @@ Copies of what you tell an agent directly, relayed to the coordinator, never car
 
 ## Approvals
 
-Without a grant, or for any branch other than the chat's own, the agent's request becomes
-an **approval card**:
+Without a grant, or for any branch other than the chat's own, the agent's request (its own draft
+aside) becomes an **approval card**:
 
 1. Switchboard **stages** the branch's current commit first.
 2. The card shows the action (push, or open a PR/MR), the repository and branch, and the
@@ -94,7 +98,9 @@ From the terminal: `swbctl inbox`, then `swbctl approve <inbox-id>` or `swbctl d
 flowchart TD
   a[Agent calls push_branch / open_pull_request] --> lean{Coordinator?}
   lean -- yes --> refuse[Refused: ask an agent]
-  lean -- no --> own{Own branch and<br/>a live grant?}
+  lean -- no --> draft{Started agent, own branch:<br/>a draft, or a push to<br/>its open request?}
+  draft -- yes --> run
+  draft -- no --> own{Own branch and<br/>a live grant?}
   own -- yes --> run[Switchboard pushes / opens the PR]
   own -- no --> stage[Stage the exact commit]
   stage --> card[Approval card: chat + Needs you]

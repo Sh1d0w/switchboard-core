@@ -102,7 +102,10 @@ func (e *Engine) issueTool(ctx context.Context, t *store.Thread, name string, a 
 	switch c.Kind {
 	case "github":
 		out, err := e.issueGitHub(ctx, t, p, r, token, name, a, s, n)
-		if statusOf(err) == 403 {
+		switch {
+		case err != nil && githubWorkflowsRefusal(err.Error()): // (merging a request that changes a workflow)
+			err = fmt.Errorf("%w%s", err, workflowsRefused(c))
+		case statusOf(err) == 403:
 			err = fmt.Errorf("%w%s", err, githubIssuesHint(c))
 		}
 		return out, err
@@ -140,7 +143,7 @@ func mergeable(repo string, num int, word string, merged, closed bool, url strin
 // afterReady: a merge that failed after the request was taken out of draft leaves it ready
 // for review, not merged — the agent is told, so it doesn't think nothing happened.
 func afterReady(readied bool, num int, word string, err error) error {
-	if statusOf(err) == 405 { // the host's answer to an unmergeable request, which says nothing by itself
+	if statusOf(err) == 405 && !githubWorkflowsRefusal(err.Error()) { // the host's answer to an unmergeable request, which says nothing by itself
 		err = fmt.Errorf("%w (the host refuses to merge it: it may still be a draft, or blocked by its checks or a conflict; read_pull_request shows its state)", err)
 	}
 	if !readied {
@@ -740,6 +743,37 @@ func githubIssuesHint(c *store.Connection) string {
 		return " (the token needs the Issues read/write permission: edit it at https://github.com/settings/personal-access-tokens)"
 	}
 	return fmt.Sprintf(" (the GitHub App may lack the Issues permission: grant Issues read/write at %s/permissions, then accept the new permission on the installation)", githubAppSettings(c.Account, sec))
+}
+
+// githubWorkflowsRefusal: GitHub's no to a change under .github/workflows from an app or a
+// token without the permission for it ("refusing to allow a GitHub App to create or update
+// workflow `.github/workflows/ci.yml` without `workflows` permission").
+func githubWorkflowsRefusal(msg string) bool {
+	return strings.Contains(msg, "refusing to allow") && strings.Contains(msg, "workflow")
+}
+
+var githubWorkflowFile = lazyRegexp("workflow `([^`]+)`")
+
+// githubWorkflowsHint says how to grant it: apps created before the manifest asked for
+// Workflows lack it until it's added on the app and accepted on each installation.
+func githubWorkflowsHint(c *store.Connection) string {
+	var sec githubSecret
+	_ = json.Unmarshal(c.Secret, &sec)
+	if sec.isPAT() {
+		if strings.HasPrefix(sec.Token, "ghp_") { // (a classic token: its own page and scopes)
+			return " (give the token the workflow scope at https://github.com/settings/tokens, then try again)"
+		}
+		return " (give the token Workflows read/write at https://github.com/settings/personal-access-tokens, then try again)"
+	}
+	return fmt.Sprintf(" (set Workflows to Read and write at %s/permissions, accept the new permission on the app's installation, then try again)", githubAppSettings(c.Account, sec))
+}
+
+// workflowsRefused is the hint for a push or merge GitHub just refused for want of the
+// permission. It forgets the connection's cached tokens, which may keep the permissions they were
+// made with: the next try gets one with what was accepted since.
+func workflowsRefused(c *store.Connection) string {
+	forgetTokens(c.ID)
+	return githubWorkflowsHint(c)
 }
 
 // prRepoTools work on the chat's own work in one repository; when the agent names none, the
