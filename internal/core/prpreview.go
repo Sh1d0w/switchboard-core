@@ -457,6 +457,9 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 						names = append(names, r.Name)
 					}
 				}
+				if len(names) == 0 { // GitLab, its jobs unreadable
+					names = []string{"the pipeline"}
+				}
 				g[i].Detail = "failing: " + strings.Join(clipList(names, 4), ", ")
 			case "pending":
 				g[i].Detail = "still running"

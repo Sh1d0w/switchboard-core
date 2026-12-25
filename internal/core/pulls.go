@@ -672,6 +672,9 @@ func githubPRStatus(ctx context.Context, cloneURL, token string, number, seenRev
 		if runsErr != nil && st.Checks != "failing" {
 			st.Checks, st.Failing = "unknown", nil
 		}
+		if statusErr != nil && st.Checks == "none" { // (as githubChecks)
+			st.Checks = "unknown"
+		}
 	}
 	// reviews: each reviewer's latest decision, and how many reviews and comments there are
 	var reviews []struct {

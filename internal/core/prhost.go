@@ -285,7 +285,7 @@ func githubChecks(ctx context.Context, base string, h map[string]string, sha str
 		out.State = "unknown"
 		out.Note = "the connection can't read check runs (a fine-grained token needs Checks: read)"
 	}
-	if statusErr != nil && out.State == "none" { // (a failed status may be among the unread ones)
+	if statusErr != nil && out.State == "none" { // (green runs still count: only "nothing ran" needs both reads)
 		out.State = "unknown"
 		out.Note = "the connection can't read commit statuses (it needs Commit statuses: read)"
 	}
@@ -579,7 +579,9 @@ func gitlabChecks(ctx context.Context, proj string, h map[string]string, pl *git
 		Allow    bool    `json:"allow_failure"`
 	}](ctx, fmt.Sprintf("%s/pipelines/%d/jobs", proj, pl.ID), h, 3)
 	if err != nil {
-		out.Note = "the pipeline's jobs are not available on this instance"
+		if out.Note == "" {
+			out.Note = "the pipeline's jobs are not available on this instance"
+		}
 		return out
 	}
 	var traces []func()

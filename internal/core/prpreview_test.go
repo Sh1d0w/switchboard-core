@@ -822,14 +822,17 @@ func TestMergeWithoutChecks(t *testing.T) {
 	}
 }
 
-// GitLab without a pipeline merges too, unless the project requires one.
-func TestGitLabMergeWithoutPipeline(t *testing.T) {
+// GitLab: no pipeline (or a skipped one) merges too, unless the project requires one; a
+// failed or waiting one doesn't, also when its jobs can't be read.
+func TestGitLabMergeByPipeline(t *testing.T) {
 	for _, c := range []struct{ status, pipeline, blocked string }{
 		{"mergeable", "null", ""},
 		{"mergeable", `{"id":5,"status":"skipped","sha":"def"}`, ""},
 		{"mergeable", `{"id":5,"status":"manual","sha":"def"}`, "Checks passing: the pipeline waits for a manual job"},
 		{"ci_must_pass", "null", "GitLab allows it: the project requires a pipeline that passed"},
-		{"ci_must_pass", `{"id":5,"status":"failed","sha":"def"}`, "Checks passing: failing"},
+		{"ci_must_pass", `{"id":5,"status":"failed","sha":"def"}`, "Checks passing: failing: the pipeline"},
+		{"mergeable", `{"id":403,"status":"manual","sha":"def"}`, "Checks passing: the pipeline waits for a manual job"},
+		{"mergeable", `{"id":403,"status":"failed","sha":"def"}`, "Checks passing: failing: the pipeline"},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			switch p := r.URL.EscapedPath(); {
@@ -837,6 +840,8 @@ func TestGitLabMergeWithoutPipeline(t *testing.T) {
 				_, _ = w.Write([]byte(`{"iid":4,"title":"T","state":"opened","sha":"def","updated_at":"u","detailed_merge_status":"` + c.status + `","head_pipeline":` + c.pipeline + `}`))
 			case strings.HasSuffix(p, "/approvals"):
 				_, _ = w.Write([]byte(`{}`))
+			case strings.HasSuffix(p, "/pipelines/403/jobs"):
+				w.WriteHeader(403)
 			default:
 				_, _ = w.Write([]byte(`[]`))
 			}

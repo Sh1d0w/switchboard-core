@@ -693,3 +693,30 @@ func TestGitLabPipelineStates(t *testing.T) {
 		}
 	}
 }
+
+// No check runs and unreadable commit statuses are unknown, as in the preview.
+func TestGitHubPRStatusUnreadableStatuses(t *testing.T) {
+	for code, want := range map[int]string{200: "none", 403: "unknown"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/me/app/pulls/9":
+				_, _ = w.Write([]byte(`{"state":"open","head":{"sha":"abc"}}`))
+			case "/repos/me/app/commits/abc/check-runs":
+				_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
+			case "/repos/me/app/commits/abc/status":
+				w.WriteHeader(code)
+				_, _ = w.Write([]byte(`{"total_count":0,"statuses":[]}`))
+			default:
+				_, _ = w.Write([]byte(`[]`))
+			}
+		}))
+		old := githubAPI
+		githubAPI = srv.URL
+		st, err := githubPRStatus(context.Background(), "https://github.com/me/app.git", "tok", 9, 0)
+		githubAPI = old
+		srv.Close()
+		if err != nil || st.Checks != want {
+			t.Errorf("statuses %d: %+v %v, want %s", code, st, err, want)
+		}
+	}
+}
