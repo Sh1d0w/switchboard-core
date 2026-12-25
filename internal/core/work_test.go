@@ -547,6 +547,14 @@ func TestWorkCheckedAgainLongAfter(t *testing.T) {
 	if b.preview(pr).Mergeable {
 		t.Error("the preview may merge what the review failed")
 	}
+	next := b.agent("implementer", "API again", "y")
+	later := b.pull(next, 215, nil)
+	both := b.agent("reviewer", "Review", "Review "+later.URL+", the follow-up of sb/"+a.ID)
+	if c := b.card(next.ID); c.Pulls[0].Ready || len(c.CheckedBy) != 1 || b.preview(later).Mergeable {
+		t.Errorf("past work named beside it drops the check: %+v", c.CheckedBy)
+	}
+	age(both)
+	age(next)
 	age(rev)
 	if n := len(b.view().Cards); n != 0 || !b.preview(pr).Mergeable {
 		t.Errorf("%d cards, or a hold, for a check archived long ago", n)

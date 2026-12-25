@@ -756,10 +756,11 @@ has the last word.
 
 A mark only moves forward, and `through` is what the client had before it, so news that came after it
 read the list stays new. Marks are the server's, shared by every device. Work done before a server
-first had Work cards isn't new. An archived agent's card stays 7 days once seen (the latest 20), 30
-days while it isn't; or as long as an unarchived check of it hasn't come good. There are at most 60 cards of
-work that is unarchived or has an unarchived check, and 60 of the rest, by the latest change of the work
-or a check of it, and one more for each further one that asks something.
+first had Work cards isn't new. An archived agent's card stays
+30 days, and longer while a check of it is unarchived. One in Earlier goes 7 days after it was archived
+(and only the latest 20 stay), unless an unarchived check of it hasn't come good. There are at most 60
+cards of work that is unarchived or has an unarchived check, and 60 of the rest, by the latest change of
+the work or a check of it, and one more for each further one that asks something.
 
 A change to any card goes out as one ephemeral `work` event per project and burst (see
 [Events](events.md#work-the-agents-produce)): read the list again. Work cards are additive: no API

@@ -298,7 +298,7 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 		return cmp.Or(b2n(a.Archived)-b2n(b.Archived), cmp.Compare(b.Updated, a.Updated), strings.Compare(a.ID, b.ID))
 	})
 
-	into, err := e.checkersOf(chat, roots, kids, pulls)
+	into, err := e.checkersOf(chat, roots, kids, pulls, old)
 	if err != nil {
 		return nil, err
 	}
@@ -384,8 +384,8 @@ func checkerStage(role string) string {
 // checkersOf: the coordinator's reviewers, testers and planners whose task names exactly one
 // other agent of its (its chat, its branch or its request's address), and that agent. One that
 // names none or several has a card of its own, as does one that names a bare #12: that could
-// be another repository's.
-func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[string][]*store.Thread, pulls []store.PullRequest) (map[string]string, error) {
+// be another repository's. Work archived before old counts only when it's all a task names.
+func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[string][]*store.Thread, pulls []store.PullRequest, old int64) (map[string]string, error) {
 	into := map[string]string{}
 	checkers := map[string]bool{}
 	for _, t := range roots {
@@ -398,11 +398,13 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 	}
 	names := map[string]string{} // what names another agent in a task → the agent
 	of := map[string]string{}    // a chat → the agent whose tree it's in
+	past := map[string]bool{}    // agents archived long ago
 	for _, t := range roots {
 		if checkers[t.ID] {
 			continue
 		}
 		names[t.ID] = t.ID
+		past[t.ID] = t.Archived && t.Updated < old
 		tree := map[string]*store.Thread{}
 		addTree(tree, t, kids)
 		for id := range tree {
@@ -423,7 +425,11 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 		if json.Unmarshal(ev.Payload, &p) != nil || !checkers[p.Child] {
 			continue
 		}
-		if hit := namedIn(p.Task, names); len(hit) == 1 {
+		hit := namedIn(p.Task, names)
+		if len(hit) > 1 { // (past work is named as background, "the follow-up of …")
+			hit = slices.DeleteFunc(hit, func(id string) bool { return past[id] })
+		}
+		if len(hit) == 1 {
 			into[p.Child] = hit[0]
 		}
 	}
