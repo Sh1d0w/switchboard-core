@@ -160,7 +160,7 @@ attachments and images nothing else refers to.
   with a member that isn't archived any more (an agent brought back) is skipped, and the
   apps hear what was deleted and skipped (`archive_deleted`).
 - **A project:** **Project settings → Danger zone → Delete project…**, then **Delete project** in the
-  dialog that asks (it starts on Cancel), or `swbctl project rm <id>`: all its chats,
+  dialog that asks (on the desktop it starts on Cancel), or `swbctl project rm <id>`: all its chats,
   repositories, memory, secrets, schedules, its Docker image and build files, here and on
   every machine.
 

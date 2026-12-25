@@ -1237,10 +1237,11 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### PROJ-005 · Delete a project
 
-- **Behaviour:** Confirm, then everything goes here and on every machine. On the desktop **Delete project…** opens a dialog that names the project and what goes with it; it starts on **Cancel**, and Esc is Cancel.
+- **Behaviour:** Confirm, then everything goes here and on every machine. **Delete project…** opens a dialog that names the project and what goes with it, with **Cancel** and a red **Delete project**; on the desktop it starts on Cancel, and Esc is Cancel (Android: Back).
 - **Acceptance:** deletion needs confirmation and the project disappears from every client.
 - **API / events / tools:** API: `DELETE /projects/{id}`; events: `project_deleted`.
 - **Desktop:** Project settings → Danger zone → Delete project… → Delete project.
+- **Android:** the same.
 - **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`project rm`)
 
 ### PROJ-006 · Repositories the policy doesn't allow
@@ -1909,7 +1910,8 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Behaviour:** Older than 90 (default), 30 or 7 days, or all; skips trees with members brought back; reports what was deleted and skipped.
 - **Acceptance:** the result notice reports deleted and skipped chats.
 - **API / events / tools:** API: `POST /projects/{id}/archive/delete`; events: `archive_deleted`.
-- **Desktop:** hover Archived · N → Delete archived chats….
+- **Desktop:** hover Archived · N → Delete archived chats… → Delete chats.
+- **Android:** the trash icon on Archived · N → Delete chats.
 - **Parity:** Desktop ✅ · Android ◐ · swbctl ☐
 
 ### LIFE-005 · Retention
