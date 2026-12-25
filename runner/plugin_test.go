@@ -61,7 +61,8 @@ const lev = { tool: "shell", id: "long", input: { command: "make", timeout: 1200
 await before(lev);
 const lcev = { command: lev.input.command, shell: "bash", env: {}, timeout: 600000 };
 await create(lcev);
-out.long = { timeout: lcev.timeout };
+await run("long", { content: [{ type: "text", text: "ok" }], metadata: { truncated: false }, output: { exitCode: 0 } });
+out.long.timeout = lcev.timeout;
 console.log(JSON.stringify(out));
 srv.close();
 `
