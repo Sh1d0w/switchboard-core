@@ -832,6 +832,7 @@ func TestGitLabMergeByPipeline(t *testing.T) {
 		{"ci_must_pass", "null", "GitLab allows it: the project requires a pipeline that passed"},
 		{"ci_must_pass", `{"id":5,"status":"failed","sha":"def"}`, "Checks passing: failing: the pipeline"},
 		{"mergeable", `{"id":403,"status":"manual","sha":"def"}`, "Checks passing: the pipeline waits for a manual job"},
+		{"mergeable", `{"id":403,"status":"running","sha":"def"}`, "Checks passing: the pipeline is still running"},
 		{"mergeable", `{"id":403,"status":"failed","sha":"def"}`, "Checks passing: failing: the pipeline"},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

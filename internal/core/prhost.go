@@ -579,7 +579,11 @@ func gitlabChecks(ctx context.Context, proj string, h map[string]string, pl *git
 		Allow    bool    `json:"allow_failure"`
 	}](ctx, fmt.Sprintf("%s/pipelines/%d/jobs", proj, pl.ID), h, 3)
 	if err != nil {
-		if out.Note == "" {
+		switch {
+		case out.Note != "":
+		case out.State == "pending":
+			out.Note = "the pipeline is still running (its jobs are not available on this instance)"
+		default:
 			out.Note = "the pipeline's jobs are not available on this instance"
 		}
 		return out
