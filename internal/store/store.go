@@ -369,8 +369,10 @@ func Open(path string) (*Store, error) {
 	// own (the WAL is, at each checkpoint): a process crash loses nothing, a power cut or OS
 	// crash may lose the last commits, never the database's consistency; what acts outside
 	// the database on a commit's word calls Durable first. (SQLite's default, FULL, synced
-	// every event: 1.5 ms each.)
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=secure_delete(on)&_pragma=synchronous(NORMAL)")
+	// every event: 1.5 ms each.) _txlock immediate: a transaction takes the write lock as it
+	// begins, where busy_timeout waits for it; one that reads first and then writes would fail
+	// at once with SQLITE_BUSY when another connection writes meanwhile.
+	db, err := sql.Open("sqlite", "file:"+path+"?_txlock=immediate&_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=secure_delete(on)&_pragma=synchronous(NORMAL)")
 	if err != nil {
 		return nil, err
 	}
