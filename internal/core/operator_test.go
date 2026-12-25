@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -104,21 +105,46 @@ func TestOperatorPlainLinks(t *testing.T) {
 	}
 }
 
-// The caps: a turn's tool calls, its input tokens, its time, the idle watchdog, the daily cap.
+// A turn's tool calls aren't limited, over many steps or in one: every call runs, and the turn
+// ends with the model's answer.
+func TestOperatorToolCallsUnlimited(t *testing.T) {
+	call := opCallOf("list_models", map[string]any{})
+	for name, tc := range map[string]struct{ steps, each int }{"many steps": {20, 2}, "one step": {1, 40}} {
+		t.Run(name, func(t *testing.T) {
+			s := newOpSetup(t, KindCompatible)
+			s.fake.inTok = 1000 // (well under the turn's input limit)
+			for range tc.steps {
+				s.fake.script(opStep{calls: slices.Repeat([]opFakeCall{call}, tc.each)})
+			}
+			s.fake.script(opStep{text: "All read."})
+			none := int64(0)
+			if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{DailyCap: &none}); err != nil {
+				t.Fatal(err)
+			}
+			c := s.conv(t, "")
+			s.ask(t, c.ID, "read everything")
+			evs := s.events(t, c.ID)
+			calls := opOf(evs, "tool_call")
+			if len(calls) != 40 {
+				t.Errorf("%d tool calls, want 40", len(calls))
+			}
+			for _, ev := range calls {
+				if ev.p["status"] != "completed" {
+					t.Errorf("a call didn't run: %v", ev.p)
+				}
+			}
+			if f := opFinished(t, evs); f.p["reason"] != "done" || f.p["note"] != nil {
+				t.Errorf("finished: %v", f.p)
+			}
+			if a := opOf(evs, "assistant_text"); len(a) != 1 || a[0].p["text"] != "All read." {
+				t.Errorf("answer: %v", a)
+			}
+		})
+	}
+}
+
+// The caps: a turn's input tokens, its time, the idle watchdog, the daily cap.
 func TestOperatorCaps(t *testing.T) {
-	t.Run("tool calls", func(t *testing.T) {
-		s := newOpSetup(t, KindCompatible)
-		s.fake.loop = &opStep{calls: []opFakeCall{opCallOf("list_models", map[string]any{}), opCallOf("list_machines", map[string]any{})}}
-		c := s.conv(t, "")
-		s.ask(t, c.ID, "loop")
-		evs := s.events(t, c.ID)
-		if n := len(opOf(evs, "tool_call")); n != opMaxToolCalls {
-			t.Errorf("%d tool calls", n)
-		}
-		if f := opFinished(t, evs); f.p["reason"] != "cap" || !strings.Contains(f.p["note"].(string), "30 tool calls") {
-			t.Errorf("finished: %v", f.p)
-		}
-	})
 	t.Run("input", func(t *testing.T) {
 		s := newOpSetup(t, KindCompatible)
 		s.fake.inTok = 200_000

@@ -2680,7 +2680,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 
 - **Behaviour:** One turn at a time per conversation: a message sent during a turn waits and starts the next. Stop ends the turn at once and drops the messages it hadn't read. A turn the server's restart cut ends with `run_finished {reason: "restart"}`.
 - **Acceptance:**
-  - a turn ends at 30 tool calls, 10 minutes or 300,000 input tokens (every step's) with `run_finished {reason: "cap"}` and a note; a model silent for 2 minutes ends it with `reason: "error"`;
+  - a turn ends at 10 minutes or 300,000 input tokens (every step's) with `run_finished {reason: "cap"}` and a note, however many tools it calls; a model silent for 2 minutes ends it with `reason: "error"`;
   - at the daily cap a message is refused with 429, and a turn under way ends with `reason: "cap"`;
   - a message is at most 16 KB; at most 8 wait for a turn (the next is refused with 409);
   - an endpoint that reports no usage is charged an estimate, so the daily cap counts it; a step sends at most 100,000 tokens of context, whatever its model takes;

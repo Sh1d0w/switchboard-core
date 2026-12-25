@@ -47,7 +47,6 @@ var (
 )
 
 const (
-	opMaxToolCalls = 30        // a turn's tool calls
 	opMaxTurnInput = 300_000   // a turn's input tokens, every step's resent context counted
 	opContextMax   = 100_000   // the context a step sends at most, whatever its model takes: a turn has room for steps
 	opDefaultCap   = 2_000_000 // tokens a day (input and output), until the user sets another

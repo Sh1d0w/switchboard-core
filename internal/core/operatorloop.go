@@ -22,10 +22,9 @@ import (
 
 // A turn answers the messages that were waiting: the conversation so far goes to Operator's
 // model with its tools; each tool it calls runs here and its result goes back, step after step,
-// until it answers without calling one, or a limit ends the turn: 30 tool calls, 10 minutes,
-// 300,000 input tokens (each step resends the context, and each counts), the daily cap, or a
-// model that sends nothing for 2 minutes. Stop cancels the turn at once, the model's request
-// with it.
+// until it answers without calling one, or a limit ends the turn: 10 minutes, 300,000 input
+// tokens (each step resends the context, and each counts), the daily cap, or a model that sends
+// nothing for 2 minutes. Stop cancels the turn at once, the model's request with it.
 //
 // The context stays small: tool results older than the newest opKeepResults are sent as
 // one-line stubs (the model calls a tool again when it needs one), and near the model's context
@@ -50,7 +49,6 @@ type opTurnState struct {
 	pv    *store.Provider
 	from  int64 // the first message this turn added (older ones are earlier turns')
 	input int64 // input tokens so far, every step's
-	calls int   // tool calls so far
 	tests int   // test_model calls so far
 	posts int   // feed posts so far
 }
@@ -119,10 +117,7 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 			return "done", ""
 		}
 		if !t.runCalls(ctx, msg.Calls) {
-			if ctx.Err() != nil {
-				return t.ended(ctx, ctx.Err())
-			}
-			return "cap", fmt.Sprintf("This turn reached its limit of %d tool calls. Ask again to carry on from here.", opMaxToolCalls)
+			return t.ended(ctx, ctx.Err())
 		}
 	}
 }
@@ -339,18 +334,13 @@ func (t *opTurnState) answered(msg llm.Message) error {
 }
 
 // runCalls runs the model's tool calls, in its order, and stores their results; false when the
-// turn must end first (its tool calls' limit, or its context ended), every call answered.
+// turn's context ended first, every call answered.
 func (t *opTurnState) runCalls(ctx context.Context, calls []llm.ToolCall) bool {
 	for i, call := range calls {
 		if ctx.Err() != nil {
 			t.unanswered(calls, i, "Not run: the turn ended.")
 			return false
 		}
-		if t.calls >= opMaxToolCalls {
-			t.unanswered(calls, i, fmt.Sprintf("Not run: this turn reached its limit of %d tool calls.", opMaxToolCalls))
-			return false
-		}
-		t.calls++
 		t.e.opCall(ctx, t, call)
 	}
 	return true
