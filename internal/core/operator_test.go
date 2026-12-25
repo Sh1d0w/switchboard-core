@@ -149,6 +149,10 @@ func TestOperatorTurnFillsContext(t *testing.T) {
 	if err := s.e.st.SetModelContext(s.model, 32000); err != nil {
 		t.Fatal(err)
 	}
+	none := int64(0)
+	if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{DailyCap: &none}); err != nil {
+		t.Fatal(err)
+	}
 	s.fake.loop = &opStep{calls: slices.Repeat([]opFakeCall{opCallOf("list_models", map[string]any{})}, 30)}
 	c := s.conv(t, "")
 	s.ask(t, c.ID, "first") // (with nothing before it to summarise)
@@ -169,7 +173,7 @@ func TestOperatorTurnFillsContext(t *testing.T) {
 
 // The caps: a turn's time, the idle watchdog, the daily cap; its input tokens have none.
 func TestOperatorCaps(t *testing.T) {
-	t.Run("input", func(t *testing.T) {
+	t.Run("input, no limit", func(t *testing.T) {
 		s := newOpSetup(t, KindCompatible)
 		s.fake.inTok = 200_000
 		s.fake.script(slices.Repeat([]opStep{{calls: []opFakeCall{opCallOf("list_models", map[string]any{})}}}, 20)...)
