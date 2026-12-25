@@ -107,7 +107,8 @@ project's default or its agent model as you would any other.
 Only agents' own work. Switchboard's own model calls never use a subscription (no request is
 made with its token but the agents'):
 
-- **Chat titles**: a chat on a subscription keeps its first words as its title.
+- **Chat titles**: an agent on a subscription has the title the chat that started it gave it
+  (`spawn_agent`'s `title`); without one, it keeps the first words of its task.
 - **Model tests**: there's nothing to test; the models' capabilities are known.
 - **Memory search**: a subscription's model can't embed memory.
 - **Operator**: a subscription's model can't be Operator's model (Settings → Operator). Operator
