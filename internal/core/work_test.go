@@ -430,6 +430,32 @@ func TestWorkReadyMatchesThePreview(t *testing.T) {
 	}
 }
 
+// A failed check holds its work's request however many agents came after both.
+func TestWorkFailedCheckOutlastsTheCards(t *testing.T) {
+	b := newWorkBench(t)
+	a := b.agent("implementer", "API", "x")
+	pr := b.pull(a, 214, nil)
+	rev := b.agent("reviewer", "Review", "Review "+pr.URL)
+	b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
+	time.Sleep(2 * time.Millisecond)
+	for range workLive + 5 {
+		b.agent("implementer", "Later", "y")
+	}
+	if n := len(b.view().Cards); n != workLive {
+		t.Errorf("%d cards, want %d", n, workLive)
+	}
+	if pv := b.preview(pr); pv.Mergeable {
+		t.Error("the preview forgot the failed review")
+	}
+	b.e.Emit(b.p.ID, a.ID, "status", map[string]string{"status": "idle"}, false)
+	if err := b.e.st.SetThreadStatus(a.ID, "idle"); err != nil {
+		t.Fatal(err)
+	}
+	if c := b.card(a.ID); c.Pulls[0].Ready || len(c.CheckedBy) != 1 {
+		t.Errorf("the card forgot the failed review: %+v", c.CheckedBy)
+	}
+}
+
 // Only an agent the coordinator started to review or test is offered a verdict, and may leave it out.
 func TestStartedCheckersVerdict(t *testing.T) {
 	b := newWorkBench(t)

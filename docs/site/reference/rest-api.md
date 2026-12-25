@@ -750,7 +750,7 @@ latest news first.
 draft, no conflict, no changes requested, checks passing (or none), the project's stages passed,
 and no reviewer or tester the coordinator started for this work still at it or failing it (until it reports
 again, or another of its kind started after that fail does, with or without a verdict). One
-archived for 30 days, or behind 60 archived later, no longer counts.
+archived for 30 days, or with 500 agents started after it, no longer counts.
 The preview holds a merge for the same stages, reviewers and testers; it also reads the host again, and
 has the last word.
 

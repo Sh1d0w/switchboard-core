@@ -161,6 +161,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	if err != nil {
 		return nil, err
 	}
+	pieces = newestPieces(pieces)
 	marks, baseline, err := e.st.WorkMarks(projectID)
 	if err != nil {
 		return nil, err
@@ -292,7 +293,7 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 	}
 	slices.SortFunc(live, newest)
 	slices.SortFunc(finished, newest)
-	roots := append(live[:min(len(live), workLive)], finished[:min(len(finished), workLive)]...)
+	roots := append(live, finished...)
 
 	into, err := e.checkersOf(chat, roots, kids, pulls)
 	if err != nil {
@@ -315,6 +316,20 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 		}
 	}
 	return out, nil
+}
+
+// newestPieces: as many as there are cards for, the live and the finished counted apart. (Cut only
+// here: a check that found something holds its work's request however many agents came after it.)
+func newestPieces(all []*workPiece) []*workPiece {
+	var n [2]int
+	var out []*workPiece
+	for _, p := range all {
+		if i := b2n(p.root.Archived); n[i] < workLive {
+			n[i]++
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func addTree(m map[string]*store.Thread, t *store.Thread, kids map[string][]*store.Thread) {
