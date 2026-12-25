@@ -927,14 +927,15 @@ func (e *Engine) takeBackGuest(host *threadRT, id string) (*threadRT, error) {
 
 // consultSeams stand in, in tests, for what needs Docker or a machine.
 type consultSeams struct {
-	start        func(id string)                        // startGuest
-	hostUp       func(hostID string) (bool, error)      // a local host's container runs (err: Docker couldn't tell)
-	sweep        func(hostID, id string) (int, error)   // sweepGuest
-	config       func(id string, remove bool) error     // writeConsultConfig, removeConsultConfig
-	beforeLaunch func(id string)                        // startGuest, between its looks and launchGuest
-	lookup       func(id string) (*store.Thread, error) // reading a chat (threadFor: ctlHandler, hostOf, takeBackGuest): a store failing
-	record       func(key string) (string, error)       // reading a consult's record (consultRecErr): a store failing
-	beforeIdle   func()                                 // wait_for_messages, between its look at the mail and its look at who works
+	start         func(id string)                        // startGuest
+	hostUp        func(hostID string) (bool, error)      // a local host's container runs (err: Docker couldn't tell)
+	sweep         func(hostID, id string) (int, error)   // sweepGuest
+	config        func(id string, remove bool) error     // writeConsultConfig, removeConsultConfig
+	beforeLaunch  func(id string)                        // startGuest, between its looks and launchGuest
+	lookup        func(id string) (*store.Thread, error) // reading a chat (threadFor: ctlHandler, hostOf, takeBackGuest): a store failing
+	record        func(key string) (string, error)       // reading a consult's record (consultRecErr): a store failing
+	beforeIdle    func()                                 // wait_for_messages, between its look at the mail and its look at who works
+	beforeSummary func()                                 // wait_for_messages, between seeing nobody at work and saying so
 }
 
 // localHostUp: whether a local chat's container runs; err: Docker couldn't tell.
