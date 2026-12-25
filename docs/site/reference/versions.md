@@ -64,7 +64,7 @@ GET /api/v1/health
 {"ok": true, "mode": "local", "version": "1.1.0", "api": 2, "api_min": 1, "time": "2026-12-13T18:00:00Z"}
 ```
 
-`/whoami` answers `version`, `api`, `api_min`, `arch`, `updatable`, `restartable`, `url` and `network`, and the additive feature keys `feed`, `log` and `operator`. `compat.json`'s `keys` lists both answers' keys, and the contract test checks them exactly.
+`/whoami` answers `version`, `api`, `api_min`, `arch`, `updatable`, `restartable`, `url` and `network`, and the additive feature keys `feed`, `work`, `log` and `operator`. `compat.json`'s `keys` lists both answers' keys, and the contract test checks them exactly.
 
 **Every API response** carries the range in a header:
 
@@ -149,7 +149,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
  "clients": {"desktop": {"released_api": 3, "range_since": "1.0.0"},
              "android": {"released_api": 2, "range_since": "1.0.0"}},
  "keys": {"health": ["api", "api_min", "mode", "ok", "time", "version"],
-          "whoami": ["api", "api_min", "arch", "feed", "log", "network", "operator", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version"]}}
+          "whoami": ["api", "api_min", "arch", "feed", "log", "network", "operator", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version", "work"]}}
 ```
 
 | Field | Means |

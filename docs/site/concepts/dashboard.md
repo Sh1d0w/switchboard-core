@@ -47,7 +47,7 @@ opens its chat instead.
   floor, 15% of the disk within 5–100 GiB free); an offline one says since when ("offline
   3d"). Settings → Machines → ⓘ → **Storage** shows what Switchboard keeps there.
 - **Pull requests:** the open ones first, with draft/open/merged state and checks. Click one
-  to open it in the browser. The card loads until the first answer — a skeleton, never an
+  to open its preview in the app (the browser, when the server or your device can't show it). The card loads until the first answer — a skeleton, never an
   empty list over real pull requests: when every read fails it says so with a retry, and a
   partial answer shows what answered; only then can the empty state mean no pull requests.
 - **Today:** cost, tokens (input against output), chats started and finished, model

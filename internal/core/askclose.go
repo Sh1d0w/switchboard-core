@@ -54,6 +54,7 @@ func (e *Engine) closeQuestion(t *store.Thread, id, reason string) (string, erro
 		return "", err
 	}
 	e.Emit("", "", "inbox_resolved", map[string]string{"id": it.ID}, true)
+	e.workChanged(it.ProjectID, "answer")
 	e.questionClosed.Store(t.ID, it.Answered) // (it read the reminder: questionsLeftOpen)
 	if owner != t {                           // the agent that asked is told (with its next messages; it doesn't start a turn)
 		why := ""
@@ -82,6 +83,7 @@ func (e *Engine) closeOpenQuestions(threadID string) {
 	for _, it := range e.stoppableQuestions(threadID) {
 		if _, err := e.st.CloseQuestion(it.ID); err == nil {
 			e.Emit("", "", "inbox_resolved", map[string]string{"id": it.ID}, true)
+			e.workChanged(it.ProjectID, "answer")
 		}
 	}
 }

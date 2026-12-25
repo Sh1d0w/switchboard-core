@@ -48,6 +48,8 @@ type Config struct {
 }
 
 type Engine struct {
+	workNote  workNotifier // Work cards' live updates (work.go)
+	workStage workStageCache
 	// vms: this server's own chats' Docker VMs (resources.go; nil when it couldn't start), res
 	// what each machine reported of its chats' resources, prepFails the preparations that
 	// failed in a row per machine (a notice at three)
@@ -449,6 +451,7 @@ func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bo
 }
 
 func (e *Engine) newEvent(projectID, threadID, typ string, payload any, ephemeral bool) *store.Event {
+	e.workChanged(projectID, typ)
 	if typ == "thread" { // its resources that run, as GET /threads has them (resources.go)
 		switch t := payload.(type) {
 		case *store.Thread:

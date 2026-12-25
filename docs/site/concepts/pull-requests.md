@@ -121,7 +121,7 @@ A new app gets both from the start.
   - **Project** shows every request, the open chat's first.
 
   Each row shows the request's title, repository, number and branch, the same chips, and when
-  Switchboard last checked it. Click a row to open the request in your browser, or its chat
+  Switchboard last checked it. Click a row to preview the request in the app, or its chat
   button to open the agent's chat.
 - **Ready to merge.** Click a request to preview it in the app: its description with its
   screenshots and videos, commits, files, checks (a failing one with its annotations, or on

@@ -127,7 +127,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 4, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 4, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "work": true, "log": true, "operator": true, "url": "http://127.0.0.1:7777",
  "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
@@ -151,7 +151,7 @@ as the server has it now; absent for an unpaired caller).
 
 `api` is the client API level this server speaks, `api_min` the oldest it still serves (the same two numbers as the `Switchboard-Api` header).
 
-`feed` and `log` say the server has [the feed](#the-feed) and its own log (below): both are additive, so no API level marks them, and a server that doesn't say one hasn't it.
+`feed`, `work` and `log` say the server has [the feed](#the-feed), [Work cards](#work-cards) and its own log (below): all are additive, so no API level marks them, and a server that doesn't say one hasn't it.
 
 ### The server's log
 
@@ -716,6 +716,59 @@ curl -s -X PATCH "$SB/api/v1/feed/fi_0a1b2c3d4e" -H 'Content-Type: application/j
 
 <!-- source: internal/api/feed.go, internal/store/feed.go, internal/core/feed.go -->
 
+## Work cards
+
+| Method | Path | What it does |
+| --- | --- | --- |
+| `GET` | `/api/v1/projects/{id}/work?chat=<coordinator>` | A coordinator's work, one card a piece: `{chat, seen_at, counts, cards}` |
+| `POST` | `/api/v1/projects/{id}/work/seen` | Mark cards seen: `{"chat": "t…", "cards": [{"id": "t…", "through": 812}]}`; answers `{"changed": n}` |
+
+A card is an agent the coordinator started, with every chat under it, and the reviewers, testers and
+planners the coordinator started whose task names exactly that agent (its chat's id, its branch or
+its request's URL; a bare `#12` doesn't count, nor does work archived over 30 days ago named beside
+current work). The coordinator's own waiting question is a card of
+kind `coordinator`. `chat` must be a project's coordinator (`400` otherwise; `404` for a chat of
+another project).
+
+`counts` is `{needs, ready, new, working}`: `ready` counts requests, the others cards. The cards come
+in the order the apps show them: by `group` (`needs`, `ready`, `new`, `working`, `earlier`), the
+latest news first.
+
+| Field | What it is |
+| --- | --- |
+| `id`, `kind`, `title`, `role`, `status`, `model_id`, `started`, `updated` | The agent's chat (`kind` `agent` or `coordinator`); `updated` is its latest news |
+| `group`, `new`, `new_kind` | Its group; whether something happened since it was seen, and the most important kind of it |
+| `outcome`, `report`, `report_cut`, `report_at` | The result in one line of plain text (the report's `outcome`, else its first line that says something), and the latest report (markdown, cut at 6,000 characters) |
+| `error` | Why it stopped, when its status is `error` |
+| `steps` | Its todo list: `{done, total, now}` |
+| `proof`, `proof_total` | The latest 12 files its chats attached, as `media` events have them, and how many there are |
+| `artifacts`, `pulls`, `asks` | Its artifacts (no content), its requests (as `GET /projects/{id}/pulls`, with `ready`) and its waiting inbox items (as `GET /inbox`) |
+| `checked_by` | The testers and reviewers: `{stage, state, detail, thread_id}`. One the coordinator started is `running`, `waiting`, `passed` or `failed` by its report's verdict, `reported` without one, `skipped` when it was called off or `blocked` by an error |
+| `news` | The latest 20 things that happened, newest first: `{id, ts, kind, text, state, marks}`; `marks` says it makes the card new |
+| `seen`, `seen_at`, `through` | The event the card is seen up to, when that was, and what to send back to mark it seen |
+
+`ready` on a request means nothing Switchboard has stored stands in the way of a merge: open, not a
+draft, no conflict, no changes requested, checks passing (or none), the project's stages passed,
+and no reviewer or tester the coordinator started for this work still at it or failing it (until it reports
+again, or another of its kind started after that fail does, with or without a verdict). A check
+archived for 30 days, or with 500 agents started after it, no longer counts.
+The preview holds a merge for the same stages, reviewers and testers; it also reads the host again, and
+has the last word.
+
+A mark only moves forward, and `through` is what the client had before it, so news that came after it
+read the list stays new. Marks are the server's, shared by every device. Work done before a server
+first had Work cards isn't new. An archived agent's card stays 30 days, and longer while a check of it
+is unarchived or was archived in the last 30 days. One in Earlier goes 7 days after it was archived (and
+only the latest 20 stay), unless an unarchived check of it hasn't come good. There are at most 60
+cards of work that is unarchived or has an unarchived check, and 60 of the rest, by the latest change of
+the work or a check of it, and one more for each further one that asks something.
+
+A change to any card goes out as one ephemeral `work` event per project and burst (see
+[Events](events.md#work-the-agents-produce)): read the list again. Work cards are additive: no API
+level was raised, and `/whoami` says `"work": true`.
+
+<!-- source: internal/api/work.go, internal/core/work.go, internal/store/work.go -->
+
 ## Automations
 
 | Method | Path | What it does |
@@ -877,7 +930,7 @@ Lines are in time order: the `usage` lines are merged into the events by `ts`, a
 | `GET` | `/api/v1/threads/{id}/timers` | The chat's timers (its agent set them to be woken later), the next due first: `[{id, project_id, thread_id, note, due, every_s, fires, max_fires, expires, created}]` (Unix ms; `every_s` 0 for once); `[]` with none, 404 for no such chat |
 | `DELETE` | `/api/v1/threads/{id}/timers/{tid}` | The user cancels one of the chat's timers: it's deleted, a `timer` event (`action` `cancelled`, `by` `user`) goes to the chat, and its agent hears of it with its next turn (when it was the chat's last timer, that news starts the turn). 404 when the chat has no such timer |
 | `GET` | `/api/v1/projects/{id}/pulls` | The pull/merge requests its chats opened and how they stand, newest first: every open one and the 20 closed or merged ones that changed last within 7 days (`?chat=`: every one of a chat's) |
-| `GET` | `/api/v1/projects/{id}/pulls/{repo}/{n}/preview` | One of its chats' requests as the host has it now, for the Ready to merge lane: `repo`, `number`, `kind`, `url`, `title`, `state` (open, merged, closed), `draft`, `branch`, `base`, `head_sha`, `author`, `updated`, `additions`, `deletions`, `changed_files`, `description_html` (the host's rendering, sanitised; its images and videos point at the `media` route below), `commits[] {sha, title, author, at}` (oldest first), `files[] {path, old_path, status, additions, deletions}` (at most 300, `files_truncated`; `files_note` when they couldn't be read), `checks {state, note, runs[] {name, status, seconds, url, annotations[] {path, line, level, message}, log_tail}}`, `reviews[] {author, state, at, body}`, `reviews_note` (set when they couldn't all be read: the changes gate then fails), `threads[] {path, line, resolved, comments[] {author, body, at}}`, `unresolved`, `threads_note` (set when they couldn't all be read: the threads gate then fails), `comments[] {author, body, at}` (the conversation outside review threads, oldest first), `comments_note` (set when they couldn't all be read), `comment_as` (the account a comment from the apps is posted by), `agent {thread_id, title, status, role, model_id, advisor, stages[] {stage, state, detail, thread_id}}` (`advisor`: reviewed or running when a consult on the advisor's model reviews it, else none: nothing waits for it. `stages`: how the project's [stage agents](../concepts/stage-agents.md#what-holds-an-agents-handover) stand on its work, left out when it's held to none; `stage`: planner, tester or reviewer; `state`: passed, not_needed, missing, running, unread, failed, stale, waiting, blocked, and skipped (the planner's); `thread_id`: its latest run's chat), `related[] {repo, number, title, state, checks, url, head_sha, order, current}` (the chat's other open requests, in merge order; empty for one), `gates[] {key, ok, label, detail, state}` (`key`: open, checks (`ok` when they passed or none ran), conflict, draft, advisor (always ok, for older apps), tester and reviewer (each only when the agent is held to it, with `state` as in `agent.stages`), changes, threads, and host when the host itself blocks it: branch rules, behind its base, still computing), `mergeable`, `blocked` (the first failing gate), `fetched` (Unix ms). Cached a minute while the head and update time stay the same; `?refresh=1` reads it again. 404 for a request no chat of the project opened; 502 when the host refuses |
+| `GET` | `/api/v1/projects/{id}/pulls/{repo}/{n}/preview` | One of its chats' requests as the host has it now, for the Ready to merge lane: `repo`, `number`, `kind`, `url`, `title`, `state` (open, merged, closed), `draft`, `branch`, `base`, `head_sha`, `author`, `updated`, `additions`, `deletions`, `changed_files`, `description_html` (the host's rendering, sanitised; its images and videos point at the `media` route below), `commits[] {sha, title, author, at}` (oldest first), `files[] {path, old_path, status, additions, deletions}` (at most 300, `files_truncated`; `files_note` when they couldn't be read), `checks {state, note, runs[] {name, status, seconds, url, annotations[] {path, line, level, message}, log_tail}}`, `reviews[] {author, state, at, body}`, `reviews_note` (set when they couldn't all be read: the changes gate then fails), `threads[] {path, line, resolved, comments[] {author, body, at}}`, `unresolved`, `threads_note` (set when they couldn't all be read: the threads gate then fails), `comments[] {author, body, at}` (the conversation outside review threads, oldest first), `comments_note` (set when they couldn't all be read), `comment_as` (the account a comment from the apps is posted by), `agent {thread_id, title, status, role, model_id, advisor, stages[] {stage, state, detail, thread_id}}` (`advisor`: reviewed or running when a consult on the advisor's model reviews it, else none: nothing waits for it. `stages`: how the project's [stage agents](../concepts/stage-agents.md#what-holds-an-agents-handover) stand on its work, left out when it's held to none; `stage`: planner, tester or reviewer; `state`: passed, not_needed, missing, running, unread, failed, stale, waiting, blocked, and skipped (the planner's); `thread_id`: its latest run's chat), `related[] {repo, number, title, state, checks, url, head_sha, order, current}` (the chat's other open requests, in merge order; empty for one), `gates[] {key, ok, label, detail, state}` (`key`: open, checks (`ok` when they passed or none ran), conflict, draft, advisor (always ok, for older apps), tester and reviewer (when the agent is held to it, with `state` as in `agent.stages`; and one more for each the coordinator started for this work, by the rule of [Work cards](#work-cards), so a key can come more than once: `state` is running, waiting, passed, failed or blocked, missing when they couldn't be read, and left out for a report without a verdict), changes, threads, and host when the host itself blocks it: branch rules, behind its base, still computing), `mergeable`, `blocked` (the first failing gate), `fetched` (Unix ms). Cached a minute while the head and update time stay the same; `?refresh=1` reads it again. 404 for a request no chat of the project opened; 502 when the host refuses |
 | `GET` | `/api/v1/projects/{id}/pulls/{repo}/{n}/diff` | The request's changed files with their patches, from the same read (and cache) as the preview: `head_sha`, `files[] {path, old_path, status, additions, deletions, patch, omitted}` (`patch` from the first hunk; `omitted` says why it's empty: `large` (the host left it out, or it's over 512 KB, or 4 MB for the request together), `renamed` (nothing but the name changed), `binary` (a binary or empty file, or a mode change)), `files_truncated`, `files_note` (set when the files couldn't be read). `?refresh=1` reads it again |
 | `POST` | `/api/v1/projects/{id}/pulls/{repo}/{n}/comments` | The user comments on the request's conversation: `{"body": "<Markdown, at most 60000 characters>"}`, posted by the project's connection (the preview's `comment_as`). 201: `{author, body, at}`; 502 with the host's words when it refuses |
 | `GET` | `/api/v1/projects/{id}/pulls/{repo}/{n}/media` | An image or video the preview's description shows, fetched by the server with the connection's token where the host needs it (`?u=` the absolute URL). Only the host's attachment origins (github.com `/user-attachments/assets/` and the request's own repository's `/assets/`, GitHub's signed image hosts; the GitLab instance's `/uploads/`, read through the API's upload route with the token, falling back to the web route on instances without it), each redirect checked the same way (github.com's attachments redirect to GitHub's asset store on S3, which is followed without the token); only bytes that are an image or a video (sniffed), at most 50 MB; `Range` passes through. A GitHub signed image (`private-user-images.githubusercontent.com`, its signature valid 5 minutes and new on every read) is named in the description without its `jwt`, so the description stays the same between reads; the server signs it with the newest signature it read, and reads the request again when that is about to expire or the host refuses it (the link GitHub puts around such an image is dropped). 403 for another origin, 415 for anything else |

@@ -56,9 +56,10 @@ type PullPreview struct {
 	Related      []PRRelated `json:"related"`
 	Gates        []PRGate    `json:"gates"`
 	advisorSet   bool
-	Mergeable    bool   `json:"mergeable"`
-	Blocked      string `json:"blocked,omitempty"`
-	Fetched      int64  `json:"fetched"`
+	started      []PRGate // of the reviewers and testers the coordinator started (work.go)
+	Mergeable    bool     `json:"mergeable"`
+	Blocked      string   `json:"blocked,omitempty"`
+	Fetched      int64    `json:"fetched"`
 	updatedKey   string
 	uncacheable  bool // built while the host was still working the request out
 	conflicting  bool
@@ -156,7 +157,7 @@ type PRGate struct {
 	OK     bool   `json:"ok"`
 	Label  string `json:"label"`
 	Detail string `json:"detail,omitempty"`
-	State  string `json:"state,omitempty"` // tester, reviewer: a stage's state (stages.go)
+	State  string `json:"state,omitempty"` // tester, reviewer: a stage's state (stages.go), or a started one's (work.go)
 }
 
 const (
@@ -317,6 +318,15 @@ func (e *Engine) previewLocal(out *PullPreview, pr *store.PullRequest, p *store.
 		if out.Agent.Stages, err = e.stageStates(t, nil); err != nil { // (not read: closed, not open)
 			out.Agent.Stages = []stageState{{Stage: stageReviewer, State: stageMissing, Detail: "Switchboard couldn't read how its stages stand"}}
 		}
+		checks, err := e.startedChecks(t)
+		if err != nil {
+			out.started = []PRGate{{Key: stageReviewer, Label: "Reviewers unknown", State: stageMissing, Detail: "Switchboard couldn't read who checks this work"}}
+		}
+		for _, s := range checks {
+			if s.State != stageSkipped {
+				out.started = append(out.started, e.startedGate(s))
+			}
+		}
 	}
 	order := map[string]int{}
 	for i, r := range ProjectRepos(p) {
@@ -432,6 +442,7 @@ func prGates(p *PullPreview) ([]PRGate, bool, string) {
 			g = append(g, stageGateOf(s))
 		}
 	}
+	g = append(g, p.started...)
 	g = append(g, []PRGate{
 		{Key: "changes", OK: !p.changesRequested() && p.ReviewsNote == "", Label: "No changes requested"},
 		{Key: "threads", OK: p.Unresolved == 0 && p.ThreadsNote == "", Label: "Threads resolved"},

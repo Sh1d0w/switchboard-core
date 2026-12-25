@@ -86,11 +86,9 @@ The coordinator follows a strict role:
 
 The coordinator's chat has a panel at its right with what you'd otherwise look for in the
 chat: what **needs you** in the project (questions, approvals, sign-ins), the coordinator's
-**agents** and what each is doing (needs you, working, queued and the rest, with each one's
-plan), their open **pull requests** (the ones in trouble first) and the project's ten latest
-**artifacts**. It updates live. A click opens what the row shows: Needs you at that item, the
-agent's chat, the request in your browser, the artifact. Only the coordinator has it; the
-chat itself is unchanged.
+**work** (below) and the project's ten latest **artifacts**. It updates live. A click opens what
+the row shows. Only the coordinator has it; the chat itself is unchanged. With a server that has
+no Work cards, the panel lists the agents and their open pull requests instead.
 
 On the desktop, the arrow keys move between the panel's rows once it has the focus (a click
 or Tab), Enter opens; Esc goes back to the message box. In a window narrower
@@ -100,6 +98,30 @@ behind the **Overview** button in the chat's top bar, which shows how many items
 tablet or a wide window it sits at the chat's right.
 
 ![The coordinator's chat with its Overview panel](../assets/coordinator-overview.png)
+
+### Work cards
+
+**Work** (the panel's tab, or **Open** on its section) shows what the coordinator's agents did,
+one card for each piece of work. The agent's own tester, reviewer, planner and agents are part of
+its card, and so is a reviewer the coordinator started for exactly that work. The cards come in
+groups:
+
+- **Needs you:** a question or an approval waits. Answer it on the card.
+- **Ready to merge:** nothing Switchboard knows of stands in the way of merging a request.
+  **Review and merge** opens the request's preview, which reads the host again and has the last
+  word; nothing merges from the card.
+- **New results:** finished since you last looked.
+- **Working:** the step the agent is on.
+- **Earlier:** finished and seen, for a week.
+
+A card says the outcome in a line and shows the proof (pictures, videos), the requests with their
+checks, the artifacts and who checked the work. Click it for the report and what changed since
+you last looked. A card is **new** after a report, a question, proof added once the agent had
+finished, checks that turned failing, a request that became ready or was merged, or an agent that
+stopped on an error. Opening the card or **Mark all seen** clears that on all your devices; opening
+the list doesn't.
+
+<!-- source: internal/core/work.go, internal/store/work.go, internal/api/work.go -->
 
 ### It works from the project's state, not its memory
 

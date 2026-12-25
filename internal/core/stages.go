@@ -1010,11 +1010,17 @@ func (v *stageView) lastPass(stage string) (last stageRun) {
 // for any other chat).
 func (e *Engine) stageVerdict(t *store.Thread, a map[string]any) (string, error) {
 	stage := consultStage(t)
+	v, isText := a["verdict"].(string)
+	v = strings.ToLower(strings.TrimSpace(v))
+	if e.startedChecker(t) != "" {
+		if (a["verdict"] != nil && !isText) || v != "" && v != verdictPass && v != verdictFail {
+			return "", errors.New("verdict is \"pass\" or \"fail\", or left out when your task wasn't to review or test another agent's work")
+		}
+		return v, nil
+	}
 	if stage == "" || stage == stagePlanner {
 		return "", nil
 	}
-	v, _ := a["verdict"].(string)
-	v = strings.ToLower(strings.TrimSpace(v))
 	if v != verdictPass && v != verdictFail {
 		return "", fmt.Errorf("verdict is required: \"pass\" or \"fail\". You're this project's %s", stage)
 	}
@@ -1039,6 +1045,18 @@ func (e *Engine) stageVerdict(t *store.Thread, a map[string]any) (string, error)
 		}
 	}
 	return v, nil
+}
+
+// startedChecker: the check a coordinator's own agent was started for, by its role: reviewer or
+// tester ("" neither). Its verdict is what its work's card says of it (work.go).
+func (e *Engine) startedChecker(t *store.Thread) string {
+	if t.Kind != "sub" || isConsult(t) || e.level(t) != 2 {
+		return ""
+	}
+	if s := checkerStage(t.Role); s != stagePlanner {
+		return s
+	}
+	return ""
 }
 
 // stagePutBack: the code is what it was when the stage started: what it changed to try something
@@ -1148,7 +1166,8 @@ func (e *Engine) stageTools(t *store.Thread, defs []ToolDef) []ToolDef {
 		}
 	}
 	verdict := stage != "" && stage != stagePlanner
-	if len(set) == 0 && !verdict {
+	checker := e.startedChecker(t)
+	if len(set) == 0 && !verdict && checker == "" {
 		return defs
 	}
 	for i, d := range defs {
@@ -1159,6 +1178,9 @@ func (e *Engine) stageTools(t *store.Thread, defs []ToolDef) []ToolDef {
 		case d.Name == "report" && verdict:
 			defs[i].InputSchema = withProp(d.InputSchema, "verdict", map[string]any{"type": "string", "enum": []string{verdictPass, verdictFail},
 				"description": "Your verdict as this project's " + stage + ": pass, or fail when something must be fixed first"}, true)
+		case d.Name == "report" && checker != "":
+			defs[i].InputSchema = withProp(d.InputSchema, "verdict", map[string]any{"type": "string", "enum": []string{verdictPass, verdictFail},
+				"description": "When your task was to review or test another agent's work: pass, or fail when something must be fixed first (the user sees it on that work's card). Leave it out otherwise"}, false)
 		}
 	}
 	return defs

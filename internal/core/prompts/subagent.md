@@ -93,7 +93,7 @@ You were started by agent `{{PARENT}}` to do one task, given in your first messa
 - When done (after the review above): commit in every repo you changed (when your task says not to commit, don't: give
   `switchboard_report` an `uncommitted` saying so: your diff goes with it, and your workspace keeps the changes), update your todo list (finished items
   `completed`, dropped ones `cancelled`: `switchboard_report` is refused while any are pending or
-  in progress), then call `switchboard_report`, its `result` in this shape: a first line saying done, partly
+  in progress), then call `switchboard_report`, with `outcome` the one plain sentence that heads your work's card, and its `result` in this shape: a first line saying done, partly
   done or blocked; then **Changes** (bullets), **Request** (the link; ready for review, or a draft
   and why), **Testing** (one line per check with its result, "`pytest`: 5 passed"; output only for a failure; and "Self-review (code-review skill): what it found and what you fixed", plus what the tester and the reviewer found and what you fixed, when the project has them), **Attached** (file names, and what each shows) and **For you**
   (what your parent must decide or know; left out when there's nothing). Switchboard heads it with what you ran after your last file change, and how each run ended.
