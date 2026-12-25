@@ -116,7 +116,8 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 		case len(msg.Calls) == 0:
 			return "done", ""
 		}
-		if !t.runCalls(ctx, msg.Calls) {
+		t.runCalls(ctx, msg.Calls)
+		if ctx.Err() != nil {
 			return t.ended(ctx, ctx.Err())
 		}
 	}
@@ -150,8 +151,8 @@ func (t *opTurnState) ended(ctx context.Context, err error) (string, string) {
 		return "cap", fmt.Sprintf("This turn reached its limit of %d minutes. Ask again to carry on from here.", int(opTurnLimit/time.Minute))
 	case errors.Is(cause, errOpIdle):
 		return "error", fmt.Sprintf("The model sent nothing for %d seconds, so the turn was given up. Ask again, or check the model in Settings → Models.", int(opIdleWait/time.Second))
-	case errors.Is(cause, errOpTooLong):
-		return "cap", errOpTooLong.Error()
+	case errors.Is(cause, errOpTooLong), errors.Is(cause, errOpTurnFull):
+		return "cap", cause.Error()
 	case t.e.bgCtx.Err() != nil:
 		return "restart", "The server is stopping. Ask again once it's back."
 	}
@@ -160,6 +161,9 @@ func (t *opTurnState) ended(ctx context.Context, err error) (string, string) {
 
 // errOpTooLong: the conversation can't be made to fit the model's context any more.
 var errOpTooLong = errors.New("This conversation no longer fits the model's context, even summarised. Start a new conversation.")
+
+// errOpTurnFull: the turn's own steps fill the model's context; the next turn summarises them.
+var errOpTurnFull = errors.New("This turn's tool calls no longer fit the model's context. Ask again to carry on from here.")
 
 // addMessages adds the turn's waiting messages to the conversation, the first with what the
 // turn starts from: how Operator's proposals ended since its last turn, and the chat the
@@ -333,17 +337,16 @@ func (t *opTurnState) answered(msg llm.Message) error {
 	return nil
 }
 
-// runCalls runs the model's tool calls, in its order, and stores their results; false when the
-// turn's context ended first, every call answered.
-func (t *opTurnState) runCalls(ctx context.Context, calls []llm.ToolCall) bool {
+// runCalls runs the model's tool calls, in its order, and stores their results; once the turn's
+// context ends, the rest are answered without running.
+func (t *opTurnState) runCalls(ctx context.Context, calls []llm.ToolCall) {
 	for i, call := range calls {
 		if ctx.Err() != nil {
 			t.unanswered(calls, i, "Not run: the turn ended.")
-			return false
+			return
 		}
 		t.e.opCall(ctx, t, call)
 	}
-	return true
 }
 
 // unanswered answers calls[from:] with a failure that says why, so the conversation can go on
@@ -456,6 +459,10 @@ func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 		}
 		if estimateTokens(msgs)+estimateTokensText(c.Summary) <= budget {
 			return opWithSummary(c.Summary, msgs), nil
+		}
+		stepped := func(m llm.Message) bool { return m.Role == llm.RoleAssistant }
+		if len(ids) > 0 && ids[0] >= t.from && slices.ContainsFunc(msgs, stepped) {
+			return nil, errOpTurnFull
 		}
 		if summarised || !t.summarise(ctx, c, msgs, ids) {
 			return nil, errOpTooLong

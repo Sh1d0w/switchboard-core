@@ -62,11 +62,13 @@ One answer runs at a time. A message you send while Operator is working waits an
 next answer (up to 8 wait). **Stop** ends the answer at once and drops messages it hadn't read yet. If the
 server restarts in the middle of an answer, the conversation says so: ask again to carry on.
 
-Each answer has limits: 10 minutes, and 300,000 input tokens (every step resends the
-conversation, and each counts). Tool calls aren't limited. Reaching a limit ends the answer with
-a note; ask again to carry on from there. Long conversations stay small on their own: Operator
-keeps only its latest results whole and, near its model's limit, summarises the older part of the
-conversation (what you and it wrote, never what tools returned).
+Each answer has limits: 10 minutes, and 300,000 input tokens. Tool calls aren't counted, but every
+step resends the conversation, and each counts, so an answer that takes many steps ends at the
+input limit: after about 40 steps with short results, sooner with long ones. Reaching a limit, or
+filling the model's context, ends the answer with a note; ask again to carry on from there. Long
+conversations stay small on their own: Operator keeps only its latest results whole and, near its
+model's limit, summarises the older part of the conversation (what you and it wrote, never what
+tools returned).
 
 Deleting a conversation deletes everything in it, the proposals still waiting too.
 

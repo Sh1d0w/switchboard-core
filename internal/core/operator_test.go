@@ -108,13 +108,14 @@ func TestOperatorPlainLinks(t *testing.T) {
 // A turn's tool calls aren't limited, over many steps or in one: every call runs, and the turn
 // ends with the model's answer.
 func TestOperatorToolCallsUnlimited(t *testing.T) {
+	const total = 100 // (well past the 30 a turn once had)
 	call := opCallOf("list_models", map[string]any{})
-	for name, tc := range map[string]struct{ steps, each int }{"many steps": {20, 2}, "one step": {1, 40}} {
+	for name, steps := range map[string]int{"many steps": 50, "one step": 1} {
 		t.Run(name, func(t *testing.T) {
 			s := newOpSetup(t, KindCompatible)
 			s.fake.inTok = 1000 // (well under the turn's input limit)
-			for range tc.steps {
-				s.fake.script(opStep{calls: slices.Repeat([]opFakeCall{call}, tc.each)})
+			for range steps {
+				s.fake.script(opStep{calls: slices.Repeat([]opFakeCall{call}, total/steps)})
 			}
 			s.fake.script(opStep{text: "All read."})
 			none := int64(0)
@@ -125,8 +126,8 @@ func TestOperatorToolCallsUnlimited(t *testing.T) {
 			s.ask(t, c.ID, "read everything")
 			evs := s.events(t, c.ID)
 			calls := opOf(evs, "tool_call")
-			if len(calls) != 40 {
-				t.Errorf("%d tool calls, want 40", len(calls))
+			if len(calls) != total {
+				t.Errorf("%d tool calls, want %d", len(calls), total)
 			}
 			for _, ev := range calls {
 				if ev.p["status"] != "completed" {
@@ -140,6 +141,31 @@ func TestOperatorToolCallsUnlimited(t *testing.T) {
 				t.Errorf("answer: %v", a)
 			}
 		})
+	}
+}
+
+// A turn whose own tool calls fill the model's context says to ask again, and asking again works.
+func TestOperatorTurnFillsContext(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	if err := s.e.st.SetModelContext(s.model, 32000); err != nil {
+		t.Fatal(err)
+	}
+	s.fake.inTok = 1000 // (so the turn's input limit doesn't end it first)
+	s.fake.loop = &opStep{calls: slices.Repeat([]opFakeCall{opCallOf("list_models", map[string]any{})}, 30)}
+	c := s.conv(t, "")
+	s.ask(t, c.ID, "first") // (with nothing before it to summarise)
+	for _, msg := range []string{"loop", "again"} {
+		if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "cap" || f.p["note"] != errOpTurnFull.Error() {
+			t.Errorf("before %q: finished: %v", msg, f.p)
+		}
+		s.ask(t, c.ID, msg)
+	}
+	s.fake.mu.Lock()
+	s.fake.loop = nil
+	s.fake.mu.Unlock()
+	s.ask(t, c.ID, "carry on")
+	if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "done" {
+		t.Errorf("the next turn: %v", f.p)
 	}
 }
 
