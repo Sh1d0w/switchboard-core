@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"slices"
@@ -331,6 +332,17 @@ func TestWorkReadyWaitsForStartedReviewer(t *testing.T) {
 			t.Errorf("%s: ready %v, group %s, new %v (%s), checked by %v; want ready %v, new %v, %v",
 				when, c.Pulls[0].Ready, c.Group, c.New, c.NewKind, got, ready, fresh, states)
 		}
+		pv := b.preview(pr)
+		var gates []string
+		for _, g := range pv.Gates {
+			if g.Key == stageReviewer {
+				gates = append(gates, cmp.Or(g.State, checkReported))
+			}
+		}
+		states = slices.DeleteFunc(slices.Clone(states), func(s string) bool { return s == stageSkipped })
+		if pv.Mergeable != ready || !slices.Equal(gates, states) {
+			t.Errorf("%s: the preview: mergeable %v (%s), reviewer gates %v; want %v, %v", when, pv.Mergeable, pv.Blocked, gates, ready, states)
+		}
 	}
 	set := func(th *store.Thread, status string) {
 		t.Helper()
@@ -370,6 +382,52 @@ func TestWorkReadyWaitsForStartedReviewer(t *testing.T) {
 	is("its own later report clears it too", true, true, checkReported)
 	verdict(second, verdictPass)
 	is("passed", true, true, stagePassed)
+}
+
+// preview: a request's own side of its preview, the host having nothing against a merge.
+func (b *workBench) preview(pr *store.PullRequest) *PullPreview {
+	pv := &PullPreview{State: "open", Checks: PRChecks{State: "passing"}}
+	b.e.previewLocal(pv, pr, b.p, b.p.ID)
+	return pv
+}
+
+// One card's requests are held each by its own chat's stages, and all of them by a started check.
+func TestWorkReadyMatchesThePreview(t *testing.T) {
+	b := newWorkBench(t)
+	a := b.agent("implementer", "API", "x")
+	helper := b.thread(a.ID, "sub", "implementer", "Client")
+	plain := b.thread("", "chat", "", "Plain")
+	b.stagedProject()
+	b.e.Emit(b.p.ID, a.ID, "tool_call", map[string]any{"id": "1", "title": "edit", "kind": "edit", "status": "completed", "input": `{"path":"/work/storefront/a.go"}`}, false)
+	if err := b.e.st.SetSetting(stagesKey(a.ID), `{"slots":["reviewer"]}`); err != nil {
+		t.Fatal(err)
+	}
+	own, helpers, other := b.pull(a, 7, nil), b.pull(helper, 8, nil), b.pull(plain, 9, nil)
+	is := func(when string, want map[int]bool) {
+		t.Helper()
+		for _, pr := range b.card(a.ID).Pulls {
+			if pr.Ready != want[pr.Number] {
+				t.Errorf("%s: the card's #%d: ready %v", when, pr.Number, pr.Ready)
+			}
+		}
+		for _, pr := range []*store.PullRequest{own, helpers, other} {
+			if pv := b.preview(pr); pv.Mergeable != want[pr.Number] {
+				t.Errorf("%s: the preview of #%d: mergeable %v (%s)", when, pr.Number, pv.Mergeable, pv.Blocked)
+			}
+		}
+	}
+	is("its own stage hasn't run", map[int]bool{8: true, 9: true})
+	qa := b.agent("qa", "Try the API", "Test "+own.URL)
+	is("a tester waits", map[int]bool{9: true})
+	b.report(qa, "It works.", "")
+	is("the tester reported", map[int]bool{8: true, 9: true})
+	if err := b.e.st.SetThreadStatus(qa.ID, "error"); err != nil {
+		t.Fatal(err)
+	}
+	b.agent("tester", "Try it again", "Test "+own.URL)
+	if g := b.preview(helpers).Blocked; g != "Tester hasn't reported yet: Tester: “Try it again”, started by the coordinator" {
+		t.Errorf("blocked: %q", g)
+	}
 }
 
 // Only an agent the coordinator started to review or test is offered a verdict, and may leave it out.

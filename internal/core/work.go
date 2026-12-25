@@ -639,10 +639,10 @@ func (e *Engine) fillCard(c *WorkCard, p *workPiece, coordinator string, busy, c
 		}
 	}
 
-	stagesOK := e.workChecks(c, p, coordinator)
+	mayMerge := e.workChecks(c, p, coordinator)
 	for i := range c.Pulls {
 		pr := &c.Pulls[i]
-		pr.Ready = stagesOK && pullReady(&pr.PullRequest)
+		pr.Ready = mayMerge(pr.ThreadID) && pullReady(&pr.PullRequest)
 		c.addPull(pr, byKey[pullKey(pr.Repo, pr.Number)], checked)
 	}
 	slices.SortStableFunc(c.Pulls, func(a, b WorkPull) int { // open ones first, the newest first in each
@@ -766,12 +766,12 @@ func (c *WorkCard) addPull(pr *WorkPull, states []store.Event, checked store.Eve
 	}
 }
 
-// workChecks fills in who checked the work, and says whether its request may be merged for them:
-// the project's stages have passed, and no reviewer or tester the coordinator started is still at
-// it or found something. The stages are worked out only while a request is open (that reads the
+// workChecks fills in who checked the work, and says whether a chat's request may be merged for
+// them, as its preview's gates do (previewLocal): that chat's stages have passed, and no reviewer or
+// tester the coordinator started for the work is still at it or found something. The stages are worked out only while a request is open (that reads the
 // chat's steps); a finished card says what each last found.
-func (e *Engine) workChecks(c *WorkCard, p *workPiece, coordinator string) bool {
-	ok := true
+func (e *Engine) workChecks(c *WorkCard, p *workPiece, coordinator string) func(threadID string) bool {
+	held := map[string]bool{}
 	if slices.ContainsFunc(c.Pulls, func(pr WorkPull) bool { return pr.State == "open" }) {
 		seen := map[string]bool{}
 		for _, pr := range c.Pulls {
@@ -782,10 +782,10 @@ func (e *Engine) workChecks(c *WorkCard, p *workPiece, coordinator string) bool 
 			states, err := e.workStages(p.members[pr.ThreadID])
 			if err != nil { // (not known to have passed: not ready)
 				log.Printf("work card %s: its stages: %v", p.root.ID, err)
-				ok = false
+				held[pr.ThreadID] = true
 			}
 			for _, s := range states {
-				ok = ok && s.ok()
+				held[pr.ThreadID] = held[pr.ThreadID] || !s.ok()
 				if s.Stage != stagePlanner && s.State != stageNotNeeded {
 					c.CheckedBy = append(c.CheckedBy, s)
 				}
@@ -804,11 +804,66 @@ func (e *Engine) workChecks(c *WorkCard, p *workPiece, coordinator string) bool 
 			}
 		}
 	}
+	ok := true
 	for _, s := range e.foldedChecks(p.folded, coordinator) {
-		ok = ok && (s.State == stagePassed || s.State == stageSkipped || s.State == checkReported)
+		ok = ok && s.startedOK()
 		c.CheckedBy = append(c.CheckedBy, s)
 	}
-	return ok
+	return func(threadID string) bool { return ok && !held[threadID] }
+}
+
+// startedChecks: how the reviewers and testers the coordinator started for the work t is part of
+// stand, as the work's card has it (none when it has no card).
+func (e *Engine) startedChecks(t *store.Thread) ([]stageState, error) {
+	chat := t
+	for chat.ParentID != "" {
+		up, err := e.st.Thread(chat.ParentID)
+		if err != nil {
+			return nil, err
+		}
+		chat = up
+	}
+	if chat.ID == t.ID || chat.Kind != "orchestrator" {
+		return nil, nil
+	}
+	threads, err := e.st.Threads(t.ProjectID)
+	if err != nil {
+		return nil, err
+	}
+	pulls, err := e.st.PullRequests(t.ProjectID, "")
+	if err != nil {
+		return nil, err
+	}
+	pieces, err := e.workPieces(chat, threads, pulls, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range pieces {
+		if p.members[t.ID] != nil {
+			return e.foldedChecks(p.folded, chat.ID), nil
+		}
+	}
+	return nil, nil
+}
+
+// startedOK: a check the coordinator started doesn't hold a merge.
+func (s stageState) startedOK() bool {
+	return s.State == stagePassed || s.State == stageSkipped || s.State == checkReported
+}
+
+// startedGate is such a check's gate on a request. Its key is its stage's, which the apps know; one
+// without a verdict goes without a state, which they'd show as failed.
+func (e *Engine) startedGate(s stageState) PRGate {
+	name := stageName(s.Stage)
+	g := PRGate{Key: s.Stage, OK: s.startedOK(), State: s.State, Label: name + map[string]string{stagePassed: " passed", stageRunning: " running",
+		stageWaiting: " hasn't reported yet", stageFailed: " failed", stageBlocked: " stopped on an error", checkReported: " reported"}[s.State]}
+	if s.State == checkReported {
+		g.State = ""
+	}
+	if c, err := e.st.Thread(s.Consult); err == nil && c.Title != "" {
+		g.Detail = fmt.Sprintf("%s: “%s”, started by the coordinator", name, c.Title)
+	}
+	return g
 }
 
 // checkReported: a check that gave no verdict (an agent may leave it out).
