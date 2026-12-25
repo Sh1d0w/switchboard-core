@@ -314,7 +314,7 @@ func TestWorkFolding(t *testing.T) {
 }
 
 // A reviewer the coordinator started holds its work's request back while it's at it and once it
-// found something, until another of its kind passes the work.
+// found something, until it or a later one of its kind reports again, with or without a verdict.
 func TestWorkReadyWaitsForStartedReviewer(t *testing.T) {
 	b := newWorkBench(t)
 	a := b.agent("implementer", "API", "x")
@@ -362,12 +362,12 @@ func TestWorkReadyWaitsForStartedReviewer(t *testing.T) {
 	is("the next one called off", false, false, stageSkipped, stageFailed)
 	set(second, "idle")
 	is("reviewing again", false, false, stageWaiting, stageFailed)
-	verdict(first, "")
-	b.see(a.ID)
-	is("the first reports again, without a verdict", false, false, stageWaiting, stageFailed)
 	verdict(second, "")
-	b.see(a.ID)
-	is("the next one gave no verdict", false, false, checkReported, stageFailed)
+	is("any later report clears the fail", true, true, checkReported)
+	verdict(second, verdictFail)
+	is("failed again", false, true, stageFailed)
+	verdict(second, "")
+	is("its own later report clears it too", true, true, checkReported)
 	verdict(second, verdictPass)
 	is("passed", true, true, stagePassed)
 }
@@ -392,8 +392,10 @@ func TestStartedCheckersVerdict(t *testing.T) {
 			t.Errorf("verdict %q = %q, %v", in, v, err)
 		}
 	}
-	if _, err := b.e.stageVerdict(rev, map[string]any{"verdict": "maybe"}); err == nil {
-		t.Error("an unknown verdict was taken")
+	for _, in := range []any{"maybe", true} {
+		if _, err := b.e.stageVerdict(rev, map[string]any{"verdict": in}); err == nil {
+			t.Errorf("verdict %v was taken", in)
+		}
 	}
 	if v, err := b.e.stageVerdict(impl, map[string]any{"verdict": "fail"}); v != "" || err != nil {
 		t.Errorf("an implementer's verdict = %q, %v", v, err)

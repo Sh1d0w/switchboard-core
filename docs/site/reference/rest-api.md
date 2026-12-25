@@ -748,8 +748,8 @@ latest news first.
 
 `ready` on a request means nothing Switchboard has stored stands in the way of a merge: open, not a
 draft, no conflict, no changes requested, checks passing (or none), the project's stages passed,
-and no reviewer or tester the coordinator started for this work still at it or failing it (until it, or
-another of its kind started later, passes it; a report without a verdict doesn't).
+and no reviewer or tester the coordinator started for this work still at it or failing it (until it reports
+again, or another of its kind started later reports, with or without a verdict).
 It is not the merge's own check: `GET …/preview` reads the host again and has every gate.
 
 A mark only moves forward, and `through` is what the client had before it, so news that came after it

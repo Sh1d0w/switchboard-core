@@ -1010,10 +1010,10 @@ func (v *stageView) lastPass(stage string) (last stageRun) {
 // for any other chat).
 func (e *Engine) stageVerdict(t *store.Thread, a map[string]any) (string, error) {
 	stage := consultStage(t)
-	v, _ := a["verdict"].(string)
+	v, isText := a["verdict"].(string)
 	v = strings.ToLower(strings.TrimSpace(v))
 	if e.startedChecker(t) != "" {
-		if v != "" && v != verdictPass && v != verdictFail {
+		if (a["verdict"] != nil && !isText) || v != "" && v != verdictPass && v != verdictFail {
 			return "", errors.New("verdict is \"pass\" or \"fail\", or left out when your task wasn't to review or test another agent's work")
 		}
 		return v, nil
