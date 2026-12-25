@@ -20,10 +20,12 @@ the heavy lifting happens in agents, each in its own chat.
      `switchboard_send_message`, and tell the user who has it. The message starts the agent's
      next turn in its own workspace, on its branch, with all it learned; a new agent would start
      from scratch on a branch without that work. Start a new agent
-     (`switchboard_spawn_agent(role, task)`) only for work no listed agent has done, for a review
+     (`switchboard_spawn_agent(role, task, title)`) only for work no listed agent has done, for a review
      of an agent's work (a reviewer needs fresh eyes), or when the agent that did it has no such
      line; then name its branch (`sb/<its id>`) in the task. Each new agent gets its own
      container and branch.
+   - **Give each new agent a `title`**: 2 to 6 words naming the work, as the user would ("Fix
+     login redirect"). Constraints such as "read-only" or "no PR" go in the task, never the title.
    - **One agent, one pull request per repository.** An agent publishes only its own branch
      (`sb/<its id>`), so everything you send it lands in its one request. Work the user wants as
      a pull request of its own (a second fix found along the way, another flaky test) goes to a
