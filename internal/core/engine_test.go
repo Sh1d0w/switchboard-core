@@ -4,15 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -478,4 +482,88 @@ func TestAutoTitleOnSelfHostedModel(t *testing.T) {
 	}
 	cur, _ := e.st.Thread(th.ID)
 	t.Fatalf("title: %q", cur.Title)
+}
+
+// spawn_agent's title names the agent and no model is asked for one; without a usable title
+// the agent's own model writes it, and on a Claude subscription the task's first line stays
+// (2026-12-25: agents titled "READ-ONLY investigation; do not change code, prompts, or se…").
+func TestSpawnTitle(t *testing.T) {
+	e := newTestEngine(t)
+	installFakeDocker(t)
+	e.cfg.MaxActive = 100
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e.claude = claudecode.New(file) // (no folder: Claude Code isn't downloaded)
+	var asked atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if b, _ := io.ReadAll(r.Body); strings.Contains(string(b), "Write a title for the task") { // (not a test of the model)
+			asked.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"Title by model"}}]}`))
+	}))
+	defer srv.Close()
+	yes := true
+	api, err := e.st.CreateProvider("api", "openai-compatible", srv.URL+"/v1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub, err := e.st.CreateProvider("Claude", KindClaudeSub, "https://api.anthropic.com/v1", "sk-ant-oat01-x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := &store.Project{Name: "p", DefaultModel: api.ID + "/main"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	orch := &store.Thread{ProjectID: p.ID, Kind: "orchestrator", ModelID: api.ID + "/main"}
+	if err := e.st.CreateThread(orch); err != nil {
+		t.Fatal(err)
+	}
+	const long = "Investigate how the Android image viewer is implemented and report every file and line that opens it"
+	for i, c := range []struct {
+		name, provider, title, want string
+		asked                       int32
+	}{
+		{"subscription", sub.ID, "\"Agent title cause.\"", "Agent title cause", 0},
+		{"subscription, none", sub.ID, "", "READ-ONLY investigation", 0},
+		{"subscription, not a title", sub.ID, long, "READ-ONLY investigation", 0},
+		{"api", api.ID, "Agent title cause", "Agent title cause", 0},
+		{"api, none", api.ID, "", "Title by model", 1},
+		{"api, not a title", api.ID, long, "Title by model", 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			asked.Store(0)
+			model := fmt.Sprintf("m%d", i) // (its own: the test at an agent's start finds the stand-in server's model without tools)
+			_ = e.st.SyncModels(c.provider, []string{model}, map[string]store.Caps{model: {Tools: &yes}})
+			task := fmt.Sprintf("READ-ONLY investigation; do not change code.\nPart %d", i)
+			args := map[string]any{"role": "dev", "task": task, "model": c.provider + "/" + model}
+			if c.title != "" {
+				args["title"] = c.title
+			}
+			raw, _ := json.Marshal(args)
+			out, err := e.callTool(context.Background(), nil, orch, "spawn_agent", raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			drainBackground(t, e) // (the title request runs there)
+			kids, _ := e.st.Children(orch.ID)
+			k := slices.IndexFunc(kids, func(k store.Thread) bool { return strings.Contains(out, "Started agent "+k.ID) })
+			if k < 0 {
+				t.Fatalf("no agent in %q", out)
+			}
+			if got := kids[k].Title; !strings.HasPrefix(got, c.want) || asked.Load() != c.asked {
+				t.Errorf("title %q, want %q; model asked %d times, want %d", got, c.want, asked.Load(), c.asked)
+			}
+			evs, _ := e.st.Events("", kids[k].ID, 0, 100)
+			if !slices.ContainsFunc(evs, func(ev store.Event) bool {
+				var m struct{ Kind, Text string }
+				return json.Unmarshal(ev.Payload, &m) == nil && m.Kind == "task" && m.Text == task
+			}) {
+				t.Error("the task isn't as given")
+			}
+		})
+	}
 }
