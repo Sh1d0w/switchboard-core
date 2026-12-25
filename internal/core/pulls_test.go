@@ -679,3 +679,44 @@ func TestConflictNoticeRefreshesUpstream(t *testing.T) {
 		t.Fatalf("conflict notice after a fresh fetch: %+v", mails)
 	}
 }
+
+// A pipeline paused on a manual job did run: its checks are pending, not none.
+func TestGitLabPipelineStates(t *testing.T) {
+	for status, want := range map[string]string{"success": "passing", "failed": "failing", "running": "pending", "manual": "pending", "skipped": "none"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`{"state":"opened","sha":"def","head_pipeline":{"status":"` + status + `"}}`))
+		}))
+		st, err := gitlabMRStatus(context.Background(), srv.URL, srv.URL+"/g/app.git", "glpat", 4, 0)
+		srv.Close()
+		if err != nil || st.Checks != want {
+			t.Errorf("%s: %+v %v, want %s", status, st, err, want)
+		}
+	}
+}
+
+// No check runs and unreadable commit statuses are unknown, as in the preview.
+func TestGitHubPRStatusUnreadableStatuses(t *testing.T) {
+	for code, want := range map[int]string{200: "none", 403: "unknown"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/repos/me/app/pulls/9":
+				_, _ = w.Write([]byte(`{"state":"open","head":{"sha":"abc"}}`))
+			case "/repos/me/app/commits/abc/check-runs":
+				_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
+			case "/repos/me/app/commits/abc/status":
+				w.WriteHeader(code)
+				_, _ = w.Write([]byte(`{"total_count":0,"statuses":[]}`))
+			default:
+				_, _ = w.Write([]byte(`[]`))
+			}
+		}))
+		old := githubAPI
+		githubAPI = srv.URL
+		st, err := githubPRStatus(context.Background(), "https://github.com/me/app.git", "tok", 9, 0)
+		githubAPI = old
+		srv.Close()
+		if err != nil || st.Checks != want {
+			t.Errorf("statuses %d: %+v %v, want %s", code, st, err, want)
+		}
+	}
+}

@@ -25,7 +25,10 @@ type consultStub struct {
 	mu        sync.Mutex
 	waitFirst bool
 	results   map[string]string // by the call's id
+	ready     map[string]bool   // by the asking prompt (toolsAsk): that chat has Switchboard's tools
 }
+
+const toolsAsk = "Are your tools there? "
 
 func (s *consultStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
@@ -42,7 +45,13 @@ func (s *consultStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return map[string]any{"index": i, "id": id, "type": "function", "function": map[string]any{"name": name, "arguments": args}}
 	}
 	var calls []any
-	if n := len(req.Messages); n > 0 && len(tools) > 0 {
+	if n := len(req.Messages); n > 0 && len(tools) > 0 && strings.Contains(string(req.Messages[n-1].Content), toolsAsk) {
+		_, who, _ := strings.Cut(string(req.Messages[n-1].Content), toolsAsk)
+		who, _, _ = strings.Cut(who, ".")
+		s.mu.Lock()
+		s.ready[who] = slices.Contains(tools, "switchboard_report")
+		s.mu.Unlock()
+	} else if n > 0 && len(tools) > 0 {
 		asker := slices.Contains(tools, "switchboard_request_consult")
 		s.mu.Lock()
 		switch first := req.Messages[n-1].Role == "user"; {
@@ -98,7 +107,7 @@ func TestWaitWithConsultStart(t *testing.T) {
 	}
 	for name, waitFirst := range map[string]bool{"start then wait": false, "wait then start": true} {
 		t.Run(name, func(t *testing.T) {
-			stub := &consultStub{waitFirst: waitFirst, results: map[string]string{}}
+			stub := &consultStub{waitFirst: waitFirst, results: map[string]string{}, ready: map[string]bool{}}
 			llm := httptest.NewServer(stub)
 			t.Cleanup(llm.Close)
 			s := newStageRig(t, stageTester)
@@ -157,8 +166,23 @@ func TestWaitWithConsultStart(t *testing.T) {
 					SessionID string `json:"sessionId"`
 				}
 				_ = json.Unmarshal(raw, &ses)
-				_, err = c.request("session/prompt", map[string]any{"sessionId": ses.SessionID, "prompt": []map[string]string{{"type": "text", "text": text}}})
-				return err
+				say := func(text string) error {
+					_, err := c.request("session/prompt", map[string]any{"sessionId": ses.SessionID, "prompt": []map[string]string{{"type": "text", "text": text}}})
+					return err
+				}
+				// (OpenCode doesn't hold a prompt for an MCP server that is still starting)
+				for ready, end := false, time.Now().Add(2*time.Minute); !ready; {
+					if time.Now().After(end) {
+						return fmt.Errorf("Switchboard's tools never reached chat %q", guest)
+					}
+					if err := say(toolsAsk + guest + "."); err != nil {
+						return err
+					}
+					stub.mu.Lock()
+					ready = stub.ready[guest]
+					stub.mu.Unlock()
+				}
+				return say(text)
 			}
 
 			// the consult's runner, as the host's starts it: hello, its prompt, its turn, its end

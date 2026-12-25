@@ -48,6 +48,33 @@ func TestWaitReportLandsMidCheck(t *testing.T) {
 	}
 }
 
+// A consult that starts between a wait's look at who works and its answer: the wait goes on
+// until its report comes.
+func TestWaitConsultStartsMidAnswer(t *testing.T) {
+	s := newStageRig(t, stageTester)
+	m, _ := s.e.st.Machine(store.LocalMachine) // (a report's wake starts no container, which would drop the runtime)
+	m.State = "draining"
+	if err := s.e.st.UpdateMachine(m); err != nil {
+		t.Fatal(err)
+	}
+	setRT(s.e, s.agent.ID, s.rt)
+	s.endedConsult(t)
+	s.edit(s.agent.ID, "app/main.go")
+	reported := make(chan error, 1)
+	s.e.consultSeams.beforeSummary = func() {
+		s.e.consultSeams.beforeSummary = nil
+		id := s.mustAsk(t, stageTester)
+		go func() { reported <- s.report(id, "pass") }()
+	}
+	out, err := s.call(s.agent, "wait_for_messages", map[string]any{"timeout_seconds": 60})
+	if err != nil || !strings.Contains(out, "looked at it") {
+		t.Errorf("the wait: %q %v", out, err)
+	}
+	if err := <-reported; err != nil {
+		t.Error(err)
+	}
+}
+
 // A report that came as a wait's time ran out is handed over, not left for a later turn.
 func TestWaitLastLookAtTimeout(t *testing.T) {
 	s := newStageRig(t, stageTester)

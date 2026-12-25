@@ -209,6 +209,14 @@ func (f *previewHost) handler(t *testing.T) http.Handler {
 				_, _ = w.Write([]byte(`{"total_count":2,"check_runs":[{"id":7,"name":"ui-tests","status":"completed","conclusion":"failure","started_at":"2026-12-20T09:00:00Z","completed_at":"2026-12-20T09:01:30Z","output":{"annotations_count":1}},{"id":8,"name":"lint","status":"completed","conclusion":"success"}]}`))
 				return
 			}
+			if f.checks == "none" {
+				_, _ = w.Write([]byte(`{"total_count":0,"check_runs":[]}`))
+				return
+			}
+			if f.checks == "pending" {
+				_, _ = w.Write([]byte(`{"total_count":1,"check_runs":[{"id":8,"name":"test","status":"in_progress"}]}`))
+				return
+			}
 			conclusion := f.conclusion
 			if conclusion == "" {
 				conclusion = "success"
@@ -773,6 +781,80 @@ func TestChecksGatePendingNote(t *testing.T) {
 		g, _, _ := prGates(p)
 		if g[1].Key != "checks" || g[1].Detail != want {
 			t.Errorf("note %q: %+v", note, g[1])
+		}
+	}
+}
+
+// No checks at all don't hold a merge; ones that failed, still run or couldn't be read do,
+// and so does the host's own rule.
+func TestMergeWithoutChecks(t *testing.T) {
+	const statuses = "/repos/me/app/commits/abc123/status"
+	for _, c := range []struct{ name, checks, mergeable, fail, blocked string }{
+		{"none ran", "none", "clean", "", ""},
+		{"one failed", "failing", "unstable", "", "failing: ui-tests"},
+		{"still running", "pending", "unstable", "", "still running"},
+		{"none ran, one is required", "none", "blocked", "", "the branch's rules block it"},
+		{"no runs, statuses unreadable", "none", "clean", statuses, "can't read commit statuses"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := &previewHost{head: "abc123", checks: c.checks, mergeable: c.mergeable, review: "APPROVED", fail: c.fail}
+			e, p := previewFixture(t, f)
+			ctx := context.Background()
+			pv, err := e.PullPreview(ctx, p.ID, "app", 9, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if pv.Mergeable != (c.blocked == "") || !strings.Contains(pv.Blocked, c.blocked) {
+				t.Errorf("preview: mergeable %v, blocked %q", pv.Mergeable, pv.Blocked)
+			}
+			_, err = e.MergePull(ctx, p.ID, "app", 9, "abc123", "squash")
+			if c.blocked == "" {
+				if err != nil || f.merged["sha"] != "abc123" {
+					t.Fatalf("merge: %v %v", err, f.merged)
+				}
+				return
+			}
+			var ref *MergeRefusal
+			if !errors.As(err, &ref) || !strings.Contains(ref.Reason, c.blocked) || f.merged != nil {
+				t.Fatalf("merge: %v %v", err, f.merged)
+			}
+		})
+	}
+}
+
+// GitLab: no pipeline (or a skipped one) merges too, unless the project requires one; a
+// failed or waiting one doesn't, also when its jobs can't be read.
+func TestGitLabMergeByPipeline(t *testing.T) {
+	for _, c := range []struct{ status, pipeline, blocked string }{
+		{"mergeable", "null", ""},
+		{"mergeable", `{"id":5,"status":"skipped","sha":"def"}`, ""},
+		{"mergeable", `{"id":5,"status":"manual","sha":"def"}`, "Checks passing: the pipeline waits for a manual job"},
+		{"ci_must_pass", "null", "GitLab allows it: the project requires a pipeline that passed"},
+		{"ci_must_pass", `{"id":5,"status":"failed","sha":"def"}`, "Checks passing: failing: the pipeline"},
+		{"mergeable", `{"id":403,"status":"manual","sha":"def"}`, "Checks passing: the pipeline waits for a manual job"},
+		{"mergeable", `{"id":403,"status":"running","sha":"def"}`, "Checks passing: the pipeline is still running"},
+		{"mergeable", `{"id":403,"status":"failed","sha":"def"}`, "Checks passing: failing: the pipeline"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch p := r.URL.EscapedPath(); {
+			case strings.HasSuffix(p, "/merge_requests/4"):
+				_, _ = w.Write([]byte(`{"iid":4,"title":"T","state":"opened","sha":"def","updated_at":"u","detailed_merge_status":"` + c.status + `","head_pipeline":` + c.pipeline + `}`))
+			case strings.HasSuffix(p, "/approvals"):
+				_, _ = w.Write([]byte(`{}`))
+			case strings.HasSuffix(p, "/pipelines/403/jobs"):
+				w.WriteHeader(403)
+			default:
+				_, _ = w.Write([]byte(`[]`))
+			}
+		}))
+		pv, err := gitlabPreview(context.Background(), srv.URL, srv.URL+"/g/app.git", "glpat", 4, func(string) *PullPreview { return nil }, func(string) string { return "" })
+		srv.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		pv.Kind = "merge_request"
+		if _, ok, why := prGates(pv); ok != (c.blocked == "") || !strings.HasPrefix(why, c.blocked) {
+			t.Errorf("%s, pipeline %s: mergeable %v, blocked %q", c.status, c.pipeline, ok, why)
 		}
 	}
 }
