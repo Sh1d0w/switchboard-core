@@ -3,6 +3,7 @@ package core
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -252,16 +253,10 @@ func TestWorkReadyWaitsForStages(t *testing.T) {
 	b := newWorkBench(t)
 	a := b.agent("implementer", "API", "x")
 	b.e.Emit(b.p.ID, a.ID, "tool_call", map[string]any{"id": "1", "title": "edit", "kind": "edit", "status": "completed", "input": `{"path":"/work/storefront/a.go"}`}, false)
-	set := map[string]any{"model": "m1"}
 	if err := b.e.st.SetSetting(stagesKey(a.ID), `{"slots":["reviewer"]}`); err != nil {
 		t.Fatal(err)
 	}
-	p, _ := b.e.st.Project(b.p.ID)
-	raw, _ := json.Marshal(map[string]any{"reviewer": set})
-	_ = json.Unmarshal(raw, &p.Stages)
-	if err := b.e.st.UpdateProject(p); err != nil {
-		t.Fatal(err)
-	}
+	b.stagedProject()
 	b.pull(a, 7, nil)
 	c := b.card(a.ID)
 	if c.Pulls[0].Ready || c.Group == workReady {
@@ -303,7 +298,7 @@ func TestWorkFolding(t *testing.T) {
 		t.Fatalf("checked by %+v, want both reviewers", c.CheckedBy)
 	}
 	for _, s := range c.CheckedBy {
-		if want := map[string]string{byURL.ID: "reported", byBranch.ID: stageWaiting}[s.Consult]; s.State != want {
+		if want := map[string]string{byURL.ID: checkReported, byBranch.ID: stageWaiting}[s.Consult]; s.State != want {
 			t.Errorf("reviewer %s: %s, want %s", s.Consult, s.State, want)
 		}
 	}
@@ -315,6 +310,148 @@ func TestWorkFolding(t *testing.T) {
 	}
 	if _, err := b.e.Work("p_other", b.coord.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("another project's chat: %v", err)
+	}
+}
+
+// A reviewer the coordinator started holds its work's request back while it's at it and once it
+// found something, until another of its kind passes the work.
+func TestWorkReadyWaitsForStartedReviewer(t *testing.T) {
+	b := newWorkBench(t)
+	a := b.agent("implementer", "API", "x")
+	pr := b.pull(a, 214, nil)
+	b.see(a.ID)
+	is := func(when string, ready, fresh bool, states ...string) {
+		t.Helper()
+		c := b.card(a.ID)
+		var got []string
+		for _, s := range c.CheckedBy {
+			got = append(got, s.State)
+		}
+		if c.Pulls[0].Ready != ready || (c.Group == workReady) != ready || c.New != fresh || !slices.Equal(got, states) {
+			t.Errorf("%s: ready %v, group %s, new %v (%s), checked by %v; want ready %v, new %v, %v",
+				when, c.Pulls[0].Ready, c.Group, c.New, c.NewKind, got, ready, fresh, states)
+		}
+	}
+	set := func(th *store.Thread, status string) {
+		t.Helper()
+		if err := b.e.st.SetThreadStatus(th.ID, status); err != nil {
+			t.Fatal(err)
+		}
+	}
+	verdict := func(th *store.Thread, v string) {
+		for _, id := range []string{th.ID, b.coord.ID} {
+			b.e.Emit(b.p.ID, id, "agent_message", map[string]string{"from": th.ID, "to": b.coord.ID, "kind": "report", "text": "Looked at it all.", "verdict": v}, false)
+		}
+		time.Sleep(2 * time.Millisecond) // (the next one starts later)
+	}
+	is("no reviewer", true, false)
+
+	first := b.agent("reviewer", "Review", "Review "+pr.URL)
+	set(first, "running")
+	is("reviewing", false, false, stageRunning)
+	set(first, "idle")
+	verdict(first, verdictFail)
+	is("found something", false, true, stageFailed)
+	if c := b.card(a.ID); c.NewKind != "check" || c.News[0].Text != "Reviewer found something to fix" {
+		t.Errorf("new kind %q, news %+v", c.NewKind, c.News[0])
+	}
+	b.see(a.ID)
+
+	second := b.agent("reviewer", "Review again", "Review "+pr.URL)
+	set(second, "stopped")
+	is("the next one called off", false, false, stageSkipped, stageFailed)
+	set(second, "idle")
+	is("reviewing again", false, false, stageWaiting, stageFailed)
+	verdict(second, verdictPass)
+	is("passed", true, true, stagePassed)
+}
+
+// Only an agent the coordinator started to review or test is offered a verdict, and may leave it out.
+func TestStartedCheckersVerdict(t *testing.T) {
+	b := newWorkBench(t)
+	offered := func(th *store.Thread) bool {
+		for _, d := range b.e.stageTools(th, []ToolDef{{Name: "report", InputSchema: obj(map[string]any{"result": str("x")}, "result")}}) {
+			if props := d.InputSchema["properties"].(map[string]any); props["verdict"] != nil {
+				return !slices.Contains(d.InputSchema["required"].([]string), "verdict")
+			}
+		}
+		return false
+	}
+	rev, impl := b.agent("code-reviewer", "Review", "x"), b.agent("implementer", "API", "y")
+	if !offered(rev) || offered(impl) {
+		t.Errorf("offered to the reviewer %v, to the implementer %v", offered(rev), offered(impl))
+	}
+	for in, want := range map[string]string{"": "", "Fail": verdictFail, "pass": verdictPass} {
+		if v, err := b.e.stageVerdict(rev, map[string]any{"verdict": in}); v != want || err != nil {
+			t.Errorf("verdict %q = %q, %v", in, v, err)
+		}
+	}
+	if v, err := b.e.stageVerdict(impl, map[string]any{"verdict": "fail"}); v != "" || err != nil {
+		t.Errorf("an implementer's verdict = %q, %v", v, err)
+	}
+}
+
+// stagedProject sets a reviewer stage.
+func (b *workBench) stagedProject() {
+	b.Helper()
+	p, err := b.e.st.Project(b.p.ID)
+	if err != nil {
+		b.Fatal(err)
+	}
+	raw, _ := json.Marshal(map[string]any{"reviewer": map[string]any{"model": "m1"}})
+	if err := json.Unmarshal(raw, &p.Stages); err != nil {
+		b.Fatal(err)
+	}
+	if err := b.e.st.UpdateProject(p); err != nil {
+		b.Fatal(err)
+	}
+}
+
+// The stages are read again only after something they depend on changed: always at rest, a while
+// later for a chat at work.
+func TestWorkStagesAreKept(t *testing.T) {
+	b := newWorkBench(t)
+	b.stagedProject()
+	a := b.agent("implementer", "API", "x")
+	if err := b.e.st.SetSetting(stagesKey(a.ID), `{"slots":["reviewer"]}`); err != nil {
+		t.Fatal(err)
+	}
+	edit := func() {
+		b.e.Emit(b.p.ID, a.ID, "tool_call", map[string]any{"id": "1", "title": "edit", "kind": "edit", "status": "completed", "input": `{"path":"/work/storefront/a.go"}`}, false)
+	}
+	read := func() (string, time.Time) {
+		t.Helper()
+		th, err := b.e.st.Thread(a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := b.e.workStages(th)
+		if err != nil || len(s) != 1 {
+			t.Fatalf("stages %+v, %v", s, err)
+		}
+		return s[0].State, b.e.workStage.m[a.ID].at
+	}
+	s, at := read()
+	if s != stageNotNeeded {
+		t.Fatalf("state %s before any change", s)
+	}
+	if _, again := read(); again != at {
+		t.Error("read again though nothing changed")
+	}
+	edit()
+	if s, at = read(); s != stageMissing {
+		t.Errorf("state %s after a change of code", s)
+	}
+	if err := b.e.st.SetThreadStatus(a.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, now := read(); now == at {
+		t.Error("kept over a change of status")
+	}
+	_, at = read()
+	edit()
+	if _, now := read(); now != at {
+		t.Error("read again at once for a chat at work")
 	}
 }
 

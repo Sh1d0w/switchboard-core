@@ -742,12 +742,14 @@ latest news first.
 | `steps` | Its todo list: `{done, total, now}` |
 | `proof`, `proof_total` | The latest 12 files its chats attached, as `media` events have them, and how many there are |
 | `artifacts`, `pulls`, `asks` | Its artifacts (no content), its requests (as `GET /projects/{id}/pulls`, with `ready`) and its waiting inbox items (as `GET /inbox`) |
-| `checked_by` | The testers and reviewers: `{stage, state, detail, thread_id}` |
+| `checked_by` | The testers and reviewers: `{stage, state, detail, thread_id}`. One the coordinator started is `running`, `waiting`, `passed` or `failed` by its report's verdict, `reported` without one, `skipped` when it was called off or `blocked` by an error |
 | `news` | The latest 20 things that happened, newest first: `{id, ts, kind, text, state, marks}`; `marks` says it makes the card new |
 | `seen`, `seen_at`, `through` | The event the card is seen up to, when that was, and what to send back to mark it seen |
 
 `ready` on a request means nothing Switchboard has stored stands in the way of a merge: open, not a
-draft, no conflict, no changes requested, checks passing (or none), and the project's stages passed.
+draft, no conflict, no changes requested, checks passing (or none), the project's stages passed,
+and no reviewer or tester the coordinator started for this work still at it or failing it (until another
+of its kind, started later, reports).
 It is not the merge's own check: `GET …/preview` reads the host again and has every gate.
 
 A mark only moves forward, and `through` is what the client had before it, so news that came after it

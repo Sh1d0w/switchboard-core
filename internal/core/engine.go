@@ -48,7 +48,8 @@ type Config struct {
 }
 
 type Engine struct {
-	workNote workNotifier // Work cards' live updates (work.go)
+	workNote  workNotifier // Work cards' live updates (work.go)
+	workStage workStageCache
 	// vms: this server's own chats' Docker VMs (resources.go; nil when it couldn't start), res
 	// what each machine reported of its chats' resources, prepFails the preparations that
 	// failed in a row per machine (a notice at three)

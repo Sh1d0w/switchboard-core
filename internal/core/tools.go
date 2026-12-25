@@ -67,7 +67,7 @@ var allTools = []ToolDef{
 		obj(map[string]any{"id": str("The pending spawn's id (ps_...)"), "reason": str("Why it's no longer wanted, in a few words")}, "id", "reason")},
 	{"report", "Deliver your result to the agent that started you. With a pull request open you stay on (Switchboard wakes you for conflicts, checks and reviews); without one it's your final action.",
 		obj(map[string]any{"result": str("Summary: what you did, your branch, how you verified it, open issues"),
-			"outcome":      str("What the user has now, in one plain sentence of at most 140 characters (\"Checkout answers in 240 ms instead of 1.8 s\"): it heads your work's card in the apps. No markdown, no \"Done\""),
+			"outcome":      str("What the user has now, in one plain sentence of at most 160 characters (\"Checkout answers in 240 ms instead of 1.8 s\"): it heads your work's card in the apps. No markdown, no \"Done\""),
 			"not_shown":    str("Only when your change touches the user interface and you could not show it on screen: exactly why (the error output, the missing tool). Leave it out otherwise"),
 			"not_verified": str("Only when you changed files and could not run your checks after your last change (or one still fails and it isn't yours): exactly why. Leave it out otherwise"),
 			"uncommitted":  str("Only when your task says not to commit and you changed files: say so. Your uncommitted changes then go to the agent that started you with your report. Leave it out otherwise")}, "result")},
@@ -722,7 +722,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			mask := func(c string) string { return e.maskText(t.ProjectID, c) }
 			run = runNote{line: strings.TrimSpace(led.runLine(mask) + " " + stagesLine(stages)), brief: led.runBrief(mask)}
 			if verdict != "" {
-				run.line = strings.TrimSpace("Verdict of the " + consultStage(t) + ": " + verdict + ". " + run.line)
+				run.line = strings.TrimSpace("Verdict of the " + cmp.Or(consultStage(t), e.startedChecker(t)) + ": " + verdict + ". " + run.line)
 			}
 		}
 		if e.tidyReported(ctx, t, s("result")) { // a memory tidy: a line in the main chat (memtidy.go)
@@ -733,7 +733,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		var reportBytes int
 		run.mailID = &reportMail
 		run.storedBytes = &reportBytes
-		run.outcome = outcomeLine(unframed(s("outcome")))
+		run.outcome, run.verdict = outcomeLine(unframed(s("outcome"))), verdict
 		if isConsult(t) { // Switchboard's line on the files it changed, with the run line (consult.go)
 			edited, ran = e.consultChanges(t)
 			if files := changesLine(edited, ran); files != "" {
@@ -1520,6 +1520,7 @@ func (e *Engine) deliver(from, to *store.Thread, kind, text string) error {
 type runNote struct {
 	line, brief string
 	outcome     string              // the agent's one line for its Work card (work.go)
+	verdict     string              // a tester's or reviewer's
 	handed      *[]store.Attachment // (set: the files the mail carries, for the sender's tool result)
 	mailID      *int64              // (set: the mail's id, when it starts a turn)
 	storedBytes *int                // (set: the length of the body as stored, after framing)
@@ -1553,6 +1554,9 @@ func (e *Engine) deliverOpts(from, to *store.Thread, kind, text string, run runN
 	}
 	if run.outcome != "" {
 		payload["outcome"] = run.outcome
+	}
+	if run.verdict != "" {
+		payload["verdict"] = run.verdict
 	}
 	held := !urgent && kind == "agent" && from.Kind == "sub" && to.ID == from.ParentID && e.inTurn(from) && !e.userStopped(to)
 	stoppedNote := !held && to.ID == from.ParentID && e.userStopped(to)
