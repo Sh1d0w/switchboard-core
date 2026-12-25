@@ -334,7 +334,7 @@ an answered card keeps your choice highlighted.
    sending a message starts it again from its branch.
 2. Hover the archived chat → **×**, click again: it disappears with its agents; its branch
    is gone: `git show-ref` in the project's mirror.
-3. Project settings → Danger zone → **Delete project** → confirm: `~/.local/share/switchboard/projects/<id>`
+3. Project settings → Danger zone → **Delete project…** → **Delete project**: `~/.local/share/switchboard/projects/<id>`
    and `docker images switchboard/p-<id>` are gone.
 
 ## 8e. Backups and restore

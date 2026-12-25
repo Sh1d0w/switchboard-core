@@ -35,6 +35,26 @@ Ctrl+, wait while a dialog or menu is open.
 
 <!-- source: Sh1d0w/switchboard:src/Main.qml (the window's Shortcuts); Sh1d0w/switchboard:src/ChatSwitcher.qml; Sh1d0w/switchboard:src/ProjectActions.qml; Sh1d0w/switchboard:src/HelpOverlay.qml -->
 
+## In a dialog
+
+Settings, Memory, Pull requests, a confirmation: everything that opens over the window takes
+the keyboard while it is open. A ring marks the control you are on once you use the keyboard,
+and closing a dialog gives the keyboard back to what opened it.
+
+| Keys | Action |
+|---|---|
+| **Tab** / **Shift+Tab** | The next / previous control: the content first, then the buttons at the bottom, then those in the header. A list is one stop. In a text box Tab moves on too (paste a tab character when you need one) |
+| **Enter** or **Space** | Press the focused button, link or row |
+| **↑** / **↓** | Move through a list's rows; where there are none, scroll |
+| **PgUp** / **PgDn**, **Home** / **End** | Scroll the content |
+| **Esc** | Close the dialog on top. On a question it is **Cancel**, and on an approval request **Later**: it never confirms or approves. While an artifact, a memory file or a skill is being edited it does nothing: save or cancel first |
+
+A dialog that deletes something (**Delete project…**, **Delete archived chats…**) starts on
+**Cancel**, so a stray Enter deletes nothing. An approval request starts on **Later**, and
+ignores Enter and Space for its first moment.
+
+<!-- source: Sh1d0w/switchboard:src/ModalFrame.qml; Sh1d0w/switchboard:src/KeyPress.qml; Sh1d0w/switchboard:src/Ui.qml (tabOn); Sh1d0w/switchboard:src/ProjectDialog.qml (projectDeleteAsk); Sh1d0w/switchboard:src/Sidebar.qml (archiveDelete); Sh1d0w/switchboard:src/ApprovalRequest.qml (armed) -->
+
 ## In a diff
 
 These act while the diff itself has the focus (click a line), not while you type in a box.
@@ -45,6 +65,7 @@ These act while the diff itself has the focus (click a line), not while you type
 | **Shift+↑** / **Shift+↓** | Select lines from the cursor |
 | **C** or **Enter** | Comment on the line or the selected lines |
 | **N** / **P** | Next / previous comment thread |
+| **Tab** (in a dialog) | Into the first comment, then from comment to comment; after **N** / **P**, into the one you went to |
 | **Esc** | Clear the selection and the cursor |
 
 In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** sends it now,
@@ -83,7 +104,7 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 | **Ctrl+S** | A skill being edited | Save |
 | **Ctrl+S** | Project settings, New project | Save, or create the project (editors behind it leave the key alone) |
 
-<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml:178; Sh1d0w/switchboard:src/MemoryView.qml:296; Sh1d0w/switchboard:src/SkillsEditor.qml:427; Sh1d0w/switchboard:src/ProjectDialog.qml (Shortcut Ctrl+S); Sh1d0w/switchboard:src/Main.qml (saveKeyTaken) -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml (Shortcut Ctrl+S); Sh1d0w/switchboard:src/MemoryViewer.qml (Shortcut Ctrl+S); Sh1d0w/switchboard:src/SkillsEditor.qml (Shortcut Ctrl+S); Sh1d0w/switchboard:src/ProjectDialog.qml (Shortcut Ctrl+S); Sh1d0w/switchboard:src/Main.qml (saveKeyTaken) -->
 
 ## In the Artifacts browser
 
@@ -97,7 +118,7 @@ In a comment box: **Ctrl+Enter** adds it to your review, **Ctrl+Shift+Enter** se
 | **Delete** | Delete the selection (click again to confirm; a held key doesn't repeat) |
 | **Esc** | Close |
 
-<!-- source: Sh1d0w/switchboard:src/ArtifactsBrowser.qml:265-268,419-424 -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactsBrowser.qml (Keys) -->
 
 ## In the picture viewer
 
