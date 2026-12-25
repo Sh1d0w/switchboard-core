@@ -65,11 +65,10 @@ server restarts in the middle of an answer, the conversation says so: ask again 
 Each answer can take up to 10 minutes. Its tool calls and tokens have no limit of their own, but
 every step resends the conversation, and each counts toward the daily cap, so one long answer can
 use a large part of it; with the cap at 0, only the time, a full context and **Stop** bound what an
-answer costs.
-Reaching the time limit or the daily cap, or filling the model's context, ends the answer with a
-note that says which and how to carry on. Long conversations stay small on their own: Operator
-keeps only its latest results whole and, near its model's limit, summarises the older part of the
-conversation (what you and it wrote, never what tools returned).
+answer costs. Reaching the time limit or the daily cap, or filling the model's context, ends the
+answer with a note that says which and how to carry on. Long conversations stay small on their own:
+Operator keeps only its latest results whole and, near its model's limit, summarises the older part
+of the conversation (what you and it wrote, never what tools returned).
 
 Deleting a conversation deletes everything in it, the proposals still waiting too.
 
