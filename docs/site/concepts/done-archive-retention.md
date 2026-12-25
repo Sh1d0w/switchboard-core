@@ -159,9 +159,10 @@ attachments and images nothing else refers to.
   `{"older_than_days": N}`. Each chat is looked at once more just before it goes; a tree
   with a member that isn't archived any more (an agent brought back) is skipped, and the
   apps hear what was deleted and skipped (`archive_deleted`).
-- **A project:** **Project settings → Danger zone → Delete project**, or `swbctl project rm <id>`: all its
-  chats, repositories, memory, secrets, schedules, its Docker image and build files, here and
-  on every machine.
+- **A project:** **Project settings → Danger zone → Delete project…**, then **Delete project** in the
+  dialog that asks (on the desktop it starts on Cancel), or `swbctl project rm <id>`: all its chats,
+  repositories, memory, secrets, schedules, its Docker image and build files, here and on
+  every machine.
 
 A delete doesn't wait for a check of the chat's workspace for unsaved work (**Done**, or the
 sweep of finished chats): that check can take minutes on a machine, so the delete gives it up
