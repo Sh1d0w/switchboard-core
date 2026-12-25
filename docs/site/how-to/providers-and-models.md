@@ -111,7 +111,7 @@ conversation nears the limit, the agent summarises it and carries on; the chat s
 "Context compacted…" line you can expand. Changing a model's context size reloads running
 chats' agents after their current turn, keeping the conversation.
 
-<!-- source: internal/store/store.go:235-238; internal/core/agentcfg.go:33-34,96-99,133-134; internal/api/api.go:85-131 -->
+<!-- source: internal/store/store.go:235-238; internal/core/agentcfg.go (outputLimit, compactReserve); internal/api/api.go:85-131 -->
 
 ## Prices and usage
 
