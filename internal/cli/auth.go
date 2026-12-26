@@ -18,7 +18,7 @@ import (
 // `swbctl auth`: the server's device auth from the command line. Claiming a new server and
 // pairing with a code keep this computer's token (SWB_DEVICE_TOKEN, else the token file keyed
 // by the server, which every request to it carries); the Owner's device management works
-// through the API; and the server's own shell verbs — bootstrap, recover, enforce, grace — run
+// through the API; and the server's own shell verbs — bootstrap, recover, enforce — run
 // on the server's computer (internal/daemon: they read and change the server's state directly,
 // without the server).
 
@@ -33,14 +33,14 @@ const authUsage = `usage: swbctl auth claim [--secret-file F | --secret-stdin] [
        swbctl auth confirm --purpose P --method M --path /api/v1/… [--body-file F | --body B]
                                                                           a confirm token for a request (scripts: Owner device or --secret)
        swbctl auth token                                                  this computer's device token (for scripts)
-       swbctl auth bootstrap [--rotate] | recover | enforce | grace [WHEN]
+       swbctl auth bootstrap [--rotate] | recover | enforce
                                                                           on the server's computer: the bootstrap secret,
-                                                                          a new one (every device revoked), end the grace, the grace banner's date`
+                                                                          a new one (every device revoked), refuse unpaired requests`
 
 func authEntry(_ context.Context, _ *Env, args []string) error {
 	if len(args) > 0 {
 		switch args[0] {
-		case "bootstrap", "recover", "enforce", "grace":
+		case "bootstrap", "recover", "enforce":
 			return daemon.AuthCmd(args) // on the server's computer
 		}
 	}

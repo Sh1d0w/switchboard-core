@@ -91,6 +91,8 @@ func decodeLine(b []byte) (ui.Event, bool, error) {
 		ev.Sign = &ui.Sign{NodeKey: l.NodeKey, TLPub: l.TLPub, Peer: l.Peer, CanSignHere: l.CanSign, Signing: l.Signing, Error: l.Error}
 	case ui.EventProgress:
 		ev.Progress = &ui.Progress{ID: l.ID, Done: l.Done, Total: l.Total}
+	case ui.EventNotice:
+		ev.Notice = &ui.Notice{Text: l.Text}
 	case ui.EventResult:
 		var all map[string]any
 		_ = json.Unmarshal(b, &all)

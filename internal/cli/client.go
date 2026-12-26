@@ -397,31 +397,18 @@ func sendConfirmed(ctx context.Context, method, path string, body []byte, cred, 
 	}
 	awaited := false
 	for {
-		var rd io.Reader
-		if body != nil {
-			rd = bytes.NewReader(body)
-		}
-		req, err := request(ctx, method, path, rd)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Content-Type", "application/json")
-		if cred != "" {
-			req.Header.Set("X-Switchboard-Confirm", cred)
-		}
-		resp, err := send(httpClient, req) // >= 300: an error with the server's words
+		out, err := sendOnce(ctx, method, path, body, cred)
 		if err == nil {
-			defer resp.Body.Close()
-			return io.ReadAll(resp.Body)
+			return out, nil
 		}
 		switch {
 		case cred == "" && err.Error() == "confirm_required":
 			sum := sha256.Sum256(body)
-			if cred, err = confirmCredential(method, target, hex.EncodeToString(sum[:]), purpose); err != nil {
+			if cred, err = confirmCredential(method, target, hex.EncodeToString(sum[:]), purpose, sayOut); err != nil {
 				return nil, err
 			}
 			if isCard(cred) {
-				if err := awaitCard(ctx, cred); err != nil {
+				if err := awaitCard(ctx, cred, sayOut); err != nil {
 					return nil, err
 				}
 				awaited = true
@@ -430,7 +417,7 @@ func sendConfirmed(ctx context.Context, method, path string, body []byte, cred, 
 		case cred != "" && isCard(cred) && !awaited && err.Error() == "confirm_pending":
 			// a card given from elsewhere (--confirm, SWB_CONFIRM) that isn't answered yet:
 			// wait for its answer, then send the request once more
-			if err := awaitCard(ctx, cred); err != nil {
+			if err := awaitCard(ctx, cred, sayOut); err != nil {
 				return nil, err
 			}
 			awaited = true
@@ -440,6 +427,31 @@ func sendConfirmed(ctx context.Context, method, path string, body []byte, cred, 
 	}
 }
 
+// sendOnce does method+path with a confirm credential ("": none), as it is.
+func sendOnce(ctx context.Context, method, path string, body []byte, cred string) ([]byte, error) {
+	var rd io.Reader
+	if body != nil {
+		rd = bytes.NewReader(body)
+	}
+	req, err := request(ctx, method, path, rd)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if cred != "" {
+		req.Header.Set("X-Switchboard-Confirm", cred)
+	}
+	resp, err := send(httpClient, req) // >= 300: an error with the server's words
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	return io.ReadAll(resp.Body)
+}
+
+// sayOut is where a command says what a confirmation waits for.
+func sayOut(text string) { fmt.Fprintln(cmdOut, text) }
+
 // isCard says whether a confirm credential is a card's id (cf…) rather than a confirm token
 // (sbd_…): a card runs the request only once another Owner device approved it.
 func isCard(cred string) bool { return cred != "" && !strings.HasPrefix(cred, "sbd_") }
@@ -447,7 +459,7 @@ func isCard(cred string) bool { return cred != "" && !strings.HasPrefix(cred, "s
 // awaitCard polls a card (GET /auth/confirmations/{id}) until another device answers it: nil
 // once it is approved, an error that says why when it is denied, cancelled or expired, or when
 // it is still waiting after cardWaitLimit (cards live 10 minutes).
-func awaitCard(ctx context.Context, id string) error {
+func awaitCard(ctx context.Context, id string, say func(string)) error {
 	deadline := time.Now().Add(cardWaitLimit)
 	said := false
 	for {
@@ -474,7 +486,7 @@ func awaitCard(ctx context.Context, id string) error {
 			return fmt.Errorf("the confirmation %s is still waiting (cards live 10 minutes): answer it, or run the command again", id)
 		}
 		if !said {
-			fmt.Fprintln(cmdOut, "Waiting for another Owner device to approve…")
+			say("Waiting for another Owner device to approve…")
 			said = true
 		}
 		select {
@@ -488,17 +500,17 @@ func awaitCard(ctx context.Context, id string) error {
 // confirmCredential is the confirm credential for one confirmed request: SWB_CONFIRM as
 // given, else one the bootstrap secret (SWB_CONFIRM_SECRET) issues, else a card this computer
 // raises and waits for another Owner device (or the bootstrap secret) to approve.
-func confirmCredential(method, target, bodySHA256, purpose string) (string, error) {
+func confirmCredential(method, target, bodySHA256, purpose string, say func(string)) (string, error) {
 	if cred := strings.TrimSpace(os.Getenv("SWB_CONFIRM")); cred != "" {
 		return cred, nil
 	}
 	return issueConfirm(strings.TrimSpace(os.Getenv("SWB_CONFIRM_SECRET")), method, target, bodySHA256, purpose,
-		"or set SWB_CONFIRM_SECRET to the bootstrap secret and run it again to confirm with the secret.")
+		"or set SWB_CONFIRM_SECRET to the bootstrap secret and run it again to confirm with the secret.", say)
 }
 
 // issueConfirm gets a credential for one confirmed request: the bootstrap secret issues a
 // token, and with no secret a card is raised for another Owner device to answer.
-func issueConfirm(secret, method, target, bodySHA256, purpose, retryHint string) (string, error) {
+func issueConfirm(secret, method, target, bodySHA256, purpose, retryHint string, say func(string)) (string, error) {
 	req := map[string]any{"purpose": purpose, "method": method, "path": target, "body_sha256": bodySHA256}
 	if secret != "" {
 		req["secret"] = secret
@@ -522,7 +534,7 @@ func issueConfirm(secret, method, target, bodySHA256, purpose, retryHint string)
 	if r.ConfirmationID == "" {
 		return "", errors.New("the server raised no confirmation")
 	}
-	fmt.Fprintf(cmdOut, "Raised confirmation %s: approve it on another Owner device (Settings → Security on it), %s\n", r.ConfirmationID, retryHint)
+	say(fmt.Sprintf("Raised confirmation %s: approve it on another Owner device (Settings → Security on it), %s", r.ConfirmationID, retryHint))
 	return r.ConfirmationID, nil
 }
 

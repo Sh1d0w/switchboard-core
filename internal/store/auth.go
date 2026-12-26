@@ -49,8 +49,8 @@ CREATE INDEX IF NOT EXISTS auth_audit_ts ON auth_audit(ts DESC);
 
 // Auth settings (the settings table).
 const (
-	AuthModeKey           = "auth_mode"         // locked | optional | grace | enforced
-	AuthGraceUntilKey     = "auth_grace_until"  // ms; when the grace period was planned to end
+	AuthModeKey           = "auth_mode"         // locked | enforced
+	AuthGraceUntilKey     = "auth_grace_until"  // an older version's grace period; unused
 	AuthBootstrapKey      = "auth_bootstrap_at" // ms; when the bootstrap secret was minted
 	AuthBootstrapHashK    = "auth_bootstrap_hash"
 	VaultKeyIDKey         = "vault_key_id"          // fingerprint of the vault key in use
@@ -880,10 +880,8 @@ func (s *Store) AuthAudit(limit int) ([]AuthAuditEntry, error) {
 
 // ResetAuthState clears the paired devices, pairing codes and confirmations and the auth
 // settings, so a restored server starts locked and its devices pair again (the bootstrap
-// secret is minted anew at the next start). The mode is set to locked rather than deleted:
-// InitAuth infers only when no mode is stored at all, and a restored database always has
-// content — inferring would call it an upgraded server and serve every unpaired caller. The
-// audit stays: it is the record of what happened.
+// secret is minted anew at the next start). The audit
+// stays: it is the record of what happened.
 func (s *Store) ResetAuthState() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

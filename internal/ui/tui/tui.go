@@ -185,6 +185,7 @@ type model struct {
 	note        string
 	noteID      int
 	result      *ui.Result
+	notice      string // what it waits for before the first step
 	failure     *ui.Failure
 	done        bool
 	streamEnded bool // the stream ended
@@ -473,6 +474,8 @@ func (m *model) event(ev ui.Event) tea.Cmd {
 	case ui.EventProgress:
 		p := *ev.Progress
 		m.progress[p.ID] = &p
+	case ui.EventNotice:
+		m.notice = ev.Notice.Text
 	case ui.EventResult:
 		m.result = ev.Result
 	case ui.EventDone:

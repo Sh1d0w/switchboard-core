@@ -111,6 +111,8 @@ func (s *state) event(ctx context.Context, ev ui.Event, send func(ui.Answer)) {
 		for _, w := range st.Warnings {
 			s.printf("       note: %s\n", w)
 		}
+	case ui.EventNotice:
+		s.printf("%s\n", ev.Notice.Text)
 	case ui.EventAuth:
 		if ev.Auth.URL == "" || ev.Auth.URL == s.auth {
 			s.auth = ev.Auth.URL

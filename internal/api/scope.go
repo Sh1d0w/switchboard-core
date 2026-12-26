@@ -18,9 +18,10 @@ func classifyRoute(pattern string) string {
 	if _, ok := publicRoutes[pattern]; ok {
 		return "public"
 	}
-	// owner+confirm (32): the changes that hand out access, move backups, replace a server
-	// or change what a project may do; plus the vault's export, rotate and the forgetting of
-	// retired keys (the new-routes table: each needs a confirmation)
+	// owner+confirm: the changes that hand out access, move backups or replace a server; plus the vault's export, rotate and the forgetting of
+	// retired keys (the new-routes table: each needs a confirmation).
+	// PATCH projects, providers and connections aren't here: their handlers ask for one unless
+	// the change is only to fields that need none (decodeGuarded)
 	switch pattern {
 	case "PUT /api/v1/backup/destination",
 		"POST /api/v1/backup/enable",
@@ -29,26 +30,20 @@ func classifyRoute(pattern string) string {
 		"POST /api/v1/connections/github/token",
 		"POST /api/v1/connections/gitlab",
 		"DELETE /api/v1/connections/{id}",
-		"PATCH /api/v1/connections/{id}",
+		"POST /api/v1/machines",
 		"DELETE /api/v1/machines/{id}",
 		"POST /api/v1/mcp/servers",
 		"DELETE /api/v1/mcp/servers/{id}",
 		"PATCH /api/v1/mcp/servers/{id}",
-		"POST /api/v1/openrouter/auth",
 		"POST /api/v1/openrouter/connect",
 		"DELETE /api/v1/projects/{id}",
-		"PATCH /api/v1/projects/{id}",
-		"POST /api/v1/projects/{id}/build",
 		"DELETE /api/v1/projects/{id}/registry-logins/{host}",
 		"PUT /api/v1/projects/{id}/registry-logins/{host}",
 		"DELETE /api/v1/projects/{id}/secrets/{name}",
 		"PUT /api/v1/projects/{id}/secrets/{name}",
 		"POST /api/v1/providers",
 		"DELETE /api/v1/providers/{id}",
-		"PATCH /api/v1/providers/{id}",
 		"POST /api/v1/restore",
-		"POST /api/v1/restore/list",
-		"POST /api/v1/server/restart",
 		"POST /api/v1/server/update",
 		"PUT /api/v1/settings/repositories",
 		"POST /api/v1/vault/export",
@@ -97,13 +92,13 @@ func ownerRoute(pattern string) bool {
 		switch p {
 		case "/api/v1/automations", "/api/v1/automations/preview", "/api/v1/automations/restore",
 			"/api/v1/automations/{id}/run", "/api/v1/backup/run", "/api/v1/backup/test", "/api/v1/backup/verify",
-			"/api/v1/machines", "/api/v1/machines/{id}/resources/setup", "/api/v1/machines/{id}/resources/stop",
+			"/api/v1/machines/{id}/resources/setup", "/api/v1/machines/{id}/resources/stop",
 			"/api/v1/machines/{id}/rotate", "/api/v1/machines/{id}/storage/clean",
 			"/api/v1/mcp/auth/complete", "/api/v1/mcp/servers/{id}/auth",
 			"/api/v1/mcp/servers/{id}/disconnect", "/api/v1/mcp/servers/{id}/refresh-tools",
 			"/api/v1/models/test", "/api/v1/operator/conversations", "/api/v1/operator/conversations/{id}/messages",
 			"/api/v1/operator/conversations/{id}/stop", "/api/v1/operator/proposals/{id}/answer",
-			"/api/v1/projects", "/api/v1/projects/{id}/archive/delete", "/api/v1/projects/{id}/artifacts/delete",
+			"/api/v1/openrouter/auth", "/api/v1/projects", "/api/v1/projects/{id}/build", "/api/v1/projects/{id}/archive/delete", "/api/v1/projects/{id}/artifacts/delete",
 			"/api/v1/projects/{id}/memory-tidy", "/api/v1/projects/{id}/memory/revert",
 			// a merge from the Ready to merge lane: the user's click, gated (core/prpreview.go)
 			"/api/v1/projects/{id}/pulls/{repo}/{n}/merge",
@@ -112,7 +107,8 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/projects/{id}/repos/{repo}/resync",
 			"/api/v1/projects/{id}/schedules", "/api/v1/projects/{id}/skill-imports",
 			"/api/v1/projects/{id}/skill-imports/{iid}/install",
-			"/api/v1/providers/{id}/refresh", "/api/v1/resources/setup", "/api/v1/schedules/{id}/run",
+			"/api/v1/providers/{id}/refresh", "/api/v1/resources/setup", "/api/v1/restore/list",
+			"/api/v1/schedules/{id}/run", "/api/v1/server/restart",
 			"/api/v1/websearch/restart", "/api/v1/websearch/test",
 			// the client's acknowledgement that it kept a vault export (no confirm: it hands
 			// out nothing, and the export it names was confirmed)
@@ -142,6 +138,7 @@ func ownerRoute(pattern string) bool {
 	case "PATCH":
 		switch p {
 		case "/api/v1/automations/{id}", "/api/v1/models/{id...}",
+			"/api/v1/connections/{id}", "/api/v1/projects/{id}", "/api/v1/providers/{id}",
 			"/api/v1/threads/{id}", "/api/v1/threads/{id}/review/comments/{cid}",
 			// the machine's own settings (name, capacity, drain, price, docker_no_vm):
 			// the pool is the Owner's to shape
@@ -163,42 +160,6 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/machines/{id}/resources/shared/{item}",
 			// the Owner's device management: cancelling a confirmation this device raised
 			"/api/v1/auth/confirmations/{id}":
-			return true
-		}
-	}
-	return false
-}
-
-// adminRoutes: the Owner's surface the device-auth hardening added (device management,
-// confirmations, the audit log, enforce, the vault, machine token rotation). No released
-// client calls them, so an unpaired caller is refused them in every mode: optional and grace
-// serve old clients on the pre-hardening owner routes only (the middleware checks this before
-// it lets an unpaired caller through).
-var adminRoutes = []string{
-	"GET /api/v1/auth/audit",
-	"GET /api/v1/auth/confirmations",
-	"GET /api/v1/auth/confirmations/{id}",
-	"GET /api/v1/auth/devices",
-	"PATCH /api/v1/auth/devices/{id}",
-	"POST /api/v1/auth/pair/code",
-	"POST /api/v1/auth/confirmations",
-	"POST /api/v1/auth/confirmations/{id}/answer",
-	"DELETE /api/v1/auth/confirmations/{id}",
-	"POST /api/v1/auth/devices/{id}/revoke",
-	"POST /api/v1/auth/enforce",
-	"GET /api/v1/vault",
-	"POST /api/v1/vault/export",
-	"POST /api/v1/vault/export/ack",
-	"POST /api/v1/vault/retired-keys/forget",
-	"POST /api/v1/vault/rotate",
-	"POST /api/v1/machines/{id}/rotate",
-}
-
-// isAdminRoute is whether a registered pattern is one of the hardening's admin routes
-// (resolveScope hands the matched pattern over, so an exact match is the whole test).
-func isAdminRoute(pattern string) bool {
-	for _, p := range adminRoutes {
-		if p == pattern {
 			return true
 		}
 	}

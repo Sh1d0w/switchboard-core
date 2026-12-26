@@ -14,8 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
 // The contract decisions D1–D6 (docs/site/reference/client-contract.md) and the review's
@@ -220,16 +218,11 @@ func TestWhoamiNamesTheDevice(t *testing.T) {
 	}
 }
 
-// D5: a revoked token is refused in every mode — 401 device_revoked — never served as an
-// unpaired caller in optional or grace (where revoking a stolen phone used to change nothing).
-// A request with no token at all still gets the grace's pass-through; a token of the wrong
-// shape is 401 pair_required.
-func TestRevokedTokenRefusedInGrace(t *testing.T) {
-	e, h, secret := newAuthTestAPI(t, core.AuthModeOptional)
+// D5: a revoked token is 401 device_revoked; no token, or one of the wrong shape, is 401
+// pair_required.
+func TestRevokedTokenRefused(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
 	owner := claimOwner(t, e, h, secret)
-	if e.Auth().Mode() != core.AuthModeGrace {
-		t.Fatalf("mode %s, want grace", e.Auth().Mode())
-	}
 	phone := pairDevice(t, e, h, owner, "device", secret)
 	phoneID := deviceIDOf(t, h, phone)
 	if code, _ := doReq(t, h, "POST", "/api/v1/auth/devices/"+phoneID+"/revoke", owner, "", nil); code != 200 {
@@ -237,14 +230,14 @@ func TestRevokedTokenRefusedInGrace(t *testing.T) {
 	}
 	for _, target := range []string{"/api/v1/projects", "/api/v1/stream"} {
 		if code, out := doReq(t, h, "GET", target, phone, "", nil); code != http.StatusUnauthorized || out["error"] != "device_revoked" {
-			t.Errorf("grace, revoked token, GET %s: %d %v, want 401 device_revoked", target, code, out)
+			t.Errorf("revoked token, GET %s: %d %v, want 401 device_revoked", target, code, out)
 		}
 	}
-	if code, _ := doReq(t, h, "GET", "/api/v1/projects", "", "", nil); code != 200 {
-		t.Errorf("grace, no token: %d, want 200 (old clients keep working)", code)
+	if code, out := doReq(t, h, "GET", "/api/v1/projects", "", "", nil); code != http.StatusUnauthorized || out["error"] != "pair_required" {
+		t.Errorf("no token: %d %v, want 401 pair_required", code, out)
 	}
 	if code, out := doReq(t, h, "GET", "/api/v1/projects", "not-a-token", "", nil); code != http.StatusUnauthorized || out["error"] != "pair_required" {
-		t.Errorf("grace, malformed token: %d %v, want 401 pair_required", code, out)
+		t.Errorf("malformed token: %d %v, want 401 pair_required", code, out)
 	}
 	// a public route doesn't refuse it: whoami answers, naming no device (claim and pair must
 	// work for a device whose old token is gone)
@@ -406,29 +399,16 @@ func TestClientIPTakesTheProxysEntry(t *testing.T) {
 	}
 }
 
-// The unpaired warning's hour is counted from the last warning, not from the last request:
-// steady traffic used to push it away for good.
-func TestWarnUnpairedStaysHourly(t *testing.T) {
-	e, _ := newTestAPIEngine(t)
-	a := &API{e: e, st: e.Store()}
-	r := httptest.NewRequest("GET", "/api/v1/projects", nil)
-	a.unpaired.at = time.Now().Add(-59 * time.Minute)
-	a.warnUnpaired(core.AuthModeGrace, r) // not due: nothing moves
-	if time.Since(a.unpaired.at) < 58*time.Minute {
-		t.Error("a request that wasn't warned about moved the hourly warning")
-	}
-}
-
-// The long-lived streams end when their caller loses access: an unpaired grace stream when the
-// grace is enforced (at once: the change is this process's), and a paired device's stream when
-// its token is revoked from elsewhere (the server's shell: within the re-check interval).
+// The long-lived streams end when their caller loses access: at once when the device is revoked
+// here, within the re-check interval when it is from elsewhere (the server's shell).
 func TestStreamsEndWithAccess(t *testing.T) {
 	old := streamRecheck
 	streamRecheck = 50 * time.Millisecond
 	t.Cleanup(func() { streamRecheck = old })
-	e, h, secret := newAuthTestAPI(t, core.AuthModeOptional)
+	e, h, secret := newAuthTestAPI(t, "")
 	owner := claimOwner(t, e, h, secret)
 	phone := pairDevice(t, e, h, owner, "device", secret)
+	lost := pairDevice(t, e, h, owner, "device", secret)
 	srv := httptest.NewServer(h)
 	defer srv.Close()
 	open := func(token string) *bufio.Scanner {
@@ -470,12 +450,11 @@ func TestStreamsEndWithAccess(t *testing.T) {
 			t.Errorf("%s: the stream is still open", what)
 		}
 	}
-	unpaired := open("")
-	paired := open(phone)
-	if code, out := doReq(t, h, "POST", "/api/v1/auth/enforce", owner, "{}", nil); code != 200 {
-		t.Fatalf("enforce: %d %v", code, out)
+	revoked, paired := open(lost), open(phone)
+	if code, out := doReq(t, h, "POST", "/api/v1/auth/devices/"+deviceIDOf(t, h, lost)+"/revoke", owner, "", nil); code != 200 {
+		t.Fatalf("revoke: %d %v", code, out)
 	}
-	ends(unpaired, "unpaired stream after enforce")
+	ends(revoked, "a revoked device's stream")
 	// the server's shell revokes every device (swbctl auth recover runs in another process:
 	// only the store changes)
 	if _, err := e.Store().RevokeAllDevices(); err != nil {

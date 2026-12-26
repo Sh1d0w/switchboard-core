@@ -131,7 +131,7 @@ func TestLinePrompts(t *testing.T) {
 // A window too small for the screen: the question and its choices, without help lines.
 func TestCompact(t *testing.T) {
 	p := ui.NewPrompt("network", "--network", ui.KindSelect, "Who should be able to reach it?")
-	p.Help = "Whoever can reach Switchboard can use it."
+	p.Help = "Only devices you pair can use it."
 	p.Options = []ui.Option{{Value: "tailscale", Label: "Tailscale", Help: "Your devices."}, {Value: "local", Label: "This computer only"}}
 	var out bytes.Buffer
 	r := &Renderer{Out: &out, In: strings.NewReader("2\n"), Prompts: true, Compact: true}

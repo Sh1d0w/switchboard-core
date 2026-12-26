@@ -238,12 +238,11 @@ entry goes when its chat is deleted.
 
 ## No accounts: who can use them
 
-Switchboard has [no user accounts](access-decisions.md) on purpose. So anyone who can reach
-your server (any device on your tailnet) can add servers, switch one on for every project or
+Switchboard has [no user accounts](access-decisions.md) on purpose. So any Owner device can add servers, switch one on for every project or
 for any project (every chat, agent and automation there then acts as you), add a server to
 a project, set tools to Allow, approve waiting calls, and turn on an automation's switch. They can't read your tokens or
 keys: the API never returns them. Agents can do none of this: they can't reach the API, and
-no agent tool adds or attaches a server. Keep your tailnet to your own devices.
+no agent tool adds or attaches a server.
 
 ## Limits
 

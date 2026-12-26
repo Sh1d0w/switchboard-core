@@ -3,8 +3,8 @@
   ✓ Where   ✓ Computer   ● Network   ○ Review
 
   Who should be able to reach it?
-  Whoever can reach Switchboard can use it, so it is never
-  on a LAN or the internet.
+  Only devices you pair can use Switchboard, and it is
+  never on a LAN or the internet.
 
     Tailscale
     Only your own devices signed in to your tailnet. The

@@ -361,12 +361,12 @@ func upload(name, path, wantSum string, progress func(done, total int64), precon
 		return "", fmt.Errorf("%s changed since it was checked against the signed manifest: not sent", path)
 	}
 	credential := func() (string, error) {
-		cred, err := confirmCredential("PUT", target, sum, purpose)
+		cred, err := confirmCredential("PUT", target, sum, purpose, sayOut)
 		if err != nil {
 			return "", fmt.Errorf("uploading %s: %w", name, err)
 		}
 		if isCard(cred) {
-			if err := awaitCard(context.Background(), cred); err != nil {
+			if err := awaitCard(context.Background(), cred, sayOut); err != nil {
 				return "", fmt.Errorf("uploading %s: %w", name, err)
 			}
 		}

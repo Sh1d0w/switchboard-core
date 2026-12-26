@@ -1,5 +1,5 @@
 // Package listen decides whether the server may listen on a mesh (VPN) interface, and runs
-// those listeners. Whoever reaches the server controls it, so a mesh listener is allowed only
+// those listeners. They speak plain HTTP (the mesh encrypts it), so one is allowed only
 // on an interface that can carry nothing but the mesh: a WireGuard or tun/tap device that
 // isn't loopback, a container network or bridged, has no public address and doesn't route the
 // internet. Connections come in only on that device (SO_BINDTODEVICE) and only from the
