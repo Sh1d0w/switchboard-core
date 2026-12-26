@@ -329,7 +329,7 @@ type runLedger struct {
 }
 
 // ledgerChange is one change of the chat's code: by a consult agent it asked (by), or noticed
-// after a call that itself only reads (idle).
+// after a call that itself writes nothing (idle: a read, the todo list).
 type ledgerChange struct {
 	id    int64
 	by    string
@@ -465,7 +465,8 @@ func (led *runLedger) add(s toolStep, id int64) {
 	}
 	c := led.work.step(s)
 	if c.changed {
-		led.changes = append(led.changes, ledgerChange{id: id, idle: c.sh != nil && !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther, files: codeFilesOf(s, c), merge: c.sh != nil && mergeOnly(s.Title)})
+		idle := !c.edit && (c.sh == nil || !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther)
+		led.changes = append(led.changes, ledgerChange{id: id, idle: idle, files: codeFilesOf(s, c), merge: c.sh != nil && mergeOnly(s.Title)})
 		led.took(s, c)
 	}
 	if s.Status == "completed" && (s.Title == "switchboard_record" || c.sh != nil && c.sh.runs && !buildOnly(s.Title)) {
@@ -531,13 +532,19 @@ func (led *runLedger) consultChanged(files []string, id int64, by string) {
 	led.ChangeStep, led.ChangeID, led.Runs, led.ChangeCmd, led.MovedAfter, led.ChangeByGit = led.Steps, id, nil, "", false, false
 }
 
-// took notes the code a change's own call wrote, tests aside.
+// took notes the code a change's own call wrote, tests aside. A call that is neither an edit nor
+// a command that writes (the todo list) only noticed what another writer of the work tree did.
 func (led *runLedger) took(s toolStep, c workChange) {
-	files := []string{editPath(s.Title, s.Input)}
-	if c.sh != nil {
-		if !c.sh.writes {
-			return
+	var files []string
+	switch {
+	case c.edit:
+		if in := parseInput(s.Input); in.ok { // (a patch cut short may have more files than it names)
+			files = patchedFiles(s.Input, true)
 		}
+		if len(files) == 0 {
+			files = []string{editPath(s.Title, s.Input)}
+		}
+	case c.sh != nil && c.sh.writes:
 		files = s.TreeChanged
 	}
 	for _, f := range files {
