@@ -269,7 +269,7 @@ func (e *Engine) workChat(projectID, chatID string) (*store.Thread, error) {
 	if t.ProjectID != projectID {
 		return nil, store.ErrNotFound
 	}
-	if t.Kind != "orchestrator" || t.ParentID != "" {
+	if !isMainChat(t) {
 		return nil, ErrNotCoordinator
 	}
 	return t, nil

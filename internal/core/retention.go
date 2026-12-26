@@ -86,11 +86,7 @@ func (e *Engine) PlanArchiveDelete(projectID string, ids []string, olderThan tim
 		if err != nil {
 			return nil, err
 		}
-		code, why := e.bulkGuard(all)
-		if code == "" && !discard {
-			code, why = diskGuard(all)
-		}
-		if code != "" {
+		if code, why := e.bulkGuard(all, discard); code != "" {
 			res.Skipped = append(res.Skipped, SkippedDelete{id, why, code})
 			continue
 		}
@@ -118,11 +114,12 @@ const (
 	keepFailed      = "failed"
 )
 
-// bulkGuard: why an archived chat (with its helpers) can't go now, whatever it holds.
-func (e *Engine) bulkGuard(all []*store.Thread) (code, why string) {
+// bulkGuard: why an archived chat (with its helpers) can't go now: what it is, and unless
+// discard the unsaved work its workspaces hold, by what the sweep of finished chats found.
+func (e *Engine) bulkGuard(all []*store.Thread, discard bool) (code, why string) {
 	t := all[0]
 	switch {
-	case t.Kind == "orchestrator" && t.ParentID == "":
+	case isMainChat(t):
 		return keepMain, "the project's main chat"
 	case !t.Archived:
 		return keepNotArchived, "not archived"
@@ -135,13 +132,8 @@ func (e *Engine) bulkGuard(all []*store.Thread) (code, why string) {
 			return keepNotArchived, e.agentLabel(c.ID) + " isn't archived"
 		}
 	}
-	return "", ""
-}
-
-// diskGuard: unsaved work the workspaces of a chat and its helpers hold, by what the sweep of
-// finished chats found.
-func diskGuard(all []*store.Thread) (code, why string) {
 	switch unsaved, unknown := diskHolds(all); {
+	case discard:
 	case unsaved:
 		return keepUnsaved, "it holds unsaved work"
 	case unknown:
@@ -196,11 +188,7 @@ func (e *Engine) deleteArchivedTree(id string, discard bool) (deleted []string, 
 		if err != nil {
 			return nil, nil, err
 		}
-		code, why := e.bulkGuard(all)
-		if code == "" {
-			code, why = diskGuard(all)
-		}
-		if code != "" {
+		if code, why := e.bulkGuard(all, false); code != "" {
 			return nil, &SkippedDelete{id, why, code}, nil
 		}
 		if tips, err = e.treeTips(all, e.newRefReader()); err != nil {
@@ -219,10 +207,7 @@ func (e *Engine) deleteArchivedTree(id string, discard bool) (deleted []string, 
 	}
 	code := ""
 	deleted, why, err := e.deleteTree(id, func(all []*store.Thread) (why string) {
-		if code, why = e.bulkGuard(all); code != "" || discard {
-			return why
-		}
-		if code, why = diskGuard(all); code != "" {
+		if code, why = e.bulkGuard(all, discard); code != "" || discard {
 			return why
 		}
 		if now, err := e.treeTips(all, e.newRefReader()); err != nil || now != tips {
@@ -288,7 +273,7 @@ func (e *Engine) applyRetention() {
 	old := func(t *store.Thread) bool { return t.Archived && time.UnixMilli(t.Updated).Before(cut) }
 	var due []*store.Thread
 	for i := range threads {
-		if t := &threads[i]; old(t) && !(t.Kind == "orchestrator" && t.ParentID == "") {
+		if t := &threads[i]; old(t) && !isMainChat(t) {
 			due = append(due, t)
 		}
 	}
@@ -297,7 +282,7 @@ func (e *Engine) applyRetention() {
 	guard := func(all []*store.Thread) string {
 		for _, c := range all {
 			switch {
-			case c.Kind == "orchestrator" && c.ParentID == "":
+			case isMainChat(c):
 				return "the project's main chat"
 			case !old(c) || !e.quiet(c):
 				return "not left alone long enough"

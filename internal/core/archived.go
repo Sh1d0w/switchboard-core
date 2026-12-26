@@ -75,8 +75,6 @@ type ArchivedPull struct {
 	State  string `json:"state"`
 }
 
-func isMainChat(t *store.Thread) bool { return t.Kind == "orchestrator" && t.ParentID == "" }
-
 func hasOwnBranch(t *store.Thread) bool {
 	return t.Branch != "" && !isConsult(t) && ValidRef("refs/heads/"+t.Branch)
 }

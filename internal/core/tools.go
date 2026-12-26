@@ -1399,7 +1399,9 @@ func (e *Engine) deliveredReports(t *store.Thread) string {
 // leanChat: a project's main chat, its orchestrator, which gives all code work to helpers.
 // It runs light and starts at once: the plain base image, no checkout or branch of its own,
 // nothing fetched or built before it starts, and it stays up between messages.
-func leanChat(t *store.Thread) bool { return t.Kind == "orchestrator" && t.ParentID == "" }
+func leanChat(t *store.Thread) bool { return isMainChat(t) }
+
+func isMainChat(t *store.Thread) bool { return t.Kind == "orchestrator" && t.ParentID == "" }
 
 // WarmUp starts a lean chat's container ahead of the user's message (apps ask for a project's
 // main chat when it's opened), so the message doesn't wait for its agent to start. A failure
@@ -1425,7 +1427,7 @@ func (e *Engine) MainThread(projectID string) (*store.Thread, error) {
 		return nil, err
 	}
 	for i := range threads {
-		if threads[i].Kind == "orchestrator" && threads[i].ParentID == "" {
+		if isMainChat(&threads[i]) {
 			return &threads[i], nil
 		}
 	}
