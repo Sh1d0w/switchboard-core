@@ -343,11 +343,18 @@ a card in the chat (and under **Needs you**) with a choice of 2–6 options, sev
 to tick, yes/no, or free text. Unless the agent turned it off, you can always answer in your
 own words.
 
+The card stays open until it's answered or closed, also when you write about something else or
+use **Send now**. An agent that asks exactly the same question while it's open gets the card you
+already have, not a second one.
+
 You can also just answer in the chat. The agent then closes the question
 (`switchboard_close_question`): its card says **No longer waiting for an answer.** and it leaves
 **Needs you**. Switchboard reminds the agent of its open questions with your message, and checks
 again when its turn ends. The exception is a question asking your **Yes** to take a pull request
 out of draft or merge it: only the Yes on its card permits that, so answer it there.
+
+An agent may also withdraw a question that no longer matters, before you react to it. A closed
+card doesn't reopen: asked again, the question is a new card.
 
 ![A question card with options to tick](../assets/ask-card.png)
 

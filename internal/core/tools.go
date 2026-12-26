@@ -211,6 +211,7 @@ var allTools = []ToolDef{
 	mcpCallDef,
 	adviseTool, // (advisor.go)
 	{"ask_user", "Ask the user a question; the answer arrives later as a message (carry on with other work meanwhile). " +
+		"It stays open until it's answered or closed, whatever else the user writes meanwhile: don't ask it again or reworded. " +
 		"With a few clear choices, give them as options: the user picks with a click. If the user answers in a plain message instead, close the question with close_question " +
 		"(not one asking for a pull request permission: only the user's Yes on its card gives that). " +
 		"When a project's network allowlist refuses a host and it blocks your work, ask for access with network: {\"network\": {\"host\": \"...\"}} right after the refusal " +
@@ -1038,6 +1039,15 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			}
 		}
 		askJSON, _ := json.Marshal(ask)
+		l := e.lock("ask:" + t.ID) // (two identical calls at once: one card)
+		l.Lock()
+		defer l.Unlock()
+		if same, err := e.sameQuestion(t, q, askJSON); err != nil {
+			return "", err
+		} else if same != "" {
+			return "You already asked the user exactly this (" + same + "), and they haven't answered yet: its card still waits for them, and no second card was made. " +
+				"Don't ask it again or reworded. Their answer will arrive as a message; continue with anything that doesn't depend on it, or end your turn.", nil
+		}
 		it := &store.InboxItem{ProjectID: t.ProjectID, ThreadID: t.ID, Kind: "question", Body: q, Ask: askJSON}
 		if err := e.st.PutInbox(it); err != nil {
 			return "", err
@@ -1148,6 +1158,21 @@ func (e *Engine) sameApproval(t *store.Thread, a map[string]string) string {
 		}
 	}
 	return ""
+}
+
+// sameQuestion: the chat's question still waiting for the user with exactly this text and
+// these ways to answer it (kind, options, subject), or "".
+func (e *Engine) sameQuestion(t *store.Thread, text string, ask []byte) (string, error) {
+	open, err := e.st.OpenQuestions(t.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, it := range open {
+		if it.Body == text && bytes.Equal(it.Ask, ask) {
+			return it.ID, nil
+		}
+	}
+	return "", nil
 }
 
 func (e *Engine) runGitAction(ctx context.Context, t *store.Thread, action string, a map[string]string) (string, error) {

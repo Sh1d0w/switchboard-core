@@ -122,10 +122,10 @@ func (e *Engine) Interrupt(threadID string) (bool, error) {
 		return false, nil
 	}
 	// as Stop does for the turn (not for the messages, which stay): what the turn waits on
-	// from the user ends with it
+	// from the user ends with it. Its open questions stay: no turn waits on those, and the
+	// message starting the next one reminds of them (openQuestionNote)
 	e.denyPermissions(t.ID)
 	e.declineMcpApprovals(t.ID)
-	e.closeOpenQuestions(t.ID)
 	rt.push(Command{Type: "cancel", Turn: turn})
 	e.Emit(t.ProjectID, t.ID, "interrupted", map[string]any{"by": "user", "events": queued[t.ID]}, false)
 	return true, nil
