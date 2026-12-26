@@ -1,0 +1,185 @@
+package core
+
+import (
+	"context"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+// loadChat: a chat with a container on the machine, in the status, last at work ago.
+func loadChat(t *testing.T, e *Engine, projectID, machine, kind, status string, ago time.Duration) (*store.Thread, *threadRT) {
+	t.Helper()
+	th := &store.Thread{ProjectID: projectID, Kind: kind, MachineID: machine}
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	if err := e.st.SetThreadStatus(th.ID, status); err != nil {
+		t.Fatal(err)
+	}
+	th.Status = status
+	rt, err := e.runtimeOn(th.ID, machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.setLastWork(time.Now().Add(-ago))
+	return th, rt
+}
+
+func loadPool(t *testing.T) (*Engine, *store.Project, *store.Machine) {
+	t.Helper()
+	e := newTestEngine(t)
+	p := &store.Project{Name: "load"}
+	if err := e.st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := e.st.CreateMachine("box", nil, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e, p, m
+}
+
+func TestMachineCountsActiveChatsNotContainers(t *testing.T) {
+	e, p, m := loadPool(t)
+	for _, s := range []string{"running", "running", "running", "running", "idle", "stopped", "stopped", "stopped", "stopped", "done", "done"} {
+		loadChat(t, e, p.ID, m.ID, "sub", s, 0)
+	}
+	running := func() int {
+		t.Helper()
+		ms, err := e.Machines()
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(ms, func(v MachineView) bool { return v.ID == m.ID })
+		return ms[i].Running
+	}
+	if n, up := running(), len(e.chatsOn(m.ID)); n != 5 || up != 11 {
+		t.Fatalf("%d chats of %d containers, want 5 of 11", n, up)
+	}
+	if a := e.opHealthMachines(); !strings.Contains(a.Text, "5 active chats") {
+		t.Errorf("health: %q", a.Text)
+	}
+	th, _ := loadChat(t, e, p.ID, m.ID, "sub", "running", 0)
+	if n := running(); n != 6 {
+		t.Errorf("%d chats with one more at work, want 6", n)
+	}
+	if err := e.Stop(th.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if n := running(); n != 5 {
+		t.Errorf("%d chats after a stop, want 5", n)
+	}
+}
+
+func TestStopTellsAppsTheLoadChanged(t *testing.T) {
+	e, p, _ := loadPool(t)
+	th := &store.Thread{ProjectID: p.ID, Kind: "sub"} // (no runtime: making one says it too)
+	if err := e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	e.setStatus(th, "running")
+	sub := e.hub.Subscribe("")
+	if err := e.Stop(th.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	for {
+		select {
+		case ev := <-sub.C:
+			if ev.Type == "machines" {
+				return
+			}
+		default:
+			t.Fatal("no machines event")
+		}
+	}
+}
+
+func TestStoppedChatsContainerStopsSoon(t *testing.T) {
+	e, p, m := loadPool(t)
+	for _, c := range []struct {
+		name, kind, status string
+		ago                time.Duration
+		busy, stops        bool
+	}{
+		{"stopped", "sub", "stopped", 3 * time.Minute, false, true},
+		{"stopped just now", "sub", "stopped", time.Minute, false, false},
+		{"stopped, its turn still ending", "sub", "stopped", time.Hour, true, false},
+		{"stopped coordinator, warmed up", "orchestrator", "stopped", 3 * time.Minute, false, false},
+		{"idle", "sub", "idle", 3 * time.Minute, false, false},
+		{"running", "sub", "running", time.Hour, true, false},
+	} {
+		th, rt := loadChat(t, e, p.ID, m.ID, c.kind, c.status, c.ago)
+		rt.mu.Lock()
+		rt.busy = c.busy
+		rt.mu.Unlock()
+		e.conn(m.ID).take()
+		e.reconcileOne(context.Background(), th.ID, rt, true, 30*time.Minute)
+		told := slices.ContainsFunc(e.conn(m.ID).take(), func(q MachineCommand) bool {
+			return q.Type == "stop" && strings.Contains(string(q.Payload), th.ID)
+		})
+		if gone := e.liveRuntime(th.ID) == nil; gone != c.stops || told != c.stops {
+			t.Errorf("%s: gone %v, machine told %v, want %v", c.name, gone, told, c.stops)
+		}
+		if got := chatStatus(t, e, th.ID); got != c.status {
+			t.Errorf("%s: now %s", c.name, got)
+		}
+	}
+}
+
+func TestDrainedMachineWaitsForStoppedChatsContainers(t *testing.T) {
+	e, p, m := loadPool(t)
+	th, _ := loadChat(t, e, p.ID, m.ID, "sub", "stopped", 0)
+	m.State = "draining"
+	if err := e.st.UpdateMachine(m); err != nil {
+		t.Fatal(err)
+	}
+	_ = e.st.SetSetting("remove_machine:"+m.ID, "1")
+	e.reapMachines()
+	if _, err := e.st.Machine(m.ID); err != nil {
+		t.Fatal("removed with a chat's container still up")
+	}
+	e.dropRuntime(th.ID)
+	e.reapMachines()
+	if _, err := e.st.Machine(m.ID); err == nil {
+		t.Fatal("still in the pool with nothing on it")
+	}
+}
+
+// Capacity is a preference that active chats fill: stopped ones leave room, and when every
+// machine is full a chat is still placed.
+func TestPlacementCapacityCountsActiveChats(t *testing.T) {
+	f, ids := newPool(t, map[string]*HostUsage{"a": hostUsage(0.05, 8, 28, 300), "b": hostUsage(0.6, 8, 28, 300)}, nil)
+	f.e.sampleMachines(context.Background())
+	p := f.project(t)
+	for _, id := range []string{"a", "b"} {
+		m, _ := f.e.st.Machine(ids[id])
+		m.Capacity = 2
+		if err := f.e.st.UpdateMachine(m); err != nil {
+			t.Fatal(err)
+		}
+	}
+	stopped := []*store.Thread{}
+	for range 2 {
+		th, _ := loadChat(t, f.e, p.ID, ids["a"], "sub", "stopped", 0)
+		stopped = append(stopped, th)
+	}
+	if got := f.place(t, f.chat(t, p), p); got != ids["a"] {
+		t.Fatalf("stopped chats fill a machine: placed on %s", got)
+	}
+	for _, th := range stopped {
+		f.e.setStatus(th, "running")
+	}
+	if got := f.place(t, f.chat(t, p), p); got != ids["b"] {
+		t.Fatalf("a full machine is passed over: placed on %s", got)
+	}
+	for range 2 {
+		loadChat(t, f.e, p.ID, ids["b"], "sub", "running", 0)
+	}
+	if got := f.place(t, f.chat(t, p), p); got == "" {
+		t.Fatal("every machine full: the chat has to start all the same")
+	}
+}

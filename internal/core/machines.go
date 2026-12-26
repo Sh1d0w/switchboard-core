@@ -587,7 +587,7 @@ func policyPayload(p *store.Project) map[string]any {
 type MachineView struct {
 	store.Machine
 	Online   bool `json:"online"`
-	Running  int  `json:"running"`  // chat containers running there
+	Running  int  `json:"running"`  // chats live there, without stopped and done ones whose container is still up
 	Removing bool `json:"removing"` // drained, then removed once its chats are done
 	// Disk is the disk its images and chats go on, from a recent reading (absent until one)
 	Disk *MachineDisk `json:"disk,omitempty"`
@@ -790,18 +790,20 @@ func (e *Engine) offlineWhy(id string) string {
 	return "the machine is offline: it hasn't reported in for a while"
 }
 
-// machineLoad counts the chats live on a machine (running or starting).
+// machineLoad counts the chats that use a machine's capacity: live there and not over. (What
+// still has a container there is chatsOn: a stopped or done chat's goes a little later.)
 func (e *Engine) machineLoad(id string) int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	n := 0
-	for _, rt := range e.rts {
-		if rt.machine == id {
+	for _, tid := range e.chatsOn(id) {
+		if t, err := e.st.Thread(tid); err == nil && !over(t.Status) {
 			n++
 		}
 	}
 	return n
 }
+
+// over: a chat in this status has no work left, though its container may still be up.
+func over(status string) bool { return status == "stopped" || status == "done" }
 
 // homeMachine is where a chat's workspace and agent session are: where it last ran (chats
 // from before machines existed ran here).
@@ -1099,7 +1101,7 @@ func (e *Engine) reapMachines() {
 		return
 	}
 	for _, m := range ms {
-		if m.State == "draining" && e.removing(m.ID) && e.machineLoad(m.ID) == 0 {
+		if m.State == "draining" && e.removing(m.ID) && len(e.chatsOn(m.ID)) == 0 {
 			_ = e.st.DeleteMachine(m.ID)
 			_ = e.st.SetSetting("remove_machine:"+m.ID, "")
 			e.machineConns.Delete(m.ID)

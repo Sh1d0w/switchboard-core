@@ -259,6 +259,7 @@ stateDiagram-v2
 |---|---|
 | A chat container stops after being idle | 30 minutes (`swbctl serve -idle-stop`) |
 | An agent that has reported stops after being idle | 2 minutes |
+| A chat you stopped (not a coordinator) stops after being idle | 2 minutes |
 | Lean coordinators kept warm | the 3 most recently used, for up to 2 hours idle (on a machine that takes chats) |
 | An idle coordinator holds about | 600 MB |
 

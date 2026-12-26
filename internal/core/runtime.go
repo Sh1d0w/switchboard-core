@@ -594,8 +594,12 @@ func (e *Engine) setStatus(t *store.Thread, status string) {
 	if t.Status == status {
 		return
 	}
+	loadChanged := over(t.Status) != over(status)
 	t.Status = status
 	_ = e.st.SetThreadStatus(t.ID, status)
+	if loadChanged {
+		e.machinesChanged()
+	}
 	if status != "starting" {
 		e.endStartPhase(t)
 	}
@@ -1814,6 +1818,9 @@ const (
 	warmKeep     = 3
 )
 
+// overIdleStop: a done or stopped chat's container stops after this long without work.
+const overIdleStop = 2 * time.Minute
+
 // warmChats are the chats kept up past the idle stop: lean ones started lean (one from before
 // stops as usual, to come back lean), on a machine that takes chats, the warmKeep most
 // recently used.
@@ -1911,7 +1918,9 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 	if e.browserHeld(id) { // (a user in control of its browser: its container isn't idled under it)
 		return
 	}
-	if (t.Status == "done" && idleFor > 2*time.Minute) || idleFor > idleStop {
+	// (a stopped coordinator may be warmed up for the user's next message: WarmUp)
+	soon := t.Status == "done" || t.Status == "stopped" && !leanChat(t)
+	if (soon && idleFor > overIdleStop) || idleFor > idleStop {
 		if len(e.hostedConsults(id)) > 0 { // (consult agents work in it: consult.go)
 			return
 		}
