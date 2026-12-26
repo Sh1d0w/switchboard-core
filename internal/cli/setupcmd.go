@@ -336,6 +336,11 @@ func (apiTokens) ApproveMachine(ctx context.Context, name string, say func(strin
 	if err == nil && isCard(cred) {
 		// (the card's text says what to do, and stays up while it waits)
 		err = awaitCard(ctx, cred, func(string) {})
+		if ctx.Err() != nil { // stopped here: take the card off the other devices
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			_ = callCtx(cctx, "DELETE", "/auth/confirmations/"+url.PathEscape(cred), nil, nil)
+		}
 	}
 	return cred, err
 }

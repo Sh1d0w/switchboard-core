@@ -273,6 +273,35 @@ func TestMachineTokenApproved(t *testing.T) {
 	}
 }
 
+// Stopped while the approval waits: the card is taken off the other devices.
+func TestApproveMachineStoppedCancelsCard(t *testing.T) {
+	quietConfirm(t)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	cancelled := 0
+	fakeServer(t, "1-2", `{"version":"0.2.0","api":2,"api_min":1}`, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/auth/confirmations":
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"confirmation_id":"cf1"}`)
+		case "GET /api/v1/auth/confirmations/cf1":
+			stop()
+			fmt.Fprint(w, `{"status":"pending"}`)
+		case "DELETE /api/v1/auth/confirmations/cf1":
+			cancelled++
+			fmt.Fprint(w, `{"ok":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	if _, err := (apiTokens{}).ApproveMachine(ctx, "pool-1", func(string) {}); err == nil {
+		t.Fatal("stopped, but approved")
+	}
+	if cancelled != 1 {
+		t.Fatalf("the card was cancelled %d times, want 1", cancelled)
+	}
+}
+
 // SIGQUIT leaves at once with 131 (the stream says where it stopped); the signal goroutine
 // ends with the run (nothing listens on the channel afterwards).
 func TestSetupSIGQUIT(t *testing.T) {

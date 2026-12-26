@@ -86,7 +86,7 @@ func promptNetwork(mode string, here bool) ui.Prompt {
 	default:
 		p.Options, p.Choices, p.Default = serverNetworks, "tailscale|headscale|mesh|local", "tailscale"
 	}
-	p.Help = "Whoever can reach Switchboard can use it, so it is never on a LAN or the internet."
+	p.Help = "Only devices you pair can use Switchboard, and it is never on a LAN or the internet."
 	return p
 }
 

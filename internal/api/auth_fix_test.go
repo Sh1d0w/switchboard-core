@@ -14,7 +14,6 @@ import (
 	"strings"
 	"testing"
 	"time"
-
 )
 
 // The contract decisions D1–D6 (docs/site/reference/client-contract.md) and the review's
