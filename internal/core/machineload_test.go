@@ -189,10 +189,11 @@ func TestPlacementCapacityCountsActiveChats(t *testing.T) {
 func TestStoppedChatIsNotTakenBackFromALateReport(t *testing.T) {
 	e, p, m := loadPool(t)
 	th, _ := loadChat(t, e, p.ID, m.ID, "sub", "stopped", 0)
-	stops := func() int {
-		n := 0
+	seen := map[string]bool{}
+	stops := func() (n int) { // new ones: a command not acknowledged is handed out again
 		for _, q := range e.conn(m.ID).take() {
-			if q.Type == "stop" {
+			if q.Type == "stop" && !seen[q.ID] {
+				seen[q.ID] = true
 				n++
 			}
 		}
