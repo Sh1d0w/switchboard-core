@@ -946,8 +946,8 @@ func (w *workCalls) lines() []string {
 }
 
 var (
-	patchArg    = lazyRegexp(`"(?:patchText|input)"\s*:\s*"((?:[^"\\]|\\[^u]|\\u[0-9a-fA-F]{4})*)`) // (its end may be cut)
-	patchedFile = lazyRegexp(`(?m)^\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^\r\n]+)\r?\n`) // (a whole line)
+	patchArg    = lazyRegexp(`"(?:patchText|input)"\s*:\s*"((?:[^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)`) // (its end may be cut)
+	patchedFile = lazyRegexp(`(?m)^\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^\r\n]+)\r?\n`)                 // (a whole line)
 )
 
 // patchedFiles are the files a patch names, as far as its call's recorded input goes.

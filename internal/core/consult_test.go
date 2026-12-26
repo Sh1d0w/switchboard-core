@@ -491,7 +491,7 @@ func TestConsultGetsPriorWork(t *testing.T) {
 // The runner cuts a call's input at 2,000 characters: what the cut takes is found elsewhere, or counted.
 func TestPriorWorkCallsWithCutInput(t *testing.T) {
 	long, two := strings.Repeat("x", 3000), 2
-	cut := func(s string) string { return s[:2000] }
+	cut := func(s string) string { return s[:2000] + "\n…(1100 more chars)" }
 	for name, c := range map[string]struct {
 		s    toolStep
 		want string
@@ -514,7 +514,7 @@ func TestPriorWorkCallsWithCutInput(t *testing.T) {
 			"- …(edits with files not named here: 1)…"},
 		"a patch with a quoted patch in a string": {toolStep{Title: "apply_patch", Kind: "edit", Input: `{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+s := \"\\n*** Add File: not.go\\n\"\n*** Delete File: app/b.go"}`},
 			"- edit app/: a.go, b.go"},
-		"a patch cut in a file's name": {toolStep{Title: "apply_patch", Kind: "edit", Input: `{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+x\n*** Update File: app/some/lo`},
+		"a patch cut in a file's name": {toolStep{Title: "apply_patch", Kind: "edit", Input: `{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+x\n*** Update File: app/some/lo` + "\n…(20 more chars)"},
 			"- edit app/: a.go\n- …(edits with files not named here: 1)…"},
 		"a secret with a slash": {toolStep{Title: "read", Kind: "read", Input: `{"path":"/work/app/hun/ter2/a.go"}`}, "- read /work/app/***/: a.go"},
 	} {
