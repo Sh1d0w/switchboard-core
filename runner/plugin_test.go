@@ -64,17 +64,20 @@ const lcev = { command: lev.input.command, shell: "bash", env: {}, timeout: 6000
 await create(lcev);
 await run("long", { content: [{ type: "text", text: "ok" }], metadata: { truncated: false }, output: { exitCode: 0 } });
 out.long.timeout = lcev.timeout;
-// OpenCode's defaults for a shell command: the project's own value wins, an unset one keeps OpenCode's
-const eev = { command: "env", shell: "bash", env: { GIT_EDITOR: "false", PAGER: "cat", TERM: "dumb" } };
+// OpenCode's defaults for a shell command: the project's own value wins, an unset one keeps OpenCode's,
+// but not git's editors (they'd win over EDITOR and core.editor)
+const eev = { command: "env", shell: "bash", env: { GIT_EDITOR: "false", GIT_SEQUENCE_EDITOR: "false", PAGER: "cat", TERM: "dumb" } };
 await create(eev);
-out.env = { text: [eev.env.GIT_EDITOR, eev.env.PAGER, eev.env.TERM].join(" ") };
+out.env = { text: [eev.env.GIT_EDITOR, String(eev.env.GIT_SEQUENCE_EDITOR), eev.env.PAGER, eev.env.TERM].join(" ") };
 console.log(JSON.stringify(out));
 srv.close();
 `
 	cmd := exec.Command(node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", script)
 	cmd.Dir = "."
 	cmd.Env = append(cmd.Environ(), "SB_SOCK_DIR="+t.TempDir(), "SB_GUEST=", "GIT_EDITOR=true")
-	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool { return strings.HasPrefix(kv, "PAGER=") })
+	cmd.Env = slices.DeleteFunc(cmd.Env, func(kv string) bool {
+		return strings.HasPrefix(kv, "PAGER=") || strings.HasPrefix(kv, "GIT_SEQUENCE_EDITOR=")
+	})
 	raw, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("%v: %s", err, raw)
@@ -125,7 +128,7 @@ srv.close();
 	if got["long"].Timeout != 1_230_000 {
 		t.Errorf("a 20 minute shell call: OpenCode's timeout %d ms, want 1230000 (after ours)", got["long"].Timeout)
 	}
-	if want := "true cat dumb"; got["env"].Text != want {
-		t.Errorf("a shell command's GIT_EDITOR, PAGER, TERM: %q, want %q", got["env"].Text, want)
+	if want := "true undefined cat dumb"; got["env"].Text != want {
+		t.Errorf("a shell command's GIT_EDITOR, GIT_SEQUENCE_EDITOR, PAGER, TERM: %q, want %q", got["env"].Text, want)
 	}
 }

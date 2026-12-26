@@ -15,9 +15,11 @@ const GUEST_ONLY = ["XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "S
 
 // OpenCode 2.6.4 sets these for every shell command, over the project's own variables (create.before puts those back).
 const SHELL_DEFAULTS = [
-  "NO_COLOR", "COLORTERM", "PAGER", "GIT_PAGER", "GH_PAGER", "GIT_TERMINAL_PROMPT", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
-  "DEBIAN_FRONTEND", "CARGO_TERM_PROGRESS_WHEN", "PIP_NO_INPUT", "PIP_PROGRESS_BAR",
+  "NO_COLOR", "COLORTERM", "PAGER", "GIT_PAGER", "GH_PAGER", "GIT_TERMINAL_PROMPT", "DEBIAN_FRONTEND",
+  "CARGO_TERM_PROGRESS_WHEN", "PIP_NO_INPUT", "PIP_PROGRESS_BAR",
 ];
+// OpenCode's `false` for these would also win over EDITOR and git's core.editor: dropped when the project sets none.
+const GIT_EDITORS = ["GIT_EDITOR", "GIT_SEQUENCE_EDITOR"];
 
 // workspace: the advisor (asked by the loop guard) waits for the workspace's changes
 type Interjection = { text: string; files: unknown[]; workspace: boolean };
@@ -262,7 +264,10 @@ export default {
       // A consult agent's shells get the chat's usual environment: what moves its own runner and
       // OpenCode store goes (SB_GUEST stays: what its leftovers are found by when it ends)
       if (process.env.SB_GUEST && event.env) for (const k of GUEST_ONLY) delete event.env[k];
-      if (event.env) for (const k of SHELL_DEFAULTS) if (process.env[k] !== undefined) event.env[k] = process.env[k];
+      if (event.env) {
+        for (const k of [...SHELL_DEFAULTS, ...GIT_EDITORS]) if (process.env[k] !== undefined) event.env[k] = process.env[k];
+        for (const k of GIT_EDITORS) if (process.env[k] === undefined) delete event.env[k];
+      }
       const queue = waiting.get(event.command);
       const run = queue?.shift();
       if (!run) return; // (not a call of the shell tool's)
