@@ -233,3 +233,52 @@ func TestStoppedChatIsNotTakenBackFromALateReport(t *testing.T) {
 		t.Error("a chat started after its stop wasn't taken back")
 	}
 }
+
+// The user's Stop holds when the chat's machine reports it again after the server restarted, or
+// after the machine was away (its turn never heard the Stop): it stays stopped, and goes soon.
+func TestStoppedChatTakenBackStaysStopped(t *testing.T) {
+	for _, turnOn := range []bool{false, true} {
+		e, p, m := loadPool(t)
+		th, _ := loadChat(t, e, p.ID, m.ID, "sub", "running", 0)
+		e.dropRuntime(th.ID)
+		e.midTurnDropped.Store(th.ID, "boot")
+		if err := e.UserStop(th.ID, false); err != nil {
+			t.Fatal(err)
+		}
+		busy := []string{}
+		if turnOn {
+			busy = append(busy, th.ID)
+		}
+		e.reconcileMachine(m, []string{th.ID}, &busy, "boot")
+		rt := e.liveRuntime(th.ID)
+		if rt == nil {
+			t.Fatal("not taken back: nothing would stop its container")
+		}
+		if s, n := chatStatus(t, e, th.ID), e.machineLoad(m.ID); s != "stopped" || n != 0 {
+			t.Errorf("turn on %v: %s, load %d", turnOn, s, n)
+		}
+		rt.mu.Lock()
+		cancelled := slices.ContainsFunc(rt.control, func(c Command) bool { return c.Type == "cancel" })
+		rt.mu.Unlock()
+		if !cancelled {
+			t.Errorf("turn on %v: its turn wasn't cancelled", turnOn)
+		}
+		rt.setLastWork(time.Now().Add(-3 * time.Minute))
+		e.reconcileOne(context.Background(), th.ID, rt, true, 30*time.Minute)
+		if up := e.liveRuntime(th.ID) != nil; up != turnOn {
+			t.Errorf("turn on %v: container up %v after 3 idle minutes", turnOn, up)
+		}
+	}
+}
+
+func TestMachineCountsAStoppedChatWithAConsultAtWork(t *testing.T) {
+	e, p, m := loadPool(t)
+	host, _ := loadChat(t, e, p.ID, m.ID, "sub", "stopped", 0)
+	c := &store.Thread{ProjectID: p.ID, ParentID: host.ID, Kind: "sub", Consult: consultHandover}
+	if err := e.st.CreateThread(c); err != nil {
+		t.Fatal(err)
+	}
+	if n := e.machineLoad(m.ID); n != 1 {
+		t.Errorf("load %d, want 1", n)
+	}
+}

@@ -511,13 +511,17 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 		if err != nil {
 			continue
 		}
-		status := ""
-		if t.Status == "stopped" {
+		status, turnOn := "", false
+		if e.userStopped(t) { // (it stays so: its container goes soon, and a turn the Stop didn't reach ends)
+			e.midTurnDropped.Delete(id)
+			turnOn = busy != nil && slices.Contains(*busy, id)
+			rt.push(Command{Type: "cancel"})
+		} else if t.Status == "stopped" {
 			status = e.takeBackStatus(id, busy, boot)
 		}
 		rt.mu.Lock()
 		rt.started = time.Now()
-		if status == "running" {
+		if status == "running" || turnOn {
 			rt.busy, rt.lastWork = true, time.Now() // (the machine vouches the turn is on: the server's view matches the status, until the runner's next word)
 		}
 		rt.mu.Unlock()
@@ -562,8 +566,8 @@ func (e *Engine) stopSent(machineID, threadID string) bool {
 	if !ok || v.(machineStop).machine != machineID {
 		return false
 	}
-	if time.Since(v.(machineStop).at) > stopAgainAfter {
-		e.stopOnMachine(machineID, threadID)
+	if time.Since(v.(machineStop).at) > stopAgainAfter && e.machineStops.CompareAndSwap(threadID, v, machineStop{machineID, time.Now()}) { // (not when a start took it meanwhile)
+		_ = e.post(machineID, "stop", map[string]string{"thread_id": threadID})
 	}
 	return true
 }
@@ -827,12 +831,13 @@ func (e *Engine) offlineWhy(id string) string {
 	return "the machine is offline: it hasn't reported in for a while"
 }
 
-// machineLoad counts the chats that use a machine's capacity: live there and not over. (What
-// still has a container there is chatsOn: a stopped or done chat's goes a little later.)
+// machineLoad counts the chats that use a machine's capacity: live there and not over, or with
+// a consult agent at work in their container. (What still has a container there is chatsOn: a
+// stopped or done chat's goes a little later.)
 func (e *Engine) machineLoad(id string) int {
 	n := 0
 	for _, tid := range e.chatsOn(id) {
-		if t, err := e.st.Thread(tid); err == nil && !over(t.Status) {
+		if t, err := e.st.Thread(tid); err == nil && (!over(t.Status) || len(e.hostedConsults(tid)) > 0) {
 			n++
 		}
 	}

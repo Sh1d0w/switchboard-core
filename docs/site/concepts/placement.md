@@ -89,7 +89,8 @@ Some machines are passed over while others are better:
 1. A machine with less than **15% of Docker's disk free** (at least 5 GiB, at most 100 GiB), or less than **1 GiB of
    memory available**, is skipped.
 2. A machine running as many chats as its **capacity** comes after the ones with room.
-   Stopped and done chats don't count, even while their container is still up.
+   Stopped and done chats don't count, even while their container is still up (unless a consult
+   agent works in it).
    Capacity is a preference, not a limit: when every machine is full, the chat still starts
    on the least full one.
 
