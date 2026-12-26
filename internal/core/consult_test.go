@@ -3,8 +3,11 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+	"time"
+	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -374,5 +377,287 @@ func TestConsultNeverFallsBack(t *testing.T) {
 	e.fallBack(c)
 	if got, _ := e.st.Thread(c.ID); got.ModelID != pv.ID+"/main" {
 		t.Fatalf("the consult switched to %s", got.ModelID)
+	}
+}
+
+// priorWorkSeed is a long chat of agent's: its task, a decision of the user's, a word from its
+// coordinator, findings, 45 files read, a failed run and todos in every state.
+func priorWorkSeed(t *testing.T, e *Engine, lead, agent *store.Thread) {
+	t.Helper()
+	emit := func(typ string, p map[string]any) { e.Emit(agent.ProjectID, agent.ID, typ, p, false) }
+	emit("agent_message", map[string]any{"from": lead.ID, "to": agent.ID, "kind": "task", "text": "Make the cache per project. Don't touch the store's schema."})
+	emit("user_message", map[string]any{"text": "Keep the old keys readable for one release."})
+	emit("agent_message", map[string]any{"from": lead.ID, "to": agent.ID, "kind": "agent", "text": "Android reads the same keys."})
+	emit("agent_message", map[string]any{"from": agent.ID, "to": lead.ID, "kind": "agent", "text": "Noted."})
+	call := func(title, status, input string) {
+		emit("tool_call", map[string]any{"title": title, "status": status, "input": input, "output": "OUTPUT"})
+	}
+	call("read", "completed", `{"filePath":"/work/app/early.go"}`)
+	call("go test ./cache", "failed", `{"command":"go test ./cache"}`)
+	for i := range 45 {
+		call("read", "completed", fmt.Sprintf(`{"filePath":"/work/app/f%02d.go"}`, i))
+	}
+	call("read", "completed", `{"filePath":"/work/app/f44.go"}`)
+	for i := range 12 {
+		emit("assistant_text", map[string]any{"text": fmt.Sprintf("Note %d.", i)})
+	}
+	if err := e.st.SetTodos(agent.ID, []byte(`[{"content":"Find the keys","status":"completed"},{"content":"Key by project","status":"in_progress"},{"content":"Migrate","status":"pending"},
+		{"content":"A second cache","status":"cancelled"},{"content":"t5","status":"pending"},{"content":"t6","status":"pending"},{"content":"t7","status":"pending"},{"content":"Seventh open one","status":"pending"}]`)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// priorWorkParts is what of priorWorkSeed a planner and a consult the user asked must get.
+var priorWorkParts = []string{
+	"## Its task, as given\n\nMake the cache per project. Don't touch the store's schema.\n",
+	"User: Keep the old keys readable for one release.", "Its coordinator: Android reads the same keys.",
+	"[x] Find the keys\n[>] Key by project\n[ ] Migrate\n[-] A second cache\n", "[ ] Seventh open one\n",
+	"- read /work/app/early.go\n- go test ./cache (failed)\n- read /work/app/f00.go\n", "- read /work/app/f44.go (×2)\n",
+}
+
+func wantParts(t *testing.T, what, body string, parts []string) {
+	t.Helper()
+	for _, p := range parts {
+		if !strings.Contains(body, p) {
+			t.Errorf("%s lacks %q", what, p)
+		}
+	}
+	if t.Failed() {
+		t.Logf("%s:\n%s", what, body)
+	}
+}
+
+func taskMail(t *testing.T, e *Engine, id string) string {
+	t.Helper()
+	ms, _ := e.st.TakeMail(id, 5, false)
+	if len(ms) != 1 || ms[0].Kind != "task" {
+		t.Fatalf("its task: %+v", ms)
+	}
+	return ms[0].Body
+}
+
+// askStage is the first message of a stage agent asker starts.
+func askStage(t *testing.T, e *Engine, asker *store.Thread, stage, task string) string {
+	t.Helper()
+	c := &store.Thread{ProjectID: asker.ProjectID, ParentID: asker.ID, Kind: "sub", Role: stage, Consult: consultHandover}
+	return e.consultTask(c, asker, consultRecord{Asker: asker.ID, Task: task, Initiator: "agent", Stage: stage}, "", "")
+}
+
+func TestConsultGetsPriorWork(t *testing.T) {
+	e, opus, lead, agent := consultSetup(t)
+	e.consultSeams = &consultSeams{start: func(string) {}}
+	priorWorkSeed(t, e, lead, agent)
+	wantParts(t, "the planner's message", askStage(t, e, agent, stagePlanner, "plan it"), priorWorkParts)
+
+	c, err := askAt(t, e, agent, opus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.launchConsult(c.ID, "it's flaky", "")
+	body := taskMail(t, e, c.ID)
+	wantParts(t, "the consult's message", body, append([]string{"it's flaky"}, priorWorkParts...))
+	if strings.Contains(body, "OUTPUT") {
+		t.Error("the calls came with their output")
+	}
+
+	// a plain chat has no task given to it: its first messages are; a consult's is its request
+	plain := &store.Thread{ProjectID: lead.ProjectID, Kind: "chat", ModelID: lead.ModelID}
+	_ = e.st.CreateThread(plain)
+	e.Emit(plain.ProjectID, plain.ID, "user_message", map[string]any{"text": "Make the cache per project."}, false)
+	pc, err := askAt(t, e, plain, opus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.launchConsult(pc.ID, "s", "")
+	body = taskMail(t, e, pc.ID)
+	wantParts(t, "a plain chat's consult", body, []string{"User: Make the cache per project."})
+	if strings.Contains(body, "## Its task") {
+		t.Error("a plain chat has a task")
+	}
+	pc, _ = e.st.Thread(pc.ID)
+	c2, err := askAt(t, e, pc, agent.ModelID) // (its own model would only be named)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e.launchConsult(c2.ID, "s", "")
+	wantParts(t, "a consult's consult", taskMail(t, e, c2.ID), []string{"## Its task, as given\n\nlook at the flaky test with [consult agent"})
+}
+
+func TestConsultPriorWorkBudgets(t *testing.T) {
+	e, _, lead, agent := consultSetup(t)
+	if err := e.st.PutSecret(agent.ProjectID, "KEY", "hunter2-hunter2", "chat"); err != nil {
+		t.Fatal(err)
+	}
+	long := func(what string, n int) string {
+		return "START-" + what + " " + strings.Repeat("x", n) + " END-" + what
+	}
+	emit := func(typ string, p map[string]any) { e.Emit(agent.ProjectID, agent.ID, typ, p, false) }
+	emit("agent_message", map[string]any{"from": lead.ID, "to": agent.ID, "kind": "task", "text": long("task", 50000)})
+	for i := range 30 {
+		emit("user_message", map[string]any{"text": long(fmt.Sprintf("message%02d", i), 5000)})
+	}
+	emit("user_message", map[string]any{"text": strings.Repeat("y", 1985) + "hunter2-hunter2" + strings.Repeat("y", 3000)}) // (across the cut)
+	for i := range 6000 {                                                                                                   // (more than one read of the store's)
+		emit("tool_call", map[string]any{"title": "bash", "status": "completed", "input": fmt.Sprintf(`{"command":"run%04d %s"}`, i, long("cmd", 300))})
+	}
+	emit("assistant_text", map[string]any{"text": long("said", 5000)})
+	var todos []todoItem
+	for i := range 200 {
+		todos = append(todos, todoItem{Content: long(fmt.Sprintf("todo%03d", i), 450), Status: "pending"})
+	}
+	b, _ := json.Marshal(todos)
+	_ = e.st.SetTodos(agent.ID, b)
+
+	body := askStage(t, e, agent, stagePlanner, "plan it")
+	part := func(title string, max int, parts ...string) {
+		t.Helper()
+		_, s, ok := strings.Cut(body, "\n## "+title)
+		if !ok {
+			t.Fatalf("no %q part", title)
+		}
+		_, s, _ = strings.Cut(s, "\n\n")
+		s, _, _ = strings.Cut(s, "\n## ")
+		if n := utf8.RuneCountInString(s); n > max {
+			t.Errorf("%q: %d characters, at most %d", title, n, max)
+		}
+		wantParts(t, title, s, parts)
+	}
+	part("Its task", 12050, "START-task", "END-task", " characters left out)…")
+	part("What the user", 12050, "START-message00", "END-message00", "END-message29", " characters left out)…", " messages left out)…")
+	part("Its todos", 8050, "START-todo000", "END-todo000", "END-todo199", " characters left out)…", " todos left out)…")
+	part("What it read", 8050, "run0000 START-cmd", "run5999 START-cmd", "END-cmd", " characters left out)…", " calls left out)…")
+	part("Its recent conversation", 9700, "START-said", "END-said", " characters left out)…")
+	if strings.Contains(body, "hunter2") || strings.Contains(body, "yhunt") {
+		t.Error("a secret, or the start of one, came through a cut")
+	}
+}
+
+func TestConsultPriorWorkStartsAtTheLastClear(t *testing.T) {
+	e, _, lead, agent := consultSetup(t)
+	priorWorkSeed(t, e, lead, agent)
+	art := func(title string) {
+		if err := e.st.CreateArtifact(&store.Artifact{ProjectID: agent.ProjectID, ThreadID: agent.ID, Kind: "markdown", Title: title, Content: "x", Author: agent.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	art("Old findings")
+	old := []string{"per project", "Keep the old keys", "Android reads", "/work/app/", "go test ./cache", "Find the keys", "Note 1", "Old findings"}
+	gone := func(when string) string {
+		t.Helper()
+		body := askStage(t, e, agent, stagePlanner, "plan it")
+		for _, o := range old {
+			if strings.Contains(body, o) {
+				t.Errorf("%s: %q from before it", when, o)
+			}
+		}
+		return body
+	}
+	_ = e.st.SetSetting(clearingKey(agent.ID), "1") // (asked for, its line not written yet)
+	if body := gone("a clear under way"); strings.Contains(body, "Its latest steps") {
+		t.Error("a clear under way: steps from before it")
+	}
+	if !e.finishClearing(agent.ID) {
+		t.Fatal("not cleared")
+	}
+	gone("cleared")
+	waitUntil(t, "the clock", func() bool {
+		evs, _ := e.st.RecentEvents(agent.ID, []string{contextCleared}, 1)
+		return time.Now().UnixMilli() > evs[0].TS
+	})
+	e.Emit(agent.ProjectID, agent.ID, "user_message", map[string]any{"text": "Now the logs."}, false)
+	e.Emit(agent.ProjectID, agent.ID, "tool_call", map[string]any{"title": "read", "status": "completed", "input": `{"filePath":"/work/app2/log.go"}`}, false)
+	art("New findings")
+	wantParts(t, "after the clear", gone("work after the clear"), []string{"Its context was cleared", "User: Now the logs.", "- read /work/app2/log.go", "  - read (completed)", "New findings"})
+}
+
+// What the tester, the reviewer and a consult an agent asked get stays the latest of the chat.
+func TestOtherConsultsKeepTheShortRecord(t *testing.T) {
+	e, _, lead, agent := consultSetup(t)
+	priorWorkSeed(t, e, lead, agent)
+	var steps, notes strings.Builder
+	steps.WriteString(strings.Repeat("  - read (completed)\n", 12))
+	for i := 2; i < 12; i++ {
+		fmt.Fprintf(&notes, "ASSISTANT: Note %d.\n\n", i)
+	}
+	want := "Agent " + e.agentLabel(agent.ID) + ` asked you to do this in its chat (""), which you work for as a consult agent:
+
+look at it
+
+## From Switchboard's record of that chat
+
+- Branch: ` + "`sb/dev`" + ` (checked out in /work; leave it so).
+- Its open todos: "Key by project" (in progress); "Migrate"; "t5"; "t6"; "t7"; and 1 more.
+- Its latest steps:
+` + steps.String() + `
+## Its recent conversation
+
+` + strings.TrimSuffix(notes.String(), "\n") + `
+Work on it in /work, the same workspace as that chat (it keeps working there too). It holds the whole checkout with its ` +
+		`git history: read across the codebase rather than working from the instructions alone. Don't stage, commit, stash, reset or ` +
+		`switch branches: leave your changes uncommitted for it. When you're done, report with switchboard_report: what you found and did, the files you changed, ` +
+		`how you verified it.`
+	for _, stage := range []string{"", stageTester, stageReviewer} {
+		w := want
+		if stage != "" {
+			w = strings.TrimSpace(prompt("stage-"+stage)) + "\n\n" + want
+		}
+		if got := askStage(t, e, agent, stage, "look at it"); got != w {
+			t.Errorf("stage %q changed:\n%s\n\nwant:\n%s", stage, got, w)
+		}
+	}
+	c := &store.Thread{ProjectID: agent.ProjectID, ParentID: agent.ID, Kind: "sub", Consult: consultHandover}
+	if got := e.consultTask(c, agent, consultRecord{Asker: agent.ID, Task: "the brief", Initiator: advisorInitiator}, "", ""); got != "the brief" {
+		t.Errorf("the advisor's: %q", got)
+	}
+
+	// the advisor's brief, which shares the helpers
+	e.Emit(agent.ProjectID, agent.ID, "advice", map[string]any{"question": "q", "advice": "a"}, false)
+	brief := e.advisorBrief(agent, "asked", "Is it sound?", "", "", "")
+	calls := "- read /work/app/early.go\n- go test ./cache go test ./cache (failed)\n"
+	for i := range 44 {
+		calls += fmt.Sprintf("- read /work/app/f%02d.go\n", i)
+	}
+	wantParts(t, "the advisor's brief", brief, []string{
+		"(oldest first)\n\nUser: Keep the old keys readable for one release.\n\nIts coordinator: Android reads the same keys.\n\n## Its todo list\n\n" +
+			"[x] Find the keys\n[>] Key by project\n[ ] Migrate\n[-] A second cache\n[ ] t5\n[ ] t6\n[ ] t7\n[ ] Seventh open one\n\n## ",
+		"whole outputs)\n\n" + calls + "- read /work/app/f44.go (×2)\n\n## ",
+	})
+}
+
+// Wherever a planner's or a user's consult is to be handed over, the same eight headings are asked for.
+func TestHandoverHeadingsAsked(t *testing.T) {
+	s := newStageRig(t, stagePlanner, stageTester)
+	e := s.e
+	asks := map[string]string{"the note": consultNote(&store.Thread{ID: "tc"}, "Opus"), "when to plan": stageWhen[stagePlanner]}
+	for _, d := range e.toolsFor(s.agent) {
+		props, _ := d.InputSchema["properties"].(map[string]any)
+		desc := func(k string) string { m, _ := props[k].(map[string]any); s, _ := m["description"].(string); return s }
+		switch d.Name {
+		case "hand_over":
+			asks["hand_over"] = desc("summary")
+		case "request_consult":
+			asks["the stage argument"] = desc("stage")
+		}
+	}
+	c, err := askAt(t, e, s.agent, s.model)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.handOverTool(s.agent, c.ID, " "); err != nil {
+		asks["an empty summary's refusal"] = err.Error()
+	}
+	if len(asks) != 5 {
+		t.Fatalf("asked in %d places", len(asks))
+	}
+	for where, text := range asks {
+		for _, h := range []string{"Goal", "Constraints and non-goals", "Findings (file:line, verified or assumed)", "Files read and changed", "Decisions and rejected options",
+			"Open questions", "Remaining work", "Already verified, don't redo", `"none"`} {
+			if !strings.Contains(text, h) {
+				t.Errorf("%s doesn't ask for %q: %s", where, h, text)
+			}
+		}
+	}
+	if d := asks["the stage argument"]; !strings.Contains(d, "For the planner, write task under") || strings.Contains(d, "tester") || strings.Contains(d, "reviewer") {
+		t.Errorf("the stage argument's headings aren't the planner's alone: %s", d)
 	}
 }

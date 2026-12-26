@@ -476,9 +476,9 @@ The asking chat's summary for a consult agent the user asked with `@model` in it
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `consult` | string | yes | The consult agent's id. |
-| `summary` | string | yes | What the chat was doing, what it tried and what happened, where it's stuck, the files and commands that matter. When the user asked for a review or an investigation, name its target — the pull request, branch, diff or files — and what to look at: the consult has the whole checkout and can read far beyond what is pasted. Switchboard adds the user's words and the chat's facts. |
+| `summary` | string | yes | Under these headings, "none" where one is empty: Goal · Constraints and non-goals · Findings (file:line, verified or assumed) · Files read and changed · Decisions and rejected options · Open questions · Remaining work · Already verified, don't redo. Where it's stuck, with the output that shows it. When the user asked for a review or an investigation, name its target — the pull request, branch, diff or files — and what to look at: the consult has the whole checkout and can read far beyond what is pasted. Switchboard adds the user's words and the chat's facts. |
 
-The consult then starts in the chat's container and workspace and works alongside it; the chat carries on with its own work. Without a summary within 3 minutes, or when the chat's turn ends, fails or is stopped without one, the consult starts on Switchboard's record of the chat instead (`handover: record` on the `consult` event, with why). A second call, or one for a consult that isn't waiting for one, is refused.
+The consult then starts in the chat's container and workspace and works alongside it; the chat carries on with its own work. Without a summary within 3 minutes, or when the chat's turn ends, fails or is stopped without one, the consult starts on Switchboard's record of the chat alone (`handover: record` on the `consult` event, with why). [The record](../concepts/consult-agents.md#what-the-record-holds) goes with a summary too. A second call, or one for a consult that isn't waiting for one, is refused.
 
 ### `switchboard_ack_consult`
 
@@ -500,9 +500,9 @@ A consult agent the chat asks for itself, with instructions of its own: it start
 |---|---|---|---|
 | `task` | string | yes | What the consult agent should do: the goal, the files and the branch it should look at, what to check and what counts as done. For a review: name the target (the branch, the diff, the files) and that it should load the `code-review` skill and go wide, not just your diff. |
 | `model` | string | no | A model id or name. Left out, the chain picks: the project's advisor when it can run agents, else the project's default agent model, else the asking chat's own model. A named one resolves against the project's models and the chat's allowed ones; a name that matches none is refused (`default` isn't a name here — leave it out for the chain). Refused with `stage`. |
-| `stage` | `planner`, `tester`, `reviewer` | no | Only in a project that sets one, and only those it sets: run that stage agent, on its model and effort, with its standing instructions before `task`. |
+| `stage` | `planner`, `tester`, `reviewer` | no | Only in a project that sets one, and only those it sets: run that stage agent, on its model and effort, with its standing instructions before `task`. For the planner, `task` is asked for under `hand_over`'s eight headings. |
 
-**Returns** `Started consult agent <id> on <model>: …`, and the consult starts at once: its first message is the task, framed as the agent's instructions, with Switchboard's record of the chat (branch, open todos, artifacts, latest steps) as for a `@`-asked consult (`handover: agent` on the `consult` event). An agent asking chat's own `report` is refused while one it asked works (`consultLiveGate`; a plain chat has no report tool): wait for the report (or end the turn: it wakes the chat), act on it, acknowledge it with `ack_consult`, then report.
+**Returns** `Started consult agent <id> on <model>: …`, and the consult starts at once: its first message is the task, framed as the agent's instructions, with Switchboard's record of the chat (branch, open todos, artifacts, latest steps, recent conversation; the planner gets the [full one](../concepts/consult-agents.md#what-the-record-holds), as a `@`-asked consult does; `handover: agent` on the `consult` event). An agent asking chat's own `report` is refused while one it asked works (`consultLiveGate`; a plain chat has no report tool): wait for the report (or end the turn: it wakes the chat), act on it, acknowledge it with `ack_consult`, then report.
 
 **Rules**
 

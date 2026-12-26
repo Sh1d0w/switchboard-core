@@ -1035,3 +1035,19 @@ func TestStagesLine(t *testing.T) {
 		}
 	}
 }
+
+func TestPlannerStartsOnThePriorWork(t *testing.T) {
+	s := newStageRig(t, stagePlanner)
+	s.say("user")
+	s.edit(s.agent.ID, "app/early.go")
+	for i := range 40 {
+		s.edit(s.agent.ID, fmt.Sprintf("app/f%02d.go", i))
+	}
+	id := s.mustAsk(t, stagePlanner)
+	body := taskMail(t, s.e, id)
+	wantParts(t, "the planner's message", body, []string{"asked you to do this", "\n\nlook at the change\n\n", "## Its task, as given\n\nAdd it\n",
+		"User: go on", "- app/early.go /work/app/early.go\n"})
+	if !strings.HasPrefix(body, strings.TrimSpace(prompt("stage-planner"))+"\n\n") || !strings.Contains(body, "Name in the report what the handover lacks") {
+		t.Errorf("its instructions aren't first, or don't ask what's missing:\n%s", body)
+	}
+}

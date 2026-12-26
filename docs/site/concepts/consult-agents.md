@@ -21,15 +21,16 @@ chat), `@` still names the model for an agent it starts
 
 1. **Your message goes to the chat as usual**, with a note from Switchboard: it asked a consult
    agent, and the chat should hand it over.
-2. **The chat hands it over.** It calls `switchboard_hand_over` with a summary of where things
-   stand: what it was doing, what it tried, where it's stuck, the files that matter — and, when the
-   user asked for a review or an investigation, its target (the pull request, branch, diff or files)
-   and what to look at. It then carries on with its own work; it doesn't wait.
+2. **The chat hands it over.** It calls `switchboard_hand_over` with a summary under eight
+   headings: goal; constraints and non-goals; findings (file:line, verified or assumed); files read
+   and changed; decisions and rejected options; open questions; remaining work; already verified,
+   don't redo. An empty one says "none". When the user asked for a review or an investigation, it
+   also names its target (the pull request, branch, diff or files) and what to look at. It then
+   carries on with its own work; it doesn't wait.
    - If the chat doesn't hand over within 3 minutes, Switchboard starts the consult on its own
      record of the chat instead, and tells the chat. The same happens when its turn ends without a
      handover, its turn fails, or you stop it.
-   - That record holds your words, the branch, the open todos, the artifacts, the latest steps
-     and the recent conversation.
+   - [The record](#what-the-record-holds) goes with a handover too.
 3. **The consult works** in the same container, on the same `/work` and branch, with the same
    tools, memory, skills and network (one an agent asked for itself goes without the app map
    in its instructions: it answers that agent, not your questions about the app). Its first message holds your words, the handover and the
@@ -45,6 +46,30 @@ chat), `@` still names the model for an agent it starts
    it can't report itself. At the end of each turn Switchboard reminds it, at most 3 times; after
    that, you see an error in its chat.
 
+## What the record holds
+
+Switchboard adds its own record of the asking chat to the consult's first message, so what the
+chat found doesn't depend on its summary alone:
+
+| Part | Kept |
+|---|---|
+| Your words | whole |
+| The branch, and up to 8 artifacts | names and links |
+| The chat's task, as given to it | 12,000 characters |
+| What you and its coordinator told it | 12,000 characters, 3,000 a message |
+| Its todos, each with its state | 8,000 characters, 300 a todo |
+| The files it read and changed, its searches and commands, each once | 8,000 characters, 160 a call; no output |
+| Its latest 12 steps | titles |
+| Its last 10 messages, sent and received | 9,000 characters, 1,500 a message |
+
+- **A part that doesn't fit keeps its start and its end**, and says how much was left out between.
+- **A cleared context stays cleared:** nothing from before the chat's last `/clear` is in the
+  record, not even its task or an artifact it hasn't touched since.
+- **Who gets it:** a consult you ask with `@`, and the project's
+  [planner](stage-agents.md#how-the-stages-are-used). A tester, a reviewer and a consult a chat
+  asks for itself get a shorter one: the branch, 5 open todos, the artifacts, the latest steps
+  and the recent conversation.
+
 ## Asking one yourself
 
 A chat doesn't need you to ask one: outside the coordinator, an agent or a plain chat can start
@@ -54,7 +79,7 @@ The difference from your `@`:
 
 - **No handover, no wait.** The consult starts at once, in the asking chat's container and
   workspace; its first message is the agent's instructions ("Agent … asked you to do this"), with
-  Switchboard's record of the chat as usual.
+  the shorter [record](#what-the-record-holds) of the chat.
 - **A model chain, not your pick:** the model the agent names, else the project's advisor when it
   can run agents, else the project's default agent model, else the asking chat's own model.
 - **Capped:** at most 3 a turn and 2 at a time, per chat (the consults you `@` stay unlimited).
