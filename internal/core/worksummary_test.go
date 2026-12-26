@@ -172,7 +172,11 @@ func TestWorkSummaryServer(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := b.summary("", me).Server
-	if len(s.Items) != 2 || s.Items[0].Kind != "resource" || s.Items[1].Kind != "mcp_auth" {
+	kinds := map[string]int{} // (made in the same millisecond: in no set order)
+	for _, it := range s.Items {
+		kinds[it.Kind]++
+	}
+	if len(s.Items) != 2 || kinds["resource"] != 1 || kinds["mcp_auth"] != 1 {
 		t.Errorf("items: %+v", s.Items)
 	}
 	if len(s.Approvals) != 1 || s.Approvals[0].ID != "ac_0" || s.Approvals[0].DeviceName != "Name of d_phone" {
