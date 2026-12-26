@@ -1920,12 +1920,19 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 
 ### LIFE-004 · Delete archived chats in bulk
 
-- **Behaviour:** Older than 90 (default), 30 or 7 days, or all; skips trees with members brought back; reports what was deleted and skipped.
-- **Acceptance:** the result notice reports deleted and skipped chats.
+- **Behaviour:** Older than 90 (default), 30 or 7 days, or all; skips trees with members brought back, and chats that hold unsaved or unmerged work or can't be checked, unless told to discard it (`discard_work`); reports what was deleted and skipped.
+- **Acceptance:** the result notice reports deleted and skipped chats; a chat with unsaved files or unmerged commits is still there.
 - **API / events / tools:** API: `POST /projects/{id}/archive/delete`; events: `archive_deleted`.
 - **Desktop:** hover Archived · N → Delete archived chats… → Delete chats.
 - **Android:** the trash icon on Archived · N → Delete chats.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
+
+### LIFE-006 · See what archived chats still hold
+
+- **Behaviour:** One list of every project's archived chats, the longest archived first, each saying whether deleting it loses anything: unsaved files, or work that isn't merged, and where. It answers at once; branches are compared in the background and fill in.
+- **Acceptance:** a merged or squash-merged chat reads as clear, one whose commits are nowhere else as unmerged; a chat that can't be checked says why; only clear chats are ever preselected for deleting.
+- **API / events / tools:** API: `GET /archived` (additive: `/whoami` carries `"archived": true`); events: `archived_holds`.
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
 
 ### LIFE-005 · Retention
 

@@ -54,7 +54,7 @@ func init() { allTools = append(allTools, automationTools...) }
 
 // automationToolsFor: the user's own conversations only (see above).
 func automationToolsFor(t *store.Thread) bool {
-	return t.Automation == "" && (t.Kind == "chat" || (t.Kind == "orchestrator" && t.ParentID == ""))
+	return t.Automation == "" && (t.Kind == "chat" || isMainChat(t))
 }
 
 var errNotAskedAutomation = errors.New("changing automations needs the user's request in this turn; nothing was changed. Ask the user, or tell them what you would set up")

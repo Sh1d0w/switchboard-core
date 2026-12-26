@@ -505,6 +505,7 @@ curl -s -X POST "$SB/api/v1/threads/<thread id>/attachments?name=error.png" \
 | --- | --- | --- |
 | `POST` | `/api/v1/threads/{id}/done` | Mark a chat done: archive it and its agents, free their disk |
 | `POST` | `/api/v1/projects/{id}/archive/delete` | Delete archived chats |
+| `GET` | `/api/v1/archived?project=<id>` | Archived chats (of every project without `project`) and what each still holds |
 | `GET` | `/api/v1/settings/advisor` | For clients before level 3: always `{"model": ""}`. The server has no default advisor (see `stages` on a project) |
 | `PUT` | `/api/v1/settings/advisor` | For clients before level 3: a model is refused (`400`), `""` accepted |
 | `GET` | `/api/v1/settings/retention` | How long archived chats are kept |
@@ -521,8 +522,48 @@ Add `?discard=1` to free workspaces with unsaved work anyway (that work is lost)
 `POST /api/v1/projects/{id}/archive/delete` takes `{"ids": [...]}` or `{"older_than_days": 30}` (`0`: every archived chat; at most 36500). It answers at once with what goes and what stays (with the reason, such as an agent that is working or isn't archived), then deletes in the background:
 
 ```json
-{"deleted": ["<id>"], "skipped": [{"id": "<id>", "reason": "..."}]}
+{"deleted": ["<id>"], "skipped": [{"id": "<id>", "reason": "...", "code": "unsaved"}]}
 ```
+
+A chat stays when it, or an agent of it, holds work nothing else has. `"discard_work": true` deletes
+such chats too. `code` is one of:
+
+| `code` | The chat stays because | With `discard_work` |
+| --- | --- | --- |
+| `main` | it's the project's main chat | stays |
+| `not_archived`, `working` | it, or an agent of it, isn't archived or is working | stays |
+| `unsaved` | its workspace holds unsaved work | goes |
+| `unmerged` | it committed work that isn't in the project base, its parent's branch or upstream | goes |
+| `unknown` | its workspace wasn't checked yet, or its branch couldn't be read or compared (no Docker, say) | goes |
+| `changed`, `gone`, `failed` | it changed since it was looked at, it's gone, or deleting it failed | |
+
+Comparing branches takes git a few seconds a chat, so `unmerged`, `changed` and `failed` come only with
+the `archive_deleted` event, never in the answer.
+
+`GET /api/v1/archived` (`?project=<id>` for one project) lists the archived chats, the longest archived
+first, each with the agents that are deleted along with it (never a project's main chat):
+
+```json
+{
+  "chats": [
+    {
+      "id": "t5510aa93f1", "project_id": "pj_8c1e2a9b40", "parent_id": "t3f9a1c2b7d", "kind": "sub",
+      "title": "Move orders to Postgres 17", "updated": 1787000000000, "agents": 1, "artifacts": 0,
+      "pulls": [{"repo": "infra", "number": 142, "url": "https://github.com/acme/infra/pull/142", "state": "merged"}],
+      "holds": {"state": "holds", "unsaved": false, "unmerged": ["infra"]}
+    }
+  ],
+  "checking": 12,
+  "now": 1798000000000
+}
+```
+
+- `updated`: archived or last active, whichever is later. `role`, `consult` (as `GET /threads` has it) and `automation` (the id of the one whose run it was) are there when it has them.
+- `agents`, `artifacts` and `pulls` count the whole tree's.
+- `holds.state`: `clear` (nothing to lose), `holds` (`unsaved`: files or commits only its workspace has; `unmerged`: the repositories with work that's nowhere else), `checking` (its branch is being compared) or `unknown` (can't tell; `reason` says why).
+- The list never waits for git. `checking` counts the chats still being compared; what's found goes out as `archived_holds` events. After a server restart the branches are compared again.
+
+`/whoami` says `"archived": true` on a server with this list, `discard_work` and `code`.
 
 Each chat is checked once more just before it's deleted. When the background work ends, an `archive_deleted` event reports how many chats went and which planned ones didn't, and why: `{"deleted": 3, "skipped": [{"id": "<id>", "reason": "..."}]}`.
 
@@ -765,7 +806,36 @@ A change to any card goes out as one ephemeral `work` event per project and burs
 [Events](events.md#work-the-agents-produce)): read the list again. Work cards are additive: no API
 level was raised, and `/whoami` says `"work": true`.
 
-<!-- source: internal/api/work.go, internal/core/work.go, internal/store/work.go -->
+### Every project at once
+
+`GET /api/v1/work` answers the Dashboard in one call; `?project=<id>` answers one project's entry.
+
+```json
+{
+  "projects": [{"project_id": "...", "chat": "...", "counts": {"needs": 1, "ready": 0, "new": 0, "working": 2}, "rows": [], "more": 1, "updated": 1798000000000}],
+  "server": {"items": [], "approvals": []},
+  "now": 1798000000000
+}
+```
+
+- `projects`: those that need the user first, then those with something to merge, then the latest changed. `chat` is the coordinator (`""` when there is none). One that couldn't be read has `error` and no rows.
+- `rows`: at most 3, in the cards' order of groups, never Earlier; `more` is how many are left out. A row has `kind`, `id`, `group`, `title`, `role`, `status`, `outcome` and `error` (300 characters at most), `new`, `new_kind`, `updated`, `steps`, `asks` (the first 2, whole inbox items), `asks_total` and `pulls` (2 at most, what can be merged first).
+- `counts` are the cards' counts plus the rows that are no card.
+- `server.items`: open inbox items that are no project's (`resource`), and tools that need a new sign-in (`mcp_auth`, one a tool however many projects use it).
+- `server.approvals`: what other devices wait for an Owner to approve: `{id, device_id, device_name, purpose, method, path, expires_at, created}`, the soonest to expire first. Empty unless an Owner's device asks, and never its own.
+- `now`: the server's clock, to count down to `expires_at`.
+
+| Row `kind` | `id` | When |
+| --- | --- | --- |
+| `agent`, `coordinator` | the chat's | a Work card |
+| `chat` | the chat's | a chat without a coordinator that asks something, or works (its agents included) |
+| `pull` | `repo#number` | a request ready to merge that is on no card |
+| `automation` | the automation's | it's on, and its last run failed or couldn't start |
+| `alert` | the feed item's | an unread `urgent` alert |
+
+`/whoami` says `"work_all": true` on a server with it.
+
+<!-- source: internal/api/work.go, internal/core/work.go, internal/core/worksummary.go, internal/store/work.go -->
 
 ## Automations
 

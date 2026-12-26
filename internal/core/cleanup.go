@@ -81,6 +81,7 @@ func (e *Engine) forgetChatMemos(id string) {
 		}
 		return true
 	})
+	e.archive.forget(id)
 	e.changesMemo.forget(id)
 	forgetNotices(id)
 }
@@ -250,7 +251,7 @@ func finished(t *store.Thread) bool {
 // DeleteChat deletes a chat and its helpers, with everything they made.
 // The project's main chat goes only with its project.
 func (e *Engine) DeleteChat(id string) error {
-	if t, err := e.st.Thread(id); err == nil && t.Kind == "orchestrator" && t.ParentID == "" {
+	if t, err := e.st.Thread(id); err == nil && isMainChat(t) {
 		return ErrDeleteMain
 	}
 	_, _, err := e.deleteTree(id, nil)

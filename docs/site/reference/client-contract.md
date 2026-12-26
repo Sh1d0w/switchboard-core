@@ -701,7 +701,7 @@ curl -s -X POST $S/api/v1/inbox/ib_1a2b3c4d5e/answer -H 'Content-Type: applicati
 | Rename a chat (unused by desktop) | `PATCH /threads/{id}` `{title}` | |
 | Archive, restore | `PATCH /threads/{id}` `{archived: true \| false}` | Restoring also clears a done mark |
 | Delete a chat | `DELETE /threads/{id}` | Runs in the background; the apps hear `thread_deleted`. The project's main chat can't be deleted on its own (400 "the project's main chat can't be deleted on its own: delete the project instead"). |
-| Delete archived chats | `POST /projects/{id}/archive/delete` `{older_than_days}` (0 to 36500) or `{ids}` → `{deleted, skipped: [{id, reason}]}` | The answer is the plan; the deleting runs on and ends with `archive_deleted`. Section 4. |
+| Delete archived chats | `POST /projects/{id}/archive/delete` `{older_than_days}` (0 to 36500) or `{ids}`, and `discard_work` → `{deleted, skipped: [{id, reason, code}]}` | The answer is the plan; chats that hold unsaved or unmerged work stay unless `discard_work`; the deleting runs on and ends with `archive_deleted`. Section 4. |
 | Mark done | `POST /threads/{id}/done`, `?discard=1` → 200 `{done, later}` or 409 `{error, uncommitted}` | Section 4 |
 | Code review | `GET /threads/{id}/review`, `POST /threads/{id}/review/comments`, `PATCH`/`DELETE /threads/{id}/review/comments/{cid}`, `DELETE /threads/{id}/review/comments`, `POST /threads/{id}/review/comments/{cid}/replies`, `POST /threads/{id}/review` | Section 4, "Code review on the diff". |
 | Changes on the branch | `GET /threads/{id}/changes` → per repository, its `head` and its files with `path` and `patch` | Read from the branch as last published, so it lags a running agent by one turn. The apps read it when the Pull requests view, a request's Changes or a branch shows, and again when a turn ends meanwhile. Each read runs a check container per repository; the server keeps a chat's last answer while nothing it came from moved (a publish, a push to the chat's branch, a new base, a review comment's commit; at most 10 minutes), so reading it again costs nothing. |
@@ -1761,6 +1761,17 @@ An agent that is archived, or under an archived agent, shows only while it works
 - **Seen:** opening a card posts its `through`, and leaving it the newer `through` of what came meanwhile; **Mark all seen** posts every new card's. Showing the list or the panel marks nothing. Neither rings nor notifies: Needs you does that already.
 
 <!-- source: internal/core/work.go, internal/api/work.go, Sh1d0w/switchboard:src/WorkPanel.qml, WorkCard.qml, WorkDetail.qml, OverviewPanel.qml; Sh1d0w/switchboard-android:app/src/main/java/app/switchboard/chat/WorkScreen.kt, WorkModel.kt, OverviewPanel.kt -->
+
+### Every project's work, and archived chats
+
+Both are additive, with no level. No released app uses them yet.
+
+- **The Dashboard in one call:** only when `/whoami` says `"work_all": true`, `GET /work` ([its shape](rest-api.md#every-project-at-once)). On a `work` event read `?project=` again for that project alone; on `auth_confirmation`, `mcp_auth`, `resource_notice` and `inbox_resolved`, and after a reconnect, read all of it. Count an approval down from `now`, not from the device's clock.
+- **What isn't in it:** machines that are offline, backups and updates keep their own routes. Show the server's card only while `server` has something.
+- **Archived chats:** only when `/whoami` says `"archived": true`, `GET /archived`, patched by id from `archived_holds`. Preselect only `clear` chats. Delete with one `archive/delete` per project; send `discard_work` only after the user confirmed losing what the chosen chats hold.
+- **Telling what stayed:** by `code`, not by the words of `reason`.
+
+<!-- source: internal/core/worksummary.go, internal/core/archived.go, internal/api/work.go, internal/api/archived.go -->
 
 ### A chat's branch, and the Memory panel
 

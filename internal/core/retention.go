@@ -1,13 +1,14 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,17 +29,21 @@ type ArchiveDeletion struct {
 	Skipped   []SkippedDelete `json:"skipped"`
 	roots     []string        // the chats deleted with their helpers
 	projectID string
+	discard   bool // what the chats still hold goes with them
 }
 
+// SkippedDelete is a chat a bulk delete left: why in words, and as one of the keep… codes.
 type SkippedDelete struct {
 	ID     string `json:"id"`
 	Reason string `json:"reason"`
+	Code   string `json:"code"`
 }
 
 // PlanArchiveDelete decides which archived chats of a project go: the ones given, or (ids
-// empty) all archived more than olderThan ago (0: all). DeleteArchived then deletes them,
-// each looked at once more first.
-func (e *Engine) PlanArchiveDelete(projectID string, ids []string, olderThan time.Duration) (*ArchiveDeletion, error) {
+// empty) all archived more than olderThan ago (0: all). One that holds unsaved work, or whose
+// workspace wasn't checked, stays unless discard. DeleteArchived then deletes them, each
+// looked at once more first (and its branch, which takes too long to wait for here).
+func (e *Engine) PlanArchiveDelete(projectID string, ids []string, olderThan time.Duration, discard bool) (*ArchiveDeletion, error) {
 	if _, err := e.st.Project(projectID); err != nil {
 		return nil, err
 	}
@@ -50,7 +55,7 @@ func (e *Engine) PlanArchiveDelete(projectID string, ids []string, olderThan tim
 	for i := range threads {
 		byID[threads[i].ID] = &threads[i]
 	}
-	res := &ArchiveDeletion{Deleted: []string{}, Skipped: []SkippedDelete{}, projectID: projectID}
+	res := &ArchiveDeletion{Deleted: []string{}, Skipped: []SkippedDelete{}, projectID: projectID, discard: discard}
 	if len(ids) == 0 {
 		cut := time.Now().Add(-olderThan)
 		for i := range threads {
@@ -74,15 +79,15 @@ func (e *Engine) PlanArchiveDelete(projectID string, ids []string, olderThan tim
 		}
 		t := byID[id]
 		if t == nil {
-			res.Skipped = append(res.Skipped, SkippedDelete{id, "not a chat of this project"})
+			res.Skipped = append(res.Skipped, SkippedDelete{id, "not a chat of this project", keepGone})
 			continue
 		}
 		all, err := e.subtree(t)
 		if err != nil {
 			return nil, err
 		}
-		if why := e.bulkGuard(all); why != "" {
-			res.Skipped = append(res.Skipped, SkippedDelete{id, why})
+		if code, why := e.bulkGuard(all, discard); code != "" {
+			res.Skipped = append(res.Skipped, SkippedDelete{id, why, code})
 			continue
 		}
 		res.roots = append(res.roots, id)
@@ -96,28 +101,49 @@ func (e *Engine) PlanArchiveDelete(projectID string, ids []string, olderThan tim
 	return res, nil
 }
 
-// bulkGuard: why an archived chat (with its helpers) can't go now.
-func (e *Engine) bulkGuard(all []*store.Thread) string {
+// Why a bulk delete leaves a chat, for the apps.
+const (
+	keepMain        = "main"
+	keepNotArchived = "not_archived"
+	keepWorking     = "working"
+	keepUnsaved     = "unsaved"  // files or commits only its workspace has
+	keepUnmerged    = "unmerged" // commits only its branch has
+	keepUnknown     = "unknown"  // whether it holds either can't be told
+	keepChanged     = "changed"  // since it was checked
+	keepGone        = "gone"
+	keepFailed      = "failed"
+)
+
+// bulkGuard: why an archived chat (with its helpers) can't go now: what it is, and unless
+// discard the unsaved work its workspaces hold, by what the sweep of finished chats found.
+func (e *Engine) bulkGuard(all []*store.Thread, discard bool) (code, why string) {
 	t := all[0]
 	switch {
-	case t.Kind == "orchestrator" && t.ParentID == "":
-		return "the project's main chat"
+	case isMainChat(t):
+		return keepMain, "the project's main chat"
 	case !t.Archived:
-		return "not archived"
+		return keepNotArchived, "not archived"
 	}
 	for _, c := range all {
 		if working(c) || e.busy(c.ID) {
-			return e.agentLabel(c.ID) + " is working"
+			return keepWorking, e.agentLabel(c.ID) + " is working"
 		}
 		if !c.Archived { // (a helper brought back works on)
-			return e.agentLabel(c.ID) + " isn't archived"
+			return keepNotArchived, e.agentLabel(c.ID) + " isn't archived"
 		}
 	}
-	return ""
+	switch unsaved, unknown := diskHolds(all); {
+	case discard:
+	case unsaved:
+		return keepUnsaved, "it holds unsaved work"
+	case unknown:
+		return keepUnknown, "its workspace hasn't been checked for unsaved work yet"
+	}
+	return "", ""
 }
 
-// DeleteArchived deletes what PlanArchiveDelete decided, checking each chat again first.
-// What it couldn't delete after all, and why, the apps hear as archive_deleted.
+// DeleteArchived deletes what PlanArchiveDelete decided, checking each chat again first, its
+// branch included. What it couldn't delete after all, and why, the apps hear as archive_deleted.
 func (e *Engine) DeleteArchived(plan *ArchiveDeletion) {
 	left := []SkippedDelete{}
 	n := 0
@@ -127,23 +153,78 @@ func (e *Engine) DeleteArchived(plan *ArchiveDeletion) {
 		if t, err := e.st.Thread(id); err == nil {
 			c, tell = e.changeOf(t, changeDeleted, true) // (archived chats: news for its coordinator's next turn)
 		}
-		deleted, skipped, err := e.deleteTree(id, e.bulkGuard)
-		if err == nil && skipped == "" && tell {
+		deleted, skip, err := e.deleteArchivedTree(id, plan.discard)
+		if err == nil && skip == nil && tell {
 			e.noteLead(c)
 		}
 		switch {
 		case err != nil:
 			log.Printf("deleting archived chat %s: %v", id, err)
-			left = append(left, SkippedDelete{id, "failed: " + err.Error()})
-		case skipped != "":
-			log.Printf("archived chat %s not deleted after all: %s", id, skipped)
-			left = append(left, SkippedDelete{id, skipped})
+			left = append(left, SkippedDelete{id, "failed: " + err.Error(), keepFailed})
+		case skip != nil:
+			log.Printf("archived chat %s not deleted after all: %s", id, skip.Reason)
+			left = append(left, *skip)
 		default:
 			n += len(deleted)
 			log.Printf("deleted archived chat %s (with %d agents)", id, len(deleted)-1)
 		}
 	}
 	e.Emit(plan.projectID, "", "archive_deleted", map[string]any{"deleted": n, "skipped": left}, true)
+}
+
+// deleteArchivedTree deletes one archived chat with its helpers; skip says why it stayed. The
+// branches are compared before the start locks are taken (that takes seconds a chat), and
+// under them only that they're still the ones compared.
+func (e *Engine) deleteArchivedTree(id string, discard bool) (deleted []string, skip *SkippedDelete, err error) {
+	var tips string
+	if !discard {
+		t, err := e.st.Thread(id)
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, &SkippedDelete{id, "it's gone", keepGone}, nil
+		} else if err != nil {
+			return nil, nil, err
+		}
+		all, err := e.subtree(t)
+		if err != nil {
+			return nil, nil, err
+		}
+		if code, why := e.bulkGuard(all, false); code != "" {
+			return nil, &SkippedDelete{id, why, code}, nil
+		}
+		if tips, err = e.treeTips(all, e.newRefReader()); err != nil {
+			return nil, nil, err
+		}
+		repos, err := e.checkTree(e.bgCtx, all)
+		switch {
+		case errors.Is(err, errChatDeleted):
+			return nil, &SkippedDelete{id, "it's gone", keepGone}, nil
+		case err != nil:
+			log.Printf("archived chat %s kept, can't check its branch: %v", id, err)
+			return nil, &SkippedDelete{id, "can't check whether its work is merged", keepUnknown}, nil
+		case len(repos) > 0:
+			return nil, &SkippedDelete{id, "its work isn't merged yet in " + strings.Join(repos, ", "), keepUnmerged}, nil
+		}
+	}
+	code := ""
+	deleted, why, err := e.deleteTree(id, func(all []*store.Thread) (why string) {
+		if code, why = e.bulkGuard(all, discard); code != "" || discard {
+			return why
+		}
+		if now, err := e.treeTips(all, e.newRefReader()); err != nil || now != tips {
+			code = keepChanged
+			return "it changed meanwhile"
+		}
+		return ""
+	})
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		return nil, &SkippedDelete{id, "it's gone", keepGone}, nil
+	case err != nil:
+		return nil, nil, err
+	case why != "":
+		return nil, &SkippedDelete{id, why, cmp.Or(code, keepGone)}, nil
+	}
+	return deleted, nil, nil
 }
 
 // ---- retention ----
@@ -192,7 +273,7 @@ func (e *Engine) applyRetention() {
 	old := func(t *store.Thread) bool { return t.Archived && time.UnixMilli(t.Updated).Before(cut) }
 	var due []*store.Thread
 	for i := range threads {
-		if t := &threads[i]; old(t) && !(t.Kind == "orchestrator" && t.ParentID == "") {
+		if t := &threads[i]; old(t) && !isMainChat(t) {
 			due = append(due, t)
 		}
 	}
@@ -201,7 +282,7 @@ func (e *Engine) applyRetention() {
 	guard := func(all []*store.Thread) string {
 		for _, c := range all {
 			switch {
-			case c.Kind == "orchestrator" && c.ParentID == "":
+			case isMainChat(c):
 				return "the project's main chat"
 			case !old(c) || !e.quiet(c):
 				return "not left alone long enough"
@@ -269,68 +350,94 @@ func (e *Engine) holdsUnaccepted(ctx context.Context, all []*store.Thread, days 
 // changes new ids). Results are remembered while none of those refs, the branch tip or the
 // upstream copy's default branch moves.
 func (e *Engine) unaccepted(ctx context.Context, t *store.Thread) ([]string, error) {
-	if t.Branch == "" || isConsult(t) || !ValidRef("refs/heads/"+t.Branch) {
+	checks, err := e.branchChecks(t, e.newRefReader())
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, c := range checks {
+		in := c.in
+		if !c.known {
+			if in, err = e.compareBranch(ctx, t.ProjectID, c); err != nil {
+				return nil, err
+			}
+			e.acceptedChecks.Store(c.key, acceptedCheck{c.fp, in})
+		}
+		if !in {
+			out = append(out, c.repo)
+		}
+	}
+	return out, nil
+}
+
+// branchCheck is one repository a chat committed something in. known: whether its work is in
+// (accepted) is clear from the refs, or was found while they were the same.
+type branchCheck struct {
+	repo, tip string
+	ancestors []string
+	key, fp   string
+	known, in bool
+}
+
+// errBranchUnclear: the mirror doesn't have a chat's branch as the chat last published it, or
+// can't be read, so what it holds can't be told.
+var errBranchUnclear = errors.New("the server's copy of its branch is missing or damaged")
+
+// branchChecks is what of unaccepted needs no git: reading refs.
+func (e *Engine) branchChecks(t *store.Thread, refs *refReader) ([]branchCheck, error) {
+	if !hasOwnBranch(t) {
 		return nil, nil // it never had a branch (a consult agent works on its asker's: consult.go)
 	}
-	p, err := e.st.Project(t.ProjectID)
+	repos, err := refs.repos(t.ProjectID)
 	if err != nil {
 		return nil, err
 	}
 	parent := e.parentBranch(t)
-	var out []string
-	for _, r := range ProjectRepos(p) {
-		refs := ReadRefs(e.mirrorPath(p.ID, r.Name))
-		tip := refs["refs/heads/"+t.Branch]
-		if tip == "" {
+	var out []branchCheck
+	for _, r := range repos {
+		tip := r.mirror["refs/heads/"+t.Branch]
+		published, err := e.st.SettingErr("tip:" + t.ID + "/" + r.name)
+		switch {
+		case err != nil:
+			return nil, err
+		case published != "" && published != tip, published == "" && !r.whole:
+			return nil, fmt.Errorf("%s: %w", r.name, errBranchUnclear)
+		case tip == "":
 			continue // nothing committed here
 		}
-		var ancestors []string
+		c := branchCheck{repo: r.name, tip: tip, key: t.ID + "/" + r.name}
 		for _, b := range []string{mainBranch, parent} {
 			// (a lean or tidy parent's branch is the base's: one scan, not two)
-			if sha := refs["refs/heads/"+b]; b != "" && sha != "" && !slices.Contains(ancestors, sha) {
-				ancestors = append(ancestors, sha)
+			if sha := r.mirror["refs/heads/"+b]; b != "" && sha != "" && !slices.Contains(c.ancestors, sha) {
+				c.ancestors = append(c.ancestors, sha)
 			}
 		}
-		upPath := e.upstreamPath(p.ID, r.Name)
-		var up []string
-		for _, sha := range ReadRefs(upPath) {
-			up = append(up, sha)
-		}
-		up = append(up, ReadTagTips(upPath)...) // (the script's fast path counts tags, too)
-		if slices.Contains(ancestors, tip) || slices.Contains(up, tip) {
-			continue
-		}
-		slices.Sort(up)
-		// (the upstream copy's default branch the patch comparison falls back to: a fetch can
-		// move HEAD without any ref's id moving, so its target is part of the fingerprint)
-		head, _ := readSmall(filepath.Join(upPath, "HEAD"), 200)
-		sum := sha256.Sum256([]byte(tip + " " + strings.Join(ancestors, ",") + " " + strings.Join(up, ",") + " " + string(head)))
-		key, fp := t.ID+"/"+r.Name, hex.EncodeToString(sum[:])
-		if v, ok := e.acceptedChecks.Load(key); ok && v.(acceptedCheck).fp == fp {
-			if !v.(acceptedCheck).in {
-				out = append(out, r.Name)
+		if slices.Contains(c.ancestors, tip) || r.up[tip] {
+			c.known, c.in = true, true
+		} else {
+			sum := sha256.Sum256([]byte(tip + " " + strings.Join(c.ancestors, ",") + " " + r.upSum))
+			c.fp = hex.EncodeToString(sum[:])
+			if v, ok := e.acceptedChecks.Load(c.key); ok && v.(acceptedCheck).fp == c.fp {
+				c.known, c.in = true, v.(acceptedCheck).in
 			}
-			continue
 		}
-		image, _, err := e.EnsureBaseImage(ctx, func(string) {})
-		if err != nil {
-			return nil, err
-		}
-		if err := mkdirChatReads(e.upstreamDir(p.ID)); err != nil { // (mounted: Docker would make it as root)
-			return nil, err
-		}
-		res, err := GitContainer(ctx, image, e.reposDir(p.ID), false, e.upstreamDir(p.ID), "/up:ro",
-			acceptedScript, append([]string{r.Name, tip}, ancestors...)...)
-		if err != nil {
-			return nil, err
-		}
-		in := strings.TrimSpace(res) == "IN"
-		e.acceptedChecks.Store(key, acceptedCheck{fp, in})
-		if !in {
-			out = append(out, r.Name)
-		}
+		out = append(out, c)
 	}
 	return out, nil
+}
+
+// compareBranch asks git, in a container, whether a branch's work is in (acceptedScript).
+func (e *Engine) compareBranch(ctx context.Context, projectID string, c branchCheck) (bool, error) {
+	image, _, err := e.EnsureBaseImage(ctx, func(string) {})
+	if err != nil {
+		return false, err
+	}
+	if err := mkdirChatReads(e.upstreamDir(projectID)); err != nil { // (mounted: Docker would make it as root)
+		return false, err
+	}
+	res, err := GitContainer(ctx, image, e.reposDir(projectID), false, e.upstreamDir(projectID), "/up:ro",
+		acceptedScript, append([]string{c.repo, c.tip}, c.ancestors...)...)
+	return strings.TrimSpace(res) == "IN", err
 }
 
 type acceptedCheck struct {
