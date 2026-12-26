@@ -906,21 +906,22 @@ func (e *Engine) startedChecks(t *store.Thread) ([]stageState, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, p := range pieces {
-		if p.members[t.ID] != nil {
-			return e.foldedChecks(p.folded, chat.ID), nil
-		}
-	}
-	return nil, nil
+	return e.checksIn(pieces, t, chat.ID), nil
 }
 
-// checksPassed: no stage of a chat, and no check the coordinator started for its work, holds a merge.
-func (e *Engine) checksPassed(t *store.Thread) (bool, error) {
-	stages, err := e.workStages(t)
-	if err != nil {
-		return false, err
+// checksIn: the checks started for the piece of a coordinator's work that t is part of.
+func (e *Engine) checksIn(pieces []*workPiece, t *store.Thread, coordinator string) []stageState {
+	for _, p := range pieces {
+		if p.members[t.ID] != nil {
+			return e.foldedChecks(p.folded, coordinator)
+		}
 	}
-	started, err := e.startedChecks(t)
+	return nil
+}
+
+// checksPassed: no stage of a chat, and none of the checks started for its work, holds a merge.
+func (e *Engine) checksPassed(t *store.Thread, started []stageState) (bool, error) {
+	stages, err := e.workStages(t)
 	if err != nil {
 		return false, err
 	}

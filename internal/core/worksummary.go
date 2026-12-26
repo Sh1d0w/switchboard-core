@@ -254,12 +254,33 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, carried map
 	if err != nil {
 		return nil, err
 	}
+	// (each coordinator's work is put together once, however many requests it has)
+	pieces := map[string][]*workPiece{}
+	passed := func(t *store.Thread) (bool, error) {
+		chat := root(t)
+		if chat.ParentID != "" {
+			return false, store.ErrNotFound
+		}
+		if chat.ID == t.ID || chat.Kind != "orchestrator" {
+			return e.checksPassed(t, nil)
+		}
+		if _, ok := pieces[chat.ID]; !ok {
+			all, err := e.st.PullRequests(projectID, "")
+			if err != nil {
+				return false, err
+			}
+			if pieces[chat.ID], err = e.workPieces(chat, threads, all, time.Now()); err != nil {
+				return false, err
+			}
+		}
+		return e.checksPassed(t, e.checksIn(pieces[chat.ID], t, chat.ID))
+	}
 	for _, pr := range pulls {
 		key, t := pullKey(pr.Repo, pr.Number), byID[pr.ThreadID]
 		if carried[key] || t == nil || !pullReady(&pr) {
 			continue
 		}
-		if ok, err := e.checksPassed(t); err != nil { // (not known to have passed: not ready)
+		if ok, err := passed(t); err != nil { // (not known to have passed: not ready)
 			log.Printf("request %s: its checks: %v", key, err)
 			continue
 		} else if !ok {
