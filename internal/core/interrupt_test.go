@@ -182,6 +182,60 @@ func TestSendNowCancelsTheTurnForTheQueuedMessage(t *testing.T) {
 	}
 }
 
+// Send now leaves the agent's open question open: the turn the message starts is reminded of
+// it, and its card still takes the answer, which the agent gets once.
+func TestSendNowKeepsQuestionsOpen(t *testing.T) {
+	a, rt, post, _ := interruptSetup(t)
+	h, _ := a.e.st.Thread(a.helper.ID)
+	id := ask(t, a.e, h, "Postgres?")
+	if err := a.e.PostUserMessage(h.ID, "rename the file first", store.Grant{}, nil); err != nil {
+		t.Fatal(err)
+	}
+	sub := a.e.hub.Subscribe("")
+	defer a.e.hub.Unsubscribe(sub)
+	if ok, err := a.e.Interrupt(h.ID); !ok || err != nil {
+		t.Fatalf("interrupt: %v %v", ok, err)
+	}
+	if got := resolvedIDs(sub); len(got) != 0 || !isOpen(t, a.e, id) {
+		t.Fatalf("Send now closed the question: inbox_resolved %v", got)
+	}
+	post("run_finished", `{"stop_reason":"cancelled"}`)
+	next := func() Command {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		rt.ctl.ServeHTTP(rec, httptest.NewRequest("GET", "/next?idle=1", nil))
+		var cmd Command
+		if err := json.Unmarshal(rec.Body.Bytes(), &cmd); err != nil {
+			t.Fatalf("/next: %d %s", rec.Code, rec.Body)
+		}
+		return cmd
+	}
+	cmd := next()
+	for cmd.Type == "cancel" {
+		cmd = next()
+	}
+	if cmd.Type != "prompt" || !strings.HasPrefix(cmd.Text, "rename the file first") ||
+		!strings.Contains(cmd.Text, "You still have an open question to the user ("+id) {
+		t.Fatalf("next turn: %+v", cmd)
+	}
+	if err := a.e.AnswerInbox(id, "Yes"); err != nil {
+		t.Fatalf("answer after Send now: %v", err)
+	}
+	if err := a.e.AnswerInbox(id, "Yes"); err == nil {
+		t.Error("answered twice")
+	}
+	answers := 0
+	mails, err := a.e.st.TakeMail(h.ID, 20, true)
+	for _, m := range mails {
+		if m.Kind == "answer" {
+			answers++
+		}
+	}
+	if err != nil || answers != 1 {
+		t.Errorf("answers delivered: %d (%+v) %v", answers, mails, err)
+	}
+}
+
 // The coordinator waiting in wait_for_messages: a Send now ends the wait (the message starts
 // its next turn), and a message taken by the wait is named by interjected too.
 func TestWaitForMessagesAndSendNow(t *testing.T) {

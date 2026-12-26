@@ -211,6 +211,7 @@ var allTools = []ToolDef{
 	mcpCallDef,
 	adviseTool, // (advisor.go)
 	{"ask_user", "Ask the user a question; the answer arrives later as a message (carry on with other work meanwhile). " +
+		"It stays open until it's answered or closed, whatever else the user writes meanwhile: don't ask it again or reworded. " +
 		"With a few clear choices, give them as options: the user picks with a click. If the user answers in a plain message instead, close the question with close_question " +
 		"(not one asking for a pull request permission: only the user's Yes on its card gives that). " +
 		"When a project's network allowlist refuses a host and it blocks your work, ask for access with network: {\"network\": {\"host\": \"...\"}} right after the refusal " +
@@ -1037,13 +1038,15 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				q += "\n\n" + unframed(e.maskText(t.ProjectID, rec))
 			}
 		}
-		askJSON, _ := json.Marshal(ask)
-		it := &store.InboxItem{ProjectID: t.ProjectID, ThreadID: t.ID, Kind: "question", Body: q, Ask: askJSON}
-		if err := e.st.PutInbox(it); err != nil {
+		id, asked, err := e.putQuestion(t, q, ask)
+		if err != nil {
 			return "", err
 		}
-		e.Emit(t.ProjectID, t.ID, "question", map[string]any{"id": it.ID, "text": it.Body, "ask": ask}, false)
-		return "Question sent to the user (" + it.ID + "): it shows in this chat as a card with its options, so don't repeat or announce it. " +
+		if asked {
+			return "You already asked the user exactly this (" + id + "), and they haven't answered yet: its card still waits for them, and no second card was made. " +
+				"Don't ask it again or reworded. Their answer will arrive as a message; continue with anything that doesn't depend on it, or end your turn.", nil
+		}
+		return "Question sent to the user (" + id + "): it shows in this chat as a card with its options, so don't repeat or announce it. " +
 			"Their answer will arrive as a message; continue with anything that doesn't depend on it, or end your turn.", nil
 	}
 	return "", fmt.Errorf("unknown tool %q", name)
@@ -1148,6 +1151,39 @@ func (e *Engine) sameApproval(t *store.Thread, a map[string]string) string {
 		}
 	}
 	return ""
+}
+
+// putQuestion shows the user a question as a card and returns its id. The identical question
+// still open in this chat keeps its card (asked: true): no second one, no second event.
+func (e *Engine) putQuestion(t *store.Thread, text string, ask Ask) (id string, asked bool, err error) {
+	askJSON, _ := json.Marshal(ask)
+	l := e.lock("ask:" + t.ID) // (two identical calls at once: one card)
+	l.Lock()
+	defer l.Unlock()
+	if same, err := e.sameQuestion(t, text, askJSON); err != nil || same != "" {
+		return same, same != "", err
+	}
+	it := &store.InboxItem{ProjectID: t.ProjectID, ThreadID: t.ID, Kind: "question", Body: text, Ask: askJSON}
+	if err := e.st.PutInbox(it); err != nil {
+		return "", false, err
+	}
+	e.Emit(t.ProjectID, t.ID, "question", map[string]any{"id": it.ID, "text": it.Body, "ask": ask}, false)
+	return it.ID, false, nil
+}
+
+// sameQuestion: the chat's question still waiting for the user with exactly this text and
+// these ways to answer it (kind, options, subject), or "".
+func (e *Engine) sameQuestion(t *store.Thread, text string, ask []byte) (string, error) {
+	open, err := e.st.OpenQuestions(t.ID)
+	if err != nil {
+		return "", err
+	}
+	for _, it := range open {
+		if it.Body == text && bytes.Equal(it.Ask, ask) {
+			return it.ID, nil
+		}
+	}
+	return "", nil
 }
 
 func (e *Engine) runGitAction(ctx context.Context, t *store.Thread, action string, a map[string]string) (string, error) {

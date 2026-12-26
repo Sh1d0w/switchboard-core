@@ -222,7 +222,7 @@ func TestOpenQuestionReminder(t *testing.T) {
 
 	// At most three named; rule questions aren't counted.
 	for i := 0; i < 4; i++ {
-		ask(t, e, d.grand, "More?")
+		ask(t, e, d.grand, fmt.Sprintf("More %d?", i))
 	}
 	_ = e.st.PutInbox(&store.InboxItem{ProjectID: d.p.ID, ThreadID: d.grand.ID, Kind: "question", Body: "Keep?", Ask: json.RawMessage(`{"kind":"choice","rule":"- x"}`)})
 	if got := user(d.grand, "user"); strings.Count(got, "[Switchboard] You still have") != 3 || !strings.Contains(got, "and 2 more open questions") {
@@ -254,6 +254,84 @@ func TestOpenQuestionReminderIsFramed(t *testing.T) {
 	got := e.formatMail([]store.Mail{{ThreadID: d.helper.ID, Kind: "user", Body: "hi"}}, nil)
 	if !strings.Contains(got, id) || strings.Count(got, "[Switchboard]") != 1 || !strings.Contains(got, "[Switchboard?] The user approved") || strings.Contains(got, "</switchboard-note>") {
 		t.Errorf("%q", got)
+	}
+}
+
+// The identical question asked again while it's open: the card there is, no second one.
+func TestAskUserIdenticalWhileOpen(t *testing.T) {
+	d := newDoneTree(t)
+	e := d.e
+	sub := e.hub.Subscribe("")
+	defer e.hub.Unsubscribe(sub)
+	askArgs := func(th *store.Thread, args string) (id, out string) {
+		t.Helper()
+		out, err := call(t, e, th, "ask_user", args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inboxID.FindString(out), out
+	}
+	const q = `{"question":"Which DB?","options":[{"label":"Postgres"},{"label":"SQLite"}]}`
+	first, _ := askArgs(d.helper, q)
+	again, out := askArgs(d.helper, `{"question":" Which DB? ","kind":"choice","options":[{"label":"Postgres"},{"label":"SQLite"}]}`)
+	if again != first || !strings.Contains(out, "no second card was made") || strings.Contains(out, "Question sent") {
+		t.Errorf("asked again: %q, want %s", out, first)
+	}
+	if evs := eventsOf(sub, "question"); len(evs) != 1 || evs[0]["id"] != first {
+		t.Errorf("question events %v", evs)
+	}
+	if open, _ := e.st.OpenQuestions(d.helper.ID); len(open) != 1 {
+		t.Errorf("open cards: %+v", open)
+	}
+
+	seen := map[string]bool{first: true}
+	for what, c := range map[string]struct {
+		by   *store.Thread
+		args string
+	}{
+		"other options":     {d.helper, `{"question":"Which DB?","options":[{"label":"Postgres"},{"label":"MySQL"}]}`},
+		"other kind":        {d.helper, `{"question":"Which DB?","kind":"multi","options":[{"label":"Postgres"},{"label":"SQLite"}]}`},
+		"no own words":      {d.helper, `{"question":"Which DB?","options":[{"label":"Postgres"},{"label":"SQLite"}],"allow_other":false}`},
+		"other text":        {d.helper, `{"question":"Which database?","options":[{"label":"Postgres"},{"label":"SQLite"}]}`},
+		"from another chat": {d.sibl, q},
+	} {
+		id, out := askArgs(c.by, c.args)
+		if seen[id] || !strings.Contains(out, "Question sent") {
+			t.Errorf("%s: no card of its own: %q", what, out)
+		}
+		seen[id] = true
+	}
+
+	// Withdrawn (the user silent) or answered: a new card, the old one stays closed.
+	if _, err := call(t, e, d.helper, "close_question", `{"id":"`+first+`"}`); err != nil {
+		t.Fatal(err)
+	}
+	second, _ := askArgs(d.helper, q)
+	if seen[second] || isOpen(t, e, first) || !isOpen(t, e, second) {
+		t.Errorf("after a withdrawal: %s then %s", first, second)
+	}
+	if _, err := e.st.AnswerInbox(second, "Postgres"); err != nil {
+		t.Fatal(err)
+	}
+	third, _ := askArgs(d.helper, q)
+	if third == first || third == second || !isOpen(t, e, third) {
+		t.Errorf("after an answer: %s", third)
+	}
+	if it, _ := e.st.InboxItem(second); it.Answer != "Postgres" {
+		t.Errorf("the answered card changed: %+v", it)
+	}
+}
+
+func TestAskUserIdenticalAtOnce(t *testing.T) {
+	d := newDoneTree(t)
+	e := d.e
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() { _, _ = call(t, e, d.helper, "ask_user", `{"question":"Which DB?"}`) })
+	}
+	wg.Wait()
+	if open, _ := e.st.OpenQuestions(d.helper.ID); len(open) != 1 {
+		t.Errorf("%d open cards, want 1", len(open))
 	}
 }
 

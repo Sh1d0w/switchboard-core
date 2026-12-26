@@ -706,7 +706,7 @@ retire second).
 - **`switchboard_ask_user`** (`rule`, `found`, optional `update_to`): asks the user about one
   rule. `rule` must be a line of `RULES.md`, copied exactly. The user picks Keep, Update
   (to `update_to`) or Remove, and the server applies it as the user; the tidy doesn't hear
-  back.
+  back. The same question asked twice while it's open keeps its card.
 
 <!-- source: internal/core/memtidy.go:145-250, internal/core/memdedup.go:387-415, internal/core/tools.go:97-101, internal/core/tools.go:142-144 -->
 
@@ -1063,7 +1063,9 @@ Asks you a question only you can answer. The question goes to your inbox and sho
 | `allow_other` | boolean | no | Let the user answer in their own words too (default true). |
 | `pull_request` | object | no | Only with `kind: "confirm"`: `repo` (string, optional if the project has one), `number` (integer, required), `action` (`ready` or `merge`, required). The question is then asking for permission for that one action on that one request. |
 
-**Returns** `Question sent to the user (<id>). Their answer will arrive as a message; continue with anything that doesn't depend on it.`
+**Returns** `Question sent to the user (<id>): it shows in this chat as a card with its options, so don't repeat or announce it. Their answer will arrive as a message; continue with anything that doesn't depend on it, or end your turn.`
+
+**Asked twice.** A question stays open until it's answered or closed. When the chat asks one that is still open again, with the same text, kind, options and `allow_other`, no second card is made and no second `question` event is sent: the tool returns `You already asked the user exactly this (<id>), and they haven't answered yet: its card still waits for them, and no second card was made. …`. Different text or options, another chat, or a question already answered or closed make a new card. (With `pull_request`, Switchboard's record is part of the text: once it changed, the new card shows the current one.) A `network` request has its own check: one per chat at a time.
 
 **Asking for a pull request action (`pull_request`).** An agent may open its own draft pull request, but taking one out of draft and merging it are yours. With `pull_request`, the question itself asks for that permission, and Switchboard appends to the question you read the one sentence that says what your Yes allows:
 
@@ -1076,11 +1078,11 @@ When the request is one of the project's (an agent opened it), the question also
 
 **Rules.** `choice` and `multi` need 2 to 6 options with distinct labels. Labels can't contain `;`, because it separates several picks in a `multi` answer. Labels are cut to 80 characters and descriptions to 300. Only the first `recommended` option counts.
 
-<!-- source: internal/core/tools.go:80-81, internal/core/tools.go:332-343, internal/core/ask.go:11-133, internal/core/askgrant.go, internal/core/tools.go:561-586 -->
+<!-- source: internal/core/tools.go (ask_user, putQuestion, sameQuestion), internal/core/ask.go, internal/core/askgrant.go -->
 
 ### `switchboard_close_question`
 
-Closes an open question without an answer: when you answered it in a plain chat message instead of on its card, or it no longer matters. Its card then shows **No longer waiting for an answer.** and it leaves **Needs you**.
+Closes an open question without an answer: when you answered it in a plain chat message instead of on its card, or it no longer matters, even if you haven't reacted to it yet. An agent that still needs the answer leaves it open instead of closing it to ask again: a closed card never reopens, and asking again makes a new one. Its card then shows **No longer waiting for an answer.** and it leaves **Needs you**.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -1095,9 +1097,11 @@ An agent closes its own questions. A coordinator may also close a question asked
 
 **Check at the turn's end.** A model can answer your message and forget the reminder, leaving the card waiting in **Needs you** for an answer you already gave. So when the turn that read your message ends normally with a question asked before that message still open (its own, or for a coordinator one of its agents'), Switchboard sends the chat one note of its own: `[Switchboard] The user wrote to you while these questions to them were open, and they're still open: … If the user's message answered one or made it moot, close it now: switchboard_close_question with its id … If it didn't, leave it open. Either way, that's all: don't repeat or add to your answer, and write nothing more to the user.` That starts a short turn in which the agent closes the question or does nothing. The turn is silent: whatever the agent writes in it stays in its own context and is neither stored nor sent to the apps (no `assistant_delta`, no `assistant_text`), so you don't get a second reply under the one you have; its tool calls show as usual. A turn in which the agent already closed a question after your message isn't followed by the note: it read the reminder, and what it left open it left on purpose. Once per message of yours, in every kind of chat; not when the turn was stopped or interrupted, in a chat that is stopped, archived, marked done or an automation's, for a question it asked after your message, for a memory tidy's question about a rule, nor for a pull request permission question. When another turn comes first (an agent's report already waits for the chat, or its next turn has begun), the check is made at that turn's end instead; when it's a new message of yours that waits, that message carries the reminder and its own turn is checked. Open todo-list reminders (`todoend.go`) wait for the end of that short turn, and a question the agent's answer ended with still holds them back after it.
 
+**Send now.** Interrupting the agent's step with **Send now** leaves its questions open: the message that starts its next turn carries the reminder, and the card can still be answered.
+
 **Stopped or done.** When a chat is stopped or marked done, Switchboard closes its questions that are still open the same way (not a memory tidy's questions about rules). Marked done, its push and pull-request approvals still waiting are closed too (nothing goes out; the chat isn't told).
 
-<!-- source: internal/core/askclose.go (openQuestionNote, questionsLeftOpen), internal/store/store.go (CloseQuestion, OpenQuestions), internal/core/ctl.go (formatMail, run_finished) -->
+<!-- source: internal/core/askclose.go (openQuestionNote, questionsLeftOpen), internal/store/store.go (CloseQuestion, OpenQuestions), internal/core/ctl.go (formatMail, run_finished), internal/core/interrupt.go (Interrupt) -->
 
 ### `switchboard_review_reply`
 

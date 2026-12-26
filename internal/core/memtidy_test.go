@@ -48,19 +48,21 @@ func newTidyEnv(t *testing.T) *tidyEnv {
 
 func ptr(s string) *string { return &s }
 
+// tidyWait: how long the background start of a tidy may take on a loaded machine.
+const tidyWait = 30 * time.Second
+
 func (x *tidyEnv) advance(d time.Duration) { x.mu.Lock(); x.now = x.now.Add(d); x.mu.Unlock() }
 
 // active waits for the project's tidy to start (or not), and settles it.
 func (x *tidyEnv) active(t *testing.T, want bool) *store.Thread {
 	t.Helper()
-	for i := 0; i < 100; i++ {
+	for end := time.Now().Add(tidyWait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		if id := x.e.tidyState(x.p.ID).Active; (id != "") == want {
 			if !want {
 				return nil
 			}
 			return x.settle(t, id)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("tidy running: want %v", want)
 	return nil
@@ -70,7 +72,7 @@ func (x *tidyEnv) active(t *testing.T, want bool) *store.Thread {
 // like a helper waiting for its turn (idle, its task still to take).
 func (x *tidyEnv) settle(t *testing.T, id string) *store.Thread {
 	t.Helper()
-	for i := 0; i < 200; i++ {
+	for end := time.Now().Add(tidyWait); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
 		th, err := x.e.st.Thread(id)
 		if err != nil {
 			t.Fatal(err)
@@ -80,7 +82,6 @@ func (x *tidyEnv) settle(t *testing.T, id string) *store.Thread {
 			th, _ = x.e.st.Thread(id)
 			return th
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	t.Fatalf("helper %s never settled", id)
 	return nil
@@ -309,6 +310,31 @@ func TestTidyRuleQuestion(t *testing.T) {
 	}
 	if after2, _ := e.MemoryRead(x.p.ID, rulesFile); after2 != before2 {
 		t.Error("RULES.md changed by a fragment answer")
+	}
+}
+
+// The same rule question asked twice while it's open is one card; other findings make another.
+func TestTidyRuleQuestionAskedTwice(t *testing.T) {
+	x := newTidyEnv(t)
+	e := x.e
+	child := x.start(t)
+	ask := func(found string) string {
+		t.Helper()
+		out, err := call(t, e, child, "ask_user", `{"rule":"- Use pnpm, not npm, for JavaScript packages (2026-11-02)","found":"`+found+`"}`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return inboxID.FindString(out)
+	}
+	first := ask("package.json has a yarn.lock.")
+	if again := ask("package.json has a yarn.lock."); again != first {
+		t.Errorf("asked twice: %s and %s", first, again)
+	}
+	if other := ask("The CI uses bun."); other == first {
+		t.Error("another finding got the first one's card")
+	}
+	if open, _ := e.st.OpenQuestions(child.ID); len(open) != 2 {
+		t.Errorf("%d open cards, want 2", len(open))
 	}
 }
 
