@@ -296,6 +296,20 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		writeJSON(w, 200, rows)
 		return nil
 	})
+	// what a chat and its agents used per model since it was created, and its age by the
+	// server's clock (now - created)
+	h("GET /api/v1/threads/{id}/usage/summary", func(w http.ResponseWriter, r *http.Request) error {
+		t, err := a.st.Thread(r.PathValue("id"))
+		if err != nil {
+			return err
+		}
+		u, err := a.st.ChatUsage(t.ID)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, map[string]any{"created": t.Created, "now": time.Now().UnixMilli(), "partial": u.Partial, "agents": u.Agents, "models": u.Models})
+		return nil
+	})
 	// the pull and merge requests its helpers opened, newest first: the open ones and the latest
 	// closed or merged (core/pulls.go); ?chat= for every one of a chat's
 	h("GET /api/v1/projects/{id}/pulls", func(w http.ResponseWriter, r *http.Request) error {

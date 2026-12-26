@@ -246,7 +246,9 @@ the task on B (verified with a stand-in provider that always answers 429).
 
 - The chat header shows the last answer's tokens per second ("58 tok/s"); hover it for the
   context panel: context used / the model's context size, where it goes, time to first token
-  and compactions so far. (Android shows the gauge with used / size in its top bar.)
+  and compactions so far. Under them, the chat's age and its
+  tokens by model. (Android: tap it.) After a server restart it reads "–" until the chat's next
+  step, and the panel has the age and the tokens alone.
 - Every model has a context size: what the endpoint reports, or yours (Settings → Models →
   the `ctx` chip). Unknown sizes default to 128k and show `ctx ?` / `128k?`.
 - When the conversation nears the limit (context + room for the reply), the agent

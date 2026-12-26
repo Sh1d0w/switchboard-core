@@ -180,6 +180,7 @@ var goldenRouteScopes = map[string]string{
 	"GET /api/v1/threads/{id}/review":                               "device",
 	"GET /api/v1/threads/{id}/timers":                               "device",
 	"GET /api/v1/threads/{id}/usage":                                "device",
+	"GET /api/v1/threads/{id}/usage/summary":                        "device",
 	"GET /api/v1/uploads/limits":                                    "device",
 	"GET /api/v1/uploads/{id}":                                      "device",
 	"GET /api/v1/usage":                                             "device",
