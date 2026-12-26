@@ -72,6 +72,10 @@ func TestArchiveDeleteAndRetentionRoutes(t *testing.T) {
 	_ = st.CreateThread(main)
 	old := &store.Thread{ProjectID: p.ID, ParentID: main.ID, Kind: "sub", Archived: true}
 	_ = st.CreateThread(old)
+	unsaved := &store.Thread{ProjectID: p.ID, ParentID: main.ID, Kind: "sub", Archived: true}
+	_ = st.CreateThread(unsaved)
+	_, _ = st.SetThreadDisk(old.ID, "freed")
+	_, _ = st.SetThreadDisk(unsaved.ID, "kept")
 
 	if code, _ := do(t, h, "POST", "/api/v1/projects/"+p.ID+"/archive/delete", "", `{}`); code != 400 {
 		t.Errorf("no ids nor age: %d", code)
@@ -85,6 +89,14 @@ func TestArchiveDeleteAndRetentionRoutes(t *testing.T) {
 	code, out := do(t, h, "POST", "/api/v1/projects/"+p.ID+"/archive/delete", "", `{"ids":["`+old.ID+`","`+main.ID+`"]}`)
 	if code != 200 || len(out["deleted"].([]any)) != 1 || len(out["skipped"].([]any)) != 1 {
 		t.Fatalf("delete: %d %v", code, out)
+	}
+	code, out = do(t, h, "POST", "/api/v1/projects/"+p.ID+"/archive/delete", "", `{"ids":["`+unsaved.ID+`"]}`)
+	if skipped := out["skipped"].([]any); code != 200 || len(skipped) != 1 || skipped[0].(map[string]any)["code"] != "unsaved" {
+		t.Errorf("unsaved work: %d %v", code, out)
+	}
+	code, out = do(t, h, "POST", "/api/v1/projects/"+p.ID+"/archive/delete", "", `{"ids":["`+unsaved.ID+`"],"discard_work":true}`)
+	if code != 200 || len(out["deleted"].([]any)) != 1 {
+		t.Errorf("unsaved work, discarded: %d %v", code, out)
 	}
 	deadline := time.Now().Add(5 * time.Second)
 	for _, err := st.Thread(old.ID); err == nil && time.Now().Before(deadline); _, err = st.Thread(old.ID) {

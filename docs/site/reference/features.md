@@ -282,8 +282,8 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 
 ### CHAT-011 · Dashboard
 
-- **Behaviour:** One page over every project (or one, from the scope chip): three tiles (Need you by kind, At work with the queued count, Done today with the scope's cost and tokens); the feed (CHAT-021) beside "Moving now", or on a server without it one line at the foot opening Settings › Server; "Moving now" (chats at work, queued, then other chats with a task list under way, each with its current step and progress, then automations whose last run failed, then what finished today, up to eight rows); the first Needs you items; machines, one row each with CPU, memory and disk in a line, only a reading in trouble red (CPU or memory at 90%+, the Docker disk below the server's floor), "offline 3d"; pull requests; today's cost, tokens, chats and requests. It shows in place of the chat, and the apps open on it (a notification or a shared file opens its chat instead); selecting a chat or Esc leaves it. The page reads itself when it opens, a cold start included; the Pull requests card loads — a skeleton — until the first answer: when every read fails it says so with a retry, and a partial answer shows what answered, so its empty state only ever means no pull requests. See [Dashboard](../concepts/dashboard.md).
-- **Acceptance:** every widget follows the scope except Today and Machines, which are server-wide; a failed automation stays marked failed in Moving now; a chat waiting on you is in Needs you, not Moving now, unless its task list is under way; a chat's row opens it; the counts match the sidebar's states; on the desktop exactly one row is lit, the one under the pointer, and it stays lit, without dropping out or fading back in, while chats, the inbox, plans and requests update (rows are matched by id, so one that stays is never remade).
+- **Behaviour:** One page over every project (or one, from the scope chip): three tiles (Need you by kind, At work with the queued count, Done today with the scope's cost and tokens); the feed (CHAT-021) beside "Moving now", or on a server without it one line at the foot opening Settings › Server; "Moving now" (chats at work, queued, then other chats with a task list under way, each with its current step and progress, then automations whose last run failed, then what finished today, up to eight rows); the first Needs you items; the Server card, only while something waits on the server itself (other Owner devices' changes counted down, a connected tool's sign-in once a tool, machine notices), whatever the scope; machines, one row each with CPU, memory and disk in a line, only a reading in trouble red (CPU or memory at 90%+, the Docker disk below the server's floor), "offline 3d"; pull requests; today's cost, tokens, chats and requests. It shows in place of the chat, and the apps open on it (a notification or a shared file opens its chat instead); selecting a chat or Esc leaves it. The page reads itself when it opens, a cold start included; the Pull requests card loads — a skeleton — until the first answer: when every read fails it says so with a retry, and a partial answer shows what answered, so its empty state only ever means no pull requests. See [Dashboard](../concepts/dashboard.md).
+- **Acceptance:** every widget follows the scope except Server, Today and Machines, which are server-wide; a failed automation stays marked failed in Moving now; a chat waiting on you is in Needs you, not Moving now, unless its task list is under way; a chat's row opens it; the counts match the sidebar's states; on the desktop exactly one row is lit, the one under the pointer, and it stays lit, without dropping out or fading back in, while chats, the inbox, plans and requests update (rows are matched by id, so one that stays is never remade).
 - **API / events / tools:** API: `GET /threads`, `GET /threads/{id}` (todos), `GET /inbox`, `GET /automations`, `GET /machines`, `GET /machines/{id}/usage`, `GET /usage?days=1` (read again when a chat changes and every 30 s), `GET /projects/{id}/pulls`; events: `todo_update`.
 - **Desktop:** sidebar entry above Automations; Ctrl+D. Row hover as above.
 - **Android:** drawer entry above Automations; one column, led by Needs you, which is hidden while nothing waits; the time chip reloads.
@@ -1842,10 +1842,10 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 
 ### NOTIF-001 · Needs you inbox
 
-- **Behaviour:** Everything waiting for you across projects: push/PR approvals (exact commit), ask-mode command/edit requests, questions, skill saves, connected tool calls set to Ask ("Approve Jira: Create an issue" with the approval card, MCP-008), and sign-in items (kind `mcp_auth`: "Jira needs you to sign in again", the reason, **Sign in** and **Dismiss**, MCP-004). Its count is on the sidebar's Dashboard entry (with approval requests put off with Later), and the Dashboard opens it; the sidebar's footer is New project and Settings. Only a click on its card approves an approval: a message in the chat never does, and the agent is told so with that message (the card's id, "nothing went out"). An agent that asks again for exactly the same push or pull request (same commit) while its card waits gets that card back, not a second one.
+- **Behaviour:** Everything waiting for you across projects: push/PR approvals (exact commit), ask-mode command/edit requests, questions, skill saves, connected tool calls set to Ask ("Approve Jira: Create an issue" with the approval card, MCP-008), and sign-in items (kind `mcp_auth`: "Jira needs you to sign in again", the reason, **Sign in** and **Dismiss**, MCP-004). Its count is on the sidebar's Dashboard entry (with other devices' approval requests), and the Dashboard opens it; the sidebar's footer is New project and Settings. Only a click on its card approves an approval: a message in the chat never does, and the agent is told so with that message (the card's id, "nothing went out"). An agent that asks again for exactly the same push or pull request (same commit) while its card waits gets that card back, not a second one.
 - **Acceptance:** the count matches pending items and answering removes the item on every client; an `mcp_auth` item opens Settings → Connections and closes itself (`inbox_resolved`) when the server signs in again.
 - **API / events / tools:** API: `GET /inbox`, `POST /inbox/{id}/answer` (`always` for a connected tool call; `dismiss` for `mcp_auth`); events: `approval`, `question`, `approval_resolved`, `answer`, `mcp_auth`, `inbox_resolved`.
-- **Desktop:** the "N need you" badge on the sidebar's Dashboard entry (approval requests put off with Later included).
+- **Desktop:** the "N need you" badge on the sidebar's Dashboard entry (other devices' approval requests included).
 - **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`inbox`, `approve [--always]`, `deny`, `answer`)
 
 ### NOTIF-002 · Approval cards in the chat
@@ -1920,12 +1920,19 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 
 ### LIFE-004 · Delete archived chats in bulk
 
-- **Behaviour:** Older than 90 (default), 30 or 7 days, or all; skips trees with members brought back; reports what was deleted and skipped.
-- **Acceptance:** the result notice reports deleted and skipped chats.
+- **Behaviour:** Older than 90 (default), 30 or 7 days, or all; skips trees with members brought back, and chats that hold unsaved or unmerged work or can't be checked, unless told to discard it (`discard_work`); reports what was deleted and skipped.
+- **Acceptance:** the result notice reports deleted and skipped chats; a chat with unsaved files or unmerged commits is still there.
 - **API / events / tools:** API: `POST /projects/{id}/archive/delete`; events: `archive_deleted`.
 - **Desktop:** hover Archived · N → Delete archived chats… → Delete chats.
 - **Android:** the trash icon on Archived · N → Delete chats.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
+
+### LIFE-006 · See what archived chats still hold
+
+- **Behaviour:** One list of every project's archived chats, the longest archived first, each saying whether deleting it loses anything: unsaved files, or work that isn't merged, and where. It answers at once; branches are compared in the background and fill in.
+- **Acceptance:** a merged or squash-merged chat reads as clear, one whose commits are nowhere else as unmerged; a chat that can't be checked says why; only clear chats are ever preselected for deleting.
+- **API / events / tools:** API: `GET /archived` (additive: `/whoami` carries `"archived": true`); events: `archived_holds`.
+- **Parity:** Desktop ☐ · Android ☐ · swbctl ☐
 
 ### LIFE-005 · Retention
 
@@ -1965,8 +1972,8 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 
 ### SET-004 · Theme and language
 
-- **Behaviour:** The desktop app follows the system theme (Omarchy) live and its language file; right-to-left languages mirror the layout.
-- **Acceptance:** a theme change applies while the app runs (the desktop watches the theme files). (theme.cpp:14-28)
+- **Behaviour:** The desktop app follows the system theme (Omarchy) live and its language file; right-to-left languages mirror the layout. Both apps share one look: a fixed set of corner sizes and text sizes, Inter as the font (monospace for code), and every text colour at 4.5:1 or better on what it's written on; on the desktop, menus and dialogs blur what's under them.
+- **Acceptance:** off-scale corners and text sizes, and a text colour under 4.5:1, fail a test in each app (desktop `lookKeepsToItsScale`, `textReadsInEveryTheme`; Android `LookTest`); a theme change applies while the app runs (the desktop watches the theme files). (theme.cpp:14-28)
 - **Desktop:** automatic.
 - **Parity:** Desktop ✅ · Android ◐ (themes done; English only) · swbctl n/a
 

@@ -57,6 +57,8 @@ func TestRetentionKeepsUnacceptedWork(t *testing.T) {
 		return th
 	}
 	unaccepted, inParent, upstream := add("sb/h1"), add("sb/h2"), add("sb/h3")
+	unclear := add("sb/h2") // (published a commit the mirror hasn't)
+	check(t, e.st.SetSetting("tip:"+unclear.ID+"/app", mine))
 	_ = e.SetRetentionDays(30)
 	e.applyRetention()
 	for name, th := range map[string]*store.Thread{"in its parent's branch": inParent, "upstream": upstream} {
@@ -74,6 +76,9 @@ func TestRetentionKeepsUnacceptedWork(t *testing.T) {
 	e.applyRetention() // said once
 	if evs, _ := e.st.RecentEvents(unaccepted.ID, []string{"error"}, 5); len(evs) != 1 {
 		t.Errorf("the notice was given again: %d", len(evs))
+	}
+	if evs, _ := e.st.RecentEvents(unclear.ID, []string{"error"}, 5); len(evs) != 1 || !strings.Contains(string(evs[0].Payload), "missing or damaged") {
+		t.Errorf("a branch that can't be read: %d notices, want one", len(evs))
 	}
 	// accepted, and the base moved on past it
 	mustGit(t, work, "checkout", "-q", "sb/h1")

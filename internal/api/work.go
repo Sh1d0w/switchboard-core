@@ -21,6 +21,15 @@ func (a *API) workRoutes(h func(string, func(http.ResponseWriter, *http.Request)
 		writeJSON(w, 200, v)
 		return nil
 	})
+	// Every project's top rows and what waits on the server itself (core/worksummary.go).
+	h("GET /api/v1/work", func(w http.ResponseWriter, r *http.Request) error {
+		v, err := a.e.WorkSummary(r.URL.Query().Get("project"), deviceFrom(r))
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, v)
+		return nil
+	})
 	h("POST /api/v1/projects/{id}/work/seen", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
 			Chat  string `json:"chat"`

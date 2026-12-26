@@ -154,7 +154,7 @@ func TestDeleteArchivedInBulk(t *testing.T) {
 	busy := c.add(main, "sub", true, 40, diskFreed)
 	_ = c.e.st.SetThreadStatus(busy.ID, "running")
 
-	plan, err := c.e.PlanArchiveDelete(c.p.ID, []string{aKid.ID, a.ID, active.ID, main.ID, busy.ID, "t_nope"}, 0)
+	plan, err := c.e.PlanArchiveDelete(c.p.ID, []string{aKid.ID, a.ID, active.ID, main.ID, busy.ID, "t_nope"}, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestDeleteArchivedInBulk(t *testing.T) {
 
 	// By age: only the ones archived longer ago.
 	old := c.add(main, "sub", true, 10, diskFreed)
-	plan, _ = c.e.PlanArchiveDelete(c.p.ID, nil, 7*24*time.Hour)
+	plan, _ = c.e.PlanArchiveDelete(c.p.ID, nil, 7*24*time.Hour, false)
 	if strings.Join(plan.Deleted, ",") != old.ID {
 		t.Errorf("older than 7 days: %v", plan.Deleted)
 	}

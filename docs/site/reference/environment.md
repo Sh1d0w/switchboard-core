@@ -171,7 +171,7 @@ The start hook runs with the container's environment, changed like this:
 | `SB_RELEASE_TEST_URL` | Tests: download Switchboard's tools from this server instead of GitHub (its `/<repo>/releases/download/v<V>/<asset>`). Only an `http(s)` address on this computer (`127.0.0.1`, `::1`, `localhost`) is taken; plain `http` is allowed there. Any other address is refused (as `swbctl` refuses it): the app then downloads nothing and says why. Settings → Server names it while it is in use. |
 | `XDG_DATA_HOME` | Where the app keeps the `swbctl` it downloaded: `$XDG_DATA_HOME/switchboard-desktop/bin/swbctl-<version>` (else `~/.local/share/…`). |
 | `OMARCHY_PATH` | Where Omarchy is installed. The app reads `default/i18n/locales.json` there to format numbers and dates like the desktop. |
-| `HYPRLAND_INSTANCE_SIGNATURE` | When set, the app asks `hyprctl` for Hyprland's corner rounding every second. Without it the corners stay square. |
+| `HYPRLAND_INSTANCE_SIGNATURE` | When set, the app asks `hyprctl` every second whether Hyprland blurs what's behind windows: the sidebar is see-through only while it does. Without it the sidebar is solid. |
 | `QTWEBENGINE_CHROMIUM_FLAGS` | Kept, and the app adds its own: previews of HTML and diagrams get a proxy that goes nowhere, so nothing a preview does leaves the app. |
 
 Qt also follows `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` for the app's settings file and attachment cache.

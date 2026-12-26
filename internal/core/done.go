@@ -181,7 +181,7 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 	if err != nil {
 		return nil, err
 	}
-	if t.Kind == "orchestrator" && t.ParentID == "" {
+	if isMainChat(t) {
 		return nil, ErrMainChat
 	}
 	if isConsult(t) { // a consult agent marked done ends (it has no disk of its own: consult.go)

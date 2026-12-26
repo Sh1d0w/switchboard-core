@@ -149,7 +149,6 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	if err != nil {
 		return nil, err
 	}
-	now := time.Now()
 	threads, err := e.st.Threads(projectID)
 	if err != nil {
 		return nil, err
@@ -158,9 +157,16 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	if err != nil {
 		return nil, err
 	}
+	v, _, err := e.work(chat, threads, pulls)
+	return v, err
+}
+
+// work is Work from its project's chats and requests, with the requests (pullKey) its cards took in, those it then left out included.
+func (e *Engine) work(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest) (*WorkView, map[string]bool, error) {
+	projectID, now := chat.ProjectID, time.Now()
 	pieces, err := e.workPieces(chat, threads, pulls, now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	asked := []string{chat.ID}
 	for _, p := range pieces {
@@ -168,12 +174,12 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	}
 	asks, err := e.st.OpenInboxOf(asked)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pieces = newestPieces(pieces, asks)
 	marks, baseline, err := e.st.WorkMarks(projectID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	of := map[string]*workPiece{}
 	var ids []string
@@ -186,7 +192,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	slices.Sort(ids)
 	evs, err := e.st.WorkEvents(ids, []string{"agent_message", "media", "pull_request", "pr_status", "question", "approval", "artifact", "consult", "consult_ack", "error"}, workEvents)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, ev := range evs {
 		p := of[ev.ThreadID]
@@ -194,7 +200,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	}
 	arts, err := e.st.ArtifactsOf(ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	timers := map[string]bool{}
 	if tms, err := e.st.ProjectTimers(projectID); err == nil {
@@ -203,7 +209,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 		}
 	}
 
-	v := &WorkView{Chat: chat.ID, Cards: []WorkCard{}}
+	v, carried := &WorkView{Chat: chat.ID, Cards: []WorkCard{}}, map[string]bool{}
 	for _, p := range pieces {
 		c := WorkCard{ID: p.root.ID, Kind: "agent", Title: p.root.Title, Role: p.root.Role, Status: p.root.Status, ModelID: p.root.ModelID, Started: p.root.Created}
 		for _, it := range asks {
@@ -222,6 +228,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 		for i := range pulls {
 			if of[pulls[i].ThreadID] == p {
 				c.Pulls = append(c.Pulls, WorkPull{PullRequest: pulls[i]})
+				carried[pullKey(pulls[i].Repo, pulls[i].Number)] = true
 			}
 		}
 		busy := e.workBusy(p, timers)
@@ -232,7 +239,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	}
 	c, err := e.coordinatorCard(chat, asks)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if c != nil {
 		setSeen(c, marks, baseline)
@@ -258,7 +265,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 			}
 		}
 	}
-	return v, nil
+	return v, carried, nil
 }
 
 func (e *Engine) workChat(projectID, chatID string) (*store.Thread, error) {
@@ -269,7 +276,7 @@ func (e *Engine) workChat(projectID, chatID string) (*store.Thread, error) {
 	if t.ProjectID != projectID {
 		return nil, store.ErrNotFound
 	}
-	if t.Kind != "orchestrator" || t.ParentID != "" {
+	if !isMainChat(t) {
 		return nil, ErrNotCoordinator
 	}
 	return t, nil
@@ -899,12 +906,27 @@ func (e *Engine) startedChecks(t *store.Thread) ([]stageState, error) {
 	if err != nil {
 		return nil, err
 	}
+	return e.checksIn(pieces, t, chat.ID), nil
+}
+
+// checksIn: the checks started for the piece of a coordinator's work that t is part of.
+func (e *Engine) checksIn(pieces []*workPiece, t *store.Thread, coordinator string) []stageState {
 	for _, p := range pieces {
 		if p.members[t.ID] != nil {
-			return e.foldedChecks(p.folded, chat.ID), nil
+			return e.foldedChecks(p.folded, coordinator)
 		}
 	}
-	return nil, nil
+	return nil
+}
+
+// checksPassed: no stage of a chat, and none of the checks started for its work, holds a merge.
+func (e *Engine) checksPassed(t *store.Thread, started []stageState) (bool, error) {
+	stages, err := e.workStages(t)
+	if err != nil {
+		return false, err
+	}
+	return !slices.ContainsFunc(stages, func(s stageState) bool { return !s.ok() }) &&
+		!slices.ContainsFunc(started, func(s stageState) bool { return !s.startedOK() }), nil
 }
 
 // startedOK: a check the coordinator started doesn't hold a merge.
@@ -1115,7 +1137,8 @@ func (e *Engine) MarkWorkSeen(projectID, chatID string, through map[string]int64
 // workChanges: the events after which a card may read differently.
 var workChanges = map[string]bool{"status": true, "thread": true, "thread_deleted": true, "todo_update": true, "question": true, "answer": true,
 	"approval": true, "approval_resolved": true, "agent_message": true, "media": true, "artifact": true, "artifacts_deleted": true, "pull_request": true,
-	"pr_status": true, "consult": true, "consult_ack": true, "error": true, "subagent_started": true, "timer": true}
+	"pr_status": true, "consult": true, "consult_ack": true, "error": true, "subagent_started": true, "timer": true,
+	"feed": true, "automation": true} // (these two: the Dashboard's rows, worksummary.go)
 
 // workNotifier gathers a burst of changes into one `work` event per project.
 type workNotifier struct {

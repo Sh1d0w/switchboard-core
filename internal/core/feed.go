@@ -455,6 +455,15 @@ func (e *Engine) feedOwns(t *store.Thread, it *store.FeedItem) bool {
 // FeedChanged tells every open Dashboard about a change a client made (read, pinned,
 // dismissed, read-all): ephemeral, patched by id (api/feed.go).
 func (e *Engine) FeedChanged(projectID, typ string, payload any) {
+	if projectID == "" { // every project's
+		ps, err := e.st.Projects()
+		if err != nil {
+			log.Printf("feed: telling the projects: %v", err)
+		}
+		for i := range ps {
+			e.workChanged(ps[i].ID, typ)
+		}
+	}
 	e.Emit(projectID, "", typ, payload, true)
 }
 

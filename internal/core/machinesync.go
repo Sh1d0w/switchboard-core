@@ -63,29 +63,50 @@ func ReadHead(dir string) string {
 }
 
 func ReadRefs(dir string) map[string]string {
-	refs := map[string]string{}
-	if b, err := readSmall(filepath.Join(dir, "packed-refs"), 64<<20); err == nil {
-		for _, line := range strings.Split(string(b), "\n") {
-			if sha, ref, ok := strings.Cut(strings.TrimSpace(line), " "); ok && ValidRef(ref) && ValidSHA(sha) && len(refs) < 5000 {
-				refs[ref] = sha
+	refs, _ := readRefs(dir)
+	return refs
+}
+
+// readRefs is ReadRefs; whole: nothing was left out (a ref that can't be read, or too many).
+func readRefs(dir string) (refs map[string]string, whole bool) {
+	const max = 5000
+	refs, whole = map[string]string{}, true
+	b, err := readSmall(filepath.Join(dir, "packed-refs"), 64<<20)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		whole = false
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if sha, ref, ok := strings.Cut(strings.TrimSpace(line), " "); ok && ValidRef(ref) && ValidSHA(sha) {
+			if len(refs) >= max {
+				whole = false
+				break
 			}
+			refs[ref] = sha
 		}
 	}
 	heads := filepath.Join(dir, "refs", "heads")
 	_ = filepath.WalkDir(heads, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || len(refs) >= 5000 {
+		if err != nil {
+			whole = whole && p == heads && !exists(dir) // (no copy yet)
+			return nil
+		}
+		if d.IsDir() {
 			return nil
 		}
 		rel, _ := filepath.Rel(heads, p)
 		ref := "refs/heads/" + filepath.ToSlash(rel)
-		if b, err := readSmall(p, 200); err == nil && ValidRef(ref) {
-			if sha := strings.TrimSpace(string(b)); ValidSHA(sha) {
-				refs[ref] = sha
-			}
+		if !ValidRef(ref) {
+			return nil
+		}
+		b, err := readSmall(p, 200)
+		if sha := strings.TrimSpace(string(b)); err == nil && ValidSHA(sha) && len(refs) < max {
+			refs[ref] = sha
+		} else {
+			whole = false
 		}
 		return nil
 	})
-	return refs
+	return refs, whole
 }
 
 // ReadTagTips lists what a bare repository's tags point at, read from its ref files like

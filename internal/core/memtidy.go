@@ -862,7 +862,7 @@ func (e *Engine) mainThreadIfAny(projectID string) (*store.Thread, error) {
 		return nil, err
 	}
 	for i := range threads {
-		if threads[i].Kind == "orchestrator" && threads[i].ParentID == "" {
+		if isMainChat(&threads[i]) {
 			return &threads[i], nil
 		}
 	}
