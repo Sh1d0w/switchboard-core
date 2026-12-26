@@ -615,3 +615,34 @@ func TestPRQuestionCarriesTheAgentsRecord(t *testing.T) {
 		t.Fatal("the question about #7 wasn't asked")
 	}
 }
+
+// The same permission asked twice is one card, until Switchboard's record of the request
+// changes: the user then gets a card with what's true now.
+func TestPRQuestionAskedTwice(t *testing.T) {
+	f := newPRFixture(t, map[string]*fakePR{"app#20": {State: "open"}})
+	pr := &store.PullRequest{ThreadID: f.agent.ID, Repo: "app", ProjectID: f.agent.ProjectID, Kind: "pull_request", Number: 20,
+		URL: "https://github.com/me/app/pull/20", Branch: "sb/agent", State: "open", Checks: "pending"}
+	if err := f.e.st.PutPullRequest(pr); err != nil {
+		t.Fatal(err)
+	}
+	ask := func() string {
+		t.Helper()
+		out, isErr := f.tool(t, f.lead, "ask_user", map[string]any{"question": "Merge PR #20?", "kind": "confirm",
+			"pull_request": map[string]any{"repo": "app", "number": 20, "action": "merge"}})
+		if isErr {
+			t.Fatalf("ask_user: %s", out)
+		}
+		return inboxID.FindString(out)
+	}
+	first := ask()
+	if again := ask(); again != first {
+		t.Errorf("asked twice: %s and %s", first, again)
+	}
+	pr.Checks = "passing"
+	if err := f.e.st.UpdatePullRequest(pr); err != nil {
+		t.Fatal(err)
+	}
+	if after := ask(); after == first {
+		t.Error("the old card, with checks pending, was returned after they passed")
+	}
+}
