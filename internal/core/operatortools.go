@@ -388,7 +388,7 @@ func (e *Engine) opHealthMachines() opArea {
 			outdated = append(outdated, m.Name)
 		}
 	}
-	a := opArea{Area: "machines", Level: "ok", Text: fmt.Sprintf("%d machines, %d chats running", len(ms), running)}
+	a := opArea{Area: "machines", Level: "ok", Text: fmt.Sprintf("%d machines, %d active chats", len(ms), running)}
 	var issues []string
 	if len(offline) > 0 {
 		issues = append(issues, "offline: "+strings.Join(offline, ", "))

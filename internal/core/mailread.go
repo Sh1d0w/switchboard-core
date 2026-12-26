@@ -9,9 +9,9 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// Long mail never rides a tool result: OpenCode truncates generic tool results at 51,200 B /
-// 2,000 lines (toolOutputMaxBytes, toolOutputMaxLines), cutting mid-word and after
-// Switchboard's own hooks. Mail over inlineMailMax stays waiting for the next turn's prompt
+// Long mail never rides a tool result: OpenCode cuts the middle out of a generic tool result
+// over 51,200 B / 2,000 lines (toolOutputMaxBytes, toolOutputMaxLines), after Switchboard's
+// own hooks. Mail over inlineMailMax stays waiting for the next turn's prompt
 // and a tool result carries only a notice with its mail id; read_mail serves the whole text,
 // paged, from storage.
 const (

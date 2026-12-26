@@ -19,7 +19,7 @@ what leaves it is guarded.
   Switchboard's renderer (Chrome for Testing's `chrome-headless-shell`, off `PATH`, for graphics,
   motion videos and HTML to PDF, offline; web pages open in the chat's browser, beside the
   container), media and X tools for screenshots, fonts, the document tools (LibreOffice without
-  its UI, poppler, qpdf, python-docx, python-pptx, pypdf), plus a pinned OpenCode (2.6.3, from its GitHub release, checked against
+  its UI, poppler, qpdf, python-docx, python-pptx, pypdf), plus a pinned OpenCode (2.6.4, from its GitHub release, checked against
   its SHA256SUMS; only its binary: the x64 "baseline" build on x86-64, which runs on every x86-64 CPU, and arm64 on
   arm64) and a pinned GitHub CLI (gh 2.107.0, from its GitHub release, checked against the release's checksums file;
   only its binary). The apt packages are in four layers: media, X and the renderer's libraries first, the everyday
@@ -259,10 +259,12 @@ stateDiagram-v2
 |---|---|
 | A chat container stops after being idle | 30 minutes (`swbctl serve -idle-stop`) |
 | An agent that has reported stops after being idle | 2 minutes |
+| A chat you stopped (not a coordinator) stops, unless you write to it first | 2 minutes after your Stop, or after its turn ended |
 | Lean coordinators kept warm | the 3 most recently used, for up to 2 hours idle (on a machine that takes chats) |
 | An idle coordinator holds about | 600 MB |
 
-Stopping a container keeps its workspace and home, and the agent session resumes when the
+Stopping a container ends what still runs in it and drops what isn't in the workspace or home
+(packages installed in the chat, `/tmp`). It keeps its workspace and home, and the agent session resumes when the
 chat starts again. Freeing (after Done or when archived) removes them; see
 [Done, archive, retention and deletion](done-archive-retention.md).
 

@@ -24,8 +24,8 @@ export function shellResult(rawOutput: any): { exit?: number | null; timed_out?:
 // and kept whole up to 2000 characters, its opening always (withoutNote finds it by that).
 export function recordOutput(s: string, n: number): string {
   // OpenCode's truncation marker is the evidence a result was cut: kept whole at the end, whatever
-  // the clipping does. Generic tools end with a short [showing …; full output saved to …] (a long
-  // lookalike is output); the shell cuts its middle out, the marker there (shellCut).
+  // the clipping does. OpenCode cuts the middle out, the marker there (middleCut); before 2.6.4
+  // generic tools ended with a short [showing …; full output saved to …] (a long lookalike is output).
   const marker = /(?:\n|^)(\[showing [^\n]{1,300}\])$/.exec(s);
   let oc = "";
   if (marker && /full output (?:saved to|could not be saved)/.test(marker[1])) {
@@ -37,7 +37,7 @@ export function recordOutput(s: string, n: number): string {
   // (the match nearest the middle: a lookalike line in the output is likelier near its ends)
   let mid: RegExpExecArray | null = null;
   if (!oc && body.length > n) {
-    for (const m of body.matchAll(shellCut)) {
+    for (const m of body.matchAll(middleCut)) {
       if (!mid || Math.abs(m.index - body.length / 2) < Math.abs(mid.index - body.length / 2)) mid = m;
     }
   }
@@ -49,8 +49,8 @@ export function recordOutput(s: string, n: number): string {
   return clipEnds(body, n) + (note.length > 2000 ? cutAt(note, 2000, -1) + "\n…" : note) + (oc ? "\n" + oc : "");
 }
 
-// OpenCode 2.5 joins head, marker and tail with blank lines, leaving out an empty head or tail.
-const shellCut = /(?:^|\n\n)(\[[^\n[\]]{1,120} cut(?: \([^\n)]{1,40}\))?; full output (?:saved to|could not be saved)[^\n]{0,300}\])(?:\n\n|$)/g;
+// OpenCode joins head, marker and tail with blank lines, leaving out an empty head or tail.
+const middleCut = /(?:^|\n\n)(\[[^\n[\]]{1,120} cut(?: \([^\n)]{1,40}\))?; full output (?:saved to|could not be saved)[^\n]{0,300}\])(?:\n\n|$)/g;
 
 function clipEnds(s: string, n: number): string {
   if (s.length <= n) return s;

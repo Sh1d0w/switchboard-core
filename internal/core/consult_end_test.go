@@ -703,6 +703,49 @@ func TestConsultAckRemindersAndHandover(t *testing.T) {
 	}
 }
 
+// However the asker fails to hand over, the consult gets the whole record.
+func TestConsultWithoutHandoverGetsPriorWork(t *testing.T) {
+	for name, c := range map[string]struct {
+		why string
+		act func(e *Engine, agent *store.Thread)
+	}{
+		"timeout": {"it didn't hand over within", func(e *Engine, agent *store.Thread) {}},
+		"turn end": {"it ended its turn without handing over", func(e *Engine, agent *store.Thread) {
+			_, _ = e.st.TakeMail(agent.ID, 50, false)
+			e.handoverTurnEnded(agent)
+		}},
+		"failure": {"its chat failed", func(e *Engine, agent *store.Thread) { e.setStatus(agent, "error") }},
+		"stop": {"its chat was stopped", func(e *Engine, agent *store.Thread) {
+			_ = e.st.SetSetting(userStoppedKey(agent.ID), "1")
+			e.setStatus(agent, "stopped")
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, opus, lead, agent := consultSetup(t)
+			e.consultSeams = &consultSeams{start: func(string) {}}
+			priorWorkSeed(t, e, lead, agent)
+			k := &store.Thread{ProjectID: agent.ProjectID, ParentID: agent.ID, Kind: "sub", Role: "consult", ModelID: opus, Consult: consultHandover}
+			if err := e.st.CreateThread(k); err != nil {
+				t.Fatal(err)
+			}
+			asked := time.Now()
+			if name == "timeout" {
+				asked = asked.Add(-time.Hour)
+			}
+			m := &store.Mail{ThreadID: agent.ID, FromThread: "user", Kind: "user", Body: "ask it"}
+			if err := e.st.PutMail(m); err != nil {
+				t.Fatal(err)
+			}
+			e.updateConsult(k.ID, func(r *consultRecord) { r.Asker, r.Task, r.Asked, r.Mail = agent.ID, "look", asked.UnixMilli(), m.ID })
+			c.act(e, agent)
+			if name != "turn end" {
+				e.awaitHandover(k.ID)
+			}
+			wantParts(t, "its message", taskMail(t, e, k.ID), append([]string{"didn't hand over (" + c.why}, priorWorkParts...))
+		})
+	}
+}
+
 // Low: a chat that can't ask consults isn't offered hand_over or ack_consult; ack_consult
 // acknowledges once.
 func TestConsultToolsWhereTheyApply(t *testing.T) {

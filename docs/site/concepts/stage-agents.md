@@ -45,7 +45,10 @@ model and effort you set, with the stage's own instructions. A tester and a revi
 
 1. **Planner:** for big or unclear work, after the research and before the first change. It's a
    reminder, once, at the agent's first todo list or first code change; never a block. Not called,
-   it's recorded as skipped.
+   it's recorded as skipped. The agent hands over under eight headings (goal, constraints, findings,
+   files, decisions, open questions, remaining work, what's verified), and the planner also gets
+   [Switchboard's record](consult-agents.md#what-the-record-holds) of the agent's work. It builds on
+   those findings, and its report names what the handover lacked.
 2. **Tester:** once the code is committed and the agent's own checks pass. It runs and exercises the
    change. A pass that rests on a build or linter alone is refused, and so is one where the tester
    left the product's code changed.

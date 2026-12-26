@@ -155,7 +155,7 @@ Sends a message to another agent in the same project: the parent, one of its age
 
 - The recipient must be in the same project and can't be the sender. An empty message is refused.
 - Short mail (at most 16 KiB) to a busy recipient reaches it after its current step: OpenCode's Switchboard plugin appends waiting messages to the next tool result, when that result has room for them (see `wait_for_messages` below for the budgets).
-- **Long mail (over 16 KiB, 16,384 bytes, or over the 600 lines / 17 KiB total budget of a tool result) never rides a tool result**: OpenCode truncates generic tool results at 51,200 bytes / 2,000 lines, cutting mid-word. It stays queued for the recipient's next turn, whose prompt carries it whole, and a busy recipient gets only a short notice with its mail id. A sender's later messages wait behind its long one, so its words arrive in the order written. The recipient can read any mail whole, paged, with `switchboard_read_mail`, and it stays stored for recovery.
+- **Long mail (over 16 KiB, 16,384 bytes, or over the 600 lines / 17 KiB total budget of a tool result) never rides a tool result**: OpenCode cuts the middle out of a generic tool result over 51,200 bytes / 2,000 lines. It stays queued for the recipient's next turn, whose prompt carries it whole, and a busy recipient gets only a short notice with its mail id. A sender's later messages wait behind its long one, so its words arrive in the order written. The recipient can read any mail whole, paged, with `switchboard_read_mail`, and it stays stored for recovery.
 - **An agent's message to its parent is held unless `urgent`** (progress, a finding; an agent writes only in its turn): it doesn't start the parent's turn, and goes with the parent's next one (or after its current step, when the parent is busy or waiting for messages). It starts the parent's turn once the agent calls `wait_for_messages` (it wants an answer), its turn ends or its container stops, or its oldest held message has waited 20 minutes (then all of that agent's go together). `urgent: true` starts the parent's turn at once, as every other message does. A Stop of the parent keeps held messages for its next turn. The `agent_message` event shows in both chats when it's sent, as before, with `starts_turn: false`: the apps don't show the parent as queued for it. (A stream of updates used to start a stream of coordinator turns, and as many "nothing new" lines to you.)
 - A recipient that was `done` or `stopped` goes back to `idle`, and an archived chat comes back out of the archive.
 - The message shows in both chats as an `agent_message` event.
@@ -476,9 +476,9 @@ The asking chat's summary for a consult agent the user asked with `@model` in it
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `consult` | string | yes | The consult agent's id. |
-| `summary` | string | yes | What the chat was doing, what it tried and what happened, where it's stuck, the files and commands that matter. When the user asked for a review or an investigation, name its target — the pull request, branch, diff or files — and what to look at: the consult has the whole checkout and can read far beyond what is pasted. Switchboard adds the user's words and the chat's facts. |
+| `summary` | string | yes | Under these headings, "none" where one is empty: Goal · Constraints and non-goals · Findings (file:line, verified or assumed) · Files read and changed · Decisions and rejected options · Open questions · Remaining work · Already verified, don't redo. Where it's stuck, with the output that shows it. When the user asked for a review or an investigation, name its target — the pull request, branch, diff or files — and what to look at: the consult has the whole checkout and can read far beyond what is pasted. Switchboard adds the user's words and the chat's facts. |
 
-The consult then starts in the chat's container and workspace and works alongside it; the chat carries on with its own work. Without a summary within 3 minutes, or when the chat's turn ends, fails or is stopped without one, the consult starts on Switchboard's record of the chat instead (`handover: record` on the `consult` event, with why). A second call, or one for a consult that isn't waiting for one, is refused.
+The consult then starts in the chat's container and workspace and works alongside it; the chat carries on with its own work. Without a summary within 3 minutes, or when the chat's turn ends, fails or is stopped without one, the consult starts on Switchboard's record of the chat alone (`handover: record` on the `consult` event, with why). [The record](../concepts/consult-agents.md#what-the-record-holds) goes with a summary too. A second call, or one for a consult that isn't waiting for one, is refused.
 
 ### `switchboard_ack_consult`
 
@@ -500,9 +500,9 @@ A consult agent the chat asks for itself, with instructions of its own: it start
 |---|---|---|---|
 | `task` | string | yes | What the consult agent should do: the goal, the files and the branch it should look at, what to check and what counts as done. For a review: name the target (the branch, the diff, the files) and that it should load the `code-review` skill and go wide, not just your diff. |
 | `model` | string | no | A model id or name. Left out, the chain picks: the project's advisor when it can run agents, else the project's default agent model, else the asking chat's own model. A named one resolves against the project's models and the chat's allowed ones; a name that matches none is refused (`default` isn't a name here — leave it out for the chain). Refused with `stage`. |
-| `stage` | `planner`, `tester`, `reviewer` | no | Only in a project that sets one, and only those it sets: run that stage agent, on its model and effort, with its standing instructions before `task`. |
+| `stage` | `planner`, `tester`, `reviewer` | no | Only in a project that sets one, and only those it sets: run that stage agent, on its model and effort, with its standing instructions before `task`. For the planner, `task` is asked for under `hand_over`'s eight headings. |
 
-**Returns** `Started consult agent <id> on <model>: …`, and the consult starts at once: its first message is the task, framed as the agent's instructions, with Switchboard's record of the chat (branch, open todos, artifacts, latest steps) as for a `@`-asked consult (`handover: agent` on the `consult` event). An agent asking chat's own `report` is refused while one it asked works (`consultLiveGate`; a plain chat has no report tool): wait for the report (or end the turn: it wakes the chat), act on it, acknowledge it with `ack_consult`, then report.
+**Returns** `Started consult agent <id> on <model>: …`, and the consult starts at once: its first message is the task, framed as the agent's instructions, with Switchboard's record of the chat (branch, open todos, artifacts, latest steps, recent conversation; the planner gets the [full one](../concepts/consult-agents.md#what-the-record-holds), as a `@`-asked consult does; `handover: agent` on the `consult` event). An agent asking chat's own `report` is refused while one it asked works (`consultLiveGate`; a plain chat has no report tool): wait for the report (or end the turn: it wakes the chat), act on it, acknowledge it with `ack_consult`, then report.
 
 **Rules**
 
@@ -706,7 +706,7 @@ retire second).
 - **`switchboard_ask_user`** (`rule`, `found`, optional `update_to`): asks the user about one
   rule. `rule` must be a line of `RULES.md`, copied exactly. The user picks Keep, Update
   (to `update_to`) or Remove, and the server applies it as the user; the tidy doesn't hear
-  back.
+  back. The same question asked twice while it's open keeps its card.
 
 <!-- source: internal/core/memtidy.go:145-250, internal/core/memdedup.go:387-415, internal/core/tools.go:97-101, internal/core/tools.go:142-144 -->
 
@@ -1063,7 +1063,9 @@ Asks you a question only you can answer. The question goes to your inbox and sho
 | `allow_other` | boolean | no | Let the user answer in their own words too (default true). |
 | `pull_request` | object | no | Only with `kind: "confirm"`: `repo` (string, optional if the project has one), `number` (integer, required), `action` (`ready` or `merge`, required). The question is then asking for permission for that one action on that one request. |
 
-**Returns** `Question sent to the user (<id>). Their answer will arrive as a message; continue with anything that doesn't depend on it.`
+**Returns** `Question sent to the user (<id>): it shows in this chat as a card with its options, so don't repeat or announce it. Their answer will arrive as a message; continue with anything that doesn't depend on it, or end your turn.`
+
+**Asked twice.** A question stays open until it's answered or closed. When the chat asks one that is still open again, with the same text, kind, options and `allow_other`, no second card is made and no second `question` event is sent: the tool returns `You already asked the user exactly this (<id>), and they haven't answered yet: its card still waits for them, and no second card was made. …`. Different text or options, another chat, or a question already answered or closed make a new card. (With `pull_request`, Switchboard's record is part of the text: once it changed, the new card shows the current one.) A `network` request has its own check: one per chat at a time.
 
 **Asking for a pull request action (`pull_request`).** An agent may open its own draft pull request, but taking one out of draft and merging it are yours. With `pull_request`, the question itself asks for that permission, and Switchboard appends to the question you read the one sentence that says what your Yes allows:
 
@@ -1076,11 +1078,11 @@ When the request is one of the project's (an agent opened it), the question also
 
 **Rules.** `choice` and `multi` need 2 to 6 options with distinct labels. Labels can't contain `;`, because it separates several picks in a `multi` answer. Labels are cut to 80 characters and descriptions to 300. Only the first `recommended` option counts.
 
-<!-- source: internal/core/tools.go:80-81, internal/core/tools.go:332-343, internal/core/ask.go:11-133, internal/core/askgrant.go, internal/core/tools.go:561-586 -->
+<!-- source: internal/core/tools.go (ask_user, putQuestion, sameQuestion), internal/core/ask.go, internal/core/askgrant.go -->
 
 ### `switchboard_close_question`
 
-Closes an open question without an answer: when you answered it in a plain chat message instead of on its card, or it no longer matters. Its card then shows **No longer waiting for an answer.** and it leaves **Needs you**.
+Closes an open question without an answer: when you answered it in a plain chat message instead of on its card, or it no longer matters, even if you haven't reacted to it yet. An agent that still needs the answer leaves it open instead of closing it to ask again: a closed card never reopens, and asking again makes a new one. Its card then shows **No longer waiting for an answer.** and it leaves **Needs you**.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -1095,9 +1097,11 @@ An agent closes its own questions. A coordinator may also close a question asked
 
 **Check at the turn's end.** A model can answer your message and forget the reminder, leaving the card waiting in **Needs you** for an answer you already gave. So when the turn that read your message ends normally with a question asked before that message still open (its own, or for a coordinator one of its agents'), Switchboard sends the chat one note of its own: `[Switchboard] The user wrote to you while these questions to them were open, and they're still open: … If the user's message answered one or made it moot, close it now: switchboard_close_question with its id … If it didn't, leave it open. Either way, that's all: don't repeat or add to your answer, and write nothing more to the user.` That starts a short turn in which the agent closes the question or does nothing. The turn is silent: whatever the agent writes in it stays in its own context and is neither stored nor sent to the apps (no `assistant_delta`, no `assistant_text`), so you don't get a second reply under the one you have; its tool calls show as usual. A turn in which the agent already closed a question after your message isn't followed by the note: it read the reminder, and what it left open it left on purpose. Once per message of yours, in every kind of chat; not when the turn was stopped or interrupted, in a chat that is stopped, archived, marked done or an automation's, for a question it asked after your message, for a memory tidy's question about a rule, nor for a pull request permission question. When another turn comes first (an agent's report already waits for the chat, or its next turn has begun), the check is made at that turn's end instead; when it's a new message of yours that waits, that message carries the reminder and its own turn is checked. Open todo-list reminders (`todoend.go`) wait for the end of that short turn, and a question the agent's answer ended with still holds them back after it.
 
+**Send now.** Interrupting the agent's step with **Send now** leaves its questions open: the message that starts its next turn carries the reminder, and the card can still be answered.
+
 **Stopped or done.** When a chat is stopped or marked done, Switchboard closes its questions that are still open the same way (not a memory tidy's questions about rules). Marked done, its push and pull-request approvals still waiting are closed too (nothing goes out; the chat isn't told).
 
-<!-- source: internal/core/askclose.go (openQuestionNote, questionsLeftOpen), internal/store/store.go (CloseQuestion, OpenQuestions), internal/core/ctl.go (formatMail, run_finished) -->
+<!-- source: internal/core/askclose.go (openQuestionNote, questionsLeftOpen), internal/store/store.go (CloseQuestion, OpenQuestions), internal/core/ctl.go (formatMail, run_finished), internal/core/interrupt.go (Interrupt) -->
 
 ### `switchboard_review_reply`
 

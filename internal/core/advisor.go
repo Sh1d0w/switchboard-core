@@ -395,11 +395,7 @@ func (e *Engine) advisorBrief(t *store.Thread, situation, question, plan, extra,
 		if json.Unmarshal(raw, &items) == nil {
 			var lines []string
 			for _, it := range items {
-				mark := map[string]string{"completed": "[x]", "in_progress": "[>]", "cancelled": "[-]"}[it.Status]
-				if mark == "" {
-					mark = "[ ]"
-				}
-				lines = append(lines, mark+" "+it.Content)
+				lines = append(lines, todoMark(it.Status)+" "+it.Content)
 			}
 			section("Its todo list", strings.Join(lines, "\n"))
 		}
@@ -420,6 +416,18 @@ func (e *Engine) advisorBrief(t *store.Thread, situation, question, plan, extra,
 	}
 	section("The agent asks", clipKeep(agent, briefAgent))
 	return strings.TrimSpace(b.String())
+}
+
+func todoMark(status string) string {
+	switch status {
+	case "completed":
+		return "[x]"
+	case "in_progress":
+		return "[>]"
+	case "cancelled":
+		return "[-]"
+	}
+	return "[ ]"
 }
 
 // clipKeep cuts text to n characters, keeping its start and its end (where errors and the
@@ -532,19 +540,11 @@ func (e *Engine) userMessages(t *store.Thread, budget int) string {
 	}
 	var out []string // newest first while filling
 	for i := len(evs) - 1; i >= 0; i-- {
-		ev := evs[i]
-		var p struct{ Text, From, To, Kind string }
-		_ = json.Unmarshal(ev.Payload, &p)
-		var line string
-		switch {
-		case ev.Type == "user_message":
-			line = "User: " + p.Text
-		case ev.Type == "agent_message" && p.To == t.ID && p.From == t.ParentID && p.Kind != "task":
-			line = "Its coordinator: " + p.Text
-		default:
+		who, text := toldBy(t, evs[i])
+		if who == "" {
 			continue
 		}
-		line = clipKeep(line, 3000)
+		line := clipKeep(who+": "+text, 3000)
 		if budget -= len(line); budget < 0 {
 			out = append(out, "…(earlier messages left out)")
 			break
@@ -555,6 +555,20 @@ func (e *Engine) userMessages(t *store.Thread, budget int) string {
 		out[i], out[j] = out[j], out[i]
 	}
 	return strings.Join(out, "\n\n")
+}
+
+// toldBy: who a message that directs the chat is from (the user, or its coordinator), and its
+// text; "" for any other event, its task included.
+func toldBy(t *store.Thread, ev store.Event) (who, text string) {
+	var p struct{ Text, From, To, Kind string }
+	_ = json.Unmarshal(ev.Payload, &p)
+	switch {
+	case ev.Type == "user_message":
+		return "User", p.Text
+	case ev.Type == "agent_message" && p.To == t.ID && p.From == t.ParentID && p.Kind != "task":
+		return "Its coordinator", p.Text
+	}
+	return "", ""
 }
 
 // recentSteps condenses the chat's latest steps, newest kept when they don't all fit: a
@@ -666,12 +680,7 @@ func (e *Engine) callsBefore(t *store.Thread, adviceID int64, budget int) string
 	if err != nil {
 		return ""
 	}
-	type call struct {
-		line  string
-		count int
-	}
-	var calls []*call
-	seen := map[string]*call{}
+	var calls callList
 	for _, ev := range evs {
 		if ev.ID > adviceID {
 			break
@@ -688,27 +697,12 @@ func (e *Engine) callsBefore(t *store.Thread, adviceID int64, budget int) string
 		if p.Status == "failed" {
 			line += " (failed)"
 		}
-		if c := seen[line]; c != nil { // (moved to its latest place)
-			c.count++
-			for i, x := range calls {
-				if x == c {
-					calls = append(calls[:i], calls[i+1:]...)
-					break
-				}
-			}
-			calls = append(calls, c)
-			continue
-		}
-		c := &call{line: line, count: 1}
-		seen[line] = c
-		calls = append(calls, c)
+		calls.add(line)
 	}
+	lines := calls.lines()
 	var out []string
-	for i := len(calls) - 1; i >= 0; i-- {
-		line := "- " + calls[i].line
-		if calls[i].count > 1 {
-			line += fmt.Sprintf(" (×%d)", calls[i].count)
-		}
+	for i := len(lines) - 1; i >= 0; i-- {
+		line := lines[i]
 		if budget -= len([]rune(line)) + 1; budget < 0 {
 			out = append(out, fmt.Sprintf("…(%d earlier calls left out)", i+1))
 			break
@@ -721,6 +715,53 @@ func (e *Engine) callsBefore(t *store.Thread, adviceID int64, budget int) string
 	return strings.Join(out, "\n")
 }
 
+// callList names calls once each, in the order of their latest use, with their count.
+type callList struct {
+	calls []*namedCall
+	seen  map[string]*namedCall
+}
+
+type namedCall struct {
+	line  string
+	count int
+}
+
+func (l *callList) add(line string) {
+	c := l.seen[line]
+	if c == nil {
+		if l.seen == nil {
+			l.seen = map[string]*namedCall{}
+		}
+		c = &namedCall{line: line}
+		l.seen[line] = c
+	} else {
+		i := slices.Index(l.calls, c)
+		l.calls = slices.Delete(l.calls, i, i+1)
+	}
+	c.count++
+	l.calls = append(l.calls, c)
+}
+
+func (l *callList) names() []string {
+	var out []string
+	for _, c := range l.calls {
+		out = append(out, c.line)
+	}
+	return out
+}
+
+func (l *callList) lines() []string {
+	var out []string
+	for _, c := range l.calls {
+		line := "- " + c.line
+		if c.count > 1 {
+			line += fmt.Sprintf(" (×%d)", c.count)
+		}
+		out = append(out, line)
+	}
+	return out
+}
+
 var (
 	subjectKeys = []string{"path", "filePath", "file_path", "command", "pattern", "url", "id", "query", "name"}
 	subjectKey  = lazyRegexp(`"(path|filePath|file_path|command|pattern|url|id|query|name)"\s*:\s*"((?:[^"\\]|\\.)*)"`)
@@ -729,6 +770,22 @@ var (
 // callSubject is what a call was on, from its input: a path, a command, a pattern, an id
 // (never a write's content); else the input's start.
 func callSubject(input string) string {
+	in, on := callOn(input)
+	if on != "" {
+		return on
+	}
+	for _, k := range []string{"content", "newString", "oldString", "new_string", "old_string"} {
+		delete(in, k)
+	}
+	if len(in) == 0 {
+		return ""
+	}
+	b, _ := json.Marshal(in)
+	return string(b)
+}
+
+// callOn is a call's input, and the path, command, pattern or id it names ("" none).
+func callOn(input string) (map[string]any, string) {
 	var in map[string]any
 	if json.Unmarshal([]byte(input), &in) != nil { // (cut for the record: no longer JSON)
 		in = map[string]any{}
@@ -741,17 +798,10 @@ func callSubject(input string) string {
 	}
 	for _, k := range subjectKeys {
 		if v, ok := in[k].(string); ok && v != "" {
-			return v
+			return in, v
 		}
 	}
-	for _, k := range []string{"content", "newString", "oldString", "new_string", "old_string"} {
-		delete(in, k)
-	}
-	if len(in) == 0 {
-		return ""
-	}
-	b, _ := json.Marshal(in)
-	return string(b)
+	return in, ""
 }
 
 // fullOutputSteps: the latest successful calls whose output the advisor reads, not a line of.
