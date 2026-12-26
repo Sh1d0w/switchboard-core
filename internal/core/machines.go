@@ -504,6 +504,9 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 			_ = e.post(m.ID, "stop", map[string]string{"thread_id": id})
 			continue
 		}
+		if e.stopSent(m.ID, id) {
+			continue
+		}
 		rt, err := e.runtimeOn(id, m.ID)
 		if err != nil {
 			continue
@@ -529,6 +532,40 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 		e.dockerStillOff(m.ID, id)
 		log.Printf("machine %s: chat %s carries on", m.Name, id)
 	}
+	e.machineStops.Range(func(k, v any) bool { // (gone from its report: it stopped)
+		if s := v.(machineStop); s.machine == m.ID && time.Since(s.at) > stopAgainAfter && !slices.Contains(running, k.(string)) {
+			e.machineStops.CompareAndDelete(k, v)
+		}
+		return true
+	})
+}
+
+// machineStop: a stop sent to a chat's machine. Until a new start (runtimeOn) the chat isn't
+// taken back from the machine's report, which may be from before the stop reached it.
+type machineStop struct {
+	machine string
+	at      time.Time
+}
+
+// stopAgainAfter: a chat still reported this long after its stop was sent gets another (that
+// one was lost).
+const stopAgainAfter = 30 * time.Second
+
+func (e *Engine) stopOnMachine(machineID, threadID string) {
+	e.machineStops.Store(threadID, machineStop{machineID, time.Now()})
+	_ = e.post(machineID, "stop", map[string]string{"thread_id": threadID})
+}
+
+// stopSent: the chat was stopped on the machine and not started since.
+func (e *Engine) stopSent(machineID, threadID string) bool {
+	v, ok := e.machineStops.Load(threadID)
+	if !ok || v.(machineStop).machine != machineID {
+		return false
+	}
+	if time.Since(v.(machineStop).at) > stopAgainAfter {
+		e.stopOnMachine(machineID, threadID)
+	}
+	return true
 }
 
 // takeBackStatus: the status a chat taken back from its machine's report gets when it was

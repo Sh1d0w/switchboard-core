@@ -428,6 +428,7 @@ func (e *Engine) runtimeOn(threadID, machine string) (*threadRT, error) {
 	if e.bgCtx.Err() != nil { // closed: Close closed the servers it found (under e.mu)
 		return nil, errors.New("switchboard is shutting down")
 	}
+	e.machineStops.Delete(threadID)
 	rt := &threadRT{id: threadID, ch: make(chan struct{}), lastWork: time.Now(), machine: machine, started: time.Now()}
 	rt.control = e.queued[threadID] // asked for before it ran (contextactions.go)
 	delete(e.queued, threadID)
@@ -1597,7 +1598,7 @@ func (e *Engine) StopContainer(threadID string) {
 	}
 	e.endHostedConsults(threadID, "the container it ran in was stopped", true) // (the consults running in it go with it)
 	if rt := e.liveRuntime(threadID); rt != nil && rt.machine != store.LocalMachine {
-		_ = e.post(rt.machine, "stop", map[string]string{"thread_id": threadID})
+		e.stopOnMachine(rt.machine, threadID)
 	} else {
 		_ = removeChatContainer(context.Background(), threadID, e.hostLabel(), filepath.Join(e.threadDir(threadID), "work"))
 		if e.vms != nil { // its Docker stops with it, its disk kept (resources.go)

@@ -183,3 +183,52 @@ func TestPlacementCapacityCountsActiveChats(t *testing.T) {
 		t.Fatal("every machine full: the chat has to start all the same")
 	}
 }
+
+// A machine's report can be from before a stop reached it: the stopped chat isn't taken back,
+// and a stop that got lost is sent again.
+func TestStoppedChatIsNotTakenBackFromALateReport(t *testing.T) {
+	e, p, m := loadPool(t)
+	th, _ := loadChat(t, e, p.ID, m.ID, "sub", "stopped", 0)
+	stops := func() int {
+		n := 0
+		for _, q := range e.conn(m.ID).take() {
+			if q.Type == "stop" {
+				n++
+			}
+		}
+		return n
+	}
+	report := func(ids ...string) { e.reconcileMachine(m, ids, &[]string{}, "boot") }
+	e.StopContainer(th.ID)
+	if n := stops(); n != 1 {
+		t.Fatalf("%d stops sent", n)
+	}
+	report(th.ID)
+	if e.liveRuntime(th.ID) != nil || chatStatus(t, e, th.ID) != "stopped" || stops() != 0 {
+		t.Fatal("taken back from a report older than its stop")
+	}
+	lost := func() {
+		e.machineStops.Store(th.ID, machineStop{m.ID, time.Now().Add(-2 * stopAgainAfter)})
+	}
+	lost()
+	report(th.ID)
+	if n := stops(); n != 1 || e.liveRuntime(th.ID) != nil {
+		t.Fatalf("a lost stop: %d sent again", n)
+	}
+	lost()
+	report()
+	if _, ok := e.machineStops.Load(th.ID); ok {
+		t.Error("a stop that worked is still remembered")
+	}
+
+	// started again since: a report takes it back as ever (its runtime went while the machine was away)
+	e.stopOnMachine(m.ID, th.ID)
+	if _, err := e.runtimeOn(th.ID, m.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.dropRuntime(th.ID)
+	report(th.ID)
+	if e.liveRuntime(th.ID) == nil {
+		t.Error("a chat started after its stop wasn't taken back")
+	}
+}
