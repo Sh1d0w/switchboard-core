@@ -1747,12 +1747,16 @@ const chatTree = `WITH RECURSIVE tree(id) AS (SELECT ? UNION SELECT t.id FROM th
 // ChatUsage sums the requests of a chat and its agents per model: the ones still kept one by
 // one and the folded ones.
 func (s *Store) ChatUsage(rootID string) (*ChatUsage, error) {
-	u := &ChatUsage{Models: []ModelUsage{}}
-	if err := s.db.QueryRow(chatTree+`SELECT COUNT(*) - 1 FROM tree`, rootID).Scan(&u.Agents); err != nil {
+	tx, err := s.db.Begin() // (one snapshot: the count and the sums are of the same chats)
+	if err != nil {
 		return nil, err
 	}
-	// (one statement, so a fold in between can't count a request twice or not at all)
-	rows, err := s.db.Query(chatTree+`SELECT model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), SUM(requests),
+	defer tx.Rollback()
+	u := &ChatUsage{Models: []ModelUsage{}}
+	if err := tx.QueryRow(chatTree+`SELECT COUNT(*) - 1 FROM tree`, rootID).Scan(&u.Agents); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(chatTree+`SELECT model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), SUM(requests),
 		SUM(input+cache_write+cached+output) AS tokens, SUM(CASE WHEN thread_id = ? THEN 0 ELSE input+cache_write+cached+output END), MAX(folded_before) FROM (
 			SELECT thread_id, model_id, input, output, cached, cache_write, cost, 1 AS requests, 0 AS folded_before
 			FROM tree CROSS JOIN usage ON thread_id = tree.id
