@@ -1052,7 +1052,9 @@ func (e *Engine) stageVerdict(t *store.Thread, a map[string]any) (string, error)
 }
 
 // testerWrote is the code a tester wrote itself: of the files that changed as its commands ran, not
-// those the agent that asked it edited meanwhile, in the same work tree (its own edits stand).
+// those the agent that asked it edited meanwhile, in the same work tree (its own edits stand). A
+// command's change to a file the agent edited too passes here, but not for long: that edit makes the
+// pass out of date (stale).
 func (e *Engine) testerWrote(t *store.Thread, led runLedger) ([]string, error) {
 	rec := e.consultRec(t.ID)
 	if len(led.wrote) == 0 || rec.Run == nil {

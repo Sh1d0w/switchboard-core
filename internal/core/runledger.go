@@ -541,23 +541,19 @@ func (led *runLedger) took(s toolStep, c workChange) {
 	case c.edit:
 		named = []string{editPath(s.Title, s.Input)}
 		if patchArg.MatchString(s.Input) {
-			whole := parseInput(s.Input).ok
-			files := patchedFiles(s.Input, whole)
-			if whole && len(files) > 0 {
+			if files, all := patchWrote(s); all {
 				named = files
-			} else if !whole && s.Tree != "" && s.TreeMore == 0 { // (cut short: it may have more files than it names)
+			} else if s.Tree != "" && s.TreeMore == 0 {
 				named, moved = files, s.TreeChanged
 			}
 		}
-		if s.Status != "completed" { // (it wrote those of its files that did change, if any)
-			if len(moved) == 0 {
-				for _, f := range s.TreeChanged {
-					if hasPath(named, f) {
-						moved = append(moved, f)
-					}
+		if s.Status != "completed" && s.TreeMore == 0 { // (it wrote those of its files that did change, if any)
+			for _, f := range named {
+				if (workState{own: map[string]bool{workFile(f): true}}).owns(s.TreeChanged) {
+					moved = append(moved, f)
 				}
 			}
-			named = nil
+			named = patchDone(s.Output)
 		}
 	case c.sh != nil && c.sh.writes:
 		moved = s.TreeChanged
@@ -572,6 +568,57 @@ func (led *runLedger) took(s toolStep, c workChange) {
 	note(&led.edited, named)
 	note(&led.wrote, named)
 	note(&led.wrote, moved)
+}
+
+// patchWrote: the files a patch names, and whether that's all of them: its input is cut when it's
+// long, but its output lists them too (OpenCode's "Success. Updated the following files:", then
+// "M app/x.go" lines).
+func patchWrote(s toolStep) (files []string, all bool) {
+	whole := parseInput(s.Input).ok
+	for _, f := range patchedFiles(s.Input, whole) {
+		files = append(files, workFile(f))
+	}
+	if whole && len(files) > 0 {
+		return files, true
+	}
+	_, list, ok := strings.Cut(s.Output, "Updated the following files:\n")
+	list, _, _ = strings.Cut(list, "\n\n") // (a note of Switchboard's)
+	if !ok {
+		return files, false
+	}
+	named := files
+	for _, l := range strings.Split(strings.TrimSpace(list), "\n") {
+		if len(l) < 3 || !strings.Contains("AMD", l[:1]) || l[1] != ' ' { // (cut, too)
+			return files, false
+		}
+		named = append(named, workFile(l[2:]))
+	}
+	return named, true
+}
+
+// patchDone: the files a patch that failed says it had written.
+func patchDone(output string) (files []string) {
+	_, list, ok := strings.Cut(output, "Completed before failure: ")
+	if !ok {
+		return nil
+	}
+	list, _, _ = strings.Cut(list, "\n")
+	for _, f := range strings.Split(list, ", ") {
+		files = append(files, workFile(f))
+	}
+	return files
+}
+
+// workFile: a file as the work tree's fingerprint names it ("app/x.go"), or its whole path outside
+// the repositories; an edit tool's relative path starts at /work.
+func workFile(p string) string {
+	if !strings.HasPrefix(p, "/") {
+		p = path.Join("/work", p)
+	}
+	if scratchFile(p) {
+		return p
+	}
+	return strings.TrimPrefix(path.Clean(p), "/work/")
 }
 
 var testName = lazyRegexp(`(?i)(_test\.[a-z]+|(^|/)(test_[^/]+|conftest)\.py|(Test|Tests|Spec)\.(kt|java|swift|cs))$`)
