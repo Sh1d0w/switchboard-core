@@ -41,6 +41,10 @@ opens its chat instead.
   **finished today**. Click a row to open the chat.
 - **Needs you:** the first approvals and questions from the [Needs you inbox](../reference/features.md#notif-001--needs-you-inbox).
   **Answer** opens the inbox.
+- **Server:** what waits on the server itself, not in a project, so it shows whatever the
+  scope, and only while something waits: changes another Owner device asks you to approve, with
+  the time left, then connected tools that need a sign-in (one row a tool) and machine notices.
+  **Review** opens the approval; **Sign in** and **Open** the settings where it's settled.
 - **Machines:** "2 of 3 online", then one row each: how many chats it runs and its CPU,
   memory and disk use in a line ("CPU 34% · RAM 50% · disk 62%"), only a reading in trouble
   in red (CPU or memory at 90% and up; the disk Docker keeps images on below the server's
@@ -55,7 +59,7 @@ opens its chat instead.
 
 ## How the numbers are counted
 
-- **Need you** counts the inbox's items and the approvals put off for later; **At work**
+- **Need you** counts the scope's inbox items and everything in the *Server* card; **At work**
   counts the chats working or queued that aren't archived, by the same rule as the sidebar's
   states.
 - **Done today** and **finished today** count chats whose status is done and that last
@@ -106,7 +110,7 @@ On Android the feed is a card of the same Dashboard, above *Moving now*, with th
 kinds, groups and actions.
 
 The sidebar entry shows a lamp with the number of working chats and a badge with how many
-need you, approval requests put off with Later included.
+need you, the *Server* card's items included.
 
 On Android the Dashboard is the drawer's entry above Automations, the same page in one
 column, with *Needs you* first, above the tiles, and gone while nothing waits. The time chip
