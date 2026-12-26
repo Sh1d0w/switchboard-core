@@ -17,7 +17,8 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-var closeQuestionTool = ToolDef{"close_question", "Close one of your open questions to the user (the ib_… id ask_user returned) without an answer: when the user answered it in a plain message, or it no longer matters. " +
+var closeQuestionTool = ToolDef{"close_question", "Close one of your open questions to the user (the ib_… id ask_user returned) without an answer: when the user answered it in a plain message, or it no longer matters (even if the user hasn't reacted to it yet). " +
+	"If you still need the answer, leave it open: a closed card never reopens, so don't close a question just to ask it again. " +
 	"Its card then says it's no longer waiting. A question asking the user's Yes for a pull request action (pull_request) is different: a plain message never gives that permission, so ask the user to answer on its card, and close it only when it no longer matters. A coordinator may also close a question one of its agents asked (after the user answered it in the main chat): tell that agent the answer.",
 	obj(map[string]any{
 		"id":     str("The question's id (ib_…)"),

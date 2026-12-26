@@ -215,13 +215,14 @@ func (e *Engine) askAboutRule(t *store.Thread, raw json.RawMessage) (string, err
 	}
 	ask.Options = append(ask.Options, AskOption{Label: "Remove", Description: "Delete the rule from memory"})
 	q := fmt.Sprintf("Your rule \"%s\" may be out of date: %s What should happen to it?", strings.TrimSpace(listMarker.ReplaceAllString(rule, "")), found)
-	askJSON, _ := json.Marshal(ask)
-	it := &store.InboxItem{ProjectID: t.ProjectID, ThreadID: t.ID, Kind: "question", Body: q, Ask: askJSON}
-	if err := e.st.PutInbox(it); err != nil {
+	id, asked, err := e.putQuestion(t, q, ask)
+	if err != nil {
 		return "", err
 	}
-	e.Emit(t.ProjectID, t.ID, "question", map[string]any{"id": it.ID, "text": it.Body, "ask": ask}, false)
-	return "Question sent to the user (" + it.ID + "). Switchboard applies their answer to memory; leave that rule as it is and carry on.", nil
+	if asked {
+		return "You already asked the user exactly this (" + id + "): its card still waits for them, and no second card was made. Leave that rule as it is and carry on.", nil
+	}
+	return "Question sent to the user (" + id + "). Switchboard applies their answer to memory; leave that rule as it is and carry on.", nil
 }
 
 // ruleAnswered applies the user's answer to a memory tidy's question about a rule (true:

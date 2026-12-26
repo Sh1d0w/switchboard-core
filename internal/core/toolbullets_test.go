@@ -299,6 +299,24 @@ func TestAskUserSaidOnce(t *testing.T) {
 	}
 }
 
+// Agents may withdraw a question, but aren't to ask an open one again or close one to re-ask it.
+func TestQuestionToolsText(t *testing.T) {
+	desc := map[string]string{}
+	for _, d := range allTools {
+		desc[d.Name] = d.Description
+	}
+	for tool, want := range map[string][]string{
+		"ask_user":       {"stays open until it's answered or closed", "don't ask it again or reworded"},
+		"close_question": {"it no longer matters (even if the user hasn't reacted to it yet)", "leave it open", "don't close a question just to ask it again"},
+	} {
+		for _, w := range want {
+			if !strings.Contains(desc[tool], w) {
+				t.Errorf("%s's description lost %q", tool, w)
+			}
+		}
+	}
+}
+
 func TestDropSection(t *testing.T) {
 	doc := "# T\n\n## A\na\n\n## B\nb\n\n## C\nc\n"
 	for _, c := range []struct{ heading, want string }{
