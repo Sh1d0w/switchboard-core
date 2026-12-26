@@ -42,7 +42,7 @@ const attachmentTokens = 1500
 
 // The instruction files' place on the wire: OpenCode puts them in the system prompt as text
 // led by "Instructions from: <path>" — one block per file, the rendered AGENTS.md first.
-// The layout is read from OpenCode 2.6.3's SessionContext (its source): its
+// The layout is read from OpenCode 2.6.4's SessionContext (its source): its
 // context sections are joined with blank lines in the order MCP, references, skills,
 // machines, the instruction files, then the built-ins (the date, "Today's date: …", and the
 // environment), then the rest — so what follows the last file is OpenCode's date and

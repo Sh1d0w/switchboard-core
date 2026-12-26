@@ -361,3 +361,77 @@ func TestUsageReportRoute(t *testing.T) {
 		}
 	}
 }
+
+// GET /threads/{id}/usage/summary: a chat's use per model with its agents', equal to the sum of
+// each chat's own requests, and its age by the server's clock.
+func TestChatUsageSummaryRoute(t *testing.T) {
+	e, h := newTestAPIEngine(t)
+	p := &store.Project{Name: "p"}
+	if err := e.Store().CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for i, model := range []string{"a/big", "b/mid", "c/small"} { // a coordinator, its agent, the agent's consult
+		th := &store.Thread{ProjectID: p.ID, Kind: "agent"}
+		if i > 0 {
+			th.ParentID = ids[i-1]
+		}
+		if err := e.Store().CreateThread(th); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, th.ID)
+		for _, m := range []string{model, "a/big"} {
+			if err := e.Store().AddUsage(store.Usage{ProjectID: p.ID, ThreadID: th.ID, ModelID: m, Input: int64(10 * (i + 1)), Cached: 100, CacheWrite: 7, Output: 3, Cost: 0.25}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	get := func(path string, into any) int {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/threads/"+path, nil))
+		if rec.Code == 200 {
+			if err := json.Unmarshal(rec.Body.Bytes(), into); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return rec.Code
+	}
+	want, agents := map[string]int64{}, map[string]int64{}
+	for i, id := range ids {
+		var rows []store.RequestUsage
+		if code := get(id+"/usage", &rows); code != 200 || len(rows) != 2 {
+			t.Fatalf("%d, %d requests", code, len(rows))
+		}
+		for _, r := range rows {
+			n := r.Input + r.CacheWrite + r.Cached + r.Output
+			want[r.ModelID] += n
+			if i > 0 {
+				agents[r.ModelID] += n
+			}
+		}
+	}
+	var sum struct {
+		Created, Now int64
+		Partial      *bool
+		Agents       int
+		Models       []store.ModelUsage
+	}
+	if code := get(ids[0]+"/usage/summary", &sum); code != 200 || sum.Agents != 2 || sum.Partial == nil || *sum.Partial || len(sum.Models) != 3 {
+		t.Fatalf("%d %+v", code, sum)
+	}
+	if th, err := e.Store().Thread(ids[0]); err != nil || sum.Created != th.Created || sum.Now < sum.Created {
+		t.Errorf("created %d, now %d (%v)", sum.Created, sum.Now, err)
+	}
+	for _, m := range sum.Models {
+		if m.Tokens != want[m.ModelID] || m.AgentsTokens != agents[m.ModelID] {
+			t.Errorf("%+v, want %d tokens, %d by agents", m, want[m.ModelID], agents[m.ModelID])
+		}
+	}
+	if sum.Models[0].ModelID != "a/big" {
+		t.Errorf("the most tokens first: %+v", sum.Models)
+	}
+	if code := get("t_none/usage/summary", nil); code != 404 {
+		t.Errorf("no such chat: %d", code)
+	}
+}

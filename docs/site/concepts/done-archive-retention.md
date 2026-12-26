@@ -234,7 +234,8 @@ short) is removed at the next sweep once it is an hour old; the Storage tab show
 ## Not removed
 
 - What was spent: a chat's usage stays in the totals (requests one by one for 30 days, then
-  a total per day for a year).
+  a total per day for a year). Its own sums per model stay with the chat, archived or not, and
+  go when it's deleted.
 - Docker's build cache of your other builds on the same Docker: `docker builder prune`.
   Switchboard's own build cache is removed right after a project build (the base image's once
   unused for a day).
