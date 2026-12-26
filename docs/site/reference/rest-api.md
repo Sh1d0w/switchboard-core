@@ -538,7 +538,8 @@ such chats too. `code` is one of:
 | `changed`, `gone`, `failed` | it changed since it was looked at, it's gone, or deleting it failed | |
 
 Comparing branches takes git a few seconds a chat, so `unmerged`, `changed` and `failed` come only with
-the `archive_deleted` event, never in the answer.
+the `archive_deleted` event, never in the answer; `gone` only in the answer (an id that isn't a chat of
+the project). A chat another delete took meanwhile isn't in the event.
 
 `GET /api/v1/archived` (`?project=<id>` for one project) lists the archived chats, the longest archived
 first, each with the agents that are deleted along with it (never a project's main chat):

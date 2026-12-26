@@ -153,6 +153,7 @@ func TestDeleteArchivedLooksAgain(t *testing.T) {
 	c := newChats(t)
 	main := c.add(nil, "orchestrator", false, 0, "")
 	moved, back, helped := c.add(main, "sub", true, 40, diskFreed), c.add(main, "sub", true, 40, diskFreed), c.add(main, "sub", true, 40, diskFreed)
+	gone := c.add(main, "sub", true, 40, diskFreed)
 	c.branch(moved, "a")
 	c.e.archive.check = func(_ context.Context, th *store.Thread) ([]string, error) {
 		switch th.ID {
@@ -162,11 +163,14 @@ func TestDeleteArchivedLooksAgain(t *testing.T) {
 			_ = c.e.SetArchived(back.ID, false)
 		case helped.ID:
 			c.add(helped, "sub", true, 0, diskFreed)
+		case gone.ID: // (by another delete)
+			_, _, err := c.e.deleteTree(gone.ID, nil)
+			check(t, err)
 		}
 		return nil, nil
 	}
-	got := c.deleteAll([]string{moved.ID, back.ID, helped.ID}, false)
-	if got[moved.ID] != keepChanged || got[back.ID] != keepNotArchived || got[helped.ID] != keepChanged {
+	got := c.deleteAll([]string{moved.ID, back.ID, helped.ID, gone.ID}, false)
+	if len(got) != 3 || c.exists(gone.ID) || got[moved.ID] != keepChanged || got[back.ID] != keepNotArchived || got[helped.ID] != keepChanged {
 		t.Errorf("kept %v", got)
 	}
 	for _, th := range []*store.Thread{moved, back, helped} {

@@ -161,6 +161,7 @@ func (e *Engine) DeleteArchived(plan *ArchiveDeletion) {
 		case err != nil:
 			log.Printf("deleting archived chat %s: %v", id, err)
 			left = append(left, SkippedDelete{id, "failed: " + err.Error(), keepFailed})
+		case skip != nil && skip.Code == keepGone: // (another delete took it: nothing stayed)
 		case skip != nil:
 			log.Printf("archived chat %s not deleted after all: %s", id, skip.Reason)
 			left = append(left, *skip)
