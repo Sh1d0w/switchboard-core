@@ -20,10 +20,12 @@ swbctl project set <project-id> --env GOFLAGS=-mod=mod --env NODE_ENV=test
 `--env` replaces the whole list, so pass every variable each time.
 
 OpenCode runs an agent's shell commands with defaults for working without a terminal, such as
-`PAGER=cat` and `NO_COLOR=1`. A variable you set here wins over them, except `TERM`, which is
-always `dumb`. Git uses the editor you set (`GIT_EDITOR`, `core.editor` or `EDITOR`).
+`TERM=dumb`, `PAGER=cat` and `NO_COLOR=1`. A variable you set here wins over them. You can set
+`NO_COLOR` empty but not remove it, and some tools take an empty one as "no colour" too. Git uses
+the editor you set (`GIT_EDITOR`, `core.editor` or `EDITOR`); with none, a git command that needs
+one fails at once.
 
-<!-- source: internal/core/runtime.go:364-368,396-401; internal/cli (set flags); runner/opencode-plugin/index.ts (SHELL_DEFAULTS, GIT_EDITORS) -->
+<!-- source: internal/core/runtime.go (p.Env); internal/cli (set flags); runner/opencode-plugin/index.ts (SHELL_DEFAULTS, GIT_EDITORS) -->
 
 ## Secrets
 

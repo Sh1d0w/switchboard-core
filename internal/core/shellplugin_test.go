@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -38,7 +41,31 @@ func TestShellCommandsRunFromAFile(t *testing.T) {
 	defer func() { _ = sleeper.Process.Kill() }()
 	command := "pgrep -f " + pat + " >/dev/null && echo RUNNING; pkill -f " + pat + "; echo " + pat + " gone"
 
-	stub := &shellCallStub{command: command}
+	stub, _ := runShellCall(t, bin, command, os.Environ())
+	out := stub.result()
+	if !strings.Contains(out, "RUNNING") || !strings.Contains(out, pat+" gone") {
+		t.Fatalf("the shell call's result: %q (tool %q)", out, stub.tool)
+	}
+	done := make(chan error, 1)
+	go func() { done <- sleeper.Wait() }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("pkill -f left the process running")
+	}
+	if left, _ := filepath.Glob("/tmp/.sb-shell-*"); len(left) > 0 {
+		for _, f := range left { // (another test's or chat's may be running: only a stale one counts)
+			if st, err := os.Stat(f); err == nil && time.Since(st.ModTime()) > time.Minute {
+				t.Errorf("a script file was left behind: %s", f)
+			}
+		}
+	}
+}
+
+// runShellCall has OpenCode, with Switchboard's plugin and env, run command through its shell tool.
+func runShellCall(t *testing.T, bin, command string, env []string) (stub *shellCallStub, home string) {
+	t.Helper()
+	stub = &shellCallStub{command: command}
 	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
 	e := newTestEngine(t)
@@ -56,7 +83,7 @@ func TestShellCommandsRunFromAFile(t *testing.T) {
 	gw := httptest.NewServer(newGateway(e, th.ID))
 	t.Cleanup(gw.Close)
 
-	home := t.TempDir()
+	home = t.TempDir()
 	cfg := filepath.Join(home, ".config", "opencode")
 	_ = os.MkdirAll(cfg, 0o755)
 	var oc map[string]any
@@ -70,7 +97,7 @@ func TestShellCommandsRunFromAFile(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(cfg, "opencode.json"), b, 0o644)
 	work := filepath.Join(home, "work")
 	_ = os.MkdirAll(work, 0o755)
-	env := append(os.Environ(),
+	env = append(slices.Clone(env),
 		"HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_DATA_HOME="+filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
 		"OPENCODE_DISABLE_MODELS_FETCH=1", "OPENCODE_DISABLE_AUTOUPDATE=1", "NO_COLOR=1")
@@ -92,23 +119,40 @@ func TestShellCommandsRunFromAFile(t *testing.T) {
 		"prompt": []map[string]string{{"type": "text", "text": "run the check"}}}); err != nil {
 		t.Fatal(err)
 	}
-	out := stub.result()
-	if !strings.Contains(out, "RUNNING") || !strings.Contains(out, pat+" gone") {
-		t.Fatalf("the shell call's result: %q (tool %q)", out, stub.tool)
+	return stub, home
+}
+
+// A shell command gets the project's variables as they are, whatever OpenCode sets for shell
+// commands: a variable a later OpenCode adds fails here and belongs in the plugin's SHELL_DEFAULTS.
+func TestShellCommandsKeepTheProjectsVariables(t *testing.T) {
+	if testing.Short() {
+		t.Skip("drives the agent: slow")
 	}
-	done := make(chan error, 1)
-	go func() { done <- sleeper.Wait() }()
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("pkill -f left the process running")
+	bin := needOpenCode(t)
+	want := map[string]string{}
+	for _, k := range []string{"TERM", "NO_COLOR", "COLORTERM", "PAGER", "GIT_PAGER", "GH_PAGER", "GIT_TERMINAL_PROMPT", "DEBIAN_FRONTEND",
+		"CARGO_TERM_PROGRESS_WHEN", "PIP_NO_INPUT", "PIP_PROGRESS_BAR"} {
+		want[k] = "project"
 	}
-	if left, _ := filepath.Glob("/tmp/.sb-shell-*"); len(left) > 0 {
-		for _, f := range left { // (another test's or chat's may be running: only a stale one counts)
-			if st, err := os.Stat(f); err == nil && time.Since(st.ModTime()) > time.Minute {
-				t.Errorf("a script file was left behind: %s", f)
-			}
+	env := []string{"PATH=" + os.Getenv("PATH")}
+	for k, v := range want {
+		env = append(env, k+"="+v)
+	}
+	want["NO_COLOR"] = "1" // (runShellCall's)
+	stub, home := runShellCall(t, bin, `env -0 > "$HOME/env"`, env)
+	b, err := os.ReadFile(filepath.Join(home, "env"))
+	if err != nil {
+		t.Fatalf("%v (the call's result: %q)", err, stub.result())
+	}
+	own := regexp.MustCompile(`^(PATH|HOME|PWD|OLDPWD|SHLVL|_|XDG_\w+|OPENCODE\w*|AGENT|AI_AGENT|NO_PROXY|no_proxy)$`)
+	got := map[string]string{}
+	for _, kv := range strings.Split(strings.TrimRight(string(b), "\x00"), "\x00") {
+		if k, v, _ := strings.Cut(kv, "="); !own.MatchString(k) {
+			got[k] = v
 		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("a shell command's variables: %v, want the project's %v", got, want)
 	}
 }
 

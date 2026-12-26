@@ -550,7 +550,7 @@ func TestProgressLeavesTestingAndReadingAlone(t *testing.T) {
 			think(a, rt, h)
 			call(withTree(shCall(fmt.Sprintf("adb shell input tap 540 %d", 1200+i%3*100), ""), tree))
 			call(withTree(shCall("adb exec-out screencap -p > /work/.scratch/s.png", ""), tree))
-			call(readCall("/work/.scratch/s.png", "Image read successfully"))
+			call(readCall("/work/.scratch/s.png", "Image read successfully: /work/.scratch/s.png [image/png]"))
 		}
 		if cancels(rt) != 0 {
 			t.Errorf("tree %q: the UI test was stopped", tree)

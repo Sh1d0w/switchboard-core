@@ -15,7 +15,7 @@ const GUEST_ONLY = ["XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "S
 
 // OpenCode 2.6.4 sets these for every shell command, over the project's own variables (create.before puts those back).
 const SHELL_DEFAULTS = [
-  "NO_COLOR", "COLORTERM", "PAGER", "GIT_PAGER", "GH_PAGER", "GIT_TERMINAL_PROMPT", "DEBIAN_FRONTEND",
+  "TERM", "NO_COLOR", "COLORTERM", "PAGER", "GIT_PAGER", "GH_PAGER", "GIT_TERMINAL_PROMPT", "DEBIAN_FRONTEND",
   "CARGO_TERM_PROGRESS_WHEN", "PIP_NO_INPUT", "PIP_PROGRESS_BAR",
 ];
 // OpenCode's `false` for these would also win over EDITOR and git's core.editor: dropped when the project sets none.
