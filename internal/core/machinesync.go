@@ -87,7 +87,7 @@ func readRefs(dir string) (refs map[string]string, whole bool) {
 	heads := filepath.Join(dir, "refs", "heads")
 	_ = filepath.WalkDir(heads, func(p string, d os.DirEntry, err error) error {
 		if err != nil {
-			whole = whole && p == heads && errors.Is(err, os.ErrNotExist) // (no copy yet)
+			whole = whole && p == heads && !exists(dir) // (no copy yet)
 			return nil
 		}
 		if d.IsDir() {

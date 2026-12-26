@@ -400,7 +400,7 @@ func (e *Engine) branchChecks(t *store.Thread, refs *refReader) ([]branchCheck, 
 		switch {
 		case err != nil:
 			return nil, err
-		case published != "" && published != tip, tip == "" && !r.whole:
+		case published != "" && published != tip, published == "" && !r.whole:
 			return nil, fmt.Errorf("%s: %w", r.name, errBranchUnclear)
 		case tip == "":
 			continue // nothing committed here

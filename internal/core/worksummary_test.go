@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -158,6 +159,38 @@ func TestWorkSummaryOldRequest(t *testing.T) {
 	p := b.summary("", nil).Projects[0]
 	if len(b.view().Cards) != 0 || len(p.Rows) != 1 || p.Rows[0].Kind != "pull" || p.Rows[0].ID != "storefront#12" || p.Counts.Ready != 1 {
 		t.Errorf("%+v", p)
+	}
+}
+
+// A request whose review failed isn't ready, with its card or without: the preview refuses it.
+func TestWorkSummaryFailedReviewWithoutCard(t *testing.T) {
+	b := newWorkBench(t)
+	a := b.agent("implementer", "API", "x")
+	pr := b.pull(a, 214, nil)
+	rev := b.agent("reviewer", "Review", "Review "+pr.URL)
+	b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
+	time.Sleep(2 * time.Millisecond) // (the others are newer, by the clock's milliseconds)
+	for range workLive + 5 {
+		b.agent("implementer", "Later", "y")
+	}
+	if slices.ContainsFunc(b.view().Cards, func(c WorkCard) bool { return c.ID == a.ID }) {
+		t.Fatal("test setup: the request still has its card")
+	}
+	if p := b.summary("", nil).Projects[0]; p.Counts.Ready != 0 || b.preview(pr).Mergeable {
+		t.Errorf("a failed reviewer, yet %d ready", p.Counts.Ready)
+	}
+
+	c := newChats(t)
+	b = &workBench{t, c.e, c.p, nil}
+	b.coord = c.add(nil, "orchestrator", false, 0, "")
+	old := c.add(b.coord, "sub", true, 40, diskFreed)
+	b.stagedProject()
+	b.e.Emit(b.p.ID, old.ID, "tool_call", map[string]any{"id": "1", "title": "edit", "kind": "edit", "status": "completed", "input": `{"path":"/work/storefront/a.go"}`}, false)
+	check(t, b.e.st.SetSetting(stagesKey(old.ID), `{"slots":["reviewer"],"runs":[{"stage":"reviewer","consult":"tgone","model":"m1","start":1,"end":2,"verdict":"fail","acked":true}]}`))
+	pr = b.pull(old, 12, nil)
+	c.age(old.ID, 40)
+	if p := b.summary("", nil).Projects[0]; p.Counts.Ready != 0 || b.preview(pr).Mergeable {
+		t.Errorf("a failed stage, yet %d ready", p.Counts.Ready)
 	}
 }
 

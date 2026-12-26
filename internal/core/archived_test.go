@@ -216,13 +216,24 @@ func TestDeleteArchivedKeepsUnreadableBranches(t *testing.T) {
 			}
 		})
 	}
-	// with no tip on record (a chat from before those), an unreadable ref still counts
-	c := newChats(t)
-	held := c.add(c.add(nil, "orchestrator", false, 0, ""), "sub", true, 40, diskFreed)
-	c.branch(held, "a")
-	check(t, os.WriteFile(filepath.Join(c.e.mirrorPath(c.p.ID, "demo"), "refs/heads/sb", held.ID), nil, 0o644))
-	if got := c.deleteAll([]string{held.ID}, false); got[held.ID] != keepUnknown {
-		t.Errorf("kept %v", got)
+	// with no tip on record (a chat from before those), a mirror that can't be read whole counts
+	for name, damage := range map[string]func(mirror, ref string) error{
+		"emptied": func(_, ref string) error { return os.WriteFile(ref, nil, 0o644) },
+		"no refs": func(mirror, _ string) error { return os.RemoveAll(filepath.Join(mirror, "refs")) },
+		"emptied, an older one packed": func(mirror, ref string) error {
+			packed := strings.Repeat("c", 40) + " refs/heads/sb/" + filepath.Base(ref) + "\n"
+			return errors.Join(os.WriteFile(ref, nil, 0o644), os.WriteFile(filepath.Join(mirror, "packed-refs"), []byte(packed), 0o644))
+		},
+	} {
+		c := newChats(t)
+		c.e.archive.check = func(context.Context, *store.Thread) ([]string, error) { return nil, nil }
+		held := c.add(c.add(nil, "orchestrator", false, 0, ""), "sub", true, 40, diskFreed)
+		c.branch(held, "a")
+		mirror := c.e.mirrorPath(c.p.ID, "demo")
+		check(t, damage(mirror, filepath.Join(mirror, "refs/heads/sb", held.ID)))
+		if got := c.deleteAll([]string{held.ID}, false); got[held.ID] != keepUnknown {
+			t.Errorf("%s: kept %v", name, got)
+		}
 	}
 }
 

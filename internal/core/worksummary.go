@@ -255,9 +255,15 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, carried map
 		return nil, err
 	}
 	for _, pr := range pulls {
-		key := pullKey(pr.Repo, pr.Number)
-		if carried[key] || !pullReady(&pr) {
-			continue // (a card knows its checks' verdict, too)
+		key, t := pullKey(pr.Repo, pr.Number), byID[pr.ThreadID]
+		if carried[key] || t == nil || !pullReady(&pr) {
+			continue
+		}
+		if ok, err := e.checksPassed(t); err != nil { // (not known to have passed: not ready)
+			log.Printf("request %s: its checks: %v", key, err)
+			continue
+		} else if !ok {
+			continue
 		}
 		row(SummaryRow{Kind: "pull", ID: key, Group: workReady, Title: pr.Title, Updated: pr.Updated, Pulls: []WorkPull{{PullRequest: pr, Ready: true}}})
 	}

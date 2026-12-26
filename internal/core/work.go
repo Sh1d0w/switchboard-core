@@ -914,6 +914,20 @@ func (e *Engine) startedChecks(t *store.Thread) ([]stageState, error) {
 	return nil, nil
 }
 
+// checksPassed: no stage of a chat, and no check the coordinator started for its work, holds a merge.
+func (e *Engine) checksPassed(t *store.Thread) (bool, error) {
+	stages, err := e.workStages(t)
+	if err != nil {
+		return false, err
+	}
+	started, err := e.startedChecks(t)
+	if err != nil {
+		return false, err
+	}
+	return !slices.ContainsFunc(stages, func(s stageState) bool { return !s.ok() }) &&
+		!slices.ContainsFunc(started, func(s stageState) bool { return !s.startedOK() }), nil
+}
+
 // startedOK: a check the coordinator started doesn't hold a merge.
 func (s stageState) startedOK() bool {
 	return s.State == stagePassed || s.State == stageSkipped || s.State == checkReported
