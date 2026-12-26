@@ -194,9 +194,11 @@ func TestScreenHub(t *testing.T) {
 	ctx4, cancel4 := context.WithCancel(context.Background())
 	var out4 syncBuf
 	go h.watch(ctx4, &out4, nil)
-	time.Sleep(100 * time.Millisecond)
-	if r := out4.records(); !bytes.Contains(r, []byte{recFrame}) {
-		t.Fatalf("a newcomer on a still screen got %q", r)
+	// (a still screen sends no frames, so the one that arrives is the newcomer's own)
+	for end := time.Now().Add(10 * time.Second); !bytes.Contains(out4.records(), []byte{recFrame}); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("a newcomer on a still screen got %q", out4.records())
+		}
 	}
 	cancel4()
 	cancel()

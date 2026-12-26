@@ -106,14 +106,14 @@ backup was made and by which version, without downloading it.
   bucket and endpoint, never credentials.
 - **A backup holds every secret on the server.** Whoever has both a backup and its key has
   everything: chats, model keys, Git tokens and project secrets.
-- The server has no accounts (see STATUS.md), so anyone who reaches it could try to send
-  its backups to their own bucket. To prevent that, **changing the destination needs the
+- A stolen Owner device could try to send the server's backups to someone else's bucket.
+  To prevent that, **changing the destination needs the
   current backup key** once the setup is finished. So does forgetting the settings.
   Changing the schedule, turning backups off and on, and testing don't need the key:
   they can't send a backup anywhere new. Testing uses the saved secret only for the saved
   destination. Turning backups on to finish a setup names the key the user was shown, so a
   setup someone restarted meanwhile isn't turned on with a key nobody saved.
-- **What the key gate doesn't cover:** whoever reaches the server can still lower how many
+- **What the key gate doesn't cover:** an Owner device can still lower how many
   backups are kept and press Back up now, which prunes older backups at the same
   destination. Retention removes only Switchboard's own backups, never other objects.
 - Every connected app shows a notice when backups are set up, turned on or off, or sent to a

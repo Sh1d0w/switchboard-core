@@ -3,6 +3,9 @@ package cli
 import (
 	"bufio"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -17,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/api"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/setup"
 	"github.com/Sh1d0w/switchboard-core/internal/ui"
@@ -299,7 +303,7 @@ func (apiTokens) ServerURL(ctx context.Context) (string, error) {
 	return r.URL, nil
 }
 
-func (apiTokens) MachineToken(ctx context.Context, name string) (setup.NewMachine, error) {
+func (apiTokens) MachineToken(ctx context.Context, name, approval string) (setup.NewMachine, error) {
 	var r struct {
 		Machine struct {
 			ID string `json:"id"`
@@ -308,7 +312,14 @@ func (apiTokens) MachineToken(ctx context.Context, name string) (setup.NewMachin
 		Server  string `json:"server"`
 		PlainOK bool   `json:"plain_ok"`
 	}
-	if err := callCtx(ctx, "POST", "/machines", map[string]any{"name": name}, &r); err != nil {
+	out, err := sendOnce(ctx, "POST", "/machines", newMachineBody(name), approval)
+	if err != nil {
+		if approval == "" && err.Error() == "confirm_required" {
+			err = setup.ErrNeedsApproval
+		}
+		return setup.NewMachine{}, err
+	}
+	if err := json.Unmarshal(out, &r); err != nil {
 		return setup.NewMachine{}, err
 	}
 	if r.Token == "" || r.Server == "" || r.Machine.ID == "" {
@@ -317,8 +328,45 @@ func (apiTokens) MachineToken(ctx context.Context, name string) (setup.NewMachin
 	return setup.NewMachine{ID: r.Machine.ID, Server: r.Server, Token: []byte(r.Token), PlainOK: r.PlainOK}, nil
 }
 
+// ApproveMachine gets the confirmation the server wants before it makes the machine: from the
+// bootstrap secret in SWB_CONFIRM_SECRET at once, else from another Owner device's answer.
+func (apiTokens) ApproveMachine(ctx context.Context, name string, say func(string)) (string, error) {
+	sum := sha256.Sum256(newMachineBody(name))
+	cred, err := confirmCredential("POST", "/api/v1/machines", hex.EncodeToString(sum[:]), "Add the machine "+name, say)
+	if err == nil && isCard(cred) {
+		// (the card's text says what to do, and stays up while it waits)
+		err = awaitCard(ctx, cred, func(string) {})
+		if ctx.Err() != nil { // stopped here: take the card off the other devices
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			defer cancel()
+			_ = callCtx(cctx, "DELETE", "/auth/confirmations/"+url.PathEscape(cred), nil, nil)
+		}
+	}
+	return cred, err
+}
+
+func newMachineBody(name string) []byte {
+	b, _ := json.Marshal(map[string]any{"name": name})
+	return b
+}
+
 func (apiTokens) RemoveMachine(ctx context.Context, id string) error {
-	return callCtx(ctx, "DELETE", "/machines/"+url.PathEscape(id)+"?force=1", nil, nil)
+	path := "/machines/" + url.PathEscape(id) + "?force=1"
+	_, err := sendOnce(ctx, "DELETE", path, nil, "")
+	if err == nil || err.Error() != "confirm_required" {
+		return err
+	}
+	secret := strings.TrimSpace(os.Getenv("SWB_CONFIRM_SECRET"))
+	if secret == "" { // (no time here to wait for a card's answer)
+		return errors.New("removing it needs another Owner device's approval")
+	}
+	none := sha256.Sum256(nil)
+	cred, err := issueConfirm(secret, "DELETE", api.CanonicalTarget("/api/v1"+path), hex.EncodeToString(none[:]), "Remove a machine whose setup failed", "", sayOut)
+	if err != nil {
+		return err
+	}
+	_, err = sendOnce(ctx, "DELETE", path, nil, cred)
+	return err
 }
 
 // readSecretLine reads one line of f into bytes only, byte by byte (nothing more is taken from

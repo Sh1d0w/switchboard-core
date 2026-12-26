@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"runtime"
@@ -182,7 +184,7 @@ func TestMachineTokenFromTheAPI(t *testing.T) {
 	if u, err := (apiTokens{}).ServerURL(context.Background()); err != nil || u != "http://10.8.0.1:7777" {
 		t.Fatalf("server %q %v", u, err)
 	}
-	m, err := apiTokens{}.MachineToken(context.Background(), "pool-1")
+	m, err := apiTokens{}.MachineToken(context.Background(), "pool-1", "")
 	if err != nil || m.ID != "mc_1" || m.Server != "http://10.8.0.1:7777" || string(m.Token) != "sbm_tok" || !m.PlainOK || got["name"] != "pool-1" {
 		t.Fatalf("%+v %v (sent %v)", m, err, got)
 	}
@@ -195,7 +197,7 @@ func TestMachineTokenFromTheAPI(t *testing.T) {
 	// the calls end with their ctx (the setup gives each its own limit)
 	done, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := (apiTokens{}).MachineToken(done, "pool-3"); err == nil {
+	if _, err := (apiTokens{}).MachineToken(done, "pool-3", ""); err == nil {
 		t.Fatal("MachineToken ignored its ctx")
 	}
 	if err := (apiTokens{}).RemoveMachine(done, "mc_1"); err == nil {
@@ -205,8 +207,98 @@ func TestMachineTokenFromTheAPI(t *testing.T) {
 	fakeServer(t, "1-2", `{"version":"0.2.0","api":2,"api_min":1}`, func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"machine":{"id":"mc_2"}}`)
 	})
-	if _, err := (apiTokens{}).MachineToken(context.Background(), "pool-2"); err == nil || !strings.Contains(err.Error(), "no machine token") {
+	if _, err := (apiTokens{}).MachineToken(context.Background(), "pool-2", ""); err == nil || !strings.Contains(err.Error(), "no machine token") {
 		t.Fatalf("no token: %v", err)
+	}
+}
+
+// The server wants the machine approved: MachineToken says so without raising anything,
+// ApproveMachine raises the card for the request MachineToken then sends, and what it says goes
+// to the setup's view, never to stdout (the --json stream).
+func TestMachineTokenApproved(t *testing.T) {
+	out := quietConfirm(t)
+	var card raised
+	made := 0
+	fakeServer(t, "1-2", `{"version":"0.2.0","api":2,"api_min":1}`, func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/machines", "DELETE /api/v1/machines/mc_1":
+			if r.Header.Get("X-Switchboard-Confirm") == "" {
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprint(w, `{"error":"confirm_required"}`)
+				return
+			}
+			if card.Method != r.Method || card.Path != r.URL.RequestURI() || card.Body != shaOf(body) {
+				t.Errorf("%s %s %s sent on the confirmation of %+v", r.Method, r.URL.RequestURI(), body, card)
+			}
+			made++
+			fmt.Fprint(w, `{"machine":{"id":"mc_1"},"token":"sbm_tok","server":"http://10.8.0.1:7777"}`)
+		case "POST /api/v1/auth/confirmations":
+			json.Unmarshal(body, &card)
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"confirmation_id":"cf1"}`)
+		case "GET /api/v1/auth/confirmations/cf1":
+			fmt.Fprint(w, `{"status":"approved"}`)
+		case "POST /api/v1/auth/confirm":
+			json.Unmarshal(body, &card)
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"token":"sbd_x"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	ctx := context.Background()
+	if _, err := (apiTokens{}).MachineToken(ctx, "pool-1", ""); !errors.Is(err, setup.ErrNeedsApproval) || card.Path != "" {
+		t.Fatalf("unapproved: %v (raised %+v)", err, card)
+	}
+	var said []string
+	cred, err := apiTokens{}.ApproveMachine(ctx, "pool-1", func(s string) { said = append(said, s) })
+	if err != nil || cred != "cf1" || len(said) != 1 || !strings.Contains(said[0], "approve it on another Owner device") {
+		t.Fatalf("approval %q %v, said %q", cred, err, said)
+	}
+	if m, err := (apiTokens{}).MachineToken(ctx, "pool-1", cred); err != nil || m.ID != "mc_1" || made != 1 {
+		t.Fatalf("approved: %+v %v, made %d", m, err, made)
+	}
+	// taking it back after a failed setup: at once with the bootstrap secret, else said
+	card = raised{}
+	if err := (apiTokens{}).RemoveMachine(ctx, "mc_1"); err == nil || card.Path != "" {
+		t.Errorf("removal without a secret: %v (raised %+v), want an error at once", err, card)
+	}
+	t.Setenv("SWB_CONFIRM_SECRET", "SBO-X")
+	if err := (apiTokens{}).RemoveMachine(ctx, "mc_1"); err != nil || made != 2 {
+		t.Errorf("removal with the secret: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Errorf("on stdout: %q", out)
+	}
+}
+
+// Stopped while the approval waits: the card is taken off the other devices.
+func TestApproveMachineStoppedCancelsCard(t *testing.T) {
+	quietConfirm(t)
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	cancelled := 0
+	fakeServer(t, "1-2", `{"version":"0.2.0","api":2,"api_min":1}`, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /api/v1/auth/confirmations":
+			w.WriteHeader(201)
+			fmt.Fprint(w, `{"confirmation_id":"cf1"}`)
+		case "GET /api/v1/auth/confirmations/cf1":
+			stop()
+			fmt.Fprint(w, `{"status":"pending"}`)
+		case "DELETE /api/v1/auth/confirmations/cf1":
+			cancelled++
+			fmt.Fprint(w, `{"ok":true}`)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	if _, err := (apiTokens{}).ApproveMachine(ctx, "pool-1", func(string) {}); err == nil {
+		t.Fatal("stopped, but approved")
+	}
+	if cancelled != 1 {
+		t.Fatalf("the card was cancelled %d times, want 1", cancelled)
 	}
 }
 

@@ -42,7 +42,7 @@ observe (refactors, tests).
 
 ## Open-by-design decisions
 
-When a feature leaves something open to any caller (there are no accounts yet), or the owner
+When a feature leaves something open to any paired device (there are no accounts yet), or the owner
 decides to keep something open, add a row to
 [Open-by-design decisions and future permissions](../concepts/access-decisions.md), with the
 routes, today's safeguard and the proposed permission, plus a dated entry in its decision log.

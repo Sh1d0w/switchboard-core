@@ -10,7 +10,7 @@ import (
 )
 
 // The server's own log: its last lines (about 2 MB), every one masked and scrubbed as it was
-// logged (core.Engine.Log). A read like the others, open to whatever reaches the API
+// logged (core.Engine.Log). A read like the others
 // (access-decisions.md, server-log).
 
 func (a *API) logRoutes(h func(string, func(http.ResponseWriter, *http.Request) error)) {

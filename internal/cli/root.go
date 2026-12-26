@@ -239,7 +239,7 @@ swbctl auth confirm --purpose P --method M --path /api/v1/… [--body-file F | -
 swbctl auth token                                                  this computer's device token (for scripts)
 on the server's computer:
 swbctl auth bootstrap [--rotate] | recover                         the bootstrap secret; a new one (all devices lost)
-swbctl auth enforce | grace [WHEN]                                 end the grace now; plan its end (a date or ms)`, authEntry},
+swbctl auth enforce                                                refuse unpaired requests`, authEntry},
 
 		{"vault", "The server (on its own computer)", `swbctl vault status                                the vault key's metadata (no key texts)
 swbctl vault export --out FILE [--secret SBO-…]          the server's vault keys, to a file (0600) to keep offline

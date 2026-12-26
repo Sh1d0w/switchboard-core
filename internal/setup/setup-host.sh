@@ -9,8 +9,7 @@
 #                                     and the machine token come on stdin)
 #   setup-host.sh docker              only this computer's Docker (the Docker step, then stop):
 #                                     `swbctl docker-config update`, as root
-# The network (default tailscale; whoever reaches the server controls it, so never a LAN or
-# the internet):
+# The network (default tailscale; never a LAN or the internet: the server speaks plain HTTP):
 #   tailscale                         Tailscale (installed and signed in if needed); tailscale serve
 #   headscale <https://login.server>  the same with your Headscale server; serve's HTTPS when it
 #                                     has certificates, else a listener on tailscale0

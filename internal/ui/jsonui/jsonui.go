@@ -408,6 +408,8 @@ func (r *Renderer) write(ev ui.Event) error {
 	case ui.EventProgress:
 		p := ev.Progress
 		return w.Progress(p.ID, p.Done, p.Total)
+	case ui.EventNotice:
+		return w.line("notice", kv{"text", ev.Notice.Text})
 	case ui.EventResult:
 		var f []kv
 		keys := make([]string, 0, len(ev.Result.Values))

@@ -287,8 +287,8 @@ func (a *API) watchScreen(w http.ResponseWriter, r *http.Request, kind string) e
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "the live screen is for Switchboard's apps (Switchboard-Client-Api header)"})
 		return nil
 	}
-	// a live screen is a device's for as long as its access lasts: revoked, demoted or (an
-	// unpaired viewer) enforced, the screen ends — within streamRecheck for a change made on
+	// a live screen is a device's for as long as its access lasts: revoked or demoted,
+	// the screen ends — within streamRecheck for a change made on
 	// the server's shell, at once for one made here
 	r, stop := a.guardStream(r)
 	defer stop()

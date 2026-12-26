@@ -15,7 +15,7 @@ import (
 func newAuthEngine(t *testing.T) (*Engine, *AuthManager) {
 	t.Helper()
 	e := newTestEngine(t)
-	a, err := e.InitAuth("", "", io.Discard)
+	a, err := e.InitAuth("", io.Discard)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,28 +44,6 @@ func TestVerifyDeviceTouchesOnCacheMiss(t *testing.T) {
 	}
 	if got.LastSeen == 0 {
 		t.Error("a lookup that missed the cache didn't mark the device seen")
-	}
-}
-
-// SetGrace drops the cached mode instead of extending it: a mode changed on the server's shell
-// shows at the next read, not a cache window later.
-func TestSetGraceDropsTheModeCache(t *testing.T) {
-	e, a := newAuthEngine(t)
-	if err := a.SetMode(AuthModeGrace); err != nil {
-		t.Fatal(err)
-	}
-	if a.Mode() != AuthModeGrace {
-		t.Fatal("mode not grace")
-	}
-	// the server's shell enforces (another process: the store only)
-	if err := e.Store().SetSetting(store.AuthModeKey, AuthModeEnforced); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.SetGrace("2099-01-01"); err != nil {
-		t.Fatal(err)
-	}
-	if got := a.Mode(); got != AuthModeEnforced {
-		t.Errorf("mode after SetGrace: %s, want enforced (the store's, read again)", got)
 	}
 }
 

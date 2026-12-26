@@ -7,8 +7,8 @@ tags: [how-to, network, security, setup]
 
 # Choose the server's network
 
-Switchboard has no accounts or tokens: **whoever reaches the server controls it**. So the
-network you put it on is the lock. Every supported way is a private mesh of your own devices
+Switchboard has no accounts: a **paired device's token controls the server**, and the network you
+put it on keeps everyone else from trying. Every supported way is a private mesh of your own devices
 (or this computer only), and nothing else can reach the server.
 
 <!-- source: internal/daemon/network.go; internal/listen/check.go; internal/listen/mesh.go; internal/api/network.go; internal/setup/setup-host.sh -->
@@ -246,8 +246,8 @@ The proxy must listen on the mesh address only (never `0.0.0.0`), forward to
 kind; it reads `X-Forwarded-For` only from a loopback connection, and only its last entry —
 the one your proxy appends (nginx's `$proxy_add_x_forwarded_for`) — for the audit's address and
 the pairing rate limits, so a client can't pick its own address by sending the header. A
-proxy reachable from the internet or the LAN is not supported: it would hand the server to
-anyone who reaches it.
+proxy reachable from the internet or the LAN is not supported: it would let
+anyone try the server's front door.
 
 ## Changing networks
 

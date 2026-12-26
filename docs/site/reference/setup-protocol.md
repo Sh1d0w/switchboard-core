@@ -112,6 +112,14 @@ Tailnet Lock is on and the new computer waits for a signing device.
 
 The command a signing device runs is `tailscale lock sign <nodekey> [<tlpub>]`.
 
+### notice
+
+What the setup waits for outside it, before its first step. Today: another Owner device approving the machine `--name` adds (up to 10 minutes; `SWB_CONFIRM_SECRET` with the bootstrap secret approves it at once).
+
+| Field | Type | Meaning |
+|---|---|---|
+| `text` | string | What to do, in English. |
+
 ### progress
 
 | Field | Type | Meaning |

@@ -104,12 +104,12 @@ func (a *API) scoped(h func(string, func(http.ResponseWriter, *http.Request) err
 		a.pending = map[string]routeScope{}
 	}
 	a.pending[pattern] = routeScope{scope: scope, confirm: confirm}
-	h(pattern, a.confirmGuard(confirm, pattern, fn))
+	h(pattern, a.confirmGuard(confirm, fn))
 }
 
 // confirmGuard checks the confirm token an owner+confirm route needs: X-Switchboard-Confirm,
 // single use, bound to the method, the canonical target (path and query) and the body hash.
-func (a *API) confirmGuard(confirm bool, pattern string, fn func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
+func (a *API) confirmGuard(confirm bool, fn func(http.ResponseWriter, *http.Request) error) func(http.ResponseWriter, *http.Request) error {
 	if !confirm {
 		return fn
 	}
@@ -120,15 +120,6 @@ func (a *API) confirmGuard(confirm bool, pattern string, fn func(http.ResponseWr
 		}
 		d := deviceFrom(r)
 		if d == nil || !d.IsOwner() {
-			// optional and unenforced grace keep serving old (unpaired) clients on the
-			// pre-hardening routes — this one included — warned and audited, as the
-			// middleware does. The hardening's admin surface stays refused in every mode
-			// (the middleware refuses unpaired callers on it before here; a paired
-			// Device-scope device is refused on it too: the scope map says owner).
-			if mode := a.e.Auth().Mode(); d == nil && (mode == core.AuthModeOptional || mode == core.AuthModeGrace) && !isAdminRoute(pattern) {
-				a.warnUnpaired(mode, r)
-				return fn(w, r)
-			}
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "this change needs an Owner device"})
 			return nil
 		}
@@ -140,6 +131,22 @@ func (a *API) confirmGuard(confirm bool, pattern string, fn func(http.ResponseWr
 		}
 		return fn(w, r)
 	}
+}
+
+// decodeGuarded reads a PATCH's body into req, and asks for a confirmation only when guarded
+// (called once req is read) says the change needs one. The guards clear the fields that need
+// none and look at the rest, so a field added later is confirmed until someone decides
+// otherwise. false: don't apply the change (the refusal is written, unless err says why).
+func (a *API) decodeGuarded(w http.ResponseWriter, r *http.Request, req any, guarded func() bool) (bool, error) {
+	hash, err := readBodyForHash(r)
+	defer closeBody(r)
+	if err != nil {
+		return false, err
+	}
+	if err := decode(r, req); err != nil {
+		return false, err
+	}
+	return a.e.Auth() == nil || !guarded() || a.consumeConfirm(w, r, knownHash(hash)), nil
 }
 
 // closeBody closes the request's body as it is now (a spilled confirm body deletes its temp
@@ -483,28 +490,18 @@ func (a *API) deviceAuth(next http.Handler) http.Handler {
 			writeJSON(w, code, body)
 			return
 		}
-		if d == nil {
-			// an unpaired caller optional or grace lets through: warned and audited
-			a.warnUnpaired(a.e.Auth().Mode(), r)
-			next.ServeHTTP(w, r)
-			return
-		}
 		next.ServeHTTP(w, r.WithContext(withDevice(r.Context(), d)))
 	})
 }
 
 // authorize is the middleware's decision for a request to a non-public route: the device it
-// pairs with (nil: an unpaired caller the mode lets through), or the status and body that
-// refuse it (code 0: let through). The long-lived streams re-run it to end themselves when
+// pairs with, or the status and body that refuse it (code 0: let through). The long-lived streams re-run it to end themselves when
 // their caller loses access (guardStream).
 func (a *API) authorize(r *http.Request, pattern string, sc routeScope) (*store.AuthDevice, int, map[string]string) {
 	mode := a.e.Auth().Mode()
 	tok := bearerToken(r)
 	if tok == "" {
-		if refused, body := a.unpairedRefusal(pattern, mode); refused {
-			return nil, http.StatusUnauthorized, body
-		}
-		return nil, 0, nil
+		return nil, http.StatusUnauthorized, map[string]string{"error": "pair_required", "detail": "this server needs a paired device: claim it with the bootstrap secret, or pair with a code (Settings → Security on an Owner device)"}
 	}
 	d, err := a.e.Auth().VerifyDevice(tok)
 	if d == nil {
@@ -513,9 +510,6 @@ func (a *API) authorize(r *http.Request, pattern string, sc routeScope) (*store.
 			// 401 here would drop a token that still works)
 			return nil, http.StatusServiceUnavailable, map[string]string{"error": "the server can't check device tokens right now: try again"}
 		}
-		// A presented token that matches no active device is refused in every mode — never
-		// served as an unpaired caller: optional and grace keep old clients, which send no
-		// token, and a revoked phone must not get back in by being "unpaired".
 		if core.ValidDeviceToken(tok) {
 			return nil, http.StatusUnauthorized, map[string]string{"error": "device_revoked", "detail": "this device's token was revoked (or isn't this server's): pair it again"}
 		}
@@ -542,8 +536,7 @@ const maxPendingConfirmations = 3
 
 // guardStream ties a long-lived response to its caller's access: the returned request's
 // context ends as soon as the middleware would refuse the caller — its device revoked or
-// demoted below the route's scope (in this process or from the server's shell), or an
-// unpaired caller once the grace is enforced — and also covers a revoke that landed between
+// demoted below the route's scope (in this process or from the server's shell) — and also covers a revoke that landed between
 // the middleware's check and the stream's start. stop releases the watcher.
 func (a *API) guardStream(r *http.Request) (*http.Request, func()) {
 	am := a.e.Auth()
@@ -585,23 +578,6 @@ func (a *API) guardStream(r *http.Request) (*http.Request, func()) {
 
 // errAccessLost: guardStream ended the request, its caller may no longer make it.
 var errAccessLost = errors.New("access lost")
-
-// unpairedRefusal says what an unpaired caller (no token at all) is refused (true: refuse
-// with the body, 401). The hardening's own admin surface is refused in every mode — no
-// released client calls it, so optional and grace serve old clients on the pre-hardening
-// owner routes only. Enforced refuses everything: old clients must pair. Optional and grace
-// pass the rest through, warned (once an hour): an upgraded server's old clients keep their
-// daily use working until the operator ends it (`swbctl auth enforce`, or the Owner's
-// route). The planned end (grace_until, 14 days after the claim) is a banner's date, not a
-// cutoff: nothing ends the grace by itself, and nothing serves fewer paired devices after it
-// than before.
-func (a *API) unpairedRefusal(pattern, mode string) (bool, map[string]string) {
-	const detail = "this server needs a paired device: claim it with the bootstrap secret, or pair with a code (Settings → Security on an Owner device)"
-	if isAdminRoute(pattern) || (mode != core.AuthModeOptional && mode != core.AuthModeGrace) {
-		return true, map[string]string{"error": "pair_required", "detail": detail}
-	}
-	return false, nil
-}
 
 // resolveScope is the request's route's scope and the registered pattern the mux routes it to
 // ("" and none when the route has none: a new route the contract test fails on). The mux does
@@ -999,9 +975,7 @@ func deviceID(r *http.Request) string {
 
 // grantAllowed is the push/PR grant check every route that takes a store.Grant from its body
 // runs: a message's grant hands the agent repository access, an Owner's to give — a paired
-// Device-scope device is refused it on every such route, not just /messages. An unpaired
-// caller is served as the middleware serves it: optional and grace keep old clients on their
-// pre-hardening reach, grant included (access-decisions.md records that).
+// Device-scope device is refused it on every such route, not just /messages.
 func (a *API) grantAllowed(w http.ResponseWriter, r *http.Request, g store.Grant) bool {
 	if d := deviceFrom(r); d != nil && !d.IsOwner() && (g.Push || g.PR) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "a message's push or pull-request grant needs an Owner device"})
@@ -1170,9 +1144,7 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 		writeJSON(w, 200, map[string]any{"ok": true})
 		return nil
 	})
-	// End the optional or grace period now (the swbctl auth enforce verb's API route: an
-	// Owner doesn't wait for the last unpaired device to pair). Unpaired requests are
-	// refused from the next one on; paired devices are untouched.
+	// Kept for released apps' "Enforce now" (it ended the grace period, which is gone).
 	a.scoped(h, "POST /api/v1/auth/enforce", "owner", false, func(w http.ResponseWriter, r *http.Request) error {
 		if a.e.Auth() == nil {
 			return errors.New("this server has no device auth")
@@ -1192,6 +1164,7 @@ func (a *API) confirmRoutes(h func(string, func(http.ResponseWriter, *http.Reque
 // clients take their scope from here on every /whoami, not from what pairing returned: a
 // promotion or demotion since shows at once). An unpaired caller gets no "device".
 func (a *API) securityInfo(r *http.Request) map[string]any {
+	// (grace_until and grace_expired: always 0 and false, for released apps that read them)
 	out := map[string]any{"mode": "none", "claimed": false, "grace_until": int64(0), "grace_expired": false, "claim_available": false}
 	am := a.e.Auth()
 	if am == nil {
@@ -1206,10 +1179,6 @@ func (a *API) securityInfo(r *http.Request) map[string]any {
 	}
 	out["claimed"] = claimed
 	out["claim_available"] = !claimed
-	if g := am.GraceUntil(); g > 0 {
-		out["grace_until"] = g
-	}
-	out["grace_expired"] = am.GraceExpired()
 	if d := deviceFrom(r); d != nil {
 		caps := d.Caps
 		if caps == nil {
@@ -1250,21 +1219,4 @@ func clientIP(r *http.Request) string {
 		}
 	}
 	return host
-}
-
-// warnUnpaired records unpaired activity during the optional and grace periods, at most
-// hourly (the grace banner reads the audit; the log ring gets one line an hour).
-func (a *API) warnUnpaired(mode string, r *http.Request) {
-	a.unpaired.mu.Lock()
-	due := time.Since(a.unpaired.at) >= time.Hour
-	if due {
-		// (moved only when it fires: steady traffic must not push the hourly line away)
-		a.unpaired.at = time.Now()
-	}
-	a.unpaired.mu.Unlock()
-	if !due {
-		return
-	}
-	fmt.Fprintf(a.e.Log(), "switchboard: unpaired %s %s served while the server is %s — pair this device (Settings → Security on an Owner device), or `swbctl auth enforce` to end the period\n", r.Method, r.URL.Path, mode)
-	a.st.LogAuthAudit("unpaired", "unpaired_"+mode, r.Method+" "+r.URL.Path, "served", clientIP(r))
 }
