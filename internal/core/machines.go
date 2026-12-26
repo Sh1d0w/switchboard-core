@@ -504,17 +504,26 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 			_ = e.post(m.ID, "stop", map[string]string{"thread_id": id})
 			continue
 		}
+		if e.stopSent(m.ID, id) {
+			continue
+		}
 		rt, err := e.runtimeOn(id, m.ID)
 		if err != nil {
 			continue
 		}
-		status := ""
-		if t.Status == "stopped" {
+		status, turnOn := "", false
+		if e.userStopped(t) { // (it stays so)
+			e.midTurnDropped.Delete(id)
+			turnOn = busy != nil && slices.Contains(*busy, id)
+			if turnOn || busy == nil { // the Stop may not have reached its turn
+				rt.push(Command{Type: "cancel"})
+			}
+		} else if t.Status == "stopped" {
 			status = e.takeBackStatus(id, busy, boot)
 		}
 		rt.mu.Lock()
 		rt.started = time.Now()
-		if status == "running" {
+		if status == "running" || turnOn {
 			rt.busy, rt.lastWork = true, time.Now() // (the machine vouches the turn is on: the server's view matches the status, until the runner's next word)
 		}
 		rt.mu.Unlock()
@@ -529,6 +538,41 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 		e.dockerStillOff(m.ID, id)
 		log.Printf("machine %s: chat %s carries on", m.Name, id)
 	}
+	e.machineStops.Range(func(k, v any) bool { // (gone from its report: it stopped)
+		if s := v.(machineStop); s.machine == m.ID && time.Since(s.at) > stopAgainAfter && !slices.Contains(running, k.(string)) {
+			e.machineStops.CompareAndDelete(k, v)
+		}
+		return true
+	})
+}
+
+// machineStop: a stop sent to a chat's machine. Until a new start (runtimeOn) the chat isn't
+// taken back from the machine's report, which may be from before the stop reached it.
+type machineStop struct {
+	machine string
+	at      time.Time
+}
+
+// stopAgainAfter: a chat still reported this long after its stop was sent gets another (that
+// one was lost).
+const stopAgainAfter = 30 * time.Second
+
+func (e *Engine) stopOnMachine(machineID, threadID string) {
+	e.machineStops.Store(threadID, machineStop{machineID, time.Now()})
+	_ = e.post(machineID, "stop", map[string]string{"thread_id": threadID})
+}
+
+// stopSent: the chat was stopped on the machine and not started since.
+func (e *Engine) stopSent(machineID, threadID string) bool {
+	v, ok := e.machineStops.Load(threadID)
+	if !ok || v.(machineStop).machine != machineID {
+		return false
+	}
+	// (swapped, so a start that came meanwhile isn't stopped)
+	if time.Since(v.(machineStop).at) > stopAgainAfter && e.machineStops.CompareAndSwap(threadID, v, machineStop{machineID, time.Now()}) {
+		_ = e.post(machineID, "stop", map[string]string{"thread_id": threadID})
+	}
+	return true
 }
 
 // takeBackStatus: the status a chat taken back from its machine's report gets when it was
@@ -587,7 +631,7 @@ func policyPayload(p *store.Project) map[string]any {
 type MachineView struct {
 	store.Machine
 	Online   bool `json:"online"`
-	Running  int  `json:"running"`  // chat containers running there
+	Running  int  `json:"running"`  // chats live there, without stopped and done ones whose container is still up
 	Removing bool `json:"removing"` // drained, then removed once its chats are done
 	// Disk is the disk its images and chats go on, from a recent reading (absent until one)
 	Disk *MachineDisk `json:"disk,omitempty"`
@@ -790,18 +834,22 @@ func (e *Engine) offlineWhy(id string) string {
 	return "the machine is offline: it hasn't reported in for a while"
 }
 
-// machineLoad counts the chats live on a machine (running or starting).
+// machineLoad counts the chats that use a machine's capacity: live there and not over, or with
+// a consult agent at work in their container. (What still has a container there is chatsOn: a
+// stopped or done chat's goes a little later.)
 func (e *Engine) machineLoad(id string) int {
-	e.mu.Lock()
-	defer e.mu.Unlock()
 	n := 0
-	for _, rt := range e.rts {
-		if rt.machine == id {
+	for _, tid := range e.chatsOn(id) {
+		if t, err := e.st.Thread(tid); err == nil && (!over(t.Status) || len(e.hostedConsults(tid)) > 0) {
 			n++
 		}
 	}
 	return n
 }
+
+// over: a chat in this status has no work left, though its container may still be up. (Not
+// "error": it may be waiting for its model, and carries on by itself.)
+func over(status string) bool { return status == "stopped" || status == "done" }
 
 // homeMachine is where a chat's workspace and agent session are: where it last ran (chats
 // from before machines existed ran here).
@@ -1099,7 +1147,7 @@ func (e *Engine) reapMachines() {
 		return
 	}
 	for _, m := range ms {
-		if m.State == "draining" && e.removing(m.ID) && e.machineLoad(m.ID) == 0 {
+		if m.State == "draining" && e.removing(m.ID) && len(e.chatsOn(m.ID)) == 0 {
 			_ = e.st.DeleteMachine(m.ID)
 			_ = e.st.SetSetting("remove_machine:"+m.ID, "")
 			e.machineConns.Delete(m.ID)
