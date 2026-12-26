@@ -260,7 +260,7 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Acceptance:** values update during a turn; the pill always matches the chat's sidebar state, and says Needs you while the chat has an inbox item; the compact pill is sized to its word and never changes the header's form as the state or the speed changes (the form is measured with the pill at its narrowest word, CHAT-020); every state, start step and activity the app can say shows whole in the tooltip (the words come from the lists the app answers them from, with tabular figures); the breakdown's categories add up to the context less the last answer.
 - **API / events / tools:** API: `GET /threads/{id}` (`stats`: `breakdown`, `compact_at`, `compact_kind`), `GET /inbox`; events: `status`, `chat_stats`, `tool_progress` (the activity).
 - **Desktop:** chat header (the compact pill and the speed readout); the gauge's hover panel; the branch and machine in the header's ••• menu (WHERE IT RUNS).
-- **Android:** the header's status line (the compact pill and the gauge); a tap on the pill toasts the whole activity; a tap on the gauge opens the breakdown sheet; the branch and machine in the chat sheet's This chat card.
+- **Android:** the header's status line (the compact pill and the gauge); a tap on the pill shows the whole activity in a tooltip; a tap on the gauge opens the breakdown sheet; the branch and machine in the chat sheet's This chat card.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
 ### CHAT-009 · Unread marks
