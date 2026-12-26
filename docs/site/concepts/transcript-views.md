@@ -91,7 +91,7 @@ gives all of it. Every message, yours and the agent's, has a copy button on hove
 |---|---|
 | Status pill in the header | How the chat stands: Working, Idle, Stopped… (desktop: hover it for what it's doing; Android: tap it) |
 | The branch | The chat's branch, `sb/<chat id>`: in the header's **•••** menu (desktop) or **•••** sheet (Android), under **Where it runs** |
-| "58 tok/s" | The last answer's tokens per second; hover it (desktop) or tap it (Android) for context used / the model's context size, where it goes, time to first token and compactions |
+| "58 tok/s" | The last answer's tokens per second; hover it (desktop) or tap it (Android) for context used / the model's context size, where it goes, time to first token and compactions, then how long ago the chat started and the tokens each model used in it, its agents included (hover or tap a model for what they were and their cost). In the coordinator's chat on Android: **Context, time and tokens** in the chat sheet |
 | **•••** in the header | The views (Pull requests, Artifacts, Memory, Skills, Connected tools), this chat's routes (Project settings, Timers, Stop, Mark done, End) and where it runs; the desktop's rows carry their keys; on Android these are in the chat sheet, from the header's Chat details button |
 | "Context compacted at N tokens" | The agent summarised the conversation to stay within the model's context; expand to read the summary |
 | "Context cleared: the agent starts afresh from here" | You ran `/clear`: the agent's context begins again at this line, and so does the chat shown (the earlier conversation stays on the server as the record, not on screen) |
