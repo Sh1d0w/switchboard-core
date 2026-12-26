@@ -1987,7 +1987,7 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
   - one look everywhere, and one tooltip at a time: a chip on a card shows its own, not the card's too;
   - our own texts are at most 60 characters in a tooltip and 200 in a help note; nothing the user must read is only in a tooltip;
   - keyboard focus shows a control's tooltip; Esc closes a help note;
-  - Android: a long-press never triggers the button, and touch targets are 48 dp where the icon is smaller.
+  - Android: a long-press never triggers the button, and a chip, mark or "?" has a 48 dp touch target however small it is drawn.
 - **API / events / tools:** none. See the [client contract](client-contract.md#tooltips-and-help-notes).
 - **Desktop:** everywhere (`Tip`, `InfoTip`); the context gauge keeps its own panel.
 - **Android:** everywhere (`Tip`, `HelpIcon`); an agent card's long-press opens its menu, with the same line on top.
