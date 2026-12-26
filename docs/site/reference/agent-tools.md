@@ -706,7 +706,7 @@ retire second).
 - **`switchboard_ask_user`** (`rule`, `found`, optional `update_to`): asks the user about one
   rule. `rule` must be a line of `RULES.md`, copied exactly. The user picks Keep, Update
   (to `update_to`) or Remove, and the server applies it as the user; the tidy doesn't hear
-  back.
+  back. The same question asked twice while it's open keeps its card.
 
 <!-- source: internal/core/memtidy.go:145-250, internal/core/memdedup.go:387-415, internal/core/tools.go:97-101, internal/core/tools.go:142-144 -->
 
