@@ -326,6 +326,17 @@ ALTER TABLE machines ADD COLUMN token_pending_at INTEGER NOT NULL DEFAULT 0`, ""
 DELETE FROM settings WHERE key='advisor_model'`},
 	// the reasoning effort of a project's agent model
 	{`ALTER TABLE projects ADD COLUMN default_agent_effort TEXT NOT NULL DEFAULT ''`, ""},
+	// a chat's folded requests, summed per model (ChatUsage). folded_before: a fold from before
+	// these columns dropped some of them, so the sums are short
+	{`ALTER TABLE usage_models ADD COLUMN input INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage_models ADD COLUMN output INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage_models ADD COLUMN cached INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage_models ADD COLUMN cache_write INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage_models ADD COLUMN cost REAL NOT NULL DEFAULT 0;
+ALTER TABLE usage_models ADD COLUMN requests INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE usage_models ADD COLUMN folded_before INTEGER NOT NULL DEFAULT 0`, `UPDATE usage_models SET folded_before=1`},
+	// a chat's agents, for the walk down its tree (ChatUsage) and Children
+	{`CREATE INDEX threads_parent ON threads(parent_id)`, ""},
 }
 
 type Store struct {
@@ -1707,6 +1718,70 @@ func (s *Store) ThreadUsage(threadID string, limit int) ([]RequestUsage, error) 
 	return out, rows.Err()
 }
 
+// ModelUsage is what a chat and its agents used of one model.
+type ModelUsage struct {
+	ModelID    string  `json:"model_id"`
+	Input      int64   `json:"input"`
+	Output     int64   `json:"output"`
+	Cached     int64   `json:"cached"`
+	CacheWrite int64   `json:"cache_write"`
+	Cost       float64 `json:"cost"`
+	Requests   int64   `json:"requests"`
+	// Tokens is every token: Input + CacheWrite + Cached + Output
+	Tokens int64 `json:"tokens"`
+	// AgentsTokens is the part of Tokens the chat's agents used, at any depth
+	AgentsTokens int64 `json:"agents_tokens"`
+}
+
+// ChatUsage is what a chat and every chat under it used, since they were created.
+type ChatUsage struct {
+	Agents int64 // how many chats are under it
+	// Partial: some requests were folded before their sums were kept, and aren't in Models
+	Partial bool
+	Models  []ModelUsage // the most tokens first
+}
+
+// chatTree is a chat (its id is the one argument) and every chat under it.
+const chatTree = `WITH RECURSIVE tree(id) AS (SELECT ? UNION SELECT t.id FROM threads t JOIN tree ON t.parent_id = tree.id) `
+
+// ChatUsage sums the requests of a chat and its agents per model: the ones still kept one by
+// one and the folded ones.
+func (s *Store) ChatUsage(rootID string) (*ChatUsage, error) {
+	tx, err := s.db.Begin() // (one snapshot: the count and the sums are of the same chats)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	u := &ChatUsage{Models: []ModelUsage{}}
+	if err := tx.QueryRow(chatTree+`SELECT COUNT(*) - 1 FROM tree`, rootID).Scan(&u.Agents); err != nil {
+		return nil, err
+	}
+	rows, err := tx.Query(chatTree+`SELECT model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), SUM(requests),
+		SUM(input+cache_write+cached+output) AS tokens, SUM(CASE WHEN thread_id = ? THEN 0 ELSE input+cache_write+cached+output END), MAX(folded_before) FROM (
+			SELECT thread_id, model_id, input, output, cached, cache_write, cost, 1 AS requests, 0 AS folded_before
+			FROM tree CROSS JOIN usage ON thread_id = tree.id
+			UNION ALL
+			SELECT thread_id, model_id, input, output, cached, cache_write, cost, requests, folded_before
+			FROM tree CROSS JOIN usage_models ON thread_id = tree.id)
+		GROUP BY model_id ORDER BY tokens DESC, model_id`, rootID, rootID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var m ModelUsage
+		var before bool
+		if err := rows.Scan(&m.ModelID, &m.Input, &m.Output, &m.Cached, &m.CacheWrite, &m.Cost, &m.Requests, &m.Tokens, &m.AgentsTokens, &before); err != nil {
+			return nil, err
+		}
+		u.Partial = u.Partial || before
+		if m.Requests > 0 { // (0: only the name of a model whose sums weren't kept)
+			u.Models = append(u.Models, m)
+		}
+	}
+	return u, rows.Err()
+}
+
 // UsageSince sums usage per project and model since a time (unix ms).
 func (s *Store) UsageSince(since int64) ([]Usage, error) {
 	rows, err := s.UsageIn([]Span{{since, math.MaxInt64}})
@@ -1779,7 +1854,7 @@ func (s *Store) FirstRequest() (int64, error) {
 	return ts, err
 }
 
-// FoldUsage puts a day's total per project and model in its requests' place. A day without
+// FoldUsage puts a day's totals, per project and model and per chat and model, in its requests' place. A day without
 // requests is an error: whoever folds day by day would otherwise never get past it.
 func (s *Store) FoldUsage(day Span) error {
 	s.mu.Lock()
@@ -1796,8 +1871,11 @@ func (s *Store) FoldUsage(day Span) error {
 			cache_write=cache_write+excluded.cache_write, cost=cost+excluded.cost, requests=requests+excluded.requests`, day.From, day.From, day.To); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(`INSERT OR IGNORE INTO usage_models SELECT DISTINCT thread_id, model_id FROM usage
-		WHERE ts >= ? AND ts < ? AND model_id != '' AND thread_id IN (SELECT id FROM threads)`, day.From, day.To); err != nil {
+	if _, err := tx.Exec(`INSERT INTO usage_models(thread_id, model_id, input, output, cached, cache_write, cost, requests)
+		SELECT thread_id, model_id, SUM(input), SUM(output), SUM(cached), SUM(cache_write), SUM(cost), COUNT(*)
+		FROM usage WHERE ts >= ? AND ts < ? AND thread_id IN (SELECT id FROM threads) GROUP BY thread_id, model_id
+		ON CONFLICT DO UPDATE SET input=input+excluded.input, output=output+excluded.output, cached=cached+excluded.cached,
+			cache_write=cache_write+excluded.cache_write, cost=cost+excluded.cost, requests=requests+excluded.requests`, day.From, day.To); err != nil {
 		return err
 	}
 	res, err := tx.Exec(`DELETE FROM usage WHERE ts >= ? AND ts < ?`, day.From, day.To)

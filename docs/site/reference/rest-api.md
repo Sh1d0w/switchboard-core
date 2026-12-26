@@ -860,11 +860,27 @@ An item that was already answered gets `409`.
 - `previous` is the same stretch just before, up to the same time of its last day. When `complete` is false the server has no usage from its start: don't compare with it. For a year it never is, as totals are kept for one.
 - `plans` has every Claude subscription (of the `provider`s asked for; `model` doesn't matter, as a plan's limits count them all). `windows` are what Anthropic's last reply to one of its chats reported, at `read_at`; a window it didn't name isn't there (some plans have no 5-hour one). `limited` is true on the window that made it refuse the last request. A refusal may name only the window that is used up: the other keeps its figures, and `read_at` is then the older reading's. `read_at` 0: nothing reported yet, or not since the token was replaced. `tokens_5h` and `tokens_7d` are what Switchboard counted, never a share of the limit. The percentages are Anthropic's: nothing here is an estimate.
 
-**What is kept.** Requests are kept one by one for 30 days, then as one total per day, project and model for a year; older totals are deleted. So past 30 days there are no hours, and a chat's requests (`GET /threads/{id}/usage`, an export) are gone; which models it used is kept with the chat. A sweep does this in the background.
+**What is kept.** Requests are kept one by one for 30 days, then as one total per day, project and model for a year; older totals are deleted. So past 30 days there are no hours, and a chat's requests (`GET /threads/{id}/usage`, an export) are gone; what it used of each model, summed, is kept with the chat until it's deleted. A sweep does this in the background.
+
+### A chat's use per model
+
+`GET /threads/{id}/usage/summary` (`/whoami` says `"chat_usage": true`) answers
+
+```json
+{"created": 1796600000000, "now": 1796612245000, "partial": false, "agents": 2,
+ "models": [{"model_id": "pv_1/claude-opus-5-6", "input": 48200, "cached": 5120000, "cache_write": 212000, "output": 61800,
+             "cost": 6.4183, "requests": 96, "tokens": 5442000, "agents_tokens": 1864000}]}
+```
+
+- It sums the chat and every chat under it at any depth: its agents, their consults and stage agents. `agents` is how many there are. A model's `agents_tokens` is the part of its `tokens` they used; the rest is the chat's own, OpenCode's own subagents and side requests (titles) included.
+- `models` has the most tokens first. The fields are those of `GET /usage`. A `model_id` of `""` is requests recorded without one.
+- `now - created` is the chat's age by the server's clock (unix ms). It goes on for an archived chat: a chat's `updated` moves with its title and status too, so it isn't when the chat ended.
+- `partial` is true when requests of these chats were folded before the server kept their sums: `models` leaves those out. Requests without a model, folded back then, left no trace to tell it by.
+- Deleting an agent's chat takes its part out of the sums. `GET /usage` keeps counting it.
 
 Per-chat stats (context used, tokens per second, time to first token) are in `GET /api/v1/threads/{id}` and the `chat_stats` event.
 
-<!-- source: internal/api/api.go (GET /api/v1/usage, /usage/report), internal/core/usage.go, internal/core/usagereport.go, internal/core/planlimits.go, internal/store/planlimits.go -->
+<!-- source: internal/api/api.go (GET /api/v1/usage, /usage/report, /threads/{id}/usage/summary), internal/store/store.go (ChatUsage, FoldUsage), internal/core/usage.go, internal/core/usagereport.go, internal/core/planlimits.go, internal/store/planlimits.go -->
 
 ## Operator
 
@@ -937,6 +953,7 @@ Lines are in time order: the `usage` lines are merged into the events by `ts`, a
 | `POST` | `/api/v1/projects/{id}/pulls/{repo}/{n}/merge` | The user merges the request from the app: `{"sha": "<head the user saw>", "method": "merge"\|"squash"\|"rebase"}` (rebase is GitHub's only: 400 on GitLab). The server reads the request from the host again and merges, pinned to `sha`, only when the head is still `sha` and every gate holds; otherwise `409 {"error", "preview"}` (the preview it judged by) and nothing merges; the host's own refusal of the merge is a 409 the same way. 200: the preview, `state` merged |
 | `GET` | `/api/v1/threads/{id}/events` | Stored events of a chat after `?since=` (its transcript), or its newest `?last=N` (before `&before=<id>`), oldest first; `&lean=1` leaves out `tool_call` output and `reasoning` text |
 | `GET` | `/api/v1/threads/{id}/usage` | The chat's model requests one by one, oldest first, for the last 30 days: `ts`, `model_id`, `input` (uncached), `cached`, `cache_write`, `output`, `cost` (`?limit=`, default 500, at most 5000) |
+| `GET` | `/api/v1/threads/{id}/usage/summary` | What the chat and its agents used per model since it was created, and its age ([below](#a-chats-use-per-model)). `/whoami` says `"chat_usage": true` |
 
 An **event** is:
 
