@@ -714,26 +714,26 @@ func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary,
 	if host, err := e.hostOf(c); err == nil && host.Branch != "" {
 		fmt.Fprintf(&b, "- Branch: `%s` (checked out in /work; leave it so).\n", host.Branch)
 	}
-	if open := e.openTodoLines(asker); !full && len(open) > 0 {
-		fmt.Fprintf(&b, "- Its open todos: %s.\n", strings.Join(open, "; "))
+	if !full {
+		if open := e.openTodoLines(asker); len(open) > 0 {
+			fmt.Fprintf(&b, "- Its open todos: %s.\n", strings.Join(open, "; "))
+		}
 	}
-	if arts, _, err := e.st.ListArtifacts(asker.ProjectID, store.ArtifactFilter{ThreadID: asker.ID, Limit: 8}); err == nil {
+	if arts, _, err := e.st.ListArtifacts(asker.ProjectID, store.ArtifactFilter{ThreadID: asker.ID, Limit: 8, UpdatedAfter: sinceTS}); err == nil && len(arts) > 0 {
 		var names []string
 		for _, a := range arts {
-			if a.Updated > sinceTS {
-				names = append(names, fmt.Sprintf("[%s](artifact:%s)", a.Title, a.ID))
-			}
+			names = append(names, fmt.Sprintf("[%s](artifact:%s)", a.Title, a.ID))
 		}
-		if len(names) > 0 {
-			fmt.Fprintf(&b, "- Its artifacts: %s.\n", strings.Join(names, ", "))
-		}
+		fmt.Fprintf(&b, "- Its artifacts: %s.\n", strings.Join(names, ", "))
 	}
-	if evs, err := e.st.RecentEvents(asker.ID, []string{"tool_call"}, 12); !full && err == nil && len(evs) > 0 {
-		b.WriteString("- Its latest steps:\n")
-		for _, ev := range evs {
-			var s toolStep
-			if json.Unmarshal(ev.Payload, &s) == nil && s.Title != "" {
-				fmt.Fprintf(&b, "  - %s (%s)\n", stateLine(s.Title, 120), s.Status)
+	if !full {
+		if evs, err := e.st.RecentEvents(asker.ID, []string{"tool_call"}, 12); err == nil && len(evs) > 0 {
+			b.WriteString("- Its latest steps:\n")
+			for _, ev := range evs {
+				var s toolStep
+				if json.Unmarshal(ev.Payload, &s) == nil && s.Title != "" {
+					fmt.Fprintf(&b, "  - %s (%s)\n", stateLine(s.Title, 120), s.Status)
+				}
 			}
 		}
 	}
@@ -829,7 +829,7 @@ func (e *Engine) priorWork(t *store.Thread, since int64) string {
 	line := func(s string, n int) string { return stateLine(clipKeep(mask(s), n), 2*n) }
 	var task string
 	var told, todos []string
-	calls := workCalls{mask: mask, files: map[string]*callList{}}
+	calls := workCalls{mask: mask, files: map[string]*folderFiles{}}
 	err := e.eachEvent(t.ID, since, func(ev store.Event) {
 		switch ev.Type {
 		case "user_message", "agent_message":
@@ -854,7 +854,7 @@ func (e *Engine) priorWork(t *store.Thread, since int64) string {
 	})
 	if !e.clearing(t.ID) {
 		for _, it := range e.todosOf(t) {
-			todos = append(todos, todoMark(it.Status)+" "+line(it.Content, recordTodo))
+			todos = append(todos, "- "+todoMark(it.Status)+" "+line(it.Content, recordTodo))
 		}
 	}
 	var b strings.Builder
@@ -878,8 +878,13 @@ func (e *Engine) priorWork(t *store.Thread, since int64) string {
 type workCalls struct {
 	mask    func(string) string
 	calls   callList
-	files   map[string]*callList // "read /work/app/:" → its files
-	unnamed int                  // edits with files the record doesn't name
+	files   map[string]*folderFiles // by their line in calls: the call and the whole folder, not cut
+	unnamed int                     // edits with files the record doesn't name
+}
+
+type folderFiles struct {
+	head string // "read /work/app/:"
+	callList
 }
 
 func (w *workCalls) add(s toolStep) {
@@ -912,7 +917,9 @@ func (w *workCalls) add(s toolStep) {
 	if strings.Contains(s.Title, on) { // (a shell call's title is its command)
 		on = ""
 	}
-	w.calls.add(w.line(s.Title+" "+on) + failed)
+	if l := w.line(s.Title + " " + on); l != "" {
+		w.calls.add(l + failed)
+	}
 }
 
 func (w *workCalls) line(s string) string {
@@ -920,13 +927,16 @@ func (w *workCalls) line(s string) string {
 }
 
 func (w *workCalls) file(verb, path, failed string) {
+	if !filepath.IsAbs(path) { // (a patch's, the work tree's)
+		path = "/work/" + path
+	}
 	dir, name := filepath.Split(w.mask(path)) // (whole: a secret may have a slash)
 	if name == "" {
-		name = "(many)"
+		name = map[string]string{"read": "(the folder)", "edit": "(many)"}[verb]
 	}
-	folder := w.line(verb+" "+dir) + failed + ":"
+	folder := verb + " " + dir + failed
 	if w.files[folder] == nil {
-		w.files[folder] = &callList{}
+		w.files[folder] = &folderFiles{head: w.line(verb+" "+dir) + failed + ":"}
 	}
 	w.files[folder].add(w.line(name))
 	w.calls.add(folder)
@@ -936,7 +946,7 @@ func (w *workCalls) lines() []string {
 	lines := w.calls.lines()
 	for i, c := range w.calls.calls {
 		if fs := w.files[c.line]; fs != nil {
-			lines[i] = "- " + c.line + " " + fitLines(fs.names(), ", ", recordFiles, "files")
+			lines[i] = "- " + fs.head + " " + fitLines(fs.names(), ", ", recordFiles, "files")
 		}
 	}
 	if w.unnamed > 0 {
@@ -977,10 +987,7 @@ func editedFiles(s toolStep, inputWhole bool) (paths []string, whole bool) {
 			return paths, inputWhole
 		}
 	}
-	for _, p := range s.TreeChanged { // ("repo/path")
-		paths = append(paths, "/work/"+p)
-	}
-	return paths, len(paths) > 0 && s.TreeMore == 0
+	return s.TreeChanged, len(s.TreeChanged) > 0 && s.TreeMore == 0
 }
 
 // eachEvent visits a chat's events after since, oldest first, without tool calls' output.

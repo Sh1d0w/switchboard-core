@@ -415,8 +415,8 @@ func priorWorkSeed(t *testing.T, e *Engine, lead, agent *store.Thread) {
 var priorWorkParts = []string{
 	"## Its task, as given\n\nMake the cache per project. Don't touch the store's schema.\n",
 	"User: Keep the old keys readable for one release.", "Its coordinator: Android reads the same keys.",
-	"[x] Find the keys\n[>] Key by project\n[ ] Migrate\n[-] A second cache\n", "[ ] Seventh open one\n",
-	"- read /work/app/: early.go\n- go test ./cache (failed)\n- grep Key\\( /work/app\n- edit /work/app/: early.go\n- edit app/: a.go, b.go\n- read /work/app/pkg/: f01.go, f02.go, ",
+	"- [x] Find the keys\n- [>] Key by project\n- [ ] Migrate\n- [-] A second cache\n", "- [ ] Seventh open one\n",
+	"- read /work/app/: early.go\n- go test ./cache (failed)\n- grep Key\\( /work/app\n- edit /work/app/: early.go, a.go, b.go\n- read /work/app/pkg/: f01.go, f02.go, ",
 	", f43.go, f44.go, f00.go\n- make lint (exit 2)\n",
 }
 
@@ -505,24 +505,36 @@ func TestPriorWorkCallsWithCutInput(t *testing.T) {
 		"a write that quotes a patch": {toolStep{Title: "write", Kind: "edit", Input: `{"path":"/work/app/DOC.md","content":"\n*** Update File: not.go\n"}`},
 			"- edit /work/app/: DOC.md"},
 		"a patch that quotes a patch, and moves": {toolStep{Title: "apply_patch", Kind: "edit", Input: `{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n*** Move to: app/b.go\n+*** Add File: not.go\n*** End Patch"}`},
-			"- edit app/: a.go, b.go"},
+			"- edit /work/app/: a.go, b.go"},
 		"a long patch": {toolStep{Title: "apply_patch", Kind: "edit", Input: cut(`{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+` + long + `\n*** Update File: app/b.go"}`), TreeChanged: []string{"app/a.go", "app/b.go"}},
 			"- edit /work/app/: a.go, b.go"},
 		"a long patch, half named": {toolStep{Title: "apply_patch", Kind: "edit", Input: cut(`{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+` + long + `\n*** Update File: app/b.go"}`)},
-			"- edit app/: a.go\n- …(edits with files not named here: 1)…"},
+			"- edit /work/app/: a.go\n- …(edits with files not named here: 1)…"},
 		"a long write that quotes a patch": {toolStep{Title: "write", Kind: "edit", Input: cut(`{"content":"\n*** Update File: not.go\n` + long + `","path":"/work/.scratch/x.md"}`)},
 			"- …(edits with files not named here: 1)…"},
 		"a patch with a quoted patch in a string": {toolStep{Title: "apply_patch", Kind: "edit", Input: `{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+s := \"\\n*** Add File: not.go\\n\"\n*** Delete File: app/b.go"}`},
-			"- edit app/: a.go, b.go"},
+			"- edit /work/app/: a.go, b.go"},
 		"a patch cut in a file's name": {toolStep{Title: "apply_patch", Kind: "edit", Input: `{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+x\n*** Update File: app/some/lo` + "\n…(20 more chars)"},
-			"- edit app/: a.go\n- …(edits with files not named here: 1)…"},
-		"a secret with a slash": {toolStep{Title: "read", Kind: "read", Input: `{"path":"/work/app/hun/ter2/a.go"}`}, "- read /work/app/***/: a.go"},
+			"- edit /work/app/: a.go\n- …(edits with files not named here: 1)…"},
+		"a folder":                {toolStep{Title: "read", Kind: "read", Input: `{"path":"/work/app/"}`}, "- read /work/app/: (the folder)"},
+		"a cut command, no title": {toolStep{Kind: "execute", Input: cut(`{"command":"` + long)}, ""},
+		"a secret with a slash":   {toolStep{Title: "read", Kind: "read", Input: `{"path":"/work/app/hun/ter2/a.go"}`}, "- read /work/app/***/: a.go"},
 	} {
-		w := workCalls{mask: func(s string) string { return strings.ReplaceAll(s, "hun/ter2", "***") }, files: map[string]*callList{}}
+		w := workCalls{mask: func(s string) string { return strings.ReplaceAll(s, "hun/ter2", "***") }, files: map[string]*folderFiles{}}
 		w.add(c.s)
 		if got := strings.Join(w.lines(), "\n"); got != c.want && (name != "a long command" || !strings.HasPrefix(got, c.want) || !strings.HasSuffix(got, " (exit 2)")) {
 			t.Errorf("%s: %q, want %q", name, got, c.want)
 		}
+	}
+}
+
+func TestPriorWorkKeepsLongFoldersApart(t *testing.T) {
+	w, far := workCalls{mask: func(s string) string { return s }, files: map[string]*folderFiles{}}, strings.Repeat("d/", 100)
+	for _, mid := range []string{"one", "two"} {
+		w.add(toolStep{Title: "read", Kind: "read", Input: `{"path":"/work/` + far + mid + "/" + far + mid + `.go"}`})
+	}
+	if got := w.lines(); len(got) != 2 || !strings.HasSuffix(got[0], ": one.go") || !strings.HasSuffix(got[1], ": two.go") {
+		t.Errorf("two folders cut to the same name: %q", got)
 	}
 }
 
@@ -706,6 +718,12 @@ func TestHandoverHeadingsAsked(t *testing.T) {
 			if !strings.Contains(text, h) {
 				t.Errorf("%s doesn't ask for %q: %s", where, h, text)
 			}
+		}
+	}
+	s.set(t, stageTester)
+	for _, d := range e.stageTools(s.agent, []ToolDef{{Name: "request_consult"}}) {
+		if got := fmt.Sprint(d.InputSchema); !strings.Contains(got, stageTester) || strings.Contains(got, "planner") {
+			t.Errorf("only a tester set: %s", got)
 		}
 	}
 	if d := asks["the stage argument"]; !strings.Contains(d, "For the planner, write task under") || strings.Contains(d, "tester") || strings.Contains(d, "reviewer") {

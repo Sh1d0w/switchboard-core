@@ -1170,11 +1170,15 @@ func (e *Engine) stageTools(t *store.Thread, defs []ToolDef) []ToolDef {
 	if len(set) == 0 && !verdict && checker == "" {
 		return defs
 	}
+	planner := ""
+	if slices.Contains(set, stagePlanner) {
+		planner = ". For the planner, write task under these headings: " + handoverHeadings
+	}
 	for i, d := range defs {
 		switch {
 		case d.Name == "request_consult" && len(set) > 0:
 			defs[i].InputSchema = withProp(d.InputSchema, "stage", map[string]any{"type": "string", "enum": set,
-				"description": "Run one of the project's stage agents (\"Stage agents\" in your instructions says when): its model and instructions come from the project, so leave model out, and say in task what to look at. For the planner, write task under these headings: " + handoverHeadings}, false)
+				"description": "Run one of the project's stage agents (\"Stage agents\" in your instructions says when): its model and instructions come from the project, so leave model out, and say in task what to look at" + planner}, false)
 		case d.Name == "report" && verdict:
 			defs[i].InputSchema = withProp(d.InputSchema, "verdict", map[string]any{"type": "string", "enum": []string{verdictPass, verdictFail},
 				"description": "Your verdict as this project's " + stage + ": pass, or fail when something must be fixed first"}, true)
