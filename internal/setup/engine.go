@@ -449,7 +449,10 @@ func (e *Engine) resolve(ctx context.Context) error {
 			approval, err = e.deps.Tokens.ApproveMachine(ctx, o.Name, func(text string) {
 				e.emit(ui.Event{Type: ui.EventNotice, Notice: &ui.Notice{Text: text}})
 			})
-			if err == nil && ctx.Err() == nil {
+			if err == nil {
+				err = ctx.Err() // (stopped just as it was approved: nothing is made)
+			}
+			if err == nil {
 				m, err = e.makeMachine(ctx, approval)
 			}
 		}

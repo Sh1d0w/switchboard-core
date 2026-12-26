@@ -257,6 +257,7 @@ func TestMachineNameWaitsForApproval(t *testing.T) {
 		{"approved", "whoami, refused pool-1, approve pool-1, make pool-1 (approved)"},
 		{"denied", "whoami, refused pool-1, approve pool-1"},
 		{"stopped", "whoami, refused pool-1, approve pool-1"},
+		{"stopped as approved", "whoami, refused pool-1, approve pool-1"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newHarness(t)
@@ -279,6 +280,8 @@ echo "@step agent ok Connected to $server"
 					cancel()
 					<-ctx.Done()
 					return ctx.Err()
+				case "stopped as approved":
+					cancel()
 				}
 				return nil
 			}}
@@ -295,7 +298,7 @@ echo "@step agent ok Connected to $server"
 			if strings.Join(notices, "|") != "Approve it on your phone" {
 				t.Errorf("notices: %q", notices)
 			}
-			want := map[string]int{"approved": 0, "denied": ui.ExitFailed, "stopped": ui.ExitInterrupted}[c.name]
+			want := map[string]int{"approved": 0, "denied": ui.ExitFailed, "stopped": ui.ExitInterrupted, "stopped as approved": ui.ExitInterrupted}[c.name]
 			if got := code(err); (err != nil || want != 0) && got != want {
 				t.Errorf("exit %d (%v), want %d", got, err, want)
 			}
