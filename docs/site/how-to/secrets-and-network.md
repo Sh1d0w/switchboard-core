@@ -19,7 +19,11 @@ swbctl project set <project-id> --env GOFLAGS=-mod=mod --env NODE_ENV=test
 
 `--env` replaces the whole list, so pass every variable each time.
 
-<!-- source: internal/core/runtime.go:364-368,396-401; internal/cli (set flags) -->
+OpenCode runs an agent's shell commands with defaults for working without a terminal, such as
+`PAGER=cat`, `GIT_EDITOR=false` and `NO_COLOR=1`. A variable you set here wins over them, except
+`TERM`, which is always `dumb`.
+
+<!-- source: internal/core/runtime.go:364-368,396-401; internal/cli (set flags); runner/opencode-plugin/index.ts (SHELL_DEFAULTS) -->
 
 ## Secrets
 

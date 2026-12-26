@@ -13,6 +13,12 @@ import path from "node:path";
 // The environment only a consult agent's runner and its OpenCode need (runner/main.ts).
 const GUEST_ONLY = ["XDG_DATA_HOME", "XDG_STATE_HOME", "OPENCODE_CONFIG_DIR", "SB_RUNNER_FLUSH"];
 
+// OpenCode 2.6.4 sets these for every shell command, over the project's own variables (create.before puts those back).
+const SHELL_DEFAULTS = [
+  "NO_COLOR", "COLORTERM", "PAGER", "GIT_PAGER", "GH_PAGER", "GIT_TERMINAL_PROMPT", "GIT_EDITOR", "GIT_SEQUENCE_EDITOR",
+  "DEBIAN_FRONTEND", "CARGO_TERM_PROGRESS_WHEN", "PIP_NO_INPUT", "PIP_PROGRESS_BAR",
+];
+
 // workspace: the advisor (asked by the loop guard) waits for the workspace's changes
 type Interjection = { text: string; files: unknown[]; workspace: boolean };
 
@@ -256,6 +262,7 @@ export default {
       // A consult agent's shells get the chat's usual environment: what moves its own runner and
       // OpenCode store goes (SB_GUEST stays: what its leftovers are found by when it ends)
       if (process.env.SB_GUEST && event.env) for (const k of GUEST_ONLY) delete event.env[k];
+      if (event.env) for (const k of SHELL_DEFAULTS) if (process.env[k] !== undefined) event.env[k] = process.env[k];
       const queue = waiting.get(event.command);
       const run = queue?.shift();
       if (!run) return; // (not a call of the shell tool's)
