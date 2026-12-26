@@ -829,7 +829,7 @@ func (e *Engine) priorWork(t *store.Thread, since int64) string {
 	line := func(s string, n int) string { return stateLine(clipKeep(mask(s), n), 2*n) }
 	var task string
 	var told, todos []string
-	calls := workCalls{line: func(s string) string { return line(s, recordCall) }, files: map[string]*callList{}}
+	calls := workCalls{mask: mask, files: map[string]*callList{}}
 	err := e.eachEvent(t.ID, since, func(ev store.Event) {
 		switch ev.Type {
 		case "user_message", "agent_message":
@@ -876,9 +876,10 @@ func (e *Engine) priorWork(t *store.Thread, since int64) string {
 // workCalls are a chat's calls for its record: the files it read or edited by folder, and its
 // searches and commands, each once.
 type workCalls struct {
-	line  func(string) string // a call's text, masked and cut
-	calls callList
-	files map[string]*callList // "read /work/app/:" → its files
+	mask    func(string) string
+	calls   callList
+	files   map[string]*callList // "read /work/app/:" → its files
+	unnamed int                  // edits with files the record doesn't name
 }
 
 func (w *workCalls) add(s toolStep) {
@@ -889,21 +890,20 @@ func (w *workCalls) add(s toolStep) {
 	} else if s.Status == "failed" {
 		failed = " (failed)"
 	}
-	if parseInput(s.Input).isEdit(s.Kind) {
-		if ms := patchedFile.FindAllStringSubmatch(s.Input, -1); len(ms) > 0 {
-			for _, m := range ms {
-				w.file("edit", m[1], failed)
-			}
-		} else {
-			w.file("edit", on, failed)
+	if input := parseInput(s.Input); input.isEdit(s.Kind) {
+		paths, whole := editedFiles(s, input.ok)
+		for _, p := range paths {
+			w.file("edit", p, failed)
 		}
+		if !whole {
+			w.unnamed++
+		}
+		return
+	} else if on == "" && (input.ok || !strings.Contains(s.Input, `"command"`)) { // (a command the record cut: its title has it)
 		return
 	}
 	if s.Kind == "read" {
 		w.file("read", on, failed)
-		return
-	}
-	if on == "" {
 		return
 	}
 	if p, _ := in["pattern"].(string); p != on { // (a search in a path)
@@ -915,11 +915,15 @@ func (w *workCalls) add(s toolStep) {
 	w.calls.add(w.line(s.Title+" "+on) + failed)
 }
 
+func (w *workCalls) line(s string) string {
+	return stateLine(clipKeep(w.mask(s), recordCall), 2*recordCall)
+}
+
 func (w *workCalls) file(verb, path, failed string) {
-	if path == "" {
-		return
+	dir, name := filepath.Split(w.mask(path)) // (whole: a secret may have a slash)
+	if name == "" {
+		name = "(many)"
 	}
-	dir, name := filepath.Split(path)
 	folder := w.line(verb+" "+dir) + failed + ":"
 	if w.files[folder] == nil {
 		w.files[folder] = &callList{}
@@ -935,11 +939,35 @@ func (w *workCalls) lines() []string {
 			lines[i] = "- " + c.line + " " + fitLines(fs.names(), ", ", recordFiles, "files")
 		}
 	}
+	if w.unnamed > 0 {
+		lines = append(lines, fmt.Sprintf("- …(%d edits with files not named here: see git)…", w.unnamed))
+	}
 	return lines
 }
 
-// patchedFile: a file a patch names, in a call's input as recorded (JSON, which may be cut).
-var patchedFile = lazyRegexp(`\*\*\* (?:Add|Update|Delete) File: ([^"\\]+)`)
+// patchedFile: a file a patch names, in its call's input as recorded (JSON).
+var patchedFile = lazyRegexp(`(?:"|\\n)\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^"\\]+)`)
+
+// editedFiles are the files an edit changed, and whether that's all of them. The record cuts a
+// long input (inputWhole false), maybe before its path or a patch's later files: then they're the
+// files the work tree says changed.
+func editedFiles(s toolStep, inputWhole bool) (paths []string, whole bool) {
+	if p := argOf(s.Input, "filePath", "file_path", "path"); p != "" {
+		return []string{p}, true
+	}
+	if inputWhole || len(s.TreeChanged) == 0 {
+		for _, m := range patchedFile.FindAllStringSubmatch(s.Input, -1) {
+			paths = append(paths, m[1])
+		}
+		if len(paths) > 0 {
+			return paths, inputWhole
+		}
+	}
+	for _, p := range s.TreeChanged { // ("repo/path")
+		paths = append(paths, "/work/"+p)
+	}
+	return paths, len(paths) > 0 && s.TreeMore == 0
+}
 
 // eachEvent visits a chat's events after since, oldest first, without tool calls' output.
 func (e *Engine) eachEvent(id string, since int64, visit func(store.Event)) error {
