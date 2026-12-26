@@ -323,6 +323,7 @@ type runLedger struct {
 	cut         bool
 	exercised   bool     // it ran something that does more than build or lint
 	wrote       []string // code it wrote itself that isn't a test's
+	edited      []string // ... with an edit tool, which names its files (a command's may be another writer's)
 	Runs        []ledgerRun
 	MovedAfter  bool // the checkout moved to other commits after the last run
 	work        workState
@@ -548,8 +549,14 @@ func (led *runLedger) took(s toolStep, c workChange) {
 		files = s.TreeChanged
 	}
 	for _, f := range files {
-		if changesCode(f) && !notCodePath(f) && !testFile.MatchString(f) && !testName.MatchString(f) && !hasPath(led.wrote, f) {
+		if !changesCode(f) || notCodePath(f) || testFile.MatchString(f) || testName.MatchString(f) {
+			continue
+		}
+		if !hasPath(led.wrote, f) {
 			led.wrote = append(led.wrote, f)
+		}
+		if c.edit && !hasPath(led.edited, f) {
+			led.edited = append(led.edited, f)
 		}
 	}
 }

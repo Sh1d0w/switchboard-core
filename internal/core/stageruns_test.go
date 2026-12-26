@@ -841,6 +841,25 @@ func TestTesterOwnChanges(t *testing.T) {
 			s.edit(s.agent.ID, "app/main.go")
 			patch(s, id, "/tmp/opencode/x.go", "b", "app/main.go")
 		}, ""},
+		{"a copy to a scratch folder, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.step(id, map[string]any{"title": "D=/work/.scratch/tester; cp /work/app/main.go $D/main.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
+		}, ""},
+		{"its command, beside the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.changed("app/other.go")
+			s.step(id, map[string]any{"title": "sed -i s/a/b/ /work/app/other.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go", "app/other.go"}})
+		}, "app/other.go"},
+		{"its edit of the file the agent edits", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.edit(id, "app/main.go")
+		}, "/work/app/main.go"},
+		{"its command, noticed by the agent's", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "sed -i s/a/b/ /work/app/main.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
+			s.todos(s.agent.ID, "a")
+			s.step(s.agent.ID, map[string]any{"title": "sed -i s/a/b/ /work/app/x_test.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
+		}, "app/main.go"},
 		{"its edit, then its todo list", func(s *stageRig, id string) { s.edit(id, "app/main.go"); s.todos(id, "b", "app/main.go") }, "/work/app/main.go"},
 		{"its patch", func(s *stageRig, id string) {
 			s.changed("app/main.go")
