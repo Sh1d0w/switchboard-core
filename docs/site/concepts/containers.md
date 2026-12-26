@@ -19,7 +19,7 @@ what leaves it is guarded.
   Switchboard's renderer (Chrome for Testing's `chrome-headless-shell`, off `PATH`, for graphics,
   motion videos and HTML to PDF, offline; web pages open in the chat's browser, beside the
   container), media and X tools for screenshots, fonts, the document tools (LibreOffice without
-  its UI, poppler, qpdf, python-docx, python-pptx, pypdf), plus a pinned OpenCode (2.6.3, from its GitHub release, checked against
+  its UI, poppler, qpdf, python-docx, python-pptx, pypdf), plus a pinned OpenCode (2.6.4, from its GitHub release, checked against
   its SHA256SUMS; only its binary: the x64 "baseline" build on x86-64, which runs on every x86-64 CPU, and arm64 on
   arm64) and a pinned GitHub CLI (gh 2.107.0, from its GitHub release, checked against the release's checksums file;
   only its binary). The apt packages are in four layers: media, X and the renderer's libraries first, the everyday

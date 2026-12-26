@@ -280,7 +280,7 @@ func TestIsCompaction(t *testing.T) {
 	// a step whose last message is a tool result quoting such text is no compaction
 	quoted := `{"messages":[{"role":"user","content":"read stats.go"},{"role":"tool","content":"<conversation>\n anchored summary"}],"tools":[{"type":"function"}]}`
 	withTools := `{"messages":[{"role":"user","content":"<conversation>\nx"}],"tools":[{"type":"function"}]}`
-	// OpenCode 2.x (2.4.3 to 2.6.3): the flattened conversation, then the ask; or, its template missed, the ask again
+	// OpenCode 2.x (2.4.3 to 2.6.4): the flattened conversation, then the ask; or, its template missed, the ask again
 	ask := `{"role":"user","content":"You MUST summarize the conversation above into a structured summary that will be given to another agent to resume the work.\n\n<template>"}`
 	v2 := `{"messages":[{"role":"system","content":"x"},{"role":"user","content":"[User]: hi\n[Assistant]: hello"},` + ask + `]}`
 	v2Again := `{"messages":[{"role":"system","content":"x"},{"role":"user","content":"[User]: hi"},` + ask + `,{"role":"user","content":"The previous response did not fill in the required summary template."}]}`
