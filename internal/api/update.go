@@ -217,9 +217,12 @@ func (u *updater) info() map[string]any {
 	// log (GET /log, log.go), gated the same way; pull_preview: a request's preview, media and
 	// merge (pullpreview.go), gated the same way; pull_review: its diff, conversation and
 	// commenting; usage_report: usage over time (GET /usage/report); work: Work cards (work.go).
-	return map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH,
+	m := map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH,
 		"updatable": can, "restartable": u.restart != nil, "feed": true, "work": true, "log": true, "pull_preview": true, "pull_review": true, "usage_report": true,
 		"update_one_confirm": true} // (the uploads are staging; the POST naming them is confirmed)
+	// work_all: GET /work; archived: GET /archived, and a bulk delete that keeps held work
+	m["work_all"], m["archived"] = true, true
+	return m
 }
 
 // put stores one uploaded file. One upload is received at a time (another answers 409
