@@ -52,7 +52,7 @@ Before a project's event is stored or sent, every string in its payload is check
 
 ## Reading events
 
-The API listens on `http://127.0.0.1:7777` by default. It has no accounts or tokens: only this computer (or your tailnet, through `tailscale serve`) can reach it, and agents' containers can't.
+The API listens on `http://127.0.0.1:7777` by default. It has no accounts: it answers [paired devices](client-contract.md) only, and only this computer (or your tailnet, through `tailscale serve`) can reach it, and agents' containers can't.
 
 <!-- source: internal/daemon/serve.go, internal/api/api.go:709-715 -->
 

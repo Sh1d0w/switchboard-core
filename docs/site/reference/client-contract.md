@@ -26,7 +26,7 @@ The first time it runs, the desktop shows **Where should Switchboard run?** and 
 The desktop runs one exact `swbctl` release, pinned in its `swbctl.lock` (version and each CPU's SHA-256, compiled in): downloaded once and checked ("Getting Switchboard's tools", [Install](../getting-started/install.md#1-install-the-app)), never one from `PATH`.
 
 When you enter an address, the client normalises and checks it before saving anything. The
-server has no accounts, and the client sends it everything, so **plain `http` never goes to an
+client sends the server everything, its device token included, so **plain `http` never goes to an
 address a network in between could read**: only to this computer or a mesh (WireGuard and the
 like encrypt it). A mobile client must apply the same rules.
 

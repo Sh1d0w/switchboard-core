@@ -108,7 +108,7 @@ instead.
 **Only a development server you started with `-allow-unsigned-updates` takes any build.** A
 server whose version has the development shape (`1.0.1-dev.5+g…`, `1.0.0-rc.1.dev.3+g…`, or
 `dev`) and that was started with `swbctl serve -allow-unsigned-updates` (`make start` passes it)
-takes any build, from anyone who reaches it, which is how you update it with one of your own:
+takes any build, from an Owner device, which is how you update it with one of your own:
 `swbctl server update --binary ./bin/swbctl`. Without the flag, a development server takes only
 signed releases, as every other server does. A release build ignores the flag (it logs that it
 did), so a development server updated to a release still starts. Every other server (a release,

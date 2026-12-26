@@ -43,9 +43,9 @@ swbctl project list
 SB_ADDR=https://box.example.ts.net swbctl project list
 ```
 
-There is no flag for the address, no config file and no token. The server has no accounts. It
-trusts anything that can reach it, so it is meant to be reached only from this computer or your
-tailnet.
+There is no flag for the address and no config file. The server answers paired devices only:
+`swbctl auth claim` or `swbctl auth pair` makes this computer one, and every request then carries
+its token.
 If the server can't be reached, you get `error: cannot reach the Switchboard server at ...`.
 
 ### Versions

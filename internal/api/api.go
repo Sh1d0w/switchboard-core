@@ -1,7 +1,7 @@
 // Package api is the client-facing HTTP API: REST for commands and one SSE stream for
-// events. There are no accounts or client tokens: the server listens on 127.0.0.1 and is
+// events. There are no accounts: the server listens on 127.0.0.1 and is
 // reached from other devices through the user's mesh (tailscale serve, or a listener on a
-// mesh interface), and everything that reaches it may use it. HostGuard refuses unknown host
+// mesh interface), and only paired devices are served (auth.go). HostGuard refuses unknown host
 // names (DNS rebinding) and guard refuses changes sent by web pages. Pool machines are the
 // exception: their /machine/ routes need the machine's token.
 package api
@@ -1278,8 +1278,7 @@ func (a *API) iconStep(only string) string {
 	return b.String()
 }
 
-// guard: there are no accounts or tokens, since the server is reached on the user's mesh (or
-// this computer) only, and everything that reaches it may use and manage it. Agents can't
+// guard: the server is reached on the user's mesh (or this computer) only. Agents can't
 // reach it: their containers have no network, and their proxy refuses local and mesh
 // addresses. A web page in a browser could send it requests (though not read the answers), so
 // one that changes something is refused when a page sent it (browsers mark those with Origin

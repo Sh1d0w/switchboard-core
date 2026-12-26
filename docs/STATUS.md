@@ -519,8 +519,8 @@ What can reach what:
 - **Internet / LAN:** nothing. The daemon listens on 127.0.0.1 only; other devices reach it
   through `tailscale serve` (tailnet-only HTTPS; never use Funnel). Machine agents and chat
   containers listen on nothing but private unix sockets. Containers publish no ports.
-- **No accounts or tokens:** the server is reached on the tailnet (or this computer) only, and
-  everything that reaches it may use and manage it: the user's own apps, from any device.
+- **Paired devices only, no accounts:** the server is reached on the tailnet (or this computer)
+  only, and answers the devices paired with it.
 - **Web pages in your browser:** no cookies, no CORS; the daemon answers only requests
   addressed to its own names (loopback, the public URL, `*.ts.net`, or any IP address, which
   can't be rebound), so DNS

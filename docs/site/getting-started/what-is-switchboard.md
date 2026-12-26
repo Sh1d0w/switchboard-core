@@ -77,10 +77,10 @@ the same state.
 started agents push only their own work, as a draft pull request, and any other push needs your
 permission; the network follows your policy; secrets are scoped.
 
-**No accounts, no tokens.** The server listens on `127.0.0.1` and is reachable from other
+**No accounts, only your devices.** The server listens on `127.0.0.1` and is reachable from other
 devices over your private mesh only: `tailscale serve` on your tailnet, or a listener bound to
-your Headscale, WireGuard, NetBird, ZeroTier or Nebula interface (or an SSH tunnel). Anything
-that can reach it may use it, so reaching it is the security boundary. See
+your Headscale, WireGuard, NetBird, ZeroTier or Nebula interface (or an SSH tunnel). It
+serves only the devices you paired with it. See
 [Choose the server's network](../how-to/networks.md) and
 [Security model](../concepts/security-model.md).
 

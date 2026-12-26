@@ -434,7 +434,7 @@ the image another machine runs: each builds and runs its own, and none pushes an
   would have declined. **Off** tools stay off, Ask-mode projects still ask, the switch holds
   only while a run is going, and each such call is logged as *automation*, but nobody looks
   before it runs. Turn it on only for automations whose instructions and inputs you trust.
-- **Connected accounts are open to your tailnet.** Anyone who can reach the server can switch
+- **Connected accounts are open to your Owner devices.** Any of them can switch
   your Jira account on for a project, or for every project, set its tools to Allow and approve
   calls. They can't read
   the tokens. See [Open-by-design decisions](./access-decisions.md).
@@ -443,7 +443,7 @@ the image another machine runs: each builds and runs its own, and none pushes an
 - **Subscription sign-in (Claude, ChatGPT) is not supported on purpose:** it would put a login
   token within reach of agents. Use API keys or your own model.
 
-- **No accounts yet, on purpose.** Everything that's open to any device on your tailnet because
+- **No accounts yet, on purpose.** Everything that's open to any paired device because
   of that, why, and the permission it should need once accounts exist, is listed in
   [Open-by-design decisions and future permissions](./access-decisions.md).
 
