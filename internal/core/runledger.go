@@ -536,29 +536,42 @@ func (led *runLedger) consultChanged(files []string, id int64, by string) {
 // took notes the code a change's own call wrote, tests aside. A call that is neither an edit nor
 // a command that writes (the todo list) only noticed what another writer of the work tree did.
 func (led *runLedger) took(s toolStep, c workChange) {
-	var files []string
+	var named, moved []string // the files an edit names; those that changed as the call ran
 	switch {
 	case c.edit:
-		if in := parseInput(s.Input); in.ok { // (a patch cut short may have more files than it names)
-			files = patchedFiles(s.Input, true)
+		named = []string{editPath(s.Title, s.Input)}
+		if patchArg.MatchString(s.Input) {
+			whole := parseInput(s.Input).ok
+			files := patchedFiles(s.Input, whole)
+			if whole && len(files) > 0 {
+				named = files
+			} else if !whole && s.Tree != "" && s.TreeMore == 0 { // (cut short: it may have more files than it names)
+				named, moved = files, s.TreeChanged
+			}
 		}
-		if len(files) == 0 {
-			files = []string{editPath(s.Title, s.Input)}
+		if s.Status != "completed" { // (it wrote those of its files that did change, if any)
+			if len(moved) == 0 {
+				for _, f := range s.TreeChanged {
+					if hasPath(named, f) {
+						moved = append(moved, f)
+					}
+				}
+			}
+			named = nil
 		}
 	case c.sh != nil && c.sh.writes:
-		files = s.TreeChanged
+		moved = s.TreeChanged
 	}
-	for _, f := range files {
-		if !changesCode(f) || notCodePath(f) || testFile.MatchString(f) || testName.MatchString(f) {
-			continue
-		}
-		if !hasPath(led.wrote, f) {
-			led.wrote = append(led.wrote, f)
-		}
-		if c.edit && !hasPath(led.edited, f) {
-			led.edited = append(led.edited, f)
+	note := func(to *[]string, files []string) {
+		for _, f := range files {
+			if changesCode(f) && !notCodePath(f) && !testFile.MatchString(f) && !testName.MatchString(f) && !hasPath(*to, f) {
+				*to = append(*to, f)
+			}
 		}
 	}
+	note(&led.edited, named)
+	note(&led.wrote, named)
+	note(&led.wrote, moved)
 }
 
 var testName = lazyRegexp(`(?i)(_test\.[a-z]+|(^|/)(test_[^/]+|conftest)\.py|(Test|Tests|Spec)\.(kt|java|swift|cs))$`)

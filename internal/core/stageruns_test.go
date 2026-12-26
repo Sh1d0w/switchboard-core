@@ -60,7 +60,9 @@ func (s *stageRig) set(t *testing.T, stages ...string) {
 }
 
 func (s *stageRig) step(id string, p map[string]any) {
-	p["status"] = "completed"
+	if p["status"] == nil {
+		p["status"] = "completed"
+	}
 	s.e.Emit(s.agent.ProjectID, id, "tool_call", p, false)
 }
 
@@ -818,6 +820,11 @@ func TestTesterOwnChanges(t *testing.T) {
 		s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "tree": tree, "tree_changed": changed,
 			"input": `{"patchText":"*** Begin Patch\n*** Update File: ` + file + `\n@@\n-a\n+b\n*** End Patch"}`})
 	}
+	// (a long patch, as its runner cuts the input)
+	longPatch := func(s *stageRig, id, file, tree string, changed ...string) {
+		in := `{"patchText":"*** Begin Patch\n*** Update File: ` + file + `\n@@\n` + strings.Repeat(`+x\n`, 1000)
+		s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "tree": tree, "tree_changed": changed, "input": in[:2000] + "\n…(2100 more chars)"})
+	}
 	for _, c := range []struct {
 		name string
 		do   func(s *stageRig, id string)
@@ -841,6 +848,25 @@ func TestTesterOwnChanges(t *testing.T) {
 			s.edit(s.agent.ID, "app/main.go")
 			patch(s, id, "/tmp/opencode/x.go", "b", "app/main.go")
 		}, ""},
+		{"a long patch to a scratch file, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", "b", "app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", "b")
+		}, ""},
+		{"a failed edit, after the agent's", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.step(id, map[string]any{"title": "other.go", "kind": "edit", "status": "failed", "input": `{"filePath":"/work/app/other.go"}`, "tree": "b", "tree_changed": []string{"app/main.go"}})
+		}, ""},
+		{"a patch that failed halfway", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed", "tree": "b", "tree_changed": []string{"app/main.go"},
+				"input": `{"patchText":"*** Begin Patch\n*** Update File: app/main.go\n*** Update File: app/other.go\n*** End Patch"}`})
+		}, "app/main.go"},
+		{"a long patch, its later files cut off", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.changed("app/other.go")
+			longPatch(s, id, "/work/.scratch/x.go", "b", "app/main.go", "app/other.go")
+		}, "app/other.go"},
 		{"a copy to a scratch folder, after the agent's edit", func(s *stageRig, id string) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.step(id, map[string]any{"title": "D=/work/.scratch/tester; cp /work/app/main.go $D/main.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
