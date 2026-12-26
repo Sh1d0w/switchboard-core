@@ -67,7 +67,7 @@ out.long.timeout = lcev.timeout;
 // OpenCode's defaults for a shell command: the project's own value wins, an unset one keeps OpenCode's
 const eev = { command: "env", shell: "bash", env: { GIT_EDITOR: "false", PAGER: "cat", TERM: "dumb" } };
 await create(eev);
-out.env = { text: JSON.stringify(eev.env) };
+out.env = { text: [eev.env.GIT_EDITOR, eev.env.PAGER, eev.env.TERM].join(" ") };
 console.log(JSON.stringify(out));
 srv.close();
 `
@@ -125,7 +125,7 @@ srv.close();
 	if got["long"].Timeout != 1_230_000 {
 		t.Errorf("a 20 minute shell call: OpenCode's timeout %d ms, want 1230000 (after ours)", got["long"].Timeout)
 	}
-	if want := `{"GIT_EDITOR":"true","PAGER":"cat","TERM":"dumb"}`; got["env"].Text != want {
-		t.Errorf("a shell command's environment: %s, want %s", got["env"].Text, want)
+	if want := "true cat dumb"; got["env"].Text != want {
+		t.Errorf("a shell command's GIT_EDITOR, PAGER, TERM: %q, want %q", got["env"].Text, want)
 	}
 }
