@@ -540,14 +540,17 @@ func (led *runLedger) consultChanged(files []string, id int64, by string) {
 // a command that writes (the todo list) only noticed what another writer of the work tree did.
 func (led *runLedger) took(s toolStep, c workChange) {
 	var named, moved []string // the files an edit names; those that changed as the call ran
+	// Whether the fingerprint says what changed: a turn's first has nothing to compare with when
+	// the one at its start was skipped.
+	compared := c.measured || len(s.TreeChanged) > 0 || s.TreeMore > 0
 	switch {
 	case c.edit:
 		named = []string{editPath(s.Title, s.Input)}
 		if patchArg.MatchString(s.Input) {
 			whole := parseInput(s.Input).ok
 			files, all := patchWrote(s, whole)
-			if whole && all || !whole && s.TreeMore == 0 && (all || s.Tree != "") {
-				if !whole && all && s.Tree == "" && strings.Contains(s.Output, "\nM ") {
+			if whole && all || !whole && s.TreeMore == 0 && (all || compared) {
+				if !whole && all && !compared && strings.Contains(s.Output, "\nM ") {
 					files = append(files, named...) // (perhaps a move, whose output doesn't list what it took away)
 				}
 				named = files
@@ -563,7 +566,7 @@ func (led *runLedger) took(s toolStep, c workChange) {
 				}
 			}
 			done := patchDone(s.Output)
-			if s.Tree == "" && len(done) > 0 {
+			if !compared && len(done) > 0 {
 				done = append(done, mayHaveMoved(s)...)
 			}
 			named = done

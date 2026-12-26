@@ -925,6 +925,28 @@ func TestTesterOwnChanges(t *testing.T) {
 				"output": "Failed to write .scratch/y.go: no space left. Completed before failure: .scratch/mv.go",
 				"input":  `{"patchText":"*** Begin Patch\n*** Update File: app/mv.go\n*** Move to: .scratch/mv.go\n*** Add File: .scratch/y.go\n*** End Patch"}`})
 		}, "app/mv.go"},
+		{"a patch that moved a file away and then failed, the first fingerprint skipped", func(s *stageRig, id string) {
+			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree_skipped": "timeout"}, false)
+			s.changed("app/mv.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed", "tree": "b",
+				"output": "Failed to write .scratch/y.go: no space left. Completed before failure: .scratch/mv.go",
+				"input":  `{"patchText":"*** Begin Patch\n*** Update File: app/mv.go\n*** Move to: .scratch/mv.go\n*** Add File: .scratch/y.go\n*** End Patch"}`})
+		}, "app/mv.go"},
+		{"a long patch that may move a file away, the first fingerprint skipped", func(s *stageRig, id string) {
+			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree_skipped": "timeout"}, false)
+			s.changed("app/mv.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go", "M .scratch/mv.go"), "b")
+		}, "apply_patch"},
+		{"a long patch cut in its output too, the first fingerprint skipped", func(s *stageRig, id string) {
+			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree_skipped": "timeout"}, false)
+			s.changed("app/z.go")
+			longPatch(s, id, "/work/.scratch/x.go", "Success. Updated the following files:\nA .scratch/x.go\n…(5000 more chars)…\nM app/z.go", "b")
+		}, "apply_patch"},
+		{"a long patch to a scratch file, the first fingerprint skipped", func(s *stageRig, id string) {
+			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree_skipped": "timeout"}, false)
+			s.edit(s.agent.ID, "app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "b")
+		}, ""},
 		{"a patch that wrote only a scratch file and then failed, with no fingerprint", func(s *stageRig, id string) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed",
