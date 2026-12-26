@@ -439,6 +439,12 @@ func (e *Engine) markWarm(machineID string, p *store.Project) {
 func (e *Engine) forgetMachine(machineID string) {
 	_ = e.st.DeleteSettings("warm:" + machineID + ":*")
 	e.forgetPrewarmFailures(machineID)
+	e.machineStops.Range(func(k, v any) bool {
+		if v.(machineStop).machine == machineID {
+			e.machineStops.Delete(k)
+		}
+		return true
+	})
 	e.place.mu.Lock()
 	defer e.place.mu.Unlock()
 	delete(e.place.samples, machineID)

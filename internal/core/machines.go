@@ -512,10 +512,12 @@ func (e *Engine) reconcileMachine(m *store.Machine, running []string, busy *[]st
 			continue
 		}
 		status, turnOn := "", false
-		if e.userStopped(t) { // (it stays so: its container goes soon, and a turn the Stop didn't reach ends)
+		if e.userStopped(t) { // (it stays so)
 			e.midTurnDropped.Delete(id)
 			turnOn = busy != nil && slices.Contains(*busy, id)
-			rt.push(Command{Type: "cancel"})
+			if turnOn || busy == nil { // the Stop may not have reached its turn
+				rt.push(Command{Type: "cancel"})
+			}
 		} else if t.Status == "stopped" {
 			status = e.takeBackStatus(id, busy, boot)
 		}
@@ -566,7 +568,8 @@ func (e *Engine) stopSent(machineID, threadID string) bool {
 	if !ok || v.(machineStop).machine != machineID {
 		return false
 	}
-	if time.Since(v.(machineStop).at) > stopAgainAfter && e.machineStops.CompareAndSwap(threadID, v, machineStop{machineID, time.Now()}) { // (not when a start took it meanwhile)
+	// (swapped, so a start that came meanwhile isn't stopped)
+	if time.Since(v.(machineStop).at) > stopAgainAfter && e.machineStops.CompareAndSwap(threadID, v, machineStop{machineID, time.Now()}) {
 		_ = e.post(machineID, "stop", map[string]string{"thread_id": threadID})
 	}
 	return true
@@ -844,7 +847,8 @@ func (e *Engine) machineLoad(id string) int {
 	return n
 }
 
-// over: a chat in this status has no work left, though its container may still be up.
+// over: a chat in this status has no work left, though its container may still be up. (Not
+// "error": it may be waiting for its model, and carries on by itself.)
 func over(status string) bool { return status == "stopped" || status == "done" }
 
 // homeMachine is where a chat's workspace and agent session are: where it last ran (chats

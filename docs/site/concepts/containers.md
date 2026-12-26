@@ -259,11 +259,12 @@ stateDiagram-v2
 |---|---|
 | A chat container stops after being idle | 30 minutes (`swbctl serve -idle-stop`) |
 | An agent that has reported stops after being idle | 2 minutes |
-| A chat you stopped (not a coordinator) stops after being idle | 2 minutes |
+| A chat you stopped (not a coordinator) stops, unless you write to it first | 2 minutes after your Stop, or after its turn ended |
 | Lean coordinators kept warm | the 3 most recently used, for up to 2 hours idle (on a machine that takes chats) |
 | An idle coordinator holds about | 600 MB |
 
-Stopping a container keeps its workspace and home, and the agent session resumes when the
+Stopping a container ends what still runs in it and drops what isn't in the workspace or home
+(packages installed in the chat, `/tmp`). It keeps its workspace and home, and the agent session resumes when the
 chat starts again. Freeing (after Done or when archived) removes them; see
 [Done, archive, retention and deletion](done-archive-retention.md).
 

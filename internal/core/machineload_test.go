@@ -92,7 +92,7 @@ func TestStopTellsAppsTheLoadChanged(t *testing.T) {
 			if ev.Type == "machines" {
 				return
 			}
-		default:
+		case <-time.After(5 * time.Second):
 			t.Fatal("no machines event")
 		}
 	}
@@ -260,8 +260,8 @@ func TestStoppedChatTakenBackStaysStopped(t *testing.T) {
 		rt.mu.Lock()
 		cancelled := slices.ContainsFunc(rt.control, func(c Command) bool { return c.Type == "cancel" })
 		rt.mu.Unlock()
-		if !cancelled {
-			t.Errorf("turn on %v: its turn wasn't cancelled", turnOn)
+		if cancelled != turnOn {
+			t.Errorf("turn on %v: cancelled %v", turnOn, cancelled)
 		}
 		rt.setLastWork(time.Now().Add(-3 * time.Minute))
 		e.reconcileOne(context.Background(), th.ID, rt, true, 30*time.Minute)
@@ -274,11 +274,40 @@ func TestStoppedChatTakenBackStaysStopped(t *testing.T) {
 func TestMachineCountsAStoppedChatWithAConsultAtWork(t *testing.T) {
 	e, p, m := loadPool(t)
 	host, _ := loadChat(t, e, p.ID, m.ID, "sub", "stopped", 0)
+	e.markUserStopped(host.ID, false) // (else the consult's end wakes it)
 	c := &store.Thread{ProjectID: p.ID, ParentID: host.ID, Kind: "sub", Consult: consultHandover}
 	if err := e.st.CreateThread(c); err != nil {
 		t.Fatal(err)
 	}
 	if n := e.machineLoad(m.ID); n != 1 {
 		t.Errorf("load %d, want 1", n)
+	}
+	e.bgWG.Wait()
+	sub := e.hub.Subscribe("")
+	e.endConsult(c.ID, outcomeCancelled, "test")
+	if n := e.machineLoad(m.ID); n != 0 {
+		t.Errorf("load %d after it ended, want 0", n)
+	}
+	for {
+		select {
+		case ev := <-sub.C:
+			if ev.Type == "machines" {
+				return
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("no machines event when the consult ended")
+		}
+	}
+}
+
+func TestStopGivesAnIdleChatsContainerTwoMinutes(t *testing.T) {
+	e, p, m := loadPool(t)
+	th, rt := loadChat(t, e, p.ID, m.ID, "sub", "idle", 20*time.Minute)
+	if err := e.UserStop(th.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcileOne(context.Background(), th.ID, rt, true, 30*time.Minute)
+	if e.liveRuntime(th.ID) == nil {
+		t.Error("its container went at once")
 	}
 }

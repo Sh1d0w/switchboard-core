@@ -816,6 +816,7 @@ func (e *Engine) guestRuntime(id, hostID, machine string) *threadRT {
 	g := &threadRT{id: id, ch: make(chan struct{}), lastWork: now, machine: machine, started: now, host: hostID, seen: now}
 	g.ctl, g.gw = e.ctlHandler(g), newGateway(e, id)
 	e.guests[id] = g
+	e.goBG(e.machinesChanged) // (its host counts while it works: machineLoad)
 	return g
 }
 
@@ -1371,6 +1372,7 @@ func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone, cut bool)
 		left = e.stopGuest(c, host, gone)
 	}
 	e.dropRuntime(id)
+	e.machinesChanged()
 	if herr == nil {
 		e.vmTurn(host.ID) // (it may have ended mid-turn)
 		e.removeConsultConfig(c, host, machine)
