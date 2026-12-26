@@ -505,8 +505,13 @@ func TestConsultPriorWorkBudgets(t *testing.T) {
 	for i := range 500 {
 		emit("tool_call", map[string]any{"title": "read", "kind": "read", "status": "completed", "input": fmt.Sprintf(`{"path":"/work/app/file%03d.go"}`, i)})
 	}
+	var runs []*store.Event
 	for i := range 6000 { // (more than one read of the store's)
-		emit("tool_call", map[string]any{"title": "bash", "status": "completed", "input": fmt.Sprintf(`{"command":"run%04d %s"}`, i, long("cmd", 300))})
+		b, _ := json.Marshal(map[string]any{"title": "bash", "status": "completed", "input": fmt.Sprintf(`{"command":"run%04d %s"}`, i, long("cmd", 300))})
+		runs = append(runs, &store.Event{ProjectID: agent.ProjectID, ThreadID: agent.ID, Type: "tool_call", Payload: b})
+	}
+	if err := e.st.AppendEvents(runs); err != nil {
+		t.Fatal(err)
 	}
 	emit("tool_call", map[string]any{"title": "bash", "status": "completed", "input": `{"command":"` + strings.Repeat("y", 94) + `hunter2-hunter2` + strings.Repeat("y", 100) + `"}`})
 	emit("assistant_text", map[string]any{"text": long("said", 5000)})
