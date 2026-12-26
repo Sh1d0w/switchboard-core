@@ -1063,7 +1063,7 @@ Asks you a question only you can answer. The question goes to your inbox and sho
 | `allow_other` | boolean | no | Let the user answer in their own words too (default true). |
 | `pull_request` | object | no | Only with `kind: "confirm"`: `repo` (string, optional if the project has one), `number` (integer, required), `action` (`ready` or `merge`, required). The question is then asking for permission for that one action on that one request. |
 
-**Returns** `Question sent to the user (<id>). Their answer will arrive as a message; continue with anything that doesn't depend on it.`
+**Returns** `Question sent to the user (<id>): it shows in this chat as a card with its options, so don't repeat or announce it. Their answer will arrive as a message; continue with anything that doesn't depend on it, or end your turn.`
 
 **Asked twice.** A question stays open until it's answered or closed. When the chat asks one that is still open again, with the same text, kind, options and `allow_other`, no second card is made and no second `question` event is sent: the tool returns `You already asked the user exactly this (<id>), and they haven't answered yet: its card still waits for them, and no second card was made. …`. Different text or options, another chat, or a question already answered or closed make a new card. (With `pull_request`, Switchboard's record is part of the text: once it changed, the new card shows the current one.) A `network` request has its own check: one per chat at a time.
 
@@ -1078,7 +1078,7 @@ When the request is one of the project's (an agent opened it), the question also
 
 **Rules.** `choice` and `multi` need 2 to 6 options with distinct labels. Labels can't contain `;`, because it separates several picks in a `multi` answer. Labels are cut to 80 characters and descriptions to 300. Only the first `recommended` option counts.
 
-<!-- source: internal/core/tools.go:80-81, internal/core/tools.go:332-343, internal/core/ask.go:11-133, internal/core/askgrant.go, internal/core/tools.go:561-586 -->
+<!-- source: internal/core/tools.go (ask_user, putQuestion, sameQuestion), internal/core/ask.go, internal/core/askgrant.go -->
 
 ### `switchboard_close_question`
 
@@ -1101,7 +1101,7 @@ An agent closes its own questions. A coordinator may also close a question asked
 
 **Stopped or done.** When a chat is stopped or marked done, Switchboard closes its questions that are still open the same way (not a memory tidy's questions about rules). Marked done, its push and pull-request approvals still waiting are closed too (nothing goes out; the chat isn't told).
 
-<!-- source: internal/core/askclose.go (openQuestionNote, questionsLeftOpen), internal/store/store.go (CloseQuestion, OpenQuestions), internal/core/ctl.go (formatMail, run_finished) -->
+<!-- source: internal/core/askclose.go (openQuestionNote, questionsLeftOpen), internal/store/store.go (CloseQuestion, OpenQuestions), internal/core/ctl.go (formatMail, run_finished), internal/core/interrupt.go (Interrupt) -->
 
 ### `switchboard_review_reply`
 
