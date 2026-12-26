@@ -123,8 +123,18 @@ func (s *Store) OpenInboxOf(threadIDs []string) ([]InboxItem, error) {
 		return nil, nil
 	}
 	in, args := inList(threadIDs)
+	return s.openInbox(`thread_id IN `+in, args...)
+}
+
+// OpenInboxServer are the open items that are no chat's: the server's own notices, and connected
+// tools that need the user to sign in again (one a project). Oldest first.
+func (s *Store) OpenInboxServer() ([]InboxItem, error) {
+	return s.openInbox(`(project_id='' OR kind='mcp_auth')`)
+}
+
+func (s *Store) openInbox(where string, args ...any) ([]InboxItem, error) {
 	rows, err := s.db.Query(`SELECT id,project_id,thread_id,kind,body,answer,created,answered,ask FROM inbox
-		WHERE answered=0 AND thread_id IN `+in+` ORDER BY created, id`, args...)
+		WHERE answered=0 AND `+where+` ORDER BY created, id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -163,6 +173,25 @@ func (s *Store) ArtifactsOf(threadIDs []string) ([]Artifact, error) {
 			return nil, err
 		}
 		out = append(out, a)
+	}
+	return out, rows.Err()
+}
+
+// ArtifactCounts is how many artifacts each chat made.
+func (s *Store) ArtifactCounts() (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT thread_id, COUNT(*) FROM artifacts GROUP BY thread_id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var id string
+		var n int
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
 	}
 	return out, rows.Err()
 }

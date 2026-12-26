@@ -105,6 +105,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	a.backupRoutes(h)
 	a.feedRoutes(h)
 	a.workRoutes(h)
+	a.archivedRoutes(h)
 	a.logRoutes(h)
 	a.operatorRoutes(h)
 	a.mailRoutes(h)
@@ -855,6 +856,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		var req struct {
 			IDs       []string `json:"ids"`
 			OlderThan *int     `json:"older_than_days"`
+			Discard   bool     `json:"discard_work"` // chats that hold unsaved or unmerged work go too
 		}
 		if err := decode(r, &req); err != nil {
 			return err
@@ -869,7 +871,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if req.OlderThan != nil {
 			older = *req.OlderThan
 		}
-		plan, err := a.e.PlanArchiveDelete(r.PathValue("id"), req.IDs, time.Duration(older)*24*time.Hour)
+		plan, err := a.e.PlanArchiveDelete(r.PathValue("id"), req.IDs, time.Duration(older)*24*time.Hour, req.Discard)
 		if err != nil {
 			return err
 		}

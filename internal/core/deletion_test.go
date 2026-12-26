@@ -61,7 +61,7 @@ func TestBulkDeleteSkipsWhatIsntArchived(t *testing.T) {
 	a := c.add(main, "sub", true, 0, diskFreed)
 	c.add(a, "sub", false, 0, "") // brought back, works on
 	b := c.add(main, "sub", true, 0, diskFreed)
-	plan, err := c.e.PlanArchiveDelete(c.p.ID, []string{a.ID, b.ID}, 0)
+	plan, err := c.e.PlanArchiveDelete(c.p.ID, []string{a.ID, b.ID}, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}

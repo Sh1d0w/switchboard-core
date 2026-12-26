@@ -81,6 +81,7 @@ func (e *Engine) forgetChatMemos(id string) {
 		}
 		return true
 	})
+	e.archive.forget(id)
 	e.changesMemo.forget(id)
 	forgetNotices(id)
 }
