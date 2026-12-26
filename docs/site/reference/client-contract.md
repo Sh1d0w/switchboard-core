@@ -101,7 +101,7 @@ Where the choice is stored: the desktop keeps it in files, not in its settings s
 
 After a server is chosen, the desktop asks `GET /whoami` first (while the app and the server can't work together nothing else is asked: see "Health, whoami and versions"), then loads, in parallel: `GET /projects` (then opens the project with the latest created if none is open; a kept selection is never changed), `GET /models`, `GET /providers`, `GET /machines`, `GET /inbox` and `GET /connections`, then starts the event stream (section 2).
 
-The client is **connected** after any successful REST call or the stream's `ready` frame. A refused connection or unknown host sets it to disconnected, shows "Can't reach Switchboard at URL. Is the server running?", and retries the whole load 1.5 s later, again and again. The sidebar shows a green or red dot with the error as its tooltip.
+The client is **connected** after any successful REST call or the stream's `ready` frame (Android: the stream's first frame, so a long replay already counts). A refused connection or unknown host sets it to disconnected, shows "Can't reach Switchboard at URL. Is the server running?", and retries the whole load 1.5 s later, again and again. The sidebar shows a green or red dot with the error as its tooltip.
 
 Until the client is connected and has at least one provider and one project, the main window is covered by a first-run card: "Connecting to Switchboard…" (with the error and a **Connect to a server…** button), then "Add your first model" (opens Settings → Models), then "Create your first project".
 
@@ -504,7 +504,7 @@ The first time:
 
 Merging the chat list with what the stream already said: a chat whose local `updated` is newer than the snapshot's keeps the local copy, and the local `unread` flag is kept.
 
-The client remembers the highest `id` it has seen. When the stream ends for any reason it reopens 1.5 s later with `since=<highest id>`, so no stored event is missed. Ephemeral events sent while it was disconnected are gone, but each streamed message ends with a stored `assistant_text` or `reasoning`, and each tool with a stored `tool_call`.
+The client remembers the highest `id` it has seen. When the stream ends for any reason it reopens 1.5 s later with `since=<highest id>`, so no stored event is missed. Android: on every return to the front, a stream that ended, waits for its next try or sent nothing for 25 s is reopened at once. Ephemeral events sent while it was disconnected are gone, but each streamed message ends with a stored `assistant_text` or `reasoning`, and each tool with a stored `tool_call`.
 
 <!-- source: Sh1d0w/switchboard:src/backend.cpp:27-38, 514-540, 643-665, 1361-1371, 1410-1413; internal/api/api.go:330-364 -->
 
