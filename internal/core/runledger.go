@@ -544,9 +544,12 @@ func (led *runLedger) took(s toolStep, c workChange) {
 			whole := parseInput(s.Input).ok
 			files, all := patchWrote(s, whole)
 			if whole && all || !whole && s.TreeMore == 0 && (all || s.Tree != "") {
+				if !whole && all && s.Tree == "" && strings.Contains(s.Output, "\nM ") {
+					files = append(files, named...) // (perhaps a move, whose output doesn't list what it took away)
+				}
 				named = files
 			}
-			if !whole && s.TreeMore == 0 { // (its output doesn't list what a move took away)
+			if !whole && s.TreeMore == 0 && (!all || strings.Contains(s.Output, "\nM ")) {
 				moved = s.TreeChanged
 			}
 		}

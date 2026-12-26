@@ -864,6 +864,14 @@ func TestTesterOwnChanges(t *testing.T) {
 			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "b", "app/main.go")
 			longPatch(s, id, "/work/.scratch/x.go", "", "b")
 		}, ""},
+		{"a long patch to a scratch file, after the agent's shell command", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "b", "app/main.go")
+		}, ""},
+		{"a long patch that may move a file away, with no fingerprint", func(s *stageRig, id string) {
+			s.changed("app/mv.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go", "M .scratch/mv.go"), "")
+		}, "apply_patch"},
 		{"a long patch to a scratch file, with no fingerprint, after the agent's edit", func(s *stageRig, id string) {
 			s.edit(s.agent.ID, "app/main.go")
 			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "")
