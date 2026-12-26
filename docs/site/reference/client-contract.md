@@ -124,7 +124,7 @@ answers `426 Upgrade Required` with
 versions (other methods on them don't). `/machine/…` never answers 426: machines are matched by
 `protocol` and build. Without the header (or with a value that isn't a whole number) the request
 is served as before. `swbctl` and the desktop send it on every request and the event stream
-(the desktop: `Switchboard-Client-Api: 3`); Android sends its `SERVER_API` on every request
+(the desktop: `Switchboard-Client-Api: 4`); Android sends its `SERVER_API` on every request
 too (since 1.0.0). Both apps follow the same rules:
 
 - `GET /whoami` goes first, before anything else is loaded. Its `api` and `api_min` decide the
@@ -188,7 +188,7 @@ Servers older than the network modes answer without `network`: hide the section.
 
 <!-- source: internal/api/api.go (whoami); internal/api/network.go (Network.Summary); internal/listen/status.go; internal/api/update.go:70-73; Sh1d0w/switchboard:src/ServerPane.qml -->
 
-The desktop compares API levels, not versions (`Backend::compareApi`): it speaks `C = 3` and works with servers from `C_min = 1` on, against the server's `api_min`..`api` from `/whoami` (no `api_min`: `api_min = api`, while a present `api_min` of 0 is taken as given; no `api`, or one ≤ 0: no comparison):
+The desktop compares API levels, not versions (`Backend::compareApi`): it speaks `C = 4` and works with servers from `C_min = 1` on, against the server's `api_min`..`api` from `/whoami` (no `api_min`: `api_min = api`, while a present `api_min` of 0 is taken as given; no `api`, or one ≤ 0: no comparison):
 
 - `C < api_min`: `app-too-old`. `api < C_min`: `server-too-old`.
 - `C < api`: `app-older`. `api < C`: `server-older`. Equal: `same`.
@@ -221,6 +221,7 @@ The API levels so far:
 | 1 | 2026-11-30 | (the first level) |
 | 2 | 2026-12-08 | `@model` in a chat other than the coordinator asks a **consult agent** instead of switching the chat's model (no `handoff` for it): threads carry `consult` (`handover`, `working`, `ended`); the events `consult`, `consult_ack`, `consult_changes`, `consult_freed`; `POST /threads/{id}/end-consult`; an ended consult refuses messages and un-archiving. See [Consult agents](#consult-agents). |
 | 3 | 2026-12-24 | A project's [stage agents](../concepts/stage-agents.md): `stages` on projects and `PATCH /projects/{id}`; `advisor` stays as the advisor stage's model, and the server has no default advisor. See [The API levels so far](./versions.md#the-api-levels-so-far). |
+| 4 | 2026-12-24 | The agent model's effort: `default_agent_effort` on projects, `POST /projects` and `PATCH /projects/{id}`, a level `default_agent_model` takes. Shown from this level on; an older server ignores the field. See [The API levels so far](./versions.md#the-api-levels-so-far). |
 
 <!-- source: Sh1d0w/switchboard:src/backend.cpp (compareApi, serverUpdate, updateServer, updateRefusal, tooOld); Sh1d0w/switchboard:src/backend.h (clientApi, clientApiMin); Sh1d0w/switchboard:src/semver.cpp; Sh1d0w/switchboard:src/ServerPane.qml; Sh1d0w/switchboard:src/VersionBlock.qml; Sh1d0w/switchboard:src/Sidebar.qml; scripts/version.sh; internal/api/update.go; internal/api/compat.go; docs/site/reference/versions.md -->
 
