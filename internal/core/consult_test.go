@@ -389,15 +389,19 @@ func priorWorkSeed(t *testing.T, e *Engine, lead, agent *store.Thread) {
 	emit("user_message", map[string]any{"text": "Keep the old keys readable for one release."})
 	emit("agent_message", map[string]any{"from": lead.ID, "to": agent.ID, "kind": "agent", "text": "Android reads the same keys."})
 	emit("agent_message", map[string]any{"from": agent.ID, "to": lead.ID, "kind": "agent", "text": "Noted."})
-	call := func(title, status, input string) {
-		emit("tool_call", map[string]any{"title": title, "status": status, "input": input, "output": "OUTPUT"})
+	call := func(title, kind, status, input string) {
+		emit("tool_call", map[string]any{"title": title, "kind": kind, "status": status, "input": input, "output": "OUTPUT"})
 	}
-	call("read", "completed", `{"filePath":"/work/app/early.go"}`)
-	call("go test ./cache", "failed", `{"command":"go test ./cache"}`)
+	call("read", "read", "completed", `{"filePath":"/work/app/early.go"}`)
+	call("go test ./cache", "execute", "failed", `{"command":"go test ./cache"}`)
+	call("grep", "search", "completed", `{"pattern":"Key\\(","path":"/work/app"}`)
+	call("edit", "other", "completed", `{"filePath":"/work/app/early.go","oldString":"a","newString":"b"}`)
+	call("apply_patch", "edit", "completed", `{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n@@\n-a\n+b\n*** Add File: app/b.go\n+c\n*** End Patch"}`)
 	for i := range 45 {
-		call("read", "completed", fmt.Sprintf(`{"filePath":"/work/app/f%02d.go"}`, i))
+		call("read", "read", "completed", fmt.Sprintf(`{"filePath":"/work/app/pkg/f%02d.go"}`, i))
 	}
-	call("read", "completed", `{"filePath":"/work/app/f44.go"}`)
+	call("read", "read", "completed", `{"filePath":"/work/app/pkg/f00.go"}`)
+	emit("tool_call", map[string]any{"title": "make lint", "kind": "execute", "status": "completed", "exit": 2, "input": `{"command":"make lint"}`})
 	for i := range 12 {
 		emit("assistant_text", map[string]any{"text": fmt.Sprintf("Note %d.", i)})
 	}
@@ -412,7 +416,8 @@ var priorWorkParts = []string{
 	"## Its task, as given\n\nMake the cache per project. Don't touch the store's schema.\n",
 	"User: Keep the old keys readable for one release.", "Its coordinator: Android reads the same keys.",
 	"[x] Find the keys\n[>] Key by project\n[ ] Migrate\n[-] A second cache\n", "[ ] Seventh open one\n",
-	"- read /work/app/early.go\n- go test ./cache (failed)\n- read /work/app/f00.go\n", "- read /work/app/f44.go (×2)\n",
+	"- read /work/app/: early.go\n- go test ./cache (failed)\n- grep Key\\( /work/app\n- edit /work/app/: early.go\n- edit app/: a.go, b.go\n- read /work/app/pkg/: f01.go, f02.go, ",
+	", f43.go, f44.go, f00.go\n- make lint (exit 2)\n",
 }
 
 func wantParts(t *testing.T, what, body string, parts []string) {
@@ -456,8 +461,8 @@ func TestConsultGetsPriorWork(t *testing.T) {
 	e.launchConsult(c.ID, "it's flaky", "")
 	body := taskMail(t, e, c.ID)
 	wantParts(t, "the consult's message", body, append([]string{"it's flaky"}, priorWorkParts...))
-	if strings.Contains(body, "OUTPUT") {
-		t.Error("the calls came with their output")
+	if strings.Contains(body, "OUTPUT") || strings.Contains(body, "Its latest steps") {
+		t.Error("the calls came with their output, or twice")
 	}
 
 	// a plain chat has no task given to it: its first messages are; a consult's is its request
@@ -497,10 +502,13 @@ func TestConsultPriorWorkBudgets(t *testing.T) {
 		emit("user_message", map[string]any{"text": long(fmt.Sprintf("message%02d", i), 5000)})
 	}
 	emit("user_message", map[string]any{"text": strings.Repeat("y", 1985) + "hunter2-hunter2" + strings.Repeat("y", 3000)}) // (across the cut)
-	for i := range 6000 {                                                                                                   // (more than one read of the store's)
+	for i := range 500 {
+		emit("tool_call", map[string]any{"title": "read", "kind": "read", "status": "completed", "input": fmt.Sprintf(`{"path":"/work/app/file%03d.go"}`, i)})
+	}
+	for i := range 6000 { // (more than one read of the store's)
 		emit("tool_call", map[string]any{"title": "bash", "status": "completed", "input": fmt.Sprintf(`{"command":"run%04d %s"}`, i, long("cmd", 300))})
 	}
-	emit("tool_call", map[string]any{"title": strings.Repeat("y", 112) + "hunter2-hunter2", "status": "completed"})
+	emit("tool_call", map[string]any{"title": "bash", "status": "completed", "input": `{"command":"` + strings.Repeat("y", 94) + `hunter2-hunter2` + strings.Repeat("y", 100) + `"}`})
 	emit("assistant_text", map[string]any{"text": long("said", 5000)})
 	var todos []todoItem
 	for i := range 200 {
@@ -526,7 +534,7 @@ func TestConsultPriorWorkBudgets(t *testing.T) {
 	part("Its task", 12050, "START-task", "END-task", " characters left out)…")
 	part("What the user", 12050, "START-message00", "END-message00", "END-message29", " characters left out)…", " messages left out)…")
 	part("Its todos", 8050, "START-todo000", "END-todo000", "END-todo199", " characters left out)…", " todos left out)…")
-	part("What it read", 8050, "run0000 START-cmd", "run5999 START-cmd", "END-cmd", " characters left out)…", " calls left out)…")
+	part("What it read", 8050, "- read /work/app/: file000.go, ", " files left out)…, ", ", file499.go\n", "run0000 START-cmd", "run5999 START-cmd", "END-cmd", " characters left out)…", " calls left out)…")
 	part("Its recent conversation", 9700, "START-said", "END-said", " characters left out)…")
 	if strings.Contains(body, "hunter2") || strings.Contains(body, "yhun") {
 		t.Error("a secret, or the start of one, came through a cut")
@@ -542,7 +550,7 @@ func TestConsultPriorWorkStartsAtTheLastClear(t *testing.T) {
 		}
 	}
 	art("Old findings")
-	old := []string{"per project", "Keep the old keys", "Android reads", "/work/app/", "go test ./cache", "Find the keys", "Note 1", "Old findings"}
+	old := []string{"per project", "Keep the old keys", "Android reads", "/work/app/", "go test ./cache", "Find the keys", "make lint", "Note 1", "Old findings"}
 	gone := func(when string) string {
 		t.Helper()
 		body := askStage(t, e, agent, stagePlanner, "plan it")
@@ -554,9 +562,7 @@ func TestConsultPriorWorkStartsAtTheLastClear(t *testing.T) {
 		return body
 	}
 	_ = e.st.SetSetting(clearingKey(agent.ID), "1") // (asked for, its line not written yet)
-	if body := gone("a clear under way"); strings.Contains(body, "Its latest steps") {
-		t.Error("a clear under way: steps from before it")
-	}
+	gone("a clear under way")
 	if !e.finishClearing(agent.ID) {
 		t.Fatal("not cleared")
 	}
@@ -566,9 +572,9 @@ func TestConsultPriorWorkStartsAtTheLastClear(t *testing.T) {
 		return time.Now().UnixMilli() > evs[0].TS
 	})
 	e.Emit(agent.ProjectID, agent.ID, "user_message", map[string]any{"text": "Now the logs."}, false)
-	e.Emit(agent.ProjectID, agent.ID, "tool_call", map[string]any{"title": "read", "status": "completed", "input": `{"filePath":"/work/app2/log.go"}`}, false)
+	e.Emit(agent.ProjectID, agent.ID, "tool_call", map[string]any{"title": "read", "kind": "read", "status": "completed", "input": `{"filePath":"/work/app2/log.go"}`}, false)
 	art("New findings")
-	wantParts(t, "after the clear", gone("work after the clear"), []string{"Its context was cleared", "User: Now the logs.", "- read /work/app2/log.go", "  - read (completed)", "New findings"})
+	wantParts(t, "after the clear", gone("work after the clear"), []string{"Its context was cleared", "User: Now the logs.", "- read /work/app2/: log.go", "New findings"})
 }
 
 // What the tester, the reviewer and a consult an agent asked get stays the latest of the chat.
@@ -576,7 +582,7 @@ func TestOtherConsultsKeepTheShortRecord(t *testing.T) {
 	e, _, lead, agent := consultSetup(t)
 	priorWorkSeed(t, e, lead, agent)
 	var steps, notes strings.Builder
-	steps.WriteString(strings.Repeat("  - read (completed)\n", 12))
+	steps.WriteString(strings.Repeat("  - read (completed)\n", 11) + "  - make lint (completed)\n")
 	for i := 2; i < 12; i++ {
 		fmt.Fprintf(&notes, "ASSISTANT: Note %d.\n\n", i)
 	}
@@ -614,14 +620,15 @@ Work on it in /work, the same workspace as that chat (it keeps working there too
 	// the advisor's brief, which shares the helpers
 	e.Emit(agent.ProjectID, agent.ID, "advice", map[string]any{"question": "q", "advice": "a"}, false)
 	brief := e.advisorBrief(agent, "asked", "Is it sound?", "", "", "")
-	calls := "- read /work/app/early.go\n- go test ./cache go test ./cache (failed)\n"
-	for i := range 44 {
-		calls += fmt.Sprintf("- read /work/app/f%02d.go\n", i)
+	calls := "- read /work/app/early.go\n- go test ./cache go test ./cache (failed)\n- grep /work/app\n- edit /work/app/early.go\n" +
+		"- apply_patch {\"patchText\":\"*** Begin Patch\\n*** Update File: app/a.go\\n@@\\n-a\\n+b\\n*** Add File: app/b.go\\n+c\\n…\n"
+	for i := 1; i < 45; i++ {
+		calls += fmt.Sprintf("- read /work/app/pkg/f%02d.go\n", i)
 	}
 	wantParts(t, "the advisor's brief", brief, []string{
 		"(oldest first)\n\nUser: Keep the old keys readable for one release.\n\nIts coordinator: Android reads the same keys.\n\n## Its todo list\n\n" +
 			"[x] Find the keys\n[>] Key by project\n[ ] Migrate\n[-] A second cache\n[ ] t5\n[ ] t6\n[ ] t7\n[ ] Seventh open one\n\n## ",
-		"whole outputs)\n\n" + calls + "- read /work/app/f44.go (×2)\n\n## ",
+		"whole outputs)\n\n" + calls + "- read /work/app/pkg/f00.go (×2)\n- make lint make lint\n\n## ",
 	})
 }
 

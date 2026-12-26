@@ -58,8 +58,7 @@ chat found doesn't depend on its summary alone:
 | The chat's task, as given to it | 12,000 characters |
 | What you and its coordinator told it | 12,000 characters, 3,000 a message |
 | Its todos, each with its state | 8,000 characters, 300 a todo |
-| The files it read and changed, its searches and commands, each once | 8,000 characters, 160 a call; no output |
-| Its latest 12 steps | titles |
+| The files it read and changed, by folder, and its searches and commands, each once | 8,000 characters, 2,000 a folder, 160 a call; no output |
 | Its last 10 messages, sent and received | 9,000 characters, 1,500 a message |
 
 - **A part that doesn't fit keeps its start and its end**, and says how much was left out between.

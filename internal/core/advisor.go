@@ -742,6 +742,14 @@ func (l *callList) add(line string) {
 	l.calls = append(l.calls, c)
 }
 
+func (l *callList) names() []string {
+	var out []string
+	for _, c := range l.calls {
+		out = append(out, c.line)
+	}
+	return out
+}
+
 func (l *callList) lines() []string {
 	var out []string
 	for _, c := range l.calls {

@@ -6,8 +6,8 @@ package core
 //
 //   - Handover. The chat that asked (the asker) is told and hands over a summary of its work
 //     (hand_over). Switchboard always adds the facts from its record: the user's words as they
-//     wrote them, the chat's branch, artifacts, recent conversation and steps, and (fullRecord)
-//     its task, what it was told, its todos and calls. An asker that doesn't hand over
+//     wrote them, the chat's branch, artifacts, recent conversation, and its latest steps or
+//     (fullRecord) its task, what it was told, its todos and calls. An asker that doesn't hand over
 //     (consultHandoverWait, its turn ended without it, it failed or the user stopped it) is
 //     passed by: the consult starts on the record alone, and both chats say so (D4).
 //   - Same container. The consult runs as a second runner (a "guest") in the container of the
@@ -711,12 +711,6 @@ func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary,
 			b.WriteString("- Its context was cleared: only what came after that is here.\n")
 		}
 	}
-	before := func(ev store.Event) bool { return ev.ID <= since }
-	mask, cut := func(s string) string { return s }, clip
-	if full {
-		mask = e.masker(asker.ProjectID)
-		cut = func(s string, n int) string { return clipKeep(mask(s), n) }
-	}
 	if host, err := e.hostOf(c); err == nil && host.Branch != "" {
 		fmt.Fprintf(&b, "- Branch: `%s` (checked out in /work; leave it so).\n", host.Branch)
 	}
@@ -734,22 +728,25 @@ func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary,
 			fmt.Fprintf(&b, "- Its artifacts: %s.\n", strings.Join(names, ", "))
 		}
 	}
-	if evs, err := e.st.RecentEvents(asker.ID, []string{"tool_call"}, 12); err == nil && len(evs) > 0 && !before(evs[len(evs)-1]) {
+	if evs, err := e.st.RecentEvents(asker.ID, []string{"tool_call"}, 12); !full && err == nil && len(evs) > 0 {
 		b.WriteString("- Its latest steps:\n")
 		for _, ev := range evs {
 			var s toolStep
-			if !before(ev) && json.Unmarshal(ev.Payload, &s) == nil && s.Title != "" {
-				fmt.Fprintf(&b, "  - %s (%s)\n", stateLine(mask(s.Title), 120), s.Status)
+			if json.Unmarshal(ev.Payload, &s) == nil && s.Title != "" {
+				fmt.Fprintf(&b, "  - %s (%s)\n", stateLine(s.Title, 120), s.Status)
 			}
 		}
 	}
+	cut := clip
 	if full {
 		b.WriteString(e.priorWork(asker, since))
+		mask := e.masker(asker.ProjectID)
+		cut = func(s string, n int) string { return clipKeep(mask(s), n) }
 	}
 	if evs, err := e.st.RecentEvents(asker.ID, []string{"user_message", "assistant_text", "agent_message", contextCleared}, 10); err == nil && len(evs) > 0 {
 		var lines []string
 		for _, ev := range evs {
-			if before(ev) {
+			if ev.ID <= since {
 				continue
 			}
 			var p map[string]any
@@ -798,6 +795,7 @@ const (
 	recordTodo         = 300
 	recordCalls        = 8000
 	recordCall         = 160
+	recordFiles        = 2000 // (of one folder)
 	recordConversation = 9000
 )
 
@@ -831,7 +829,7 @@ func (e *Engine) priorWork(t *store.Thread, since int64) string {
 	line := func(s string, n int) string { return stateLine(clipKeep(mask(s), n), 2*n) }
 	var task string
 	var told, todos []string
-	var calls callList
+	calls := workCalls{line: func(s string) string { return line(s, recordCall) }, files: map[string]*callList{}}
 	err := e.eachEvent(t.ID, since, func(ev store.Event) {
 		switch ev.Type {
 		case "user_message", "agent_message":
@@ -851,18 +849,7 @@ func (e *Engine) priorWork(t *store.Thread, since int64) string {
 		case "tool_call":
 			var s toolStep
 			_ = json.Unmarshal(ev.Payload, &s)
-			_, on := callOn(s.Input)
-			if on == "" {
-				return
-			}
-			if strings.Contains(s.Title, on) { // (a shell call's title is its command)
-				on = ""
-			}
-			call := line(s.Title+" "+on, recordCall)
-			if s.Status == "failed" {
-				call += " (failed)"
-			}
-			calls.add(call)
+			calls.add(s)
 		}
 	})
 	if !e.clearing(t.ID) {
@@ -885,6 +872,74 @@ func (e *Engine) priorWork(t *store.Thread, since int64) string {
 	section("What it read, searched, ran and changed (each call once, by its latest use; without the output)", fitLines(calls.lines(), "\n", recordCalls, "calls"))
 	return b.String()
 }
+
+// workCalls are a chat's calls for its record: the files it read or edited by folder, and its
+// searches and commands, each once.
+type workCalls struct {
+	line  func(string) string // a call's text, masked and cut
+	calls callList
+	files map[string]*callList // "read /work/app/:" → its files
+}
+
+func (w *workCalls) add(s toolStep) {
+	in, on := callOn(s.Input)
+	failed := ""
+	if s.Exit != nil && *s.Exit != 0 {
+		failed = fmt.Sprintf(" (exit %d)", *s.Exit)
+	} else if s.Status == "failed" {
+		failed = " (failed)"
+	}
+	if parseInput(s.Input).isEdit(s.Kind) {
+		if ms := patchedFile.FindAllStringSubmatch(s.Input, -1); len(ms) > 0 {
+			for _, m := range ms {
+				w.file("edit", m[1], failed)
+			}
+		} else {
+			w.file("edit", on, failed)
+		}
+		return
+	}
+	if s.Kind == "read" {
+		w.file("read", on, failed)
+		return
+	}
+	if on == "" {
+		return
+	}
+	if p, _ := in["pattern"].(string); p != on { // (a search in a path)
+		on = strings.TrimSpace(p + " " + on)
+	}
+	if strings.Contains(s.Title, on) { // (a shell call's title is its command)
+		on = ""
+	}
+	w.calls.add(w.line(s.Title+" "+on) + failed)
+}
+
+func (w *workCalls) file(verb, path, failed string) {
+	if path == "" {
+		return
+	}
+	dir, name := filepath.Split(path)
+	folder := w.line(verb+" "+dir) + failed + ":"
+	if w.files[folder] == nil {
+		w.files[folder] = &callList{}
+	}
+	w.files[folder].add(w.line(name))
+	w.calls.add(folder)
+}
+
+func (w *workCalls) lines() []string {
+	lines := w.calls.lines()
+	for i, c := range w.calls.calls {
+		if fs := w.files[c.line]; fs != nil {
+			lines[i] = "- " + c.line + " " + fitLines(fs.names(), ", ", recordFiles, "files")
+		}
+	}
+	return lines
+}
+
+// patchedFile: a file a patch names, in a call's input as recorded (JSON, which may be cut).
+var patchedFile = lazyRegexp(`\*\*\* (?:Add|Update|Delete) File: ([^"\\]+)`)
 
 // eachEvent visits a chat's events after since, oldest first, without tool calls' output.
 func (e *Engine) eachEvent(id string, since int64, visit func(store.Event)) error {

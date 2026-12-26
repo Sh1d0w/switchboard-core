@@ -1046,7 +1046,7 @@ func TestPlannerStartsOnThePriorWork(t *testing.T) {
 	id := s.mustAsk(t, stagePlanner)
 	body := taskMail(t, s.e, id)
 	wantParts(t, "the planner's message", body, []string{"asked you to do this", "\n\nlook at the change\n\n", "## Its task, as given\n\nAdd it\n",
-		"User: go on", "- app/early.go /work/app/early.go\n"})
+		"User: go on", "- edit /work/app/: early.go, f00.go, "})
 	if !strings.HasPrefix(body, strings.TrimSpace(prompt("stage-planner"))+"\n\n") || !strings.Contains(body, "Name in the report what the handover lacks") {
 		t.Errorf("its instructions aren't first, or don't ask what's missing:\n%s", body)
 	}
