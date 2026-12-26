@@ -259,7 +259,7 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 		// stop it: agents set timers (switchboard_set_timer) and ask for automations instead
 		"automations": false,
 		// pinned: generic tool results stay at OpenCode's 51,200 B / 2,000 lines (never raised);
-		// its [showing …] marker is kept in the record (runner/toolcall.ts recordOutput)
+		// its […; full output saved to …] marker is kept in the record (runner/toolcall.ts recordOutput)
 		"tool_output": map[string]any{"max_bytes": toolOutputMaxBytes, "max_lines": toolOutputMaxLines},
 		// skill: OpenCode's own skills come from files an agent can write (the workspace, its
 		// home); Switchboard's skill tool serves the project's instead
