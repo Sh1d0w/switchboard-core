@@ -536,30 +536,17 @@ func (led *runLedger) consultChanged(files []string, id int64, by string) {
 	led.ChangeStep, led.ChangeID, led.Runs, led.ChangeCmd, led.MovedAfter, led.ChangeByGit = led.Steps, id, nil, "", false, false
 }
 
-// took notes the code a change's own call wrote, tests aside. A call that is neither an edit nor
-// a command that writes (the todo list) only noticed what another writer of the work tree did.
+// took notes the code a change's own call wrote, tests aside; any other call only noticed another writer's.
 func (led *runLedger) took(s toolStep, c workChange) {
-	var named, moved []string // the files an edit names; those that changed as the call ran
-	// Whether the fingerprint says what changed: a turn's first has nothing to compare with when
-	// the one at its start was skipped.
-	compared := c.measured || len(s.TreeChanged) > 0 || s.TreeMore > 0
+	var named, moved []string                                          // the files an edit names; those that changed as the call ran
+	compared := c.measured || len(s.TreeChanged) > 0 || s.TreeMore > 0 // (not a turn's first fingerprint after a skipped one)
 	switch {
 	case c.edit:
 		named = []string{editPath(s.Title, s.Input)}
 		if patchArg.MatchString(s.Input) {
-			whole := parseInput(s.Input).ok
-			files, all := patchWrote(s, whole)
-			if whole && all || !whole && s.TreeMore == 0 && (all || compared) {
-				if !whole && all && !compared && strings.Contains(s.Output, "\nM ") {
-					files = append(files, named...) // (perhaps a move, whose output doesn't list what it took away)
-				}
-				named = files
-			}
-			if !whole && s.TreeMore == 0 && (!all || strings.Contains(s.Output, "\nM ")) {
-				moved = s.TreeChanged
-			}
+			named, moved = patchFiles(s, compared)
 		}
-		if s.Status != "completed" && s.TreeMore == 0 { // (it wrote those of its files that did change, if any)
+		if s.Status != "completed" && s.TreeMore == 0 { // (it may have written before it failed: those of its files that did change)
 			for _, f := range named {
 				if (workState{own: map[string]bool{workFile(f): true}}).owns(s.TreeChanged) {
 					moved = append(moved, f)
@@ -577,7 +564,7 @@ func (led *runLedger) took(s toolStep, c workChange) {
 	note := func(to *[]string, files []string) {
 		for _, f := range files {
 			if changesCode(f) && !notCodePath(f) && !testFile.MatchString(f) && !testName.MatchString(f) && !hasPath(*to, f) {
-				*to = append(*to, f)
+				*to = append(*to, strings.TrimPrefix(f, "/work/"))
 			}
 		}
 	}
@@ -586,9 +573,28 @@ func (led *runLedger) took(s toolStep, c workChange) {
 	note(&led.wrote, moved)
 }
 
-// patchWrote: the files a patch names, and whether that's all of them: its input is cut when it's
-// long, but its output lists them too (OpenCode's "Success. Updated the following files:", then
-// "M app/x.go" lines; the runner's "diff /work/app/x.go" lines follow).
+// patchFiles: the files a patch names, its title when its record can't say, and those that changed as it ran when they may be its own.
+func patchFiles(s toolStep, compared bool) (named, moved []string) {
+	title := []string{editPath(s.Title, s.Input)}
+	whole := parseInput(s.Input).ok
+	files, all := patchWrote(s, whole)
+	mayMove := strings.Contains(s.Output, "\nM ") // (a move's output doesn't list what it took away)
+	switch {
+	case whole && all:
+		return files, nil
+	case whole, s.TreeMore > 0:
+		return title, nil
+	case all && !mayMove:
+		return files, nil
+	case compared:
+		return files, s.TreeChanged
+	case all:
+		return append(files, title...), nil
+	}
+	return title, nil
+}
+
+// patchWrote: the files a patch names, and whether that's all of them (its output lists them when its long input is cut).
 func patchWrote(s toolStep, whole bool) (files []string, all bool) {
 	for _, f := range patchedFiles(s.Input, whole) {
 		files = append(files, workFile(f))
@@ -597,14 +603,14 @@ func patchWrote(s toolStep, whole bool) (files []string, all bool) {
 		return files, true
 	}
 	_, list, ok := strings.Cut(s.Output, "Updated the following files:\n")
-	list, _, _ = strings.Cut(list, "\ndiff ")
-	list, _, _ = strings.Cut(list, "\n\n") // (a note of Switchboard's)
-	if !ok {
+	list, _, _ = strings.Cut(list, "\ndiff ")  // (the runner's lines)
+	if !ok || strings.Contains(list, "\n…(") { // (the runner cut the list)
 		return files, false
 	}
+	list, _, _ = strings.Cut(list, "\n\n") // (a note of Switchboard's)
 	named := files
 	for _, l := range strings.Split(strings.TrimSpace(list), "\n") {
-		if len(l) < 3 || !strings.Contains("AMD", l[:1]) || l[1] != ' ' { // (cut, too)
+		if len(l) < 3 || !strings.Contains("AMD", l[:1]) || l[1] != ' ' {
 			return files, false
 		}
 		named = append(named, workFile(l[2:]))
@@ -625,8 +631,7 @@ func patchDone(output string) (files []string) {
 	return files
 }
 
-// mayHaveMoved: what a patch that failed halfway may have moved away, since it lists a move only by
-// where the file went: the files it names, or its title when its input is cut.
+// mayHaveMoved: what a patch that failed halfway may have moved away: its error names only where a file went.
 func mayHaveMoved(s toolStep) []string {
 	if !parseInput(s.Input).ok {
 		return []string{editPath(s.Title, s.Input)}
@@ -638,8 +643,7 @@ func mayHaveMoved(s toolStep) []string {
 	return files
 }
 
-// workFile: a file as the work tree's fingerprint names it ("app/x.go"), or its whole path outside
-// the repositories; an edit tool's relative path starts at /work.
+// workFile: a file as the work tree's fingerprint names it ("app/x.go"), or its whole path outside the repositories.
 func workFile(p string) string {
 	if !strings.HasPrefix(p, "/") {
 		p = path.Join("/work", p)

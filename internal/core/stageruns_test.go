@@ -937,6 +937,14 @@ func TestTesterOwnChanges(t *testing.T) {
 			s.changed("app/mv.go")
 			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go", "M .scratch/mv.go"), "b")
 		}, "apply_patch"},
+		{"a long patch, its output cut right after a line", func(s *stageRig, id string) {
+			s.changed("app/product.go")
+			longPatch(s, id, "/work/.scratch/x.go", "Success. Updated the following files:\nA .scratch/x.go\n\n…(900 more chars)…\ndiff /work/.scratch/y.go", "b", "app/product.go")
+		}, "app/product.go"},
+		{"a long patch, its output cut right after a line, with no fingerprint", func(s *stageRig, id string) {
+			s.changed("app/product.go")
+			longPatch(s, id, "/work/.scratch/x.go", "Success. Updated the following files:\nA .scratch/x.go\n\n…(900 more chars)…\nA .scratch/y.go\ndiff /work/.scratch/y.go", "")
+		}, "apply_patch"},
 		{"a long patch cut in its output too, the first fingerprint skipped", func(s *stageRig, id string) {
 			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree_skipped": "timeout"}, false)
 			s.changed("app/z.go")
@@ -974,14 +982,14 @@ func TestTesterOwnChanges(t *testing.T) {
 		{"its edit of the file the agent edits", func(s *stageRig, id string) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.edit(id, "app/main.go")
-		}, "/work/app/main.go"},
+		}, "app/main.go"},
 		{"its command, noticed by the agent's", func(s *stageRig, id string) {
 			s.changed("app/main.go")
 			s.step(id, map[string]any{"title": "sed -i s/a/b/ /work/app/main.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
 			s.todos(s.agent.ID, "a")
 			s.step(s.agent.ID, map[string]any{"title": "sed -i s/a/b/ /work/app/x_test.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
 		}, "app/main.go"},
-		{"its edit, then its todo list", func(s *stageRig, id string) { s.edit(id, "app/main.go"); s.todos(id, "b", "app/main.go") }, "/work/app/main.go"},
+		{"its edit, then its todo list", func(s *stageRig, id string) { s.edit(id, "app/main.go"); s.todos(id, "b", "app/main.go") }, "app/main.go"},
 		{"its patch", func(s *stageRig, id string) {
 			s.changed("app/main.go")
 			patch(s, id, "app/main.go", "b", "app/main.go")
