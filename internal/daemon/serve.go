@@ -49,7 +49,7 @@ func Serve(args []string) error {
 	run := fs.String("run", runDefault, "runtime directory for sockets (tmpfs, short path)")
 	repo := fs.String("repo", "", "use runner/ and images/ from this Switchboard checkout instead of the built-in ones (development)")
 	idle := fs.Duration("idle-stop", 30*time.Minute, "stop chat containers idle this long")
-	allowUnsigned := fs.Bool("allow-unsigned-updates", false, "a development build installs any uploaded update, unsigned too, from any caller (development; a release build ignores it)")
+	allowUnsigned := fs.Bool("allow-unsigned-updates", false, "a development build installs any uploaded update, unsigned too (development; a release build ignores it)")
 	authMode := fs.String("auth", "", "device auth mode: locked or enforced (empty: keep the stored one; a new server is locked until its first claim)")
 	grace := fs.String("grace", "", "ignored: the grace period was removed")
 	if err := parseFlags(fs, args); err != nil {
