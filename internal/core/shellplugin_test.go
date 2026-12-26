@@ -11,7 +11,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -97,10 +96,10 @@ func runShellCall(t *testing.T, bin, command string, env []string) (stub *shellC
 	_ = os.WriteFile(filepath.Join(cfg, "opencode.json"), b, 0o644)
 	work := filepath.Join(home, "work")
 	_ = os.MkdirAll(work, 0o755)
-	env = append(slices.Clone(env),
+	env = append(append([]string{"NO_COLOR=1"}, env...),
 		"HOME="+home, "XDG_CONFIG_HOME="+filepath.Join(home, ".config"),
 		"XDG_DATA_HOME="+filepath.Join(home, ".local", "share"), "XDG_CACHE_HOME="+filepath.Join(home, ".cache"),
-		"OPENCODE_DISABLE_MODELS_FETCH=1", "OPENCODE_DISABLE_AUTOUPDATE=1", "NO_COLOR=1")
+		"OPENCODE_DISABLE_MODELS_FETCH=1", "OPENCODE_DISABLE_AUTOUPDATE=1")
 
 	c := startACP(t, bin, env, work)
 	if _, err := c.request("initialize", map[string]any{"protocolVersion": 1,
@@ -138,7 +137,6 @@ func TestShellCommandsKeepTheProjectsVariables(t *testing.T) {
 	for k, v := range want {
 		env = append(env, k+"="+v)
 	}
-	want["NO_COLOR"] = "1" // (runShellCall's)
 	stub, home := runShellCall(t, bin, `env -0 > "$HOME/env"`, env)
 	b, err := os.ReadFile(filepath.Join(home, "env"))
 	if err != nil {
