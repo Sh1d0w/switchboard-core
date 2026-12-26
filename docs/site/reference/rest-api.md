@@ -560,7 +560,7 @@ first, each with the agents that are deleted along with it (never a project's ma
 }
 ```
 
-- `updated`: archived or last active, whichever is later. `role` and `automation` (the id of the one whose run it was) are there when it has them.
+- `updated`: archived or last active, whichever is later. `role`, `consult` (as `GET /threads` has it) and `automation` (the id of the one whose run it was) are there when it has them.
 - `agents`, `artifacts` and `pulls` count the whole tree's.
 - `holds.state`: `clear` (nothing to lose), `holds` (`unsaved`: files or commits only its workspace has; `unmerged`: the repositories with work that's nowhere else), `checking` (its branch is being compared) or `unknown` (can't tell; `reason` says why).
 - The list never waits for git. `checking` counts the chats still being compared; what's found goes out as `archived_holds` events. After a server restart the branches are compared again.

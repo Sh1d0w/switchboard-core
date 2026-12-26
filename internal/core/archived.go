@@ -58,6 +58,7 @@ type ArchivedChat struct {
 	ParentID   string         `json:"parent_id,omitempty"`
 	Kind       string         `json:"kind"`
 	Role       string         `json:"role,omitempty"`
+	Consult    string         `json:"consult,omitempty"`
 	Title      string         `json:"title"`
 	Automation string         `json:"automation,omitempty"`
 	Updated    int64          `json:"updated"` // archived or last active, whichever is later
@@ -295,7 +296,7 @@ func (e *Engine) Archived(projectID string) (*ArchivedView, error) {
 		for i := 0; i < len(all); i++ {
 			all = append(all, kids[all[i].ID]...)
 		}
-		c := ArchivedChat{ID: t.ID, ProjectID: t.ProjectID, ParentID: t.ParentID, Kind: t.Kind, Role: t.Role, Title: t.Title,
+		c := ArchivedChat{ID: t.ID, ProjectID: t.ProjectID, ParentID: t.ParentID, Kind: t.Kind, Role: t.Role, Consult: t.Consult, Title: t.Title,
 			Automation: t.Automation, Updated: t.Updated, Agents: len(all) - 1, Pulls: []ArchivedPull{}}
 		for _, x := range all {
 			c.Artifacts += artifacts[x.ID]
@@ -440,14 +441,14 @@ func (e *Engine) runArchiveChecks() {
 		if left == 0 {
 			return
 		}
-		h, err := e.checkArchivedChat(id, failed < archiveGiveUp)
+		h, ok, err := e.checkArchivedChat(id, failed < archiveGiveUp)
 		a.mu.Lock()
 		delete(a.queued, id)
 		a.mu.Unlock()
 		switch {
 		case err == nil:
 			news = append(news, HoldsNews{id, h})
-			if failed++; h.State != holdsUnknown {
+			if failed++; ok {
 				failed = 0
 			}
 		case !errors.Is(err, errChatDeleted) && !errors.Is(err, store.ErrNotFound):
@@ -456,26 +457,32 @@ func (e *Engine) runArchiveChecks() {
 	}
 }
 
-func (e *Engine) checkArchivedChat(id string, compare bool) (Holds, error) {
+// checkArchivedChat compares a chat's branches (compare false: gives up on it) and says what it
+// holds; ok: they could be compared.
+func (e *Engine) checkArchivedChat(id string, compare bool) (h Holds, ok bool, err error) {
 	t, err := e.st.Thread(id)
 	if err != nil {
-		return Holds{}, err
+		return h, false, err
 	}
 	all, err := e.subtree(t)
 	if err != nil {
-		return Holds{}, err
+		return h, false, err
 	}
-	if !compare {
+	if compare {
+		_, err = e.checkTree(e.bgCtx, all)
+		if errors.Is(err, errChatDeleted) {
+			return h, false, err
+		} else if err != nil {
+			log.Printf("archived chat %s: can't check its branch: %v", id, err)
+		}
+		ok = err == nil
+	} else {
 		tips, err := e.treeTips(all, e.newRefReader())
 		if err != nil {
-			return Holds{}, err
+			return h, false, err
 		}
 		e.archive.keep(id, archiveMemo{tips: tips, failed: time.Now()})
-	} else if _, err := e.checkTree(e.bgCtx, all); errors.Is(err, errChatDeleted) {
-		return Holds{}, err
-	} else if err != nil {
-		log.Printf("archived chat %s: can't check its branch: %v", id, err)
 	}
-	h, _, err := e.treeHolds(all, e.newRefReader())
-	return h, err
+	h, _, err = e.treeHolds(all, e.newRefReader())
+	return h, ok, err
 }
