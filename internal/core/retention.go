@@ -334,6 +334,9 @@ func (e *Engine) holdsUnaccepted(ctx context.Context, all []*store.Thread, days 
 		repos, err := e.unaccepted(ctx, c)
 		if err != nil {
 			log.Printf("retention: chat %s kept, can't check its branch: %v", c.ID, err)
+			if errors.Is(err, errBranchUnclear) { // (anything else may do next time)
+				e.retentionNotice(c, "retention-unclear", fmt.Sprintf("Not deleted after %d days in the archive: the server's copy of its branch is missing or damaged, so what it holds can't be told. Delete the chat yourself if you don't need its work.", days))
+			}
 			return true
 		}
 		if len(repos) > 0 {

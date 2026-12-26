@@ -269,7 +269,7 @@ func (e *Engine) Archived(projectID string) (*ArchivedView, error) {
 	if err != nil {
 		return nil, err
 	}
-	artifacts, err := e.st.ArtifactCounts()
+	artifacts, err := e.st.ArtifactCounts(projectID)
 	if err != nil {
 		return nil, err
 	}

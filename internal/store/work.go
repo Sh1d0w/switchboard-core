@@ -177,9 +177,9 @@ func (s *Store) ArtifactsOf(threadIDs []string) ([]Artifact, error) {
 	return out, rows.Err()
 }
 
-// ArtifactCounts is how many artifacts each chat made.
-func (s *Store) ArtifactCounts() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT thread_id, COUNT(*) FROM artifacts GROUP BY thread_id`)
+// ArtifactCounts is how many artifacts each of a project's chats ("" every one) made.
+func (s *Store) ArtifactCounts(projectID string) (map[string]int, error) {
+	rows, err := s.db.Query(`SELECT thread_id, COUNT(*) FROM artifacts WHERE ?1='' OR project_id=?1 GROUP BY thread_id`, projectID)
 	if err != nil {
 		return nil, err
 	}

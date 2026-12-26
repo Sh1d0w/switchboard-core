@@ -145,25 +145,25 @@ type workPiece struct {
 
 // Work puts together a coordinator's cards.
 func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
-	v, _, err := e.work(projectID, chatID)
-	return v, err
-}
-
-// work is Work, with the requests (pullKey) its cards took in, those it then left out included.
-func (e *Engine) work(projectID, chatID string) (*WorkView, map[string]bool, error) {
 	chat, err := e.workChat(projectID, chatID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	now := time.Now()
 	threads, err := e.st.Threads(projectID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	pulls, err := e.st.PullRequests(projectID, "")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
+	v, _, err := e.work(chat, threads, pulls)
+	return v, err
+}
+
+// work is Work from its project's chats and requests, with the requests (pullKey) its cards took in, those it then left out included.
+func (e *Engine) work(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest) (*WorkView, map[string]bool, error) {
+	projectID, now := chat.ProjectID, time.Now()
 	pieces, err := e.workPieces(chat, threads, pulls, now)
 	if err != nil {
 		return nil, nil, err

@@ -164,12 +164,15 @@ func TestWorkSummaryOldRequest(t *testing.T) {
 
 // A request whose review failed isn't ready, with its card or without: the preview refuses it.
 func TestWorkSummaryFailedReviewWithoutCard(t *testing.T) {
-	b := newWorkBench(t)
+	c := newChats(t)
+	b := &workBench{t, c.e, c.p, nil}
+	b.coord = b.thread("", "orchestrator", "", "Storefront")
 	a := b.agent("implementer", "API", "x")
 	pr := b.pull(a, 214, nil)
 	rev := b.agent("reviewer", "Review", "Review "+pr.URL)
 	b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
-	time.Sleep(2 * time.Millisecond) // (the others are newer, by the clock's milliseconds)
+	c.age(a.ID, 0) // (a minute older than the others)
+	c.age(rev.ID, 0)
 	for range workLive + 5 {
 		b.agent("implementer", "Later", "y")
 	}
@@ -180,7 +183,7 @@ func TestWorkSummaryFailedReviewWithoutCard(t *testing.T) {
 		t.Errorf("a failed reviewer, yet %d ready", p.Counts.Ready)
 	}
 
-	c := newChats(t)
+	c = newChats(t)
 	b = &workBench{t, c.e, c.p, nil}
 	b.coord = c.add(nil, "orchestrator", false, 0, "")
 	old := c.add(b.coord, "sub", true, 40, diskFreed)

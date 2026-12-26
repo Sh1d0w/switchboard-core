@@ -134,6 +134,10 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 	if err != nil {
 		return nil, err
 	}
+	all, err := e.st.PullRequests(projectID, "")
+	if err != nil {
+		return nil, err
+	}
 	p := &ProjectSummary{ProjectID: projectID}
 	var coord *store.Thread
 	for i := range threads {
@@ -144,7 +148,7 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 	rows, carried := []SummaryRow{}, map[string]bool{}
 	if coord != nil {
 		p.Chat, p.Updated = coord.ID, max(p.Updated, coord.Updated)
-		w, taken, err := e.work(projectID, coord.ID)
+		w, taken, err := e.work(coord, threads, all)
 		if err != nil {
 			return nil, err
 		}
@@ -158,7 +162,7 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 			}
 		}
 	}
-	extra, err := e.extraRows(projectID, threads, carried)
+	extra, err := e.extraRows(projectID, threads, all, carried)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +203,7 @@ func (r *SummaryRow) setAsks(asks []store.InboxItem) {
 }
 
 // extraRows is what needs the user, or goes on, in a project and is on none of its cards.
-func (e *Engine) extraRows(projectID string, threads []store.Thread, carried map[string]bool) ([]SummaryRow, error) {
+func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store.PullRequest, carried map[string]bool) ([]SummaryRow, error) {
 	var out []SummaryRow
 	row := func(r SummaryRow, asks ...store.InboxItem) {
 		r.Pulls = nonNilSlice(r.Pulls)
@@ -211,8 +215,8 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, carried map
 		byID[threads[i].ID] = &threads[i]
 	}
 	root := func(t *store.Thread) *store.Thread {
-		for up := byID[t.ParentID]; up != nil; up = byID[t.ParentID] {
-			t = up
+		for n := 0; n < 64 && byID[t.ParentID] != nil; n++ { // (a loop in the data ends)
+			t = byID[t.ParentID]
 		}
 		return t
 	}
@@ -265,10 +269,7 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, carried map
 			return e.checksPassed(t, nil)
 		}
 		if _, ok := pieces[chat.ID]; !ok {
-			all, err := e.st.PullRequests(projectID, "")
-			if err != nil {
-				return false, err
-			}
+			var err error
 			if pieces[chat.ID], err = e.workPieces(chat, threads, all, time.Now()); err != nil {
 				return false, err
 			}
