@@ -816,7 +816,17 @@ func TestStageStaleness(t *testing.T) {
 // A tester's pass is refused for the product's files it wrote itself, not for what the agent it
 // shares the work tree with changes meanwhile, whichever of the tester's calls first sees that.
 func TestTesterOwnChanges(t *testing.T) {
-	const listed = "Success. Updated the following files:\n"
+	// what the runner records of a patch's output: OpenCode's list, then a line per diff
+	listed := func(files ...string) string {
+		out := "Success. Updated the following files:"
+		for _, f := range files {
+			out += "\n" + f
+		}
+		for _, f := range files {
+			out += "\ndiff /work/" + f[2:]
+		}
+		return out
+	}
 	patch := func(s *stageRig, id, file, tree string, changed ...string) {
 		s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "tree": tree, "tree_changed": changed,
 			"input": `{"patchText":"*** Begin Patch\n*** Update File: ` + file + `\n@@\n-a\n+b\n*** End Patch"}`})
@@ -851,22 +861,23 @@ func TestTesterOwnChanges(t *testing.T) {
 		}, ""},
 		{"a long patch to a scratch file, after the agent's edit", func(s *stageRig, id string) {
 			s.edit(s.agent.ID, "app/main.go")
-			longPatch(s, id, "/work/.scratch/x.go", listed+"A .scratch/x.go", "b", "app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "b", "app/main.go")
 			longPatch(s, id, "/work/.scratch/x.go", "", "b")
 		}, ""},
-		{"a long patch to a scratch file, with no fingerprint", func(s *stageRig, id string) {
-			longPatch(s, id, "/work/.scratch/x.go", listed+"A .scratch/x.go", "")
+		{"a long patch to a scratch file, with no fingerprint, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "")
 		}, ""},
 		{"a long patch to a scratch file, after the agent's", func(s *stageRig, id string) {
 			s.changed("app/other.go")
-			longPatch(s, s.agent.ID, "app/main.go", listed+"M app/main.go\nM app/other.go", "b", "app/main.go", "app/other.go")
-			longPatch(s, id, "/work/.scratch/x.go", listed+"A .scratch/x.go", "b", "app/main.go", "app/other.go")
+			longPatch(s, s.agent.ID, "app/main.go", listed("M app/main.go", "M app/other.go"), "b", "app/main.go", "app/other.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "b", "app/main.go", "app/other.go")
 		}, ""},
 		{"a long patch, to a file the agent edited before", func(s *stageRig, id string) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.todos(id, "b", "app/main.go")
 			s.changed("app/main.go")
-			longPatch(s, id, "/work/.scratch/x.go", listed+"A .scratch/x.go\nM app/main.go", "c", "app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go", "M app/main.go"), "c", "app/main.go")
 		}, "app/main.go"},
 		{"a failed edit, after the agent's", func(s *stageRig, id string) {
 			s.edit(s.agent.ID, "app/main.go")
@@ -894,10 +905,14 @@ func TestTesterOwnChanges(t *testing.T) {
 			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed", "tree": "b", "tree_changed": []string{"app/a.go"}, "tree_more": 5,
 				"input": `{"patchText":"*** Begin Patch\n*** Update File: app/main.go\n*** End Patch"}`})
 		}, "app/main.go"},
+		{"a long patch that moves a file away, past the cut", func(s *stageRig, id string) {
+			s.changed("app/mv.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go", "M .scratch/mv.go"), "b", "app/mv.go")
+		}, "app/mv.go"},
 		{"a long patch, its later files cut off", func(s *stageRig, id string) {
 			s.edit(s.agent.ID, "app/main.go")
 			s.changed("app/other.go")
-			longPatch(s, id, "/work/.scratch/x.go", listed+"A .scratch/x.go\n…(5000 more chars)…\nM app/z.go", "b", "app/main.go", "app/other.go")
+			longPatch(s, id, "/work/.scratch/x.go", "Success. Updated the following files:\nA .scratch/x.go\n…(5000 more chars)…\nM app/z.go\ndiff /work/app/z.go", "b", "app/main.go", "app/other.go")
 		}, "app/other.go"},
 		{"a copy to a scratch folder, after the agent's edit", func(s *stageRig, id string) {
 			s.edit(s.agent.ID, "app/main.go")

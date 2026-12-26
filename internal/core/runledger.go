@@ -541,10 +541,13 @@ func (led *runLedger) took(s toolStep, c workChange) {
 	case c.edit:
 		named = []string{editPath(s.Title, s.Input)}
 		if patchArg.MatchString(s.Input) {
-			if files, all := patchWrote(s); all {
+			whole := parseInput(s.Input).ok
+			files, all := patchWrote(s, whole)
+			if whole && all || !whole && s.TreeMore == 0 && (all || s.Tree != "") {
 				named = files
-			} else if s.Tree != "" && s.TreeMore == 0 {
-				named, moved = files, s.TreeChanged
+			}
+			if !whole && s.TreeMore == 0 { // (its output doesn't list what a move took away)
+				moved = s.TreeChanged
 			}
 		}
 		if s.Status != "completed" && s.TreeMore == 0 { // (it wrote those of its files that did change, if any)
@@ -572,9 +575,8 @@ func (led *runLedger) took(s toolStep, c workChange) {
 
 // patchWrote: the files a patch names, and whether that's all of them: its input is cut when it's
 // long, but its output lists them too (OpenCode's "Success. Updated the following files:", then
-// "M app/x.go" lines).
-func patchWrote(s toolStep) (files []string, all bool) {
-	whole := parseInput(s.Input).ok
+// "M app/x.go" lines; the runner's "diff /work/app/x.go" lines follow).
+func patchWrote(s toolStep, whole bool) (files []string, all bool) {
 	for _, f := range patchedFiles(s.Input, whole) {
 		files = append(files, workFile(f))
 	}
@@ -582,6 +584,7 @@ func patchWrote(s toolStep) (files []string, all bool) {
 		return files, true
 	}
 	_, list, ok := strings.Cut(s.Output, "Updated the following files:\n")
+	list, _, _ = strings.Cut(list, "\ndiff ")
 	list, _, _ = strings.Cut(list, "\n\n") // (a note of Switchboard's)
 	if !ok {
 		return files, false
