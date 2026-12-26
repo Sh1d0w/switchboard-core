@@ -204,6 +204,7 @@ type Engine struct {
 	// the chat running again — a machine that doesn't report its turns' state, or whose agent
 	// restarted and lost its own, is judged by this.
 	midTurnDropped sync.Map // thread id -> machineConn.boot at the drop
+	machineStops   sync.Map // thread id -> machineStop: stops not followed by a start (machines.go)
 	usageReads     sync.Map // machine id -> *usageRead (hostusage.go)
 	storageReads   sync.Map // machine id -> *storageRead (storagereport.go)
 	lowDiskAt      sync.Map // machine id -> when it was last tidied for being low on disk (storagereport.go)
