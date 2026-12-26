@@ -198,6 +198,9 @@ func changeOf(w workState, s toolStep) workChange {
 	case changesNoFiles(s):
 		c.measured = s.Tree != ""
 	case s.Status != "completed":
+		if done := patchDone(s.Output); c.edit && len(done) > 0 { // (a patch that failed halfway)
+			c.changed = slices.ContainsFunc(append(done, mayHaveMoved(s)...), changesCode)
+		}
 	case c.sh != nil:
 		c.changed = c.sh.writes || (c.sh.moves && restoreOut.MatchString(s.Output))
 		c.gitMove = !c.changed && c.sh.moves && !c.sh.headOther && s.Head != "" && w.head != "" && s.Head != w.head
@@ -323,13 +326,14 @@ type runLedger struct {
 	cut         bool
 	exercised   bool     // it ran something that does more than build or lint
 	wrote       []string // code it wrote itself that isn't a test's
+	edited      []string // ... with an edit tool, which names its files (a command's may be another writer's)
 	Runs        []ledgerRun
 	MovedAfter  bool // the checkout moved to other commits after the last run
 	work        workState
 }
 
 // ledgerChange is one change of the chat's code: by a consult agent it asked (by), or noticed
-// after a call that itself only reads (idle).
+// after a call that itself writes nothing (idle: a read, the todo list).
 type ledgerChange struct {
 	id    int64
 	by    string
@@ -465,7 +469,8 @@ func (led *runLedger) add(s toolStep, id int64) {
 	}
 	c := led.work.step(s)
 	if c.changed {
-		led.changes = append(led.changes, ledgerChange{id: id, idle: c.sh != nil && !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther, files: codeFilesOf(s, c), merge: c.sh != nil && mergeOnly(s.Title)})
+		idle := !c.edit && (c.sh == nil || !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther)
+		led.changes = append(led.changes, ledgerChange{id: id, idle: idle, files: codeFilesOf(s, c), merge: c.sh != nil && mergeOnly(s.Title)})
 		led.took(s, c)
 	}
 	if s.Status == "completed" && (s.Title == "switchboard_record" || c.sh != nil && c.sh.runs && !buildOnly(s.Title)) {
@@ -531,20 +536,122 @@ func (led *runLedger) consultChanged(files []string, id int64, by string) {
 	led.ChangeStep, led.ChangeID, led.Runs, led.ChangeCmd, led.MovedAfter, led.ChangeByGit = led.Steps, id, nil, "", false, false
 }
 
-// took notes the code a change's own call wrote, tests aside.
+// took notes the code a change's own call wrote, tests aside; any other call only noticed another writer's.
 func (led *runLedger) took(s toolStep, c workChange) {
-	files := []string{editPath(s.Title, s.Input)}
-	if c.sh != nil {
-		if !c.sh.writes {
-			return
+	var named, moved []string                                          // the files an edit names; those that changed as the call ran
+	compared := c.measured || len(s.TreeChanged) > 0 || s.TreeMore > 0 // (not a turn's first fingerprint after a skipped one)
+	switch {
+	case c.edit:
+		named = []string{editPath(s.Title, s.Input)}
+		if patchArg.MatchString(s.Input) {
+			named, moved = patchFiles(s, compared)
 		}
-		files = s.TreeChanged
+		if s.Status != "completed" && s.TreeMore == 0 { // (it may have written before it failed: those of its files that did change)
+			for _, f := range named {
+				if (workState{own: map[string]bool{workFile(f): true}}).owns(s.TreeChanged) {
+					moved = append(moved, f)
+				}
+			}
+			done := patchDone(s.Output)
+			if !compared && len(done) > 0 {
+				done = append(done, mayHaveMoved(s)...)
+			}
+			named = done
+		}
+	case c.sh != nil && c.sh.writes:
+		moved = s.TreeChanged
 	}
-	for _, f := range files {
-		if changesCode(f) && !notCodePath(f) && !testFile.MatchString(f) && !testName.MatchString(f) && !hasPath(led.wrote, f) {
-			led.wrote = append(led.wrote, f)
+	note := func(to *[]string, files []string) {
+		for _, f := range files {
+			if changesCode(f) && !notCodePath(f) && !testFile.MatchString(f) && !testName.MatchString(f) && !hasPath(*to, f) {
+				*to = append(*to, strings.TrimPrefix(f, "/work/"))
+			}
 		}
 	}
+	note(&led.edited, named)
+	note(&led.wrote, named)
+	note(&led.wrote, moved)
+}
+
+// patchFiles: the files a patch names, its title when its record can't say, and those that changed as it ran when they may be its own.
+func patchFiles(s toolStep, compared bool) (named, moved []string) {
+	title := []string{editPath(s.Title, s.Input)}
+	whole := parseInput(s.Input).ok
+	files, all := patchWrote(s, whole)
+	mayMove := strings.Contains(s.Output, "\nM ") // (a move's output doesn't list what it took away)
+	switch {
+	case whole && all:
+		return files, nil
+	case whole, s.TreeMore > 0:
+		return title, nil
+	case all && !mayMove:
+		return files, nil
+	case compared:
+		return files, s.TreeChanged
+	case all:
+		return append(files, title...), nil
+	}
+	return title, nil
+}
+
+// patchWrote: the files a patch names, and whether that's all of them (its output lists them when its long input is cut).
+func patchWrote(s toolStep, whole bool) (files []string, all bool) {
+	for _, f := range patchedFiles(s.Input, whole) {
+		files = append(files, workFile(f))
+	}
+	if whole && len(files) > 0 {
+		return files, true
+	}
+	_, list, ok := strings.Cut(s.Output, "Updated the following files:\n")
+	list, _, _ = strings.Cut(list, "\ndiff ")  // (the runner's lines)
+	if !ok || strings.Contains(list, "\n…(") { // (the runner cut the list)
+		return files, false
+	}
+	list, _, _ = strings.Cut(list, "\n\n") // (a note of Switchboard's)
+	named := files
+	for _, l := range strings.Split(strings.TrimSpace(list), "\n") {
+		if len(l) < 3 || !strings.Contains("AMD", l[:1]) || l[1] != ' ' {
+			return files, false
+		}
+		named = append(named, workFile(l[2:]))
+	}
+	return named, true
+}
+
+// patchDone: the files a patch that failed says it had written.
+func patchDone(output string) (files []string) {
+	_, list, ok := strings.Cut(output, "Completed before failure: ")
+	if !ok {
+		return nil
+	}
+	list, _, _ = strings.Cut(list, "\n")
+	for _, f := range strings.Split(list, ", ") {
+		files = append(files, workFile(f))
+	}
+	return files
+}
+
+// mayHaveMoved: what a patch that failed halfway may have moved away: its error names only where a file went.
+func mayHaveMoved(s toolStep) []string {
+	if !parseInput(s.Input).ok {
+		return []string{editPath(s.Title, s.Input)}
+	}
+	if !strings.Contains(s.Input, "*** Move to: ") {
+		return nil
+	}
+	files, _ := patchWrote(s, true)
+	return files
+}
+
+// workFile: a file as the work tree's fingerprint names it ("app/x.go"), or its whole path outside the repositories.
+func workFile(p string) string {
+	if !strings.HasPrefix(p, "/") {
+		p = path.Join("/work", p)
+	}
+	if scratchFile(p) {
+		return p
+	}
+	return strings.TrimPrefix(path.Clean(p), "/work/")
 }
 
 var testName = lazyRegexp(`(?i)(_test\.[a-z]+|(^|/)(test_[^/]+|conftest)\.py|(Test|Tests|Spec)\.(kt|java|swift|cs))$`)

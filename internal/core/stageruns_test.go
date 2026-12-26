@@ -60,7 +60,9 @@ func (s *stageRig) set(t *testing.T, stages ...string) {
 }
 
 func (s *stageRig) step(id string, p map[string]any) {
-	p["status"] = "completed"
+	if p["status"] == nil {
+		p["status"] = "completed"
+	}
 	s.e.Emit(s.agent.ProjectID, id, "tool_call", p, false)
 }
 
@@ -87,6 +89,11 @@ func (s *stageRig) call(th *store.Thread, name string, a map[string]any) (string
 func (s *stageRig) edit(id, file string) {
 	s.changed(file)
 	s.step(id, map[string]any{"title": file, "kind": "edit", "input": `{"filePath":"/work/` + file + `"}`})
+}
+
+// todos is a chat writing its todo list; tree, changed: the work tree as its runner finds it then.
+func (s *stageRig) todos(id, tree string, changed ...string) {
+	s.step(id, map[string]any{"title": "todowrite", "kind": "other", "input": `{"todos":[{"content":"Test it","status":"in_progress"}]}`, "tree": tree, "tree_changed": changed})
 }
 
 func (s *stageRig) say(from string) {
@@ -780,6 +787,10 @@ func TestStageStaleness(t *testing.T) {
 		}, "", stagePassed},
 		{"the agent's read notices them", func(s *stageRig, id string) { read(s, "a"); read(s, "b") }, "", stagePassed},
 		{"the agent edits meanwhile", func(s *stageRig, id string) { s.edit(s.agent.ID, "app/main.go") }, "", stageStale},
+		{"the agent's todo list notices them", func(s *stageRig, id string) {
+			read(s, "a")
+			s.todos(s.agent.ID, "b", "app/out.go")
+		}, "", stagePassed},
 		{"another consult's changes after", func(s *stageRig, id string) {}, "consult", stageStale},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -798,6 +809,209 @@ func TestStageStaleness(t *testing.T) {
 				s.e.Emit(s.agent.ProjectID, s.agent.ID, "consult_changes", map[string]any{"consult": "other", "edited": []string{"app/main.go"}}, false)
 			}
 			s.check(t, "tester "+c.want)
+		})
+	}
+}
+
+// A tester's pass is refused for the product's files it wrote itself, not for what the agent it
+// shares the work tree with changes meanwhile, whichever of the tester's calls first sees that.
+func TestTesterOwnChanges(t *testing.T) {
+	// what the runner records of a patch's output: OpenCode's list, then a line per diff
+	listed := func(files ...string) string {
+		out := "Success. Updated the following files:"
+		for _, f := range files {
+			out += "\n" + f
+		}
+		for _, f := range files {
+			out += "\ndiff /work/" + f[2:]
+		}
+		return out
+	}
+	patch := func(s *stageRig, id, file, tree string, changed ...string) {
+		s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "tree": tree, "tree_changed": changed,
+			"input": `{"patchText":"*** Begin Patch\n*** Update File: ` + file + `\n@@\n-a\n+b\n*** End Patch"}`})
+	}
+	// (a long patch, as its runner cuts the input; wrote: what its output says)
+	longPatch := func(s *stageRig, id, file, wrote, tree string, changed ...string) {
+		in := `{"patchText":"*** Begin Patch\n*** Update File: ` + file + `\n@@\n` + strings.Repeat(`+x\n`, 1000)
+		s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "tree": tree, "tree_changed": changed, "input": in[:2000] + "\n…(2100 more chars)", "output": wrote})
+	}
+	for _, c := range []struct {
+		name string
+		do   func(s *stageRig, id string)
+		own  string // the file its pass is refused for ("" it passes)
+	}{
+		{"its todo list", func(s *stageRig, id string) { s.todos(id, "a") }, ""},
+		{"its todo list, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.todos(id, "b", "app/main.go")
+		}, ""},
+		{"the agent's todo list, then its edit", func(s *stageRig, id string) {
+			s.todos(s.agent.ID, "a")
+			s.edit(s.agent.ID, "app/main.go")
+			s.todos(id, "b", "app/main.go")
+		}, ""},
+		{"a scratch file, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.step(id, map[string]any{"title": "x.go", "kind": "edit", "input": `{"filePath":"/work/.scratch/x.go"}`, "tree": "b", "tree_changed": []string{"app/main.go"}})
+		}, ""},
+		{"a patch to a scratch file, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			patch(s, id, "/tmp/opencode/x.go", "b", "app/main.go")
+		}, ""},
+		{"a long patch to a scratch file, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "b", "app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", "", "b")
+		}, ""},
+		{"a long patch to a scratch file, after the agent's shell command", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "b", "app/main.go")
+		}, ""},
+		{"a long patch that may move a file away, with no fingerprint", func(s *stageRig, id string) {
+			s.changed("app/mv.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go", "M .scratch/mv.go"), "")
+		}, "apply_patch"},
+		{"a long patch to a scratch file, with no fingerprint, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "")
+		}, ""},
+		{"a long patch to a scratch file, after the agent's", func(s *stageRig, id string) {
+			s.changed("app/other.go")
+			longPatch(s, s.agent.ID, "app/main.go", listed("M app/main.go", "M app/other.go"), "b", "app/main.go", "app/other.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "b", "app/main.go", "app/other.go")
+		}, ""},
+		{"a long patch, to a file the agent edited before", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.todos(id, "b", "app/main.go")
+			s.changed("app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go", "M app/main.go"), "c", "app/main.go")
+		}, "app/main.go"},
+		{"a failed edit, after the agent's", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.step(id, map[string]any{"title": "other.go", "kind": "edit", "status": "failed", "input": `{"filePath":"/work/app/other.go"}`, "tree": "b", "tree_changed": []string{"app/main.go"}})
+		}, ""},
+		{"a patch that failed halfway", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed", "tree": "b", "tree_changed": []string{"app/main.go"},
+				"input": `{"patchText":"*** Begin Patch\n*** Update File: app/main.go\n*** Update File: app/other.go\n*** End Patch"}`})
+		}, "app/main.go"},
+		{"a patch that failed halfway, in a file the agent edited", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed", "tree": "b", "tree_changed": []string{"app/main.go"},
+				"output": "Failed to write app/other.go: no space left. Completed before failure: app/main.go",
+				"input":  `{"patchText":"*** Begin Patch\n*** Update File: app/main.go\n*** Update File: app/other.go\n*** End Patch"}`})
+		}, "app/main.go"},
+		{"a patch that failed halfway, the changes grouped", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed", "tree": "b", "tree_changed": []string{"app/"},
+				"input": `{"patchText":"*** Begin Patch\n*** Update File: app/main.go\n*** End Patch"}`})
+		}, "app/main.go"},
+		{"a patch that failed halfway, more changed than its runner says", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed", "tree": "b", "tree_changed": []string{"app/a.go"}, "tree_more": 5,
+				"input": `{"patchText":"*** Begin Patch\n*** Update File: app/main.go\n*** End Patch"}`})
+		}, "app/main.go"},
+		{"a patch that failed halfway, with no fingerprint", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed",
+				"output": "Failed to write app/other.go: no space left. Completed before failure: .scratch/x.go, app/main.go",
+				"input":  `{"patchText":"*** Begin Patch\n*** Add File: .scratch/x.go\n*** Update File: app/main.go\n*** Update File: app/other.go\n*** End Patch"}`})
+		}, "app/main.go"},
+		{"a patch that moved a file away and then failed, with no fingerprint", func(s *stageRig, id string) {
+			s.changed("app/mv.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed",
+				"output": "Failed to write .scratch/y.go: no space left. Completed before failure: .scratch/mv.go",
+				"input":  `{"patchText":"*** Begin Patch\n*** Update File: app/mv.go\n*** Move to: .scratch/mv.go\n*** Add File: .scratch/y.go\n*** End Patch"}`})
+		}, "app/mv.go"},
+		{"a patch that moved a file away and then failed, the first fingerprint skipped", func(s *stageRig, id string) {
+			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree_skipped": "timeout"}, false)
+			s.changed("app/mv.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed", "tree": "b",
+				"output": "Failed to write .scratch/y.go: no space left. Completed before failure: .scratch/mv.go",
+				"input":  `{"patchText":"*** Begin Patch\n*** Update File: app/mv.go\n*** Move to: .scratch/mv.go\n*** Add File: .scratch/y.go\n*** End Patch"}`})
+		}, "app/mv.go"},
+		{"a long patch that may move a file away, the first fingerprint skipped", func(s *stageRig, id string) {
+			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree_skipped": "timeout"}, false)
+			s.changed("app/mv.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go", "M .scratch/mv.go"), "b")
+		}, "apply_patch"},
+		{"a long patch, its output cut right after a line", func(s *stageRig, id string) {
+			s.changed("app/product.go")
+			longPatch(s, id, "/work/.scratch/x.go", "Success. Updated the following files:\nA .scratch/x.go\n\n…(900 more chars)…\ndiff /work/.scratch/y.go", "b", "app/product.go")
+		}, "app/product.go"},
+		{"a long patch, its output cut right after a line, with no fingerprint", func(s *stageRig, id string) {
+			s.changed("app/product.go")
+			longPatch(s, id, "/work/.scratch/x.go", "Success. Updated the following files:\nA .scratch/x.go\n\n…(900 more chars)…\nA .scratch/y.go\ndiff /work/.scratch/y.go", "")
+		}, "apply_patch"},
+		{"a long patch cut in its output too, the first fingerprint skipped", func(s *stageRig, id string) {
+			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree_skipped": "timeout"}, false)
+			s.changed("app/z.go")
+			longPatch(s, id, "/work/.scratch/x.go", "Success. Updated the following files:\nA .scratch/x.go\n…(5000 more chars)…\nM app/z.go", "b")
+		}, "apply_patch"},
+		{"a long patch to a scratch file, the first fingerprint skipped", func(s *stageRig, id string) {
+			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree_skipped": "timeout"}, false)
+			s.edit(s.agent.ID, "app/main.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go"), "b")
+		}, ""},
+		{"a patch that wrote only a scratch file and then failed, with no fingerprint", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed",
+				"output": "Failed to write app/main.go: no space left. Completed before failure: .scratch/x.go",
+				"input":  `{"patchText":"*** Begin Patch\n*** Add File: .scratch/x.go\n*** Update File: app/main.go\n*** End Patch"}`})
+		}, ""},
+		{"a long patch that moves a file away, past the cut", func(s *stageRig, id string) {
+			s.changed("app/mv.go")
+			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go", "M .scratch/mv.go"), "b", "app/mv.go")
+		}, "app/mv.go"},
+		{"a long patch, its later files cut off", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.changed("app/other.go")
+			longPatch(s, id, "/work/.scratch/x.go", "Success. Updated the following files:\nA .scratch/x.go\n…(5000 more chars)…\nM app/z.go\ndiff /work/app/z.go", "b", "app/main.go", "app/other.go")
+		}, "app/other.go"},
+		{"a copy to a scratch folder, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.step(id, map[string]any{"title": "D=/work/.scratch/tester; cp /work/app/main.go $D/main.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
+		}, ""},
+		{"its command, beside the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.changed("app/other.go")
+			s.step(id, map[string]any{"title": "sed -i s/a/b/ /work/app/other.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go", "app/other.go"}})
+		}, "app/other.go"},
+		{"its edit of the file the agent edits", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.edit(id, "app/main.go")
+		}, "app/main.go"},
+		{"its command, noticed by the agent's", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "sed -i s/a/b/ /work/app/main.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
+			s.todos(s.agent.ID, "a")
+			s.step(s.agent.ID, map[string]any{"title": "sed -i s/a/b/ /work/app/x_test.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
+		}, "app/main.go"},
+		{"its edit, then its todo list", func(s *stageRig, id string) { s.edit(id, "app/main.go"); s.todos(id, "b", "app/main.go") }, "app/main.go"},
+		{"its patch", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			patch(s, id, "app/main.go", "b", "app/main.go")
+		}, "app/main.go"},
+		{"its command", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "sed -i s/a/b/ /work/app/main.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
+		}, "app/main.go"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newStageRig(t, stageTester)
+			s.edit(s.agent.ID, "app/feature.go")
+			id := s.mustAsk(t, stageTester)
+			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree": "a"}, false)
+			c.do(s, id)
+			err := s.report(id, "pass")
+			if c.own == "" && err != nil {
+				t.Errorf("refused: %v", err)
+			}
+			if c.own != "" && (err == nil || !strings.Contains(err.Error(), "its own fix: you changed "+c.own+". Report verdict \"fail\"")) {
+				t.Errorf("a pass on its own change: %v", err)
+			}
 		})
 	}
 }

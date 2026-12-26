@@ -1035,16 +1035,39 @@ func (e *Engine) stageVerdict(t *store.Thread, a map[string]any) (string, error)
 		if !led.exercised {
 			return "", errors.New("a pass needs the change exercised: you ran nothing that does more than build or lint it. Run its tests and the change itself, then report")
 		}
-		if len(led.wrote) > 0 && !e.stagePutBack(t, branchCode(a)) {
+		wrote, err := e.testerWrote(t, led)
+		if err != nil {
+			return "", fmt.Errorf("Switchboard couldn't read the steps of the agent that asked you (%v): report again", err)
+		}
+		if len(wrote) > 0 && !e.stagePutBack(t, branchCode(a)) {
 			if run := e.consultRec(t.ID).Run; branchCode(a) == "" || run == nil || run.Was == "" {
 				return "", fmt.Errorf("you changed %s, and git can't tell Switchboard whether you put it back (a repository has no branch of the chat's or no base to compare with, or its diff is too large). "+
-					"Report verdict \"fail\": say what you found, and that this is the reason if you found nothing wrong. The agent that asked you must get its repositories back on its branch and have it tested again", fileList(led.wrote))
+					"Report verdict \"fail\": say what you found, and that this is the reason if you found nothing wrong. The agent that asked you must get its repositories back on its branch and have it tested again", fileList(wrote))
 			}
 			return "", fmt.Errorf("a tester doesn't pass its own fix: you changed %s. Report verdict \"fail\" and say what was wrong and what you changed: "+
-				"the agent takes the fix over and has it tested again", fileList(led.wrote))
+				"the agent takes the fix over and has it tested again", fileList(wrote))
 		}
 	}
 	return v, nil
+}
+
+// testerWrote is the code a tester wrote itself, without what its asker edited as its commands ran (that makes the pass stale anyway).
+func (e *Engine) testerWrote(t *store.Thread, led runLedger) ([]string, error) {
+	rec := e.consultRec(t.ID)
+	if len(led.wrote) == 0 || rec.Run == nil {
+		return led.wrote, nil
+	}
+	asker, err := e.st.Thread(rec.Asker)
+	if err != nil {
+		return nil, err
+	}
+	its, err := e.ledgerRead(asker, rec.Run.Start)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(led.wrote), func(f string) bool {
+		return !hasPath(led.edited, f) && hasPath(its.edited, f)
+	}), nil
 }
 
 // startedChecker: the check a coordinator's own agent was started for, by its role: reviewer or
