@@ -379,6 +379,10 @@ type branchCheck struct {
 	known, in bool
 }
 
+// errBranchUnclear: the mirror doesn't have a chat's branch as the chat last published it, or
+// can't be read, so what it holds can't be told.
+var errBranchUnclear = errors.New("the server's copy of its branch is missing or damaged")
+
 // branchChecks is what of unaccepted needs no git: reading refs.
 func (e *Engine) branchChecks(t *store.Thread, refs *refReader) ([]branchCheck, error) {
 	if !hasOwnBranch(t) {
@@ -392,7 +396,13 @@ func (e *Engine) branchChecks(t *store.Thread, refs *refReader) ([]branchCheck, 
 	var out []branchCheck
 	for _, r := range repos {
 		tip := r.mirror["refs/heads/"+t.Branch]
-		if tip == "" {
+		published, err := e.st.SettingErr("tip:" + t.ID + "/" + r.name)
+		switch {
+		case err != nil:
+			return nil, err
+		case published != "" && published != tip, tip == "" && !r.whole:
+			return nil, fmt.Errorf("%s: %w", r.name, errBranchUnclear)
+		case tip == "":
 			continue // nothing committed here
 		}
 		c := branchCheck{repo: r.name, tip: tip, key: t.ID + "/" + r.name}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -172,6 +173,63 @@ func TestDeleteArchivedLooksAgain(t *testing.T) {
 		if !c.exists(th.ID) {
 			t.Error("deleted a chat that changed meanwhile")
 		}
+	}
+}
+
+// A branch the server can't read, or has otherwise than its chat published it, is no sign that
+// there's nothing to lose.
+func TestDeleteArchivedKeepsUnreadableBranches(t *testing.T) {
+	sha := strings.Repeat("a", 40)
+	for name, damage := range map[string]func(t *testing.T, mirror, ref string){
+		"emptied": func(t *testing.T, _, ref string) { check(t, os.WriteFile(ref, nil, 0o644)) },
+		"gone":    func(t *testing.T, mirror, _ string) { check(t, os.RemoveAll(mirror)) },
+		"another commit": func(t *testing.T, _, ref string) {
+			check(t, os.WriteFile(ref, []byte(strings.Repeat("b", 40)), 0o644))
+		},
+		"too many": func(t *testing.T, mirror, ref string) {
+			var b strings.Builder
+			for i := range 5001 {
+				fmt.Fprintf(&b, "%s refs/heads/x%d\n", sha, i)
+			}
+			check(t, os.Remove(ref))
+			check(t, os.WriteFile(filepath.Join(mirror, "packed-refs"), []byte(b.String()), 0o644))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newChats(t)
+			main := c.add(nil, "orchestrator", false, 0, "")
+			held := c.add(main, "sub", true, 40, diskFreed)
+			c.branch(held, "a")
+			check(t, c.e.st.SetSetting("tip:"+held.ID+"/demo", sha))
+			mirror := c.e.mirrorPath(c.p.ID, "demo")
+			damage(t, mirror, filepath.Join(mirror, "refs/heads/sb", held.ID))
+			if h := c.archived()[held.ID].Holds; h.State != holdsUnknown || h.Reason == "" {
+				t.Errorf("listed as %+v", h)
+			}
+			if got := c.deleteAll([]string{held.ID}, false); got[held.ID] != keepUnknown || !c.exists(held.ID) {
+				t.Errorf("kept %v", got)
+			}
+			check(t, c.e.SetRetentionDays(30))
+			c.e.applyRetention()
+			if !c.exists(held.ID) {
+				t.Error("retention deleted it")
+			}
+		})
+	}
+	// with no tip on record (a chat from before those), an unreadable ref still counts
+	c := newChats(t)
+	held := c.add(c.add(nil, "orchestrator", false, 0, ""), "sub", true, 40, diskFreed)
+	c.branch(held, "a")
+	check(t, os.WriteFile(filepath.Join(c.e.mirrorPath(c.p.ID, "demo"), "refs/heads/sb", held.ID), nil, 0o644))
+	if got := c.deleteAll([]string{held.ID}, false); got[held.ID] != keepUnknown {
+		t.Errorf("kept %v", got)
+	}
+}
+
+func check(t *testing.T, err error) {
+	t.Helper()
+	if err != nil {
+		t.Fatal(err)
 	}
 }
 

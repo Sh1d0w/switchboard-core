@@ -145,22 +145,28 @@ type workPiece struct {
 
 // Work puts together a coordinator's cards.
 func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
+	v, _, err := e.work(projectID, chatID)
+	return v, err
+}
+
+// work is Work, with the requests (pullKey) its cards took in, those it then left out included.
+func (e *Engine) work(projectID, chatID string) (*WorkView, map[string]bool, error) {
 	chat, err := e.workChat(projectID, chatID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	now := time.Now()
 	threads, err := e.st.Threads(projectID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pulls, err := e.st.PullRequests(projectID, "")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pieces, err := e.workPieces(chat, threads, pulls, now)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	asked := []string{chat.ID}
 	for _, p := range pieces {
@@ -168,12 +174,12 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	}
 	asks, err := e.st.OpenInboxOf(asked)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	pieces = newestPieces(pieces, asks)
 	marks, baseline, err := e.st.WorkMarks(projectID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	of := map[string]*workPiece{}
 	var ids []string
@@ -186,7 +192,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	slices.Sort(ids)
 	evs, err := e.st.WorkEvents(ids, []string{"agent_message", "media", "pull_request", "pr_status", "question", "approval", "artifact", "consult", "consult_ack", "error"}, workEvents)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, ev := range evs {
 		p := of[ev.ThreadID]
@@ -194,7 +200,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	}
 	arts, err := e.st.ArtifactsOf(ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	timers := map[string]bool{}
 	if tms, err := e.st.ProjectTimers(projectID); err == nil {
@@ -203,7 +209,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 		}
 	}
 
-	v := &WorkView{Chat: chat.ID, Cards: []WorkCard{}}
+	v, carried := &WorkView{Chat: chat.ID, Cards: []WorkCard{}}, map[string]bool{}
 	for _, p := range pieces {
 		c := WorkCard{ID: p.root.ID, Kind: "agent", Title: p.root.Title, Role: p.root.Role, Status: p.root.Status, ModelID: p.root.ModelID, Started: p.root.Created}
 		for _, it := range asks {
@@ -222,6 +228,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 		for i := range pulls {
 			if of[pulls[i].ThreadID] == p {
 				c.Pulls = append(c.Pulls, WorkPull{PullRequest: pulls[i]})
+				carried[pullKey(pulls[i].Repo, pulls[i].Number)] = true
 			}
 		}
 		busy := e.workBusy(p, timers)
@@ -232,7 +239,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 	}
 	c, err := e.coordinatorCard(chat, asks)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if c != nil {
 		setSeen(c, marks, baseline)
@@ -258,7 +265,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 			}
 		}
 	}
-	return v, nil
+	return v, carried, nil
 }
 
 func (e *Engine) workChat(projectID, chatID string) (*store.Thread, error) {

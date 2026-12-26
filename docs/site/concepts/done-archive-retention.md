@@ -160,8 +160,10 @@ attachments and images nothing else refers to.
   with a member that isn't archived any more (an agent brought back) is skipped, and the
   apps hear what was deleted and skipped (`archive_deleted`).
   A chat that holds unsaved work, or commits that aren't merged anywhere, is kept, and so is
-  one that can't be checked; `"discard_work": true` deletes those too. `GET /api/v1/archived`
-  lists every archived chat with what it still holds.
+  one that can't be checked (the server's copy of its branch is damaged, say);
+  `"discard_work": true` deletes those too. As in retention, a commit that differs from a merged
+  one only in whitespace counts as merged. `GET /api/v1/archived` lists every archived chat with
+  what it still holds.
 - **A project:** **Project settings → Danger zone → Delete project…**, then **Delete project** in the
   dialog that asks (on the desktop it starts on Cancel), or `swbctl project rm <id>`: all its chats,
   repositories, memory, secrets, schedules, its Docker image and build files, here and on

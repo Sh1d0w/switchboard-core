@@ -101,6 +101,7 @@ type refReader struct {
 type repoRefs struct {
 	name   string
 	mirror map[string]string
+	whole  bool            // every ref of the mirror could be read
 	up     map[string]bool // the upstream copy's branch and tag tips
 	upSum  string
 }
@@ -118,7 +119,8 @@ func (r *refReader) repos(projectID string) ([]repoRefs, error) {
 	out := []repoRefs{}
 	for _, repo := range ProjectRepos(p) {
 		upPath := r.e.upstreamPath(p.ID, repo.Name)
-		x := repoRefs{name: repo.Name, mirror: ReadRefs(r.e.mirrorPath(p.ID, repo.Name)), up: map[string]bool{}}
+		x := repoRefs{name: repo.Name, up: map[string]bool{}}
+		x.mirror, x.whole = readRefs(r.e.mirrorPath(p.ID, repo.Name))
 		var up []string
 		for _, sha := range ReadRefs(upPath) {
 			up = append(up, sha)
@@ -337,7 +339,12 @@ func (e *Engine) treeHolds(all []*store.Thread, refs *refReader) (h Holds, check
 			return h, false, nil
 		}
 		checks, err := e.branchChecks(c, refs)
-		if err != nil {
+		if errors.Is(err, errBranchUnclear) {
+			if h.State == holdsClear {
+				h.State, h.Reason = holdsUnknown, "The server's copy of its branch is missing or damaged"
+			}
+			return h, false, nil
+		} else if err != nil {
 			return h, false, err
 		}
 		for _, x := range checks {

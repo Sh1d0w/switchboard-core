@@ -141,13 +141,14 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 			coord = t
 		}
 	}
-	rows := []SummaryRow{}
+	rows, carried := []SummaryRow{}, map[string]bool{}
 	if coord != nil {
 		p.Chat, p.Updated = coord.ID, max(p.Updated, coord.Updated)
-		w, err := e.Work(projectID, coord.ID)
+		w, taken, err := e.work(projectID, coord.ID)
 		if err != nil {
 			return nil, err
 		}
+		carried = taken
 		p.Counts = w.Counts
 		for i := range w.Cards {
 			c := &w.Cards[i]
@@ -157,7 +158,7 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 			}
 		}
 	}
-	extra, err := e.extraRows(projectID, threads)
+	extra, err := e.extraRows(projectID, threads, carried)
 	if err != nil {
 		return nil, err
 	}
@@ -198,7 +199,7 @@ func (r *SummaryRow) setAsks(asks []store.InboxItem) {
 }
 
 // extraRows is what needs the user, or goes on, in a project and is on none of its cards.
-func (e *Engine) extraRows(projectID string, threads []store.Thread) ([]SummaryRow, error) {
+func (e *Engine) extraRows(projectID string, threads []store.Thread, carried map[string]bool) ([]SummaryRow, error) {
 	var out []SummaryRow
 	row := func(r SummaryRow, asks ...store.InboxItem) {
 		r.Pulls = nonNilSlice(r.Pulls)
@@ -254,12 +255,11 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread) ([]SummaryR
 		return nil, err
 	}
 	for _, pr := range pulls {
-		// (one of a coordinator's agent is its card's, which knows its checks' verdict)
-		t := byID[pr.ThreadID]
-		if t == nil || root(t).Kind != "chat" && root(t).ID != t.ID || !pullReady(&pr) {
-			continue
+		key := pullKey(pr.Repo, pr.Number)
+		if carried[key] || !pullReady(&pr) {
+			continue // (a card knows its checks' verdict, too)
 		}
-		row(SummaryRow{Kind: "pull", ID: pullKey(pr.Repo, pr.Number), Group: workReady, Title: pr.Title, Updated: pr.Updated, Pulls: []WorkPull{{PullRequest: pr, Ready: true}}})
+		row(SummaryRow{Kind: "pull", ID: key, Group: workReady, Title: pr.Title, Updated: pr.Updated, Pulls: []WorkPull{{PullRequest: pr, Ready: true}}})
 	}
 	autos, err := e.Automations(projectID)
 	if err != nil {

@@ -534,7 +534,7 @@ such chats too. `code` is one of:
 | `not_archived`, `working` | it, or an agent of it, isn't archived or is working | stays |
 | `unsaved` | its workspace holds unsaved work | goes |
 | `unmerged` | it committed work that isn't in the project base, its parent's branch or upstream | goes |
-| `unknown` | its workspace wasn't checked yet, or its branch couldn't be compared (no Docker, say) | goes |
+| `unknown` | its workspace wasn't checked yet, or its branch couldn't be read or compared (no Docker, say) | goes |
 | `changed`, `gone`, `failed` | it changed since it was looked at, it's gone, or deleting it failed | |
 
 Comparing branches takes git a few seconds a chat, so `unmerged`, `changed` and `failed` come only with

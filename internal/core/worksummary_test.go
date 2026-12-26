@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -143,6 +144,40 @@ func TestWorkSummaryOtherRows(t *testing.T) {
 	}
 	if c := b.view().Counts; p.Counts.Needs != c.Needs+2 || p.Counts.Ready != c.Ready+1 {
 		t.Errorf("counts %+v, the cards' %+v", p.Counts, c)
+	}
+}
+
+// A request ready to merge shows however long ago its agent finished.
+func TestWorkSummaryOldRequest(t *testing.T) {
+	c := newChats(t)
+	b := &workBench{t, c.e, c.p, nil}
+	b.coord = c.add(nil, "orchestrator", false, 0, "")
+	old := c.add(b.coord, "sub", true, 40, diskFreed)
+	b.pull(old, 12, nil)
+	c.age(old.ID, 40)
+	p := b.summary("", nil).Projects[0]
+	if len(b.view().Cards) != 0 || len(p.Rows) != 1 || p.Rows[0].Kind != "pull" || p.Rows[0].ID != "storefront#12" || p.Counts.Ready != 1 {
+		t.Errorf("%+v", p)
+	}
+}
+
+// Marking every project's feed read changes every project's rows.
+func TestFeedReadAllChangesWork(t *testing.T) {
+	b := newWorkBench(t)
+	other := b.project("Docs")
+	sub := b.e.hub.Subscribe("")
+	defer b.e.hub.Unsubscribe(sub)
+	b.e.FeedChanged("", "feed", map[string]any{"read_all": true, "project": ""})
+	told := map[string]bool{}
+	for !told[b.p.ID] || !told[other.p.ID] {
+		select {
+		case ev := <-sub.C:
+			if ev.Type == "work" {
+				told[ev.ProjectID] = true
+			}
+		case <-time.After(30 * time.Second):
+			t.Fatalf("told %v", told)
+		}
 	}
 }
 
