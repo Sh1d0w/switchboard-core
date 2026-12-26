@@ -913,6 +913,24 @@ func TestTesterOwnChanges(t *testing.T) {
 			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed", "tree": "b", "tree_changed": []string{"app/a.go"}, "tree_more": 5,
 				"input": `{"patchText":"*** Begin Patch\n*** Update File: app/main.go\n*** End Patch"}`})
 		}, "app/main.go"},
+		{"a patch that failed halfway, with no fingerprint", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed",
+				"output": "Failed to write app/other.go: no space left. Completed before failure: .scratch/x.go, app/main.go",
+				"input":  `{"patchText":"*** Begin Patch\n*** Add File: .scratch/x.go\n*** Update File: app/main.go\n*** Update File: app/other.go\n*** End Patch"}`})
+		}, "app/main.go"},
+		{"a patch that moved a file away and then failed, with no fingerprint", func(s *stageRig, id string) {
+			s.changed("app/mv.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed",
+				"output": "Failed to write .scratch/y.go: no space left. Completed before failure: .scratch/mv.go",
+				"input":  `{"patchText":"*** Begin Patch\n*** Update File: app/mv.go\n*** Move to: .scratch/mv.go\n*** Add File: .scratch/y.go\n*** End Patch"}`})
+		}, "app/mv.go"},
+		{"a patch that wrote only a scratch file and then failed, with no fingerprint", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "status": "failed",
+				"output": "Failed to write app/main.go: no space left. Completed before failure: .scratch/x.go",
+				"input":  `{"patchText":"*** Begin Patch\n*** Add File: .scratch/x.go\n*** Update File: app/main.go\n*** End Patch"}`})
+		}, ""},
 		{"a long patch that moves a file away, past the cut", func(s *stageRig, id string) {
 			s.changed("app/mv.go")
 			longPatch(s, id, "/work/.scratch/x.go", listed("A .scratch/x.go", "M .scratch/mv.go"), "b", "app/mv.go")

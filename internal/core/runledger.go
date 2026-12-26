@@ -198,6 +198,9 @@ func changeOf(w workState, s toolStep) workChange {
 	case changesNoFiles(s):
 		c.measured = s.Tree != ""
 	case s.Status != "completed":
+		if done := patchDone(s.Output); c.edit && len(done) > 0 { // (a patch that failed halfway)
+			c.changed = slices.ContainsFunc(append(done, mayHaveMoved(s)...), changesCode)
+		}
 	case c.sh != nil:
 		c.changed = c.sh.writes || (c.sh.moves && restoreOut.MatchString(s.Output))
 		c.gitMove = !c.changed && c.sh.moves && !c.sh.headOther && s.Head != "" && w.head != "" && s.Head != w.head
@@ -559,7 +562,11 @@ func (led *runLedger) took(s toolStep, c workChange) {
 					moved = append(moved, f)
 				}
 			}
-			named = patchDone(s.Output)
+			done := patchDone(s.Output)
+			if s.Tree == "" && len(done) > 0 {
+				done = append(done, mayHaveMoved(s)...)
+			}
+			named = done
 		}
 	case c.sh != nil && c.sh.writes:
 		moved = s.TreeChanged
@@ -612,6 +619,19 @@ func patchDone(output string) (files []string) {
 	for _, f := range strings.Split(list, ", ") {
 		files = append(files, workFile(f))
 	}
+	return files
+}
+
+// mayHaveMoved: what a patch that failed halfway may have moved away, since it lists a move only by
+// where the file went: the files it names, or its title when its input is cut.
+func mayHaveMoved(s toolStep) []string {
+	if !parseInput(s.Input).ok {
+		return []string{editPath(s.Title, s.Input)}
+	}
+	if !strings.Contains(s.Input, "*** Move to: ") {
+		return nil
+	}
+	files, _ := patchWrote(s, true)
 	return files
 }
 
