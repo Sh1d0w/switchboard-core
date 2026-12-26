@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/setup"
 	"github.com/Sh1d0w/switchboard-core/internal/ui"
@@ -20,6 +21,15 @@ type fakeTokens struct {
 	removeErr error
 	plainOK   bool
 	onMake    func() // (called while the machine is being made)
+
+	needsApproval bool
+	approve       func(ctx context.Context) error // (the wait for another device's answer)
+}
+
+func (f *fakeTokens) ApproveMachine(ctx context.Context, name string, say func(string)) (string, error) {
+	f.add("approve " + name)
+	say("Approve it on your phone")
+	return " (approved)", f.approve(ctx)
 }
 
 func (f *fakeTokens) add(s string) { f.mu.Lock(); *f.log = append(*f.log, s); f.mu.Unlock() }
@@ -31,8 +41,12 @@ func (f *fakeTokens) ServerURL(context.Context) (string, error) {
 
 // MachineToken behaves as an HTTP client would: the server makes the machine, and if ctx ends
 // before the answer is read, the caller gets an error and never learns its id ("lost").
-func (f *fakeTokens) MachineToken(ctx context.Context, name string) (setup.NewMachine, error) {
-	f.add("make " + name)
+func (f *fakeTokens) MachineToken(ctx context.Context, name, approval string) (setup.NewMachine, error) {
+	if f.needsApproval && approval == "" {
+		f.add("refused " + name)
+		return setup.NewMachine{}, setup.ErrNeedsApproval
+	}
+	f.add("make " + name + approval)
 	if f.onMake != nil {
 		f.onMake()
 	}
@@ -233,5 +247,61 @@ func TestStrayAnswerZeroed(t *testing.T) {
 	}
 	if !bytes.Equal(pw, make([]byte, len(pw))) {
 		t.Fatalf("not zeroed: %q", pw)
+	}
+}
+
+// A server that wants the new machine approved: the setup says so, waits as long as it takes,
+// and makes the machine with the approval; a stop or a refusal meanwhile makes nothing.
+func TestMachineNameWaitsForApproval(t *testing.T) {
+	for _, c := range []struct{ name, log string }{
+		{"approved", "whoami, refused pool-1, approve pool-1, make pool-1 (approved)"},
+		{"denied", "whoami, refused pool-1, approve pool-1"},
+		{"stopped", "whoami, refused pool-1, approve pool-1"},
+		{"stopped as approved", "whoami, refused pool-1, approve pool-1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.sb.Scenario(t, `IFS= read -r pw; IFS= read -r server; IFS= read -r token; IFS= read -r plain
+echo "@step os ok Linux, x86_64"
+echo "@step agent ok Connected to $server"
+`)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			h.ctx = ctx
+			var log []string
+			h.deps.Tokens = &fakeTokens{log: &log, needsApproval: true, approve: func(ctx context.Context) error {
+				if d, ok := ctx.Deadline(); ok && time.Until(d) <= setup.MachineTokenTimeout {
+					t.Error("the wait has the request's deadline")
+				}
+				switch c.name {
+				case "denied":
+					return errors.New("another Owner device denied it")
+				case "stopped":
+					cancel()
+					<-ctx.Done()
+					return ctx.Err()
+				case "stopped as approved":
+					cancel()
+				}
+				return nil
+			}}
+			ev, err := h.run(setup.Options{Mode: "machine", Target: "pool-1", Name: "pool-1", Network: "tailscale"}, nil)
+			if strings.Join(log, ", ") != c.log {
+				t.Errorf("calls: %v, want %s", log, c.log)
+			}
+			var notices []string
+			for _, e := range ev {
+				if e.Type == ui.EventNotice {
+					notices = append(notices, e.Notice.Text)
+				}
+			}
+			if strings.Join(notices, "|") != "Approve it on your phone" {
+				t.Errorf("notices: %q", notices)
+			}
+			want := map[string]int{"approved": 0, "denied": ui.ExitFailed, "stopped": ui.ExitInterrupted, "stopped as approved": ui.ExitInterrupted}[c.name]
+			if got := code(err); (err != nil || want != 0) && got != want {
+				t.Errorf("exit %d (%v), want %d", got, err, want)
+			}
+		})
 	}
 }

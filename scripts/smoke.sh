@@ -61,9 +61,9 @@ log_has() { local out; out=$("$SB" log "$1" 2>/dev/null | sed 's/\x1b\[[0-9;]*m/
 ( cd "$ROOT" && v="$(scripts/version.sh)" && m="$(go list -m)" && go build -ldflags "-X $m/internal/core.Build=$v" -o bin/swbctl ./cmd/swbctl ) || { echo "build failed"; exit 1; }
 # (after the build, which keeps Go's own cache: nothing below reads your config or cache)
 export XDG_CONFIG_HOME="$WORK/config" XDG_CACHE_HOME="$WORK/cache"
-# the daemon runs its built-in runner and base image (as an installed one does); no device to pair here
+# the daemon runs its built-in runner and base image (as an installed one does)
 start_daemon() {
-  "$ROOT/bin/swbctl" serve -addr "127.0.0.1:$PORT" -auth optional -run "$RUN" >>"$WORK/daemon.log" 2>&1 &
+  "$ROOT/bin/swbctl" serve -addr "127.0.0.1:$PORT" -run "$RUN" >>"$WORK/daemon.log" 2>&1 &
   DPID=$!
   for _ in $(seq 50); do curl -s "$SB_ADDR/api/v1/health" >/dev/null 2>&1 && break; sleep 0.2; done
 }
@@ -71,12 +71,23 @@ start_machine() {
   SB_SERVER="$SB_ADDR" SB_TOKEN="$MTOK" "$ROOT/bin/swbctl" machine serve -data "$WORK/machine" -run "$RUN-m" >>"$WORK/machine.log" 2>&1 &
   MPID=$!
 }
+# api METHOD PATH [BODY]: a request as this run's Owner device; confirmed: one that needs a confirmation too
+api() { curl -s -X "$1" -H "Authorization: Bearer $TOKEN" ${3:+-d "$3"} "$SB_ADDR/api/v1$2"; }
+confirmed() {
+  local c; c=$("$SB" auth confirm --purpose smoke --method "$1" --path "/api/v1$2" --body "$3" --secret "$SWB_CONFIRM_SECRET" 2>/dev/null | grep -o "sbd_[0-9a-f]*")
+  curl -s -X "$1" -H "Authorization: Bearer $TOKEN" -H "X-Switchboard-Confirm: $c" -d "$3" "$SB_ADDR/api/v1$2"
+}
 start_daemon
+# swbctl keeps the token in this run's config, and confirms with the bootstrap secret
+SECRET_FILE="$XDG_DATA_HOME/switchboard/bootstrap-secret"
+"$SB" auth claim --secret-file "$SECRET_FILE" --name smoke || { echo "couldn't claim the server"; exit 1; }
+SWB_CONFIRM_SECRET="$(cat "$SECRET_FILE")"; export SWB_CONFIRM_SECRET
+TOKEN="$("$SB" auth token)"
 
 if [ "${SMOKE_MACHINE:-}" = 1 ]; then
   step "0. Machines: a second machine joins and this one drains"
-  MTOK=$(curl -s -X POST -d '{"name":"smoke-machine","capacity":4}' "$SB_ADDR/api/v1/machines" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"])')
-  curl -s -X PATCH -d '{"state":"draining"}' "$SB_ADDR/api/v1/machines/local" >/dev/null
+  MTOK=$(confirmed POST /machines '{"name":"smoke-machine","capacity":4}' | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+  api PATCH /machines/local '{"state":"draining"}' >/dev/null
   start_machine
   for _ in $(seq 50); do grep -q "connected to" "$WORK/machine.log" && break; sleep 0.2; done
   grep -q "connected to" "$WORK/machine.log" && ok "machine connected" || bad "machine connected" "$(tail -2 "$WORK/machine.log")"
@@ -152,16 +163,16 @@ KIDS=$(awk -v o="$O" '$1==o{f=1;next} f&&/^  t/{print $1;next} f{exit}' "$WORK/t
 inspect "git clone -q /r/smoke-calc.git /tmp/c && cd /tmp/c && for k in $KIDS; do git checkout -q sb/\$k 2>/dev/null && grep -q 'func Mul' *.go && grep -q 'func Div' *.go && go test ./... 2>&1 && exit 0; done; exit 1" >"$WORK/test2.log" 2>&1 \
   && ok "an agent's merged result has Mul and Div and passes go test" || bad "merged result" "$(tail -4 "$WORK/test2.log")"
 grep -q "ar_" <<<"$("$SB" artifacts "$PROJ")" && ok "plan artifact created" || bad "artifact created"
-if grep -q '"todos":\[{' <<<"$(curl -s "$SB_ADDR/api/v1/threads/$O")"; then ok "todo list recorded"
+if grep -q '"todos":\[{' <<<"$(api GET "/threads/$O")"; then ok "todo list recorded"
 else RESULTS+=("WARN  orchestrator did not write a todo list (model's choice)"); printf '\033[33m! orchestrator did not write a todo list (model choice; not a failure)\033[0m\n'; fi
-USAGE=$(curl -s "$SB_ADDR/api/v1/usage?days=1")
+USAGE=$(api GET "/usage?days=1")
 grep -q "\"project_id\":\"$PROJ\"" <<<"$USAGE" && grep -q '"output":[1-9]' <<<"$USAGE" && ok "token usage recorded per project" || bad "token usage recorded" "$USAGE"
 
 step "6. Artifact edits never overwrite each other"
 AR=$("$SB" artifacts "$PROJ" | awk '{print $1; exit}')
-V=$(curl -s "$SB_ADDR/api/v1/artifacts/$AR" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["version"])')
-[ "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -d "{\"content\":\"user edit\",\"base_version\":$V}" "$SB_ADDR/api/v1/artifacts/$AR")" = 200 ] && ok "user edit saved as v$((V+1))" || bad "user edit"
-[ "$(curl -s -o /dev/null -w '%{http_code}' -X PUT -d "{\"content\":\"stale\",\"base_version\":$V}" "$SB_ADDR/api/v1/artifacts/$AR")" = 409 ] && ok "stale edit rejected (409)" || bad "stale edit rejected"
+V=$(api GET "/artifacts/$AR" | python3 -I -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -X PUT -d "{\"content\":\"user edit\",\"base_version\":$V}" "$SB_ADDR/api/v1/artifacts/$AR")" = 200 ] && ok "user edit saved as v$((V+1))" || bad "user edit"
+[ "$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" -X PUT -d "{\"content\":\"stale\",\"base_version\":$V}" "$SB_ADDR/api/v1/artifacts/$AR")" = 409 ] && ok "stale edit rejected (409)" || bad "stale edit rejected"
 
 step "7. Network policy (checked from inside a chat container)"
 CT="sb-$C2"
@@ -198,7 +209,7 @@ REMOTE="$WORK/remote.git"
 git init -q --bare -b main "$REMOTE" && SEED="$WORK/seed" && git clone -q "$REMOTE" "$SEED" 2>/dev/null
 echo "# pushdemo" >"$SEED/README.md" && git -C "$SEED" add -A && git -C "$SEED" -c user.name=t -c user.email=t@t commit -qm init && git -C "$SEED" push -q origin main
 # local repositories must live in a folder the repository policy allows
-curl -s -o /dev/null -X PUT -d "{\"local_folders\":[\"$WORK\"]}" "$SB_ADDR/api/v1/settings/repositories"
+confirmed PUT /settings/repositories "{\"local_folders\":[\"$WORK\"]}" >/dev/null
 PP=$("$SB" project create push-demo --repo "app=$REMOTE")
 [ -n "$PP" ] && ok "local repository in an allowed folder accepted" || bad "project with a local repository"
 timeout 400 "$SB" chat new "$PP" --wait "Create NOTES.md with one line 'hello from switchboard', commit it, and stop." >"$WORK/push0.log" 2>&1
@@ -220,7 +231,7 @@ fi
 
 if [ "${SMOKE_MACHINE:-}" = 1 ]; then
   step "10. Every chat ran on the machine"
-  WHERE=$(curl -s "$SB_ADDR/api/v1/threads" | python3 -I -c 'import json,sys; print(" ".join(sorted({t["machine_id"] for t in json.load(sys.stdin) if t.get("machine_id")})))')
+  WHERE=$(api GET "/threads" | python3 -I -c 'import json,sys; print(" ".join(sorted({t["machine_id"] for t in json.load(sys.stdin) if t.get("machine_id")})))')
   [[ "$WHERE" == mc_* && "$WHERE" != *" "* ]] && ok "all chats placed on the machine ($WHERE)" || bad "placement" "machines used: $WHERE"
 fi
 

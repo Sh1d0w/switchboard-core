@@ -155,8 +155,8 @@ browser. New chats of a project with the browser on prefer a machine that can ru
 
 ## Who can see it
 
-Anyone who reaches the server can watch any chat's browser, as with Android devices' screens,
-and take control of it: your mesh is the boundary (the owner's decision of 15 December 2026).
+Any paired device can watch any chat's browser, as with Android devices' screens,
+and take control of it (the owner's decision of 15 December 2026).
 Cookies and sign-ins are stored unencrypted in the chat's profile on its machine. See
 [the security model](../concepts/security-model.md) and [access
 decisions](../concepts/access-decisions.md#browser).

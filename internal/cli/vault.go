@@ -246,7 +246,7 @@ func vaultCredential(confirm, secret, method, path string, body []byte, purpose 
 	}
 	sum := sha256.Sum256(body)
 	return issueConfirm(secret, method, api.CanonicalTarget(path), hex.EncodeToString(sum[:]), purpose,
-		"or run this again with --secret SBO-… to confirm with the bootstrap secret.")
+		"or run this again with --secret SBO-… to confirm with the bootstrap secret.", sayOut)
 }
 
 // vaultCallConfirmed posts a confirmed request and answers its bytes, waiting while the

@@ -107,8 +107,8 @@ public address or one that carries the default route.
 
 > **Why a mesh?** The control plane has no accounts or passwords. It listens on
 > `127.0.0.1:7777`, and is reachable from other devices only over your private mesh
-> (`tailscale serve`, or a listener bound to the mesh's interface). Reaching it is what
-> authorises you, so never expose it on a LAN or the internet. See
+> (`tailscale serve`, or a listener bound to the mesh's interface), where it serves the devices
+> you paired. Never expose it on a LAN or the internet. See
 > [Choose the server's network](../how-to/networks.md) and
 > [Security model](../concepts/security-model.md).
 

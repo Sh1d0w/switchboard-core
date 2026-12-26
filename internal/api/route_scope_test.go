@@ -134,7 +134,7 @@ func TestRouteScopeMap(t *testing.T) {
 func newAuthTestAPI(t *testing.T, mode string) (*core.Engine, http.Handler, string) {
 	t.Helper()
 	e, h := newTestAPIEngine(t)
-	if _, err := e.InitAuth(mode, "", io.Discard); err != nil {
+	if _, err := e.InitAuth(mode, io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	secret, err := os.ReadFile(filepath.Join(e.DataDir(), "bootstrap-secret"))
@@ -832,98 +832,6 @@ func TestOwnerCodeNeedsConfirm(t *testing.T) {
 	}
 }
 
-// TestGraceMode: an upgraded server keeps its old clients working; the grace date is a
-// banner, not a cutoff — nothing ends the grace by itself, and only the operator ending it
-// (swbctl auth enforce, or the Owner's route) refuses unpaired callers.
-func TestGraceMode(t *testing.T) {
-	e, h, secret := newAuthTestAPI(t, core.AuthModeOptional)
-	// the hardening's admin surface is not part of what old clients keep: an unpaired caller
-	// is refused on it in every mode (a minted pairing code would hand out Owner tokens)
-	checkAdminSurface := func(hh http.Handler, phase string) {
-		t.Helper()
-		for _, a := range [][2]string{
-			{"POST", "/api/v1/auth/pair/code"},
-			{"POST", "/api/v1/auth/confirmations"},
-			{"GET", "/api/v1/auth/confirmations"},
-			{"GET", "/api/v1/auth/devices"},
-			{"GET", "/api/v1/auth/audit"},
-			{"POST", "/api/v1/auth/enforce"},
-			{"GET", "/api/v1/vault"},
-			{"POST", "/api/v1/vault/export/ack"},
-			{"POST", "/api/v1/vault/retired-keys/forget"},
-			{"POST", "/api/v1/machines/mc_1/rotate"},
-		} {
-			rec := httptest.NewRecorder()
-			hh.ServeHTTP(rec, httptest.NewRequest(a[0], a[1], nil))
-			if rec.Code != http.StatusUnauthorized {
-				t.Errorf("%s server, unpaired %s %s: %d %s, want 401", phase, a[0], a[1], rec.Code, rec.Body.String())
-			}
-		}
-	}
-	// optional (pre-claim): old clients keep working, unpaired
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
-	if rec.Code != 200 {
-		t.Errorf("optional server, unpaired: %d, want 200", rec.Code)
-	}
-	checkAdminSurface(h, "optional")
-	// claim: the server becomes grace, 14 days
-	owner := claimOwner(t, e, h, secret)
-	if got := e.Auth().Mode(); got != core.AuthModeGrace {
-		t.Fatalf("after claim: mode %s, want grace", got)
-	}
-	if u := e.Auth().GraceUntil(); u <= time.Now().UnixMilli() {
-		t.Errorf("grace until %d, want the future", u)
-	}
-	// grace: old clients still work, and the activity is recorded
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
-	if rec.Code != 200 {
-		t.Errorf("grace server, unpaired: %d, want 200", rec.Code)
-	}
-	checkAdminSurface(h, "grace")
-	// the grace date passes: it is a banner's date, not a cutoff. Nothing ends the grace by
-	// itself — unpaired callers keep their pre-hardening reach, Device-scope devices keep
-	// theirs — until the operator ends it (swbctl auth enforce, or the Owner's route).
-	if err := e.Auth().SetGrace("1"); err != nil {
-		t.Fatal(err)
-	}
-	if !e.Auth().GraceExpired() {
-		t.Fatal("grace not expired")
-	}
-	rec = httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/projects", nil))
-	if rec.Code != 200 {
-		t.Errorf("expired grace, unpaired: %d, want 200 (the grace date is a banner, not a cutoff)", rec.Code)
-	}
-	// paired devices keep working, Owner and Device-scope alike
-	rec = httptest.NewRecorder()
-	req := httptest.NewRequest("GET", "/api/v1/projects", nil)
-	req.Header.Set("Authorization", "Bearer "+owner)
-	h.ServeHTTP(rec, req)
-	if rec.Code != 200 {
-		t.Errorf("expired grace, Owner: %d, want 200", rec.Code)
-	}
-	dev := pairDevice(t, e, h, owner, "device", secret)
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest("GET", "/api/v1/projects", nil)
-	req.Header.Set("Authorization", "Bearer "+dev)
-	h.ServeHTTP(rec, req)
-	if rec.Code != 200 {
-		t.Errorf("expired grace, Device token: %d, want 200", rec.Code)
-	}
-	// an Owner token still reaches the Owner's routes
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest("GET", "/api/v1/providers", nil)
-	req.Header.Set("Authorization", "Bearer "+owner)
-	h.ServeHTTP(rec, req)
-	if rec.Code != 200 {
-		t.Errorf("expired grace, Owner on owner route: %d, want 200", rec.Code)
-	}
-	// the hardening's admin surface stays refused for unpaired callers even past the date
-	checkAdminSurface(h, "expired grace")
-}
-
 // TestGrantNeedsOwnerDevice: a message's push/PR grant hands the agent repository access — an
 // Owner's to give. Every route that carries a grant refuses it from a paired Device-scope
 // device (the check used to live on /messages alone). The four routes are probed with a
@@ -1385,25 +1293,12 @@ func TestResolveScopeEscapedSegment(t *testing.T) {
 	}
 }
 
-// TestConfirmGuardUnpairedPassThrough: optional and grace serve old (unpaired) clients on the
-// pre-hardening routes — the owner+confirm routes included — warned and audited, not refused
-// "needs an Owner". (The hardening's admin surface is refused in every mode; the middleware
-// refuses it before the guard, and the guard checks too.)
-func TestConfirmGuardUnpairedPassThrough(t *testing.T) {
-	_, h, _ := newAuthTestAPI(t, core.AuthModeOptional)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/restore", strings.NewReader("{}")))
-	if rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
-		t.Errorf("optional, unpaired, owner+confirm: %d %s, want the handler to run, not a refusal", rec.Code, rec.Body.String())
-	}
-}
-
 // TestLockedModeClaim: a new install is locked until its first claim; the bootstrap secret
 // is on stderr and in the 0600 file, never in the log ring.
 func TestLockedModeClaim(t *testing.T) {
 	e, h := newTestAPIEngine(t)
 	var stderr strings.Builder
-	if _, err := e.InitAuth("", "", &stderr); err != nil {
+	if _, err := e.InitAuth("", &stderr); err != nil {
 		t.Fatal(err)
 	}
 	if e.Auth().Mode() != core.AuthModeLocked {
@@ -1461,10 +1356,7 @@ func TestLockedModeClaim(t *testing.T) {
 }
 
 // TestRestoreResetsAuthToLocked: a restored database starts locked — its devices pair again
-// with a bootstrap secret minted at the start, and the old tokens are no tokens. The mode is
-// stored as locked rather than deleted: InitAuth infers only when no mode is stored at all,
-// and a restored database always has content — inferring would call it an upgraded server and
-// serve every unpaired caller.
+// with a bootstrap secret minted at the start, and the old tokens are no tokens.
 func TestRestoreResetsAuthToLocked(t *testing.T) {
 	e, h, secret := newAuthTestAPI(t, core.AuthModeEnforced)
 	owner := claimOwner(t, e, h, secret)
@@ -1479,8 +1371,8 @@ func TestRestoreResetsAuthToLocked(t *testing.T) {
 	if err := e.Store().PrepareRestored(); err != nil {
 		t.Fatal(err)
 	}
-	// the next start: the stored mode is locked, not inferred optional
-	if _, err := e.InitAuth("", "", io.Discard); err != nil {
+	// the next start: the stored mode is locked, as the restore left it
+	if _, err := e.InitAuth("", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	if e.Auth().Mode() != core.AuthModeLocked {
@@ -1523,11 +1415,8 @@ func TestRestoreResetsAuthToLocked(t *testing.T) {
 }
 
 func TestCancelConfirmationAndEnforce(t *testing.T) {
-	e, h, secret := newAuthTestAPI(t, core.AuthModeOptional)
-	owner := claimOwner(t, e, h, secret) // an upgraded server: the claim starts the grace
-	if e.Auth().Mode() != core.AuthModeGrace {
-		t.Fatalf("after claim: mode %s, want grace", e.Auth().Mode())
-	}
+	e, h, secret := newAuthTestAPI(t, "")
+	owner := claimOwner(t, e, h, secret)
 	owner2 := pairDevice(t, e, h, owner, "owner", secret)
 	body := "{}"
 	sum := sha256.Sum256([]byte(body))
@@ -1612,7 +1501,7 @@ func TestCancelConfirmationAndEnforce(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Errorf("a cancelled card's confirm token: %d %s, want 409", rec.Code, rec.Body.String())
 	}
-	// enforce: the grace ends now — unpaired is refused, paired devices go on
+	// enforce (released apps still offer it): nothing changes for anyone
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest("POST", "/api/v1/auth/enforce", strings.NewReader("{}"))
 	req.Header.Set("Authorization", "Bearer "+owner)

@@ -11,8 +11,8 @@ tags: [faq]
 
 No. The server listens on `127.0.0.1` and is reached over your private mesh only (Tailscale's
 `tailscale serve`, or a listener on your Headscale, WireGuard, NetBird, ZeroTier or Nebula
-interface), or an SSH tunnel. Anything that reaches it may use it, so keep the mesh to your own
-devices. See [Security model](concepts/security-model.md).
+interface), or an SSH tunnel. There are no accounts: each app is paired once with a code, and the
+server answers only paired devices. See [Security model](concepts/security-model.md).
 
 ### Do I need Tailscale?
 
@@ -32,9 +32,8 @@ tailnet), and update the server's own Tailscale last in a tailnet-wide round. Se
 
 ### Can I put it on my home LAN, or behind a public reverse proxy?
 
-No, on purpose. With no accounts, whoever reaches the server controls it: on a plain LAN that's
-every device on the Wi-Fi (and anyone who can read its traffic), and behind a public proxy
-it's anyone. The server refuses to listen anywhere but loopback and a mesh interface. A reverse
+No, on purpose. An app's token controls the server: on a plain LAN anyone who can read the Wi-Fi's
+traffic could take it, and behind a public proxy anyone could try the front door. The server refuses to listen anywhere but loopback and a mesh interface. A reverse
 proxy is fine when it is itself bound to your mesh only.
 
 ### Can agents see my API keys or Git tokens?

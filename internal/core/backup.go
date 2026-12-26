@@ -243,7 +243,7 @@ var ErrKeyRequired = errors.New("changing where backups go needs the current bac
 // SetBackupDestination saves where backups go after testing it. Until the setup is
 // finished (the user saved the key and turned backups on) it makes a new recovery key and
 // returns it: the only time it is shown. After that, changing the destination needs the
-// key: whoever can reach the server must not be able to send its backups (all its
+// key: an Owner device alone must not be able to send its backups (all its
 // secrets) somewhere else. Backups stay off until EnableBackups.
 func (e *Engine) SetBackupDestination(ctx context.Context, req BackupRequest) (newKey string, err error) {
 	cur, err := e.st.BackupConfig()

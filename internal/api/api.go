@@ -1,7 +1,7 @@
 // Package api is the client-facing HTTP API: REST for commands and one SSE stream for
-// events. There are no accounts or client tokens: the server listens on 127.0.0.1 and is
+// events. There are no accounts: the server listens on 127.0.0.1 and is
 // reached from other devices through the user's mesh (tailscale serve, or a listener on a
-// mesh interface), and everything that reaches it may use it. HostGuard refuses unknown host
+// mesh interface), and only paired devices are served (auth.go). HostGuard refuses unknown host
 // names (DNS rebinding) and guard refuses changes sent by web pages. Pool machines are the
 // exception: their /machine/ routes need the machine's token.
 package api
@@ -19,9 +19,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	logo "github.com/Sh1d0w/switchboard-core/docs/images"
@@ -39,12 +39,7 @@ type API struct {
 	// pending are the scopes a.scoped set in this build, before the h closure registers the
 	// route (the global map outlives a build, so it can't tell the two apart)
 	pending map[string]routeScope
-	// unpaired warns about unpaired activity during optional/grace at most hourly
-	unpaired struct {
-		mu sync.Mutex
-		at time.Time
-	}
-	once sentOnce // messages sent with a client_id (sentonce.go)
+	once    sentOnce // messages sent with a client_id (sentonce.go)
 }
 
 // New serves the API with today's flags: one base URL. restart, when given, restarts the server
@@ -81,7 +76,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			reg(fn) // (already in the scope map: publicRoutes)
 		case "owner+confirm":
 			setScope(pattern, routeScope{scope: "owner", confirm: true})
-			reg(a.confirmGuard(true, pattern, fn))
+			reg(a.confirmGuard(true, fn))
 		default:
 			setScope(pattern, routeScope{scope: sc})
 			reg(fn)
@@ -130,7 +125,11 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	// them, all checked before any is applied (core.PatchProvider).
 	h("PATCH /api/v1/providers/{id}", func(w http.ResponseWriter, r *http.Request) error {
 		var req core.ProviderPatch
-		if err := decode(r, &req); err != nil {
+		if ok, err := a.decodeGuarded(w, r, &req, func() bool {
+			rest := req
+			rest.Name, rest.ServiceTier = nil, nil
+			return !reflect.ValueOf(rest).IsZero()
+		}); !ok {
 			return err
 		}
 		p, models, err := a.e.PatchProvider(r.Context(), r.PathValue("id"), req)
@@ -1146,7 +1145,11 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			Name  *string `json:"name"`
 			Token *string `json:"token"`
 		}
-		if err := decode(r, &req); err != nil {
+		if ok, err := a.decodeGuarded(w, r, &req, func() bool {
+			rest := req
+			rest.Name = nil
+			return !reflect.ValueOf(rest).IsZero()
+		}); !ok {
 			return err
 		}
 		if req.Name == nil && req.Token == nil {
@@ -1289,8 +1292,7 @@ func (a *API) iconStep(only string) string {
 	return b.String()
 }
 
-// guard: there are no accounts or tokens, since the server is reached on the user's mesh (or
-// this computer) only, and everything that reaches it may use and manage it. Agents can't
+// guard: the server is reached on the user's mesh (or this computer) only. Agents can't
 // reach it: their containers have no network, and their proxy refuses local and mesh
 // addresses. A web page in a browser could send it requests (though not read the answers), so
 // one that changes something is refused when a page sent it (browsers mark those with Origin
@@ -1401,7 +1403,13 @@ func (a *API) getProject(w http.ResponseWriter, r *http.Request) error {
 
 func (a *API) patchProject(w http.ResponseWriter, r *http.Request) error {
 	var req core.ProjectPatch
-	if err := decode(r, &req); err != nil {
+	if ok, err := a.decodeGuarded(w, r, &req, func() bool {
+		rest := req
+		rest.DefaultModel, rest.FallbackModel, rest.DefaultEffort = nil, nil, nil
+		rest.DefaultAgentModel, rest.DefaultAgentEffort = nil, nil
+		rest.Stages, rest.Advisor = nil, nil
+		return !reflect.ValueOf(rest).IsZero()
+	}); !ok {
 		return err
 	}
 	p, err := a.e.PatchProject(r.Context(), r.PathValue("id"), req)

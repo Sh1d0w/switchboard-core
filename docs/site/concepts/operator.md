@@ -178,7 +178,7 @@ chat it carries a small **via Operator** note. **Deny** sends nothing.
   for or approved: its feed notes, and in a chat the changes and messages you approved (a
   stop or restart says "by Operator, approved by you"; a message is yours, marked
   **via Operator**).
-- Like the rest of Switchboard, it's open to whoever reaches your server: see the `operator-*` rows
+- Like the rest of Switchboard, it's open to your Owner devices: see the `operator-*` rows
   of [Open-by-design decisions](access-decisions.md).
 
 ## For app developers

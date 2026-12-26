@@ -49,9 +49,9 @@ func Serve(args []string) error {
 	run := fs.String("run", runDefault, "runtime directory for sockets (tmpfs, short path)")
 	repo := fs.String("repo", "", "use runner/ and images/ from this Switchboard checkout instead of the built-in ones (development)")
 	idle := fs.Duration("idle-stop", 30*time.Minute, "stop chat containers idle this long")
-	allowUnsigned := fs.Bool("allow-unsigned-updates", false, "a development build installs any uploaded update, unsigned too, from any caller (development; a release build ignores it)")
-	authMode := fs.String("auth", "", "device auth mode: locked, optional, grace or enforced (empty: keep the stored mode; the first start infers one — an empty server is locked, one with content is optional)")
-	graceUntil := fs.String("grace", "", "when the grace period ends: a date (2006-01-02) or ms (only with -auth grace)")
+	allowUnsigned := fs.Bool("allow-unsigned-updates", false, "a development build installs any uploaded update, unsigned too (development; a release build ignores it)")
+	authMode := fs.String("auth", "", "device auth mode: locked or enforced (empty: keep the stored one; a new server is locked until its first claim)")
+	grace := fs.String("grace", "", "ignored: the grace period was removed")
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
@@ -137,9 +137,12 @@ func Serve(args []string) error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	// Device auth: the mode, the grace period and the bootstrap secret (minted and printed
-	// to the terminal the first time). Before anything serves.
-	if _, err := eng.InitAuth(*authMode, *graceUntil, os.Stderr); err != nil {
+	// Device auth: the mode and the bootstrap secret (minted and printed to the
+	// terminal the first time). Before anything serves.
+	if *grace != "" {
+		fmt.Fprintln(os.Stderr, "switchboard: warning: -grace was removed and is ignored: take it out of the service's command")
+	}
+	if _, err := eng.InitAuth(*authMode, os.Stderr); err != nil {
 		return err
 	}
 	if err := eng.RemoveWorkflows(); err != nil { // (before Restore takes a workflow's chats back as consults)

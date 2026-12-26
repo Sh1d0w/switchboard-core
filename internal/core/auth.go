@@ -149,20 +149,16 @@ func VaultKeyID(key []byte) string { return store.VaultKeyFingerprint(key) }
 
 // ---------- the auth manager ----------
 
-// Auth modes: locked is a new install's (only the public routes and claim work); optional an
-// upgraded server's before its first claim (old clients keep working on the device routes);
-// grace is after a claim on an upgraded server (a bounded period, ended by the operator, never
-// automatically before the Android rollout); enforced is the end state.
+// Auth modes: locked until the first claim (only the public routes and claim work), enforced
+// after it.
 const (
 	AuthModeLocked   = "locked"
-	AuthModeOptional = "optional"
-	AuthModeGrace    = "grace"
 	AuthModeEnforced = "enforced"
 )
 
-// AuthGraceDays is the grace period a claim starts on an upgraded server: 14 days, ended by
-// the operator (a date or `swbctl auth enforce`), never automatically before the rollout.
-const AuthGraceDays = 14
+// legacyAuthMode: the modes that served unpaired callers, removed 2026-12. An older server's
+// database, service file or swbctl can still name them.
+func legacyAuthMode(mode string) bool { return mode == "optional" || mode == "grace" }
 
 // ErrClaimed: the server already has its owner device.
 var ErrClaimed = errors.New("this server is already claimed: pair with a code instead (Settings → Security on an Owner device)")
@@ -170,8 +166,8 @@ var ErrClaimed = errors.New("this server is already claimed: pair with a code in
 // ErrNotClaimed: claim was refused because the secret is not the server's.
 var ErrNotClaimed = errors.New("that isn't this server's bootstrap secret")
 
-// AuthManager is the server's device-auth state: the mode, the grace period, the bootstrap
-// secret and the devices. The API's middleware asks it per request; the daemon initialises it
+// AuthManager is the server's device-auth state: the mode, the bootstrap secret and
+// the devices. The API's middleware asks it per request; the daemon initialises it
 // (InitAuth) before the server serves. A server built without it (tests) enforces nothing.
 type AuthManager struct {
 	e  *Engine
@@ -210,53 +206,48 @@ const (
 // Auth returns the server's auth manager (nil when auth wasn't initialised: tests).
 func (e *Engine) Auth() *AuthManager { return e.auth }
 
-// InitAuth sets up device auth for a server that is about to serve: it works out the mode
-// when none is stored yet (a server with content was upgraded; an empty one is new and
-// locked), applies the -auth and -grace flags, and makes sure the bootstrap secret exists —
+// InitAuth sets up device auth for a server that is about to serve: it settles the mode (one
+// stored by an older version, or none, becomes enforced when the server has an Owner and
+// locked when it hasn't), applies the -auth flag, and makes sure the bootstrap secret exists —
 // minted, printed to stderr (the terminal) and written to <data>/bootstrap-secret (0600) the
-// first time. mode and graceUntil are the flags' values ("" : no override).
-func (e *Engine) InitAuth(mode, graceUntil string, stderr io.Writer) (*AuthManager, error) {
+// first time. mode is the flag's value ("": no override).
+func (e *Engine) InitAuth(mode string, stderr io.Writer) (*AuthManager, error) {
 	a := &AuthManager{e: e, secretPath: filepath.Join(e.cfg.DataDir, "bootstrap-secret"), stderr: stderr,
 		vcache: map[string]*store.AuthDevice{}, touched: map[string]time.Time{}}
 	st := e.st
-	// a store that can't be read fails the start: inferring a mode from a failed read would
-	// call a claimed server new (locked) or an empty one upgraded (optional)
+	switch {
+	case mode == "" || mode == AuthModeLocked || mode == AuthModeEnforced:
+	case legacyAuthMode(mode):
+		// a service file written for an older version must still start
+		fmt.Fprintf(stderr, "switchboard: warning: -auth %s was removed and is ignored: unpaired devices are no longer served. Take it out of the service's command\n", mode)
+		mode = ""
+	default:
+		return nil, fmt.Errorf("-auth %q is not one of locked, enforced", mode)
+	}
+	// a store that can't be read fails the start: a claimed server must not be taken for a
+	// new one
 	stored, err := st.SettingErr(store.AuthModeKey)
 	if err != nil {
 		return nil, err
 	}
-	if stored == "" {
-		// infer, once: content means an upgraded server (its old clients keep working until
-		// claimed); nothing means a new install, locked until its first claim.
-		counts, err := st.Counts()
-		if err != nil {
-			return nil, err
-		}
-		stored = AuthModeOptional
-		if counts.Empty() {
-			stored = AuthModeLocked
-		}
-		if err := st.SetSetting(store.AuthModeKey, stored); err != nil {
-			return nil, err
-		}
-		st.LogAuthAudit("", "auth", "mode", stored+" (inferred)", "")
-	}
+	settled, how := stored, ""
 	if mode != "" {
-		switch mode {
-		case AuthModeLocked, AuthModeOptional, AuthModeGrace, AuthModeEnforced:
-			if err := st.SetSetting(store.AuthModeKey, mode); err != nil {
-				return nil, err
-			}
-			stored = mode
-			st.LogAuthAudit("", "auth", "mode", mode+" (flag)", "")
-		default:
-			return nil, fmt.Errorf("-auth %q is not one of locked, optional, grace, enforced", mode)
-		}
-	}
-	if graceUntil != "" && stored == AuthModeGrace {
-		if err := a.SetGrace(graceUntil); err != nil {
+		settled, how = mode, "flag"
+	} else if stored != AuthModeLocked && stored != AuthModeEnforced {
+		if settled, err = a.modeByOwners(); err != nil {
 			return nil, err
 		}
+		how = "inferred"
+		if stored != "" {
+			how = "was " + stored
+			fmt.Fprintf(stderr, "switchboard: the %s auth mode was removed: this server is now %s, and a device that isn't paired is refused\n", stored, settled)
+		}
+	}
+	if how != "" {
+		if err := st.SetSetting(store.AuthModeKey, settled); err != nil {
+			return nil, err
+		}
+		st.LogAuthAudit("", "auth", "mode", settled+" ("+how+")", "")
 	}
 	if _, err := a.EnsureBootstrap(); err != nil {
 		return nil, err
@@ -268,8 +259,22 @@ func (e *Engine) InitAuth(mode, graceUntil string, stderr io.Writer) (*AuthManag
 	return a, nil
 }
 
+// modeByOwners is the mode of a server whose stored one says nothing: enforced once it has an
+// Owner device, else locked until it is claimed.
+func (a *AuthManager) modeByOwners() (string, error) {
+	n, err := a.e.st.CountAuthOwners()
+	if err != nil {
+		return "", err
+	}
+	if n > 0 {
+		return AuthModeEnforced, nil
+	}
+	return AuthModeLocked, nil
+}
+
 // Mode is the server's auth mode (re-read from the store at most every modeCacheTTL, so a
-// `swbctl auth enforce` on the server's shell takes effect without a restart).
+// `swbctl auth enforce` on the server's shell takes effect without a restart). It is only ever
+// locked or enforced, whatever an older swbctl wrote there, and locked when it can't be told.
 func (a *AuthManager) Mode() string {
 	a.mu.Lock()
 	defer a.mu.Unlock()
@@ -277,8 +282,11 @@ func (a *AuthManager) Mode() string {
 		return a.mode
 	}
 	m := a.e.st.Setting(store.AuthModeKey)
-	if m == "" {
-		m = AuthModeLocked // a server that never ran InitAuth: no mode stored, nothing is paired in (fail closed; the engine's own auth checks are what tests run without)
+	if m != AuthModeLocked && m != AuthModeEnforced {
+		var err error
+		if m, err = a.modeByOwners(); err != nil {
+			m = AuthModeLocked
+		}
 	}
 	a.mode, a.at = m, time.Now()
 	return m
@@ -291,50 +299,9 @@ func (a *AuthManager) SetMode(mode string) error {
 	}
 	a.mu.Lock()
 	a.mode, a.at = mode, time.Now()
-	a.broadcastLocked() // (enforce: the unpaired streams re-check and end)
+	a.broadcastLocked() // (the streams re-check their callers)
 	a.mu.Unlock()
 	return nil
-}
-
-// GraceUntil is when the grace period was planned to end (ms; 0: none).
-func (a *AuthManager) GraceUntil() int64 {
-	var v int64
-	fmt.Sscanf(a.e.st.Setting(store.AuthGraceUntilKey), "%d", &v)
-	return v
-}
-
-// SetGrace ends or extends the grace period to when (a date "2006-01-02" or ms), recording it.
-func (a *AuthManager) SetGrace(when string) error {
-	ms, err := parseWhen(when)
-	if err != nil {
-		return err
-	}
-	if err := a.e.st.SetSetting(store.AuthGraceUntilKey, fmt.Sprintf("%d", ms)); err != nil {
-		return err
-	}
-	// the mode cache is dropped, not refreshed: the next Mode() reads the store again
-	a.mu.Lock()
-	a.mode = ""
-	a.mu.Unlock()
-	return nil
-}
-
-func parseWhen(when string) (int64, error) {
-	if t, err := time.Parse("2006-01-02", when); err == nil {
-		return t.UnixMilli(), nil
-	}
-	var ms int64
-	if _, err := fmt.Sscanf(when, "%d", &ms); err != nil || ms <= 0 {
-		return 0, fmt.Errorf("%q is not a date (2006-01-02) or a time in ms", when)
-	}
-	return ms, nil
-}
-
-// GraceExpired says whether the grace period's planned end has passed (the server keeps
-// serving until the operator enforces: it never ends grace by itself before the rollout).
-func (a *AuthManager) GraceExpired() bool {
-	u := a.GraceUntil()
-	return u > 0 && u < time.Now().UnixMilli()
 }
 
 // EnsureBootstrap makes sure the bootstrap secret exists: the first time it mints one, writes
@@ -411,9 +378,8 @@ func WriteSecretFile(path, secret string) error {
 }
 
 // Claim makes the first Owner device with the bootstrap secret. The server must have no Owner
-// device yet (a claimed server pairs with codes instead). locked servers become enforced (no
-// old clients exist); upgraded (optional) ones become grace, 14 days until the operator ends
-// them. The token is returned once.
+// device yet (a claimed server pairs with codes instead). The server is enforced from here on. The
+// token is returned once.
 func (a *AuthManager) Claim(secret, name, kind, ip string) (*store.AuthDevice, string, error) {
 	if !a.CheckBootstrap(secret) {
 		a.e.st.LogAuthAudit("", "claim", "", "refused (bad secret)", ip)
@@ -434,17 +400,8 @@ func (a *AuthManager) Claim(secret, name, kind, ip string) (*store.AuthDevice, s
 	if err != nil {
 		return nil, "", err
 	}
-	before := a.Mode()
-	switch before {
-	case AuthModeLocked:
+	if a.Mode() != AuthModeEnforced {
 		if err := a.SetMode(AuthModeEnforced); err != nil {
-			return nil, "", err
-		}
-	case AuthModeOptional:
-		if err := a.SetMode(AuthModeGrace); err != nil {
-			return nil, "", err
-		}
-		if err := a.SetGrace(fmt.Sprintf("%d", time.Now().Add(AuthGraceDays*24*time.Hour).UnixMilli())); err != nil {
 			return nil, "", err
 		}
 	}

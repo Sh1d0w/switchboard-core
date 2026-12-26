@@ -77,16 +77,22 @@ type ReleaseFetcher interface {
 
 // TokenSource is the server's API for `--name N`: ServerURL is the address the server gives
 // its machines (nothing is made: for the review); MachineToken makes the machine and hands out
-// its one-time token, once the review is confirmed; RemoveMachine removes it again, at once,
+// its one-time token, once the review is confirmed (ErrNeedsApproval: the server wants it
+// approved first; ApproveMachine asks for that, says who has to, and waits for the credential
+// MachineToken then takes); RemoveMachine removes it again, at once,
 // when the setup fails after it was made. Each honours its ctx. MachineToken's isn't the run's:
 // a stop (Ctrl+C) never cuts its request short, since the machine may already be made and only
 // the answer has its id (to remove it); it has 30 seconds (MachineTokenTimeout). RemoveMachine
 // has 15 (RemoveMachineTimeout).
 type TokenSource interface {
 	ServerURL(ctx context.Context) (string, error)
-	MachineToken(ctx context.Context, name string) (NewMachine, error)
+	MachineToken(ctx context.Context, name, approval string) (NewMachine, error)
+	ApproveMachine(ctx context.Context, name string, say func(string)) (approval string, err error)
 	RemoveMachine(ctx context.Context, id string) error
 }
+
+// ErrNeedsApproval: the server made no machine; another Owner device has to approve it.
+var ErrNeedsApproval = errors.New("another Owner device has to approve the new machine")
 
 // How long --name's calls may take (TokenSource).
 const (
@@ -437,9 +443,19 @@ func (e *Engine) resolve(ctx context.Context) error {
 		}
 	}
 	if makeMachine {
-		mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), MachineTokenTimeout)
-		m, err := e.deps.Tokens.MachineToken(mctx, o.Name)
-		cancel()
+		m, err := e.makeMachine(ctx, "")
+		if errors.Is(err, ErrNeedsApproval) && ctx.Err() == nil {
+			var approval string
+			approval, err = e.deps.Tokens.ApproveMachine(ctx, o.Name, func(text string) {
+				e.emit(ui.Event{Type: ui.EventNotice, Notice: &ui.Notice{Text: text}})
+			})
+			if err == nil {
+				err = ctx.Err() // (stopped just as it was approved: nothing is made)
+			}
+			if err == nil {
+				m, err = e.makeMachine(ctx, approval)
+			}
+		}
 		if err == nil {
 			e.made = &m // (before anything else: a stop now removes it again)
 		}
@@ -458,6 +474,12 @@ func (e *Engine) resolve(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (e *Engine) makeMachine(ctx context.Context, approval string) (NewMachine, error) {
+	mctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), MachineTokenTimeout)
+	defer cancel()
+	return e.deps.Tokens.MachineToken(mctx, e.opts.Name, approval)
 }
 
 // forgetMachine removes the machine made for this run (--name) once the setup has failed or

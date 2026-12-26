@@ -131,6 +131,8 @@ again fixed goes away within about 30 seconds, draining or not.
    it ("box (100.64.0.7)") once it shows up held back, and **Sign from this computer** signs
    it, after checking again that it's still held back and still the same device. Sign it
    only if that's the machine you're adding. Either way the setup continues by itself.
+   Adding a machine needs a **confirmation**, since its token lets a computer run your chats
+   and hold their secrets: approve it on another Owner device, or enter the bootstrap secret.
 3. Within seconds the machine shows **online** with its CPUs and memory.
 
 ### Or by hand

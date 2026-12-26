@@ -43,7 +43,7 @@ func TakesUnsigned(build string, optIn bool) bool {
 func UpdateMode(build string, optIn bool) string {
 	switch {
 	case TakesUnsigned(build, optIn):
-		return "a development build (" + build + ") started with -allow-unsigned-updates: it installs any upload, unsigned too, from any caller"
+		return "a development build (" + build + ") started with -allow-unsigned-updates: it installs any upload, unsigned too"
 	case IsDevBuild(build):
 		return "a development build (" + build + "): it installs only signed releases (-allow-unsigned-updates lets it take builds of your own)"
 	}
