@@ -2239,7 +2239,7 @@ Other answers: `409` "you're not in control" (the token isn't in control: it lap
 
 **The action log** marks the user's actions with `by` (`you` in the holder's own stream, `user` in the others'): "clicked 'Sign in'", "typed into 'Email'", "pasted into 'Email'", "typed into a password field", "pressed Enter", "scrolled down", "reloaded the page", "went to https://x.test/…" (the address line, back and forward): the app writes "You" or "A viewer" before it and draws its rings in a second colour. Never the text typed or pasted, nor a count of it.
 
-**What the user signs in to while in control belongs to that chat's agent**: it can read the page and its cookies, and the sign-in stays in the chat's browser profile until the chat is done, archived or deleted, or its disk is freed. Anyone who reaches the server can take control of any chat's browser (the access-decisions register, 2026-12-15).
+**What the user signs in to while in control belongs to that chat's agent**: it can read the page and its cookies, and the sign-in stays in the chat's browser profile until the chat is done, archived or deleted, or its disk is freed. Any paired device can take control of any chat's browser (the access-decisions register, 2026-12-15).
 
 <!-- source: internal/core/browsercontrol.go; internal/sidecar/browserinput.go (the events, the key table, the bounds); internal/chatweb/control.go (dispatch, mapping, the agent's refusals); internal/machine/browser.go (the input stream); internal/api/resources.go -->
 
