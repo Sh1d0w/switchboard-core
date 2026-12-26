@@ -237,7 +237,7 @@ stays there: its workspace, uncommitted work and agent session live on that mach
 [Where a chat runs](../concepts/placement.md) for the details.
 
 The chat header's **•••** menu (Android: **•••** sheet) shows **on `<machine>`** under **Where it runs** when a chat
-runs elsewhere; hover it (desktop) or tap it (Android) to see why it started there.
+runs elsewhere; hover it (desktop) to see why it started there; Android says so under it.
 
 ## Labels: send projects to the right machines
 

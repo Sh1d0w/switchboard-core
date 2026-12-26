@@ -99,7 +99,7 @@ A new app gets both from the start.
   coordinator's with **by** and the agent's name (click it to open the agent's chat). Its chips
   follow the request as Switchboard sees it change, in place:
   - its state: **Draft**, **Open**, **Merged** or **Closed**;
-  - its checks: passing, failing, running, none, or unknown (hover for why);
+  - its checks: passing, failing, running, none, or unknown (open the request for how to fix it);
   - **Conflicts** and **Changes requested** while it's open;
   - the number of reviews and review comments.
 
@@ -110,8 +110,7 @@ A new app gets both from the start.
   changes requested, failing checks, checks running or passing, in that order). With several
   open it says how many, with the worst glyph; in the coordinator it counts its agents' open
   requests, with a warning when one needs a look. Merged or closed shows as such; none, a
-  dimmed "No PR". Its tooltip lists each request and how many are open elsewhere in the
-  project. Click it to open the view below. In the coordinator the pill counts only open
+  dimmed "No PR". Its tooltip counts the open ones and says what needs a look. Click it to open the view below. In the coordinator the pill counts only open
   requests (what's merged or closed is done with), and never falls back to a merged one.
 - **The Pull requests view.** It lists the project's requests by the agent that opened them,
   over the window. Open it with **Ctrl+P** → Pull requests, or with the dock's pull-request pill; it
