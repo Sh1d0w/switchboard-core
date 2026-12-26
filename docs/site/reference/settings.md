@@ -492,7 +492,7 @@ Apart from the idle stop, which has a `swbctl serve` flag, you can't change thes
 |---|---|---|
 | Idle chat containers stop after | 30 minutes (the `-idle-stop` flag) | `internal/daemon/serve.go` |
 | Lean coordinators kept warm | the 3 most recently used, for 2 hours idle | `internal/core/runtime.go:852-857` |
-| A done chat, or one you stopped (not a coordinator), stops after | 2 minutes idle | `internal/core/runtime.go` (`overIdleStop`) |
+| A done chat, or one you stopped (not a coordinator), stops after | 2 minutes idle, counted from your Stop or its turn's end | `internal/core/runtime.go` (`overIdleStop`) |
 | Server checks containers every | 15 seconds | `internal/core/runtime.go:784` |
 | Active agents per project | 4 (idle or finished agents don't count) | `internal/core/engine.go:81-83`, `internal/core/tools.go:502-512` |
 | Agent depth | 1: only top-level chats start agents; agents ask their coordinator | `internal/core/engine.go:78-80`, `internal/core/tools.go:497` |

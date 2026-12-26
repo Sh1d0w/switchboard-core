@@ -2134,7 +2134,9 @@ func (e *Engine) stop(threadID string, tree bool, by string) error {
 	e.closeOpenQuestions(t.ID)  // its questions to the user (askclose.go)
 	if rt := e.liveRuntime(t.ID); rt != nil {
 		rt.push(Command{Type: "cancel"})
-		rt.setLastWork(time.Now()) // (its container waits overIdleStop for a next message)
+		if !leanChat(t) { // (its container waits overIdleStop for a next message)
+			rt.setLastWork(time.Now())
+		}
 	}
 	if t.Status == "stopped" { // (no change of status, but its waiting messages went: the apps hear the count)
 		e.emitStatus(t)

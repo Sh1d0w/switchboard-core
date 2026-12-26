@@ -282,21 +282,26 @@ func TestMachineCountsAStoppedChatWithAConsultAtWork(t *testing.T) {
 	if n := e.machineLoad(m.ID); n != 1 {
 		t.Errorf("load %d, want 1", n)
 	}
-	e.bgWG.Wait()
-	sub := e.hub.Subscribe("")
-	e.endConsult(c.ID, outcomeCancelled, "test")
+	told := func(when string, do func()) {
+		t.Helper()
+		e.bgWG.Wait()
+		sub := e.hub.Subscribe("")
+		do()
+		for {
+			select {
+			case ev := <-sub.C:
+				if ev.Type == "machines" {
+					return
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatalf("no machines event when the consult %s", when)
+			}
+		}
+	}
+	told("started", func() { e.guestRuntime(c.ID, host.ID, m.ID) })
+	told("ended", func() { e.endConsult(c.ID, outcomeCancelled, "test") })
 	if n := e.machineLoad(m.ID); n != 0 {
 		t.Errorf("load %d after it ended, want 0", n)
-	}
-	for {
-		select {
-		case ev := <-sub.C:
-			if ev.Type == "machines" {
-				return
-			}
-		case <-time.After(5 * time.Second):
-			t.Fatal("no machines event when the consult ended")
-		}
 	}
 }
 
@@ -309,5 +314,12 @@ func TestStopGivesAnIdleChatsContainerTwoMinutes(t *testing.T) {
 	e.reconcileOne(context.Background(), th.ID, rt, true, 30*time.Minute)
 	if e.liveRuntime(th.ID) == nil {
 		t.Error("its container went at once")
+	}
+	lead, rt := loadChat(t, e, p.ID, m.ID, "orchestrator", "idle", 20*time.Minute)
+	if err := e.UserStop(lead.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(rt.lastWork) < 20*time.Minute {
+		t.Error("a Stop counts as a coordinator's use (warmChats)")
 	}
 }
