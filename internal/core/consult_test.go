@@ -500,6 +500,7 @@ func TestConsultPriorWorkBudgets(t *testing.T) {
 	for i := range 6000 {                                                                                                   // (more than one read of the store's)
 		emit("tool_call", map[string]any{"title": "bash", "status": "completed", "input": fmt.Sprintf(`{"command":"run%04d %s"}`, i, long("cmd", 300))})
 	}
+	emit("tool_call", map[string]any{"title": strings.Repeat("y", 112) + "hunter2-hunter2", "status": "completed"})
 	emit("assistant_text", map[string]any{"text": long("said", 5000)})
 	var todos []todoItem
 	for i := range 200 {
@@ -527,7 +528,7 @@ func TestConsultPriorWorkBudgets(t *testing.T) {
 	part("Its todos", 8050, "START-todo000", "END-todo000", "END-todo199", " characters left out)…", " todos left out)…")
 	part("What it read", 8050, "run0000 START-cmd", "run5999 START-cmd", "END-cmd", " characters left out)…", " calls left out)…")
 	part("Its recent conversation", 9700, "START-said", "END-said", " characters left out)…")
-	if strings.Contains(body, "hunter2") || strings.Contains(body, "yhunt") {
+	if strings.Contains(body, "hunter2") || strings.Contains(body, "yhun") {
 		t.Error("a secret, or the start of one, came through a cut")
 	}
 }

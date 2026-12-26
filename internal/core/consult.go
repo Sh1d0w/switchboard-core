@@ -7,10 +7,9 @@ package core
 //   - Handover. The chat that asked (the asker) is told and hands over a summary of its work
 //     (hand_over). Switchboard always adds the facts from its record: the user's words as they
 //     wrote them, the chat's branch, artifacts, recent conversation and steps, and (fullRecord)
-//     its task, what it was told, its todos and calls. An asker
-//     that doesn't hand over (consultHandoverWait, its turn ended without it, it failed or the
-//     user stopped it) is passed by: the consult starts on the record alone, and both chats say
-//     so (D4).
+//     its task, what it was told, its todos and calls. An asker that doesn't hand over
+//     (consultHandoverWait, its turn ended without it, it failed or the user stopped it) is
+//     passed by: the consult starts on the record alone, and both chats say so (D4).
 //   - Same container. The consult runs as a second runner (a "guest") in the container of the
 //     chat it works for (its host: the nearest chat up its line that isn't a consult), on the
 //     same workspace, with the same tools, memory, skills and network. It has a chat of its
@@ -713,6 +712,11 @@ func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary,
 		}
 	}
 	before := func(ev store.Event) bool { return ev.ID <= since }
+	mask, cut := func(s string) string { return s }, clip
+	if full {
+		mask = e.masker(asker.ProjectID)
+		cut = func(s string, n int) string { return clipKeep(mask(s), n) }
+	}
 	if host, err := e.hostOf(c); err == nil && host.Branch != "" {
 		fmt.Fprintf(&b, "- Branch: `%s` (checked out in /work; leave it so).\n", host.Branch)
 	}
@@ -735,15 +739,12 @@ func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary,
 		for _, ev := range evs {
 			var s toolStep
 			if !before(ev) && json.Unmarshal(ev.Payload, &s) == nil && s.Title != "" {
-				fmt.Fprintf(&b, "  - %s (%s)\n", stateLine(s.Title, 120), s.Status)
+				fmt.Fprintf(&b, "  - %s (%s)\n", stateLine(mask(s.Title), 120), s.Status)
 			}
 		}
 	}
-	cut := clip
 	if full {
 		b.WriteString(e.priorWork(asker, since))
-		mask := e.masker(asker.ProjectID)
-		cut = func(s string, n int) string { return clipKeep(mask(s), n) }
 	}
 	if evs, err := e.st.RecentEvents(asker.ID, []string{"user_message", "assistant_text", "agent_message", contextCleared}, 10); err == nil && len(evs) > 0 {
 		var lines []string
