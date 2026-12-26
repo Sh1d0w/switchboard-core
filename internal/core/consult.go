@@ -940,13 +940,30 @@ func (w *workCalls) lines() []string {
 		}
 	}
 	if w.unnamed > 0 {
-		lines = append(lines, fmt.Sprintf("- …(%d edits with files not named here: see git)…", w.unnamed))
+		lines = append(lines, fmt.Sprintf("- …(edits with files not named here: %d)…", w.unnamed))
 	}
 	return lines
 }
 
-// patchedFile: a file a patch names, in its call's input as recorded (JSON).
-var patchedFile = lazyRegexp(`(?:"|\\n)\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^"\\]+)`)
+var (
+	patchArg    = lazyRegexp(`"(?:patchText|input)"\s*:\s*"((?:[^"\\]|\\[^u]|\\u[0-9a-fA-F]{4})*)`) // (its end may be cut)
+	patchedFile = lazyRegexp(`(?m)^\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^\r\n]+)\r?\n`) // (a whole line)
+)
+
+// patchedFiles are the files a patch names, as far as its call's recorded input goes.
+func patchedFiles(input string, inputWhole bool) (paths []string) {
+	var patch string
+	if m := patchArg.FindStringSubmatch(input); m == nil || json.Unmarshal([]byte(`"`+m[1]+`"`), &patch) != nil {
+		return nil
+	}
+	if inputWhole {
+		patch += "\n"
+	}
+	for _, m := range patchedFile.FindAllStringSubmatch(patch, -1) {
+		paths = append(paths, m[1])
+	}
+	return paths
+}
 
 // editedFiles are the files an edit changed, and whether that's all of them. The record cuts a
 // long input (inputWhole false), maybe before its path or a patch's later files: then they're the
@@ -956,10 +973,7 @@ func editedFiles(s toolStep, inputWhole bool) (paths []string, whole bool) {
 		return []string{p}, true
 	}
 	if inputWhole || len(s.TreeChanged) == 0 {
-		for _, m := range patchedFile.FindAllStringSubmatch(s.Input, -1) {
-			paths = append(paths, m[1])
-		}
-		if len(paths) > 0 {
+		if paths = patchedFiles(s.Input, inputWhole); len(paths) > 0 {
 			return paths, inputWhole
 		}
 	}

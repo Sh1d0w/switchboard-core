@@ -499,7 +499,7 @@ func TestPriorWorkCallsWithCutInput(t *testing.T) {
 		"a write, its path cut off": {toolStep{Title: "write", Kind: "edit", Input: cut(`{"content":"` + long + `","path":"/work/app/big.go"}`), TreeChanged: []string{"app/big.go"}},
 			"- edit /work/app/: big.go"},
 		"nothing names it": {toolStep{Title: "write", Kind: "edit", Input: cut(`{"content":"` + long + `","path":"/work/app/big.go"}`)},
-			"- …(1 edits with files not named here: see git)…"},
+			"- …(edits with files not named here: 1)…"},
 		"a long command": {toolStep{Title: "cat > gen.txt " + long, Kind: "execute", Exit: &two, Input: cut(`{"command":"cat > gen.txt ` + long + `"}`)},
 			"- cat > gen.txt xxxxxxxx"},
 		"a write that quotes a patch": {toolStep{Title: "write", Kind: "edit", Input: `{"path":"/work/app/DOC.md","content":"\n*** Update File: not.go\n"}`},
@@ -509,7 +509,13 @@ func TestPriorWorkCallsWithCutInput(t *testing.T) {
 		"a long patch": {toolStep{Title: "apply_patch", Kind: "edit", Input: cut(`{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+` + long + `\n*** Update File: app/b.go"}`), TreeChanged: []string{"app/a.go", "app/b.go"}},
 			"- edit /work/app/: a.go, b.go"},
 		"a long patch, half named": {toolStep{Title: "apply_patch", Kind: "edit", Input: cut(`{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+` + long + `\n*** Update File: app/b.go"}`)},
-			"- edit app/: a.go\n- …(1 edits with files not named here: see git)…"},
+			"- edit app/: a.go\n- …(edits with files not named here: 1)…"},
+		"a long write that quotes a patch": {toolStep{Title: "write", Kind: "edit", Input: cut(`{"content":"\n*** Update File: not.go\n` + long + `","path":"/work/.scratch/x.md"}`)},
+			"- …(edits with files not named here: 1)…"},
+		"a patch with a quoted patch in a string": {toolStep{Title: "apply_patch", Kind: "edit", Input: `{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+s := \"\\n*** Add File: not.go\\n\"\n*** Delete File: app/b.go"}`},
+			"- edit app/: a.go, b.go"},
+		"a patch cut in a file's name": {toolStep{Title: "apply_patch", Kind: "edit", Input: `{"patchText":"*** Begin Patch\n*** Update File: app/a.go\n+x\n*** Update File: app/some/lo`},
+			"- edit app/: a.go\n- …(edits with files not named here: 1)…"},
 		"a secret with a slash": {toolStep{Title: "read", Kind: "read", Input: `{"path":"/work/app/hun/ter2/a.go"}`}, "- read /work/app/***/: a.go"},
 	} {
 		w := workCalls{mask: func(s string) string { return strings.ReplaceAll(s, "hun/ter2", "***") }, files: map[string]*callList{}}
