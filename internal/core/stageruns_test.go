@@ -89,6 +89,11 @@ func (s *stageRig) edit(id, file string) {
 	s.step(id, map[string]any{"title": file, "kind": "edit", "input": `{"filePath":"/work/` + file + `"}`})
 }
 
+// todos is a chat writing its todo list; tree, changed: the work tree as its runner finds it then.
+func (s *stageRig) todos(id, tree string, changed ...string) {
+	s.step(id, map[string]any{"title": "todowrite", "kind": "other", "input": `{"todos":[{"content":"Test it","status":"in_progress"}]}`, "tree": tree, "tree_changed": changed})
+}
+
 func (s *stageRig) say(from string) {
 	if from == "user" {
 		s.e.Emit(s.agent.ProjectID, s.agent.ID, "user_message", map[string]any{"text": "go on"}, false)
@@ -780,6 +785,10 @@ func TestStageStaleness(t *testing.T) {
 		}, "", stagePassed},
 		{"the agent's read notices them", func(s *stageRig, id string) { read(s, "a"); read(s, "b") }, "", stagePassed},
 		{"the agent edits meanwhile", func(s *stageRig, id string) { s.edit(s.agent.ID, "app/main.go") }, "", stageStale},
+		{"the agent's todo list notices them", func(s *stageRig, id string) {
+			read(s, "a")
+			s.todos(s.agent.ID, "b", "app/out.go")
+		}, "", stagePassed},
 		{"another consult's changes after", func(s *stageRig, id string) {}, "consult", stageStale},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -798,6 +807,63 @@ func TestStageStaleness(t *testing.T) {
 				s.e.Emit(s.agent.ProjectID, s.agent.ID, "consult_changes", map[string]any{"consult": "other", "edited": []string{"app/main.go"}}, false)
 			}
 			s.check(t, "tester "+c.want)
+		})
+	}
+}
+
+// A tester's pass is refused for the product's files it wrote itself, not for what the agent it
+// shares the work tree with changes meanwhile, whichever of the tester's calls first sees that.
+func TestTesterOwnChanges(t *testing.T) {
+	patch := func(s *stageRig, id, file, tree string, changed ...string) {
+		s.step(id, map[string]any{"title": "apply_patch", "kind": "edit", "tree": tree, "tree_changed": changed,
+			"input": `{"patchText":"*** Begin Patch\n*** Update File: ` + file + `\n@@\n-a\n+b\n*** End Patch"}`})
+	}
+	for _, c := range []struct {
+		name string
+		do   func(s *stageRig, id string)
+		own  string // the file its pass is refused for ("" it passes)
+	}{
+		{"its todo list", func(s *stageRig, id string) { s.todos(id, "a") }, ""},
+		{"its todo list, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.todos(id, "b", "app/main.go")
+		}, ""},
+		{"the agent's todo list, then its edit", func(s *stageRig, id string) {
+			s.todos(s.agent.ID, "a")
+			s.edit(s.agent.ID, "app/main.go")
+			s.todos(id, "b", "app/main.go")
+		}, ""},
+		{"a scratch file, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			s.step(id, map[string]any{"title": "x.go", "kind": "edit", "input": `{"filePath":"/work/.scratch/x.go"}`, "tree": "b", "tree_changed": []string{"app/main.go"}})
+		}, ""},
+		{"a patch to a scratch file, after the agent's edit", func(s *stageRig, id string) {
+			s.edit(s.agent.ID, "app/main.go")
+			patch(s, id, "/tmp/opencode/x.go", "b", "app/main.go")
+		}, ""},
+		{"its edit, then its todo list", func(s *stageRig, id string) { s.edit(id, "app/main.go"); s.todos(id, "b", "app/main.go") }, "/work/app/main.go"},
+		{"its patch", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			patch(s, id, "app/main.go", "b", "app/main.go")
+		}, "app/main.go"},
+		{"its command", func(s *stageRig, id string) {
+			s.changed("app/main.go")
+			s.step(id, map[string]any{"title": "sed -i s/a/b/ /work/app/main.go", "kind": "execute", "exit": 0, "tree": "b", "tree_changed": []string{"app/main.go"}})
+		}, "app/main.go"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := newStageRig(t, stageTester)
+			s.edit(s.agent.ID, "app/feature.go")
+			id := s.mustAsk(t, stageTester)
+			s.e.Emit(s.agent.ProjectID, id, "run_started", map[string]any{"tree": "a"}, false)
+			c.do(s, id)
+			err := s.report(id, "pass")
+			if c.own == "" && err != nil {
+				t.Errorf("refused: %v", err)
+			}
+			if c.own != "" && (err == nil || !strings.Contains(err.Error(), "its own fix: you changed "+c.own+". Report verdict \"fail\"")) {
+				t.Errorf("a pass on its own change: %v", err)
+			}
 		})
 	}
 }

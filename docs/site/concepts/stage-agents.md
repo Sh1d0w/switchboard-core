@@ -51,7 +51,8 @@ model and effort you set, with the stage's own instructions. A tester and a revi
    those findings, and its report names what the handover lacked.
 2. **Tester:** once the code is committed and the agent's own checks pass. It runs and exercises the
    change. A pass that rests on a build or linter alone is refused, and so is one where the tester
-   left the product's code changed.
+   itself left the product's code changed. Its scratch files, its todo list and what the agent
+   changes meanwhile don't count.
 3. **Reviewer:** after the tester's pass. It must load the `code-review` skill, and covers the whole
    codebase, not only the diff.
 
