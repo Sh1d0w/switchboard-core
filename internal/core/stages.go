@@ -1170,11 +1170,15 @@ func (e *Engine) stageTools(t *store.Thread, defs []ToolDef) []ToolDef {
 	if len(set) == 0 && !verdict && checker == "" {
 		return defs
 	}
+	planner := ""
+	if slices.Contains(set, stagePlanner) {
+		planner = ". For the planner, write task under these headings: " + handoverHeadings
+	}
 	for i, d := range defs {
 		switch {
 		case d.Name == "request_consult" && len(set) > 0:
 			defs[i].InputSchema = withProp(d.InputSchema, "stage", map[string]any{"type": "string", "enum": set,
-				"description": "Run one of the project's stage agents (\"Stage agents\" in your instructions says when): its model and instructions come from the project, so leave model out, and say in task what to look at"}, false)
+				"description": "Run one of the project's stage agents (\"Stage agents\" in your instructions says when): its model and instructions come from the project, so leave model out, and say in task what to look at" + planner}, false)
 		case d.Name == "report" && verdict:
 			defs[i].InputSchema = withProp(d.InputSchema, "verdict", map[string]any{"type": "string", "enum": []string{verdictPass, verdictFail},
 				"description": "Your verdict as this project's " + stage + ": pass, or fail when something must be fixed first"}, true)
@@ -1229,7 +1233,7 @@ func (e *Engine) stagesSection(p *store.Project, t *store.Thread) string {
 }
 
 var stageWhen = map[string]string{
-	stagePlanner: "For big or unclear work: after your research and before your first edit. Give it the goal and what you found, then write your todo list from its plan. " +
+	stagePlanner: "For big or unclear work: after your research and before your first edit. Write its `task` under these headings: " + handoverHeadings + ". Then write your todo list from its plan. " +
 		"Not for a question, a small fix or a change whose steps are clear.",
 	stageTester: "When you changed code, committed it and your own checks pass. It runs and exercises the change. On a fail, fix what it found, commit and start it again. " +
 		"Changing code after its pass and before the review means testing again.",

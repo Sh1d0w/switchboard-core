@@ -6,10 +6,10 @@ package core
 //
 //   - Handover. The chat that asked (the asker) is told and hands over a summary of its work
 //     (hand_over). Switchboard always adds the facts from its record: the user's words as they
-//     wrote them, the chat's branch, todos, artifacts, recent conversation and steps. An asker
-//     that doesn't hand over (consultHandoverWait, its turn ended without it, it failed or the
-//     user stopped it) is passed by: the consult starts on the record alone, and both chats say
-//     so (D4).
+//     wrote them, the chat's branch, artifacts, recent conversation, and its latest steps or
+//     (fullRecord) its task, what it was told, its todos and calls. An asker that doesn't hand over
+//     (consultHandoverWait, its turn ended without it, it failed or the user stopped it) is
+//     passed by: the consult starts on the record alone, and both chats say so (D4).
 //   - Same container. The consult runs as a second runner (a "guest") in the container of the
 //     chat it works for (its host: the nearest chat up its line that isn't a consult), on the
 //     same workspace, with the same tools, memory, skills and network. It has a chat of its
@@ -41,6 +41,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,6 +51,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -268,13 +270,18 @@ func (e *Engine) openConsultsOf(id string) []store.Thread {
 
 // ---------- asking ----------
 
+// handoverHeadings: what a planner or a consult the user asked needs from the asker, wherever
+// it's asked for.
+const handoverHeadings = "Goal · Constraints and non-goals · Findings (file:line, verified or assumed) · Files read and changed · " +
+	"Decisions and rejected options · Open questions · Remaining work · Already verified, don't redo (write \"none\" where a heading is empty)"
+
 // consultNote is what the asker reads after the user's message that asked a consult.
 const consultNoteHead = "[Switchboard] The user's message above asked model "
 
 func consultNote(c *store.Thread, label string) string {
 	return fmt.Sprintf(consultNoteHead+"%q, as consult agent `%s`: it works in your container and workspace, "+
 		"alongside you, and reports back to you. Hand it over now: call switchboard_hand_over with consult `%s` and a summary for it "+
-		"(what you were doing, what you tried, where you're stuck, the files that matter; for a review or an investigation, the target the user asked it to work on — the pull request, branch or diff — and what to look at; Switchboard adds the user's words and this chat's facts). "+
+		"under these headings: "+handoverHeadings+". For a review or an investigation, name the target the user asked it to work on — the pull request, branch or diff — and what to look at. Switchboard adds the user's words and this chat's facts. "+
 		"Then carry on with your own work: you don't wait for it. Until it reports, don't stage or commit the files it changes (`git add -A` and "+
 		"`git commit -a` take them too). Its report comes to you as a message: act on it, then call switchboard_ack_consult.", label, c.ID, c.ID)
 }
@@ -556,7 +563,7 @@ func (e *Engine) handOverTool(asker *store.Thread, id, summary string) (string, 
 		return "", fmt.Errorf("%q isn't a consult agent you asked", id)
 	}
 	if strings.TrimSpace(summary) == "" {
-		return "", errors.New("summary is required: what you were doing, what you tried, where you're stuck, the files that matter")
+		return "", errors.New("summary is required, under these headings: " + handoverHeadings)
 	}
 	if c.Consult != consultHandover || !e.launchConsult(id, summary, "") {
 		return "", fmt.Errorf("consult agent %s has its handover already (it started on Switchboard's record, or has ended): carry on; its report comes to you", id)
@@ -697,31 +704,51 @@ func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary,
 		fmt.Fprintf(&b, "## Handover\n\n%s didn't hand over (%s): what follows is Switchboard's record of its chat alone.\n\n", asker.ID, why)
 	}
 	b.WriteString("## From Switchboard's record of that chat\n\n")
+	full := fullRecord(rec)
+	var since, sinceTS int64 // (the full record's start: nothing from before a context clear)
+	if full {
+		if since, sinceTS = e.contextStart(asker); since > 0 {
+			b.WriteString("- Its context was cleared: only what came after that is here.\n")
+		}
+	}
 	if host, err := e.hostOf(c); err == nil && host.Branch != "" {
 		fmt.Fprintf(&b, "- Branch: `%s` (checked out in /work; leave it so).\n", host.Branch)
 	}
-	if open := e.openTodoLines(asker); len(open) > 0 {
-		fmt.Fprintf(&b, "- Its open todos: %s.\n", strings.Join(open, "; "))
+	if !full {
+		if open := e.openTodoLines(asker); len(open) > 0 {
+			fmt.Fprintf(&b, "- Its open todos: %s.\n", strings.Join(open, "; "))
+		}
 	}
-	if arts, _, err := e.st.ListArtifacts(asker.ProjectID, store.ArtifactFilter{ThreadID: asker.ID, Limit: 8}); err == nil && len(arts) > 0 {
+	if arts, _, err := e.st.ListArtifacts(asker.ProjectID, store.ArtifactFilter{ThreadID: asker.ID, Limit: 8, UpdatedAfter: sinceTS}); err == nil && len(arts) > 0 {
 		var names []string
 		for _, a := range arts {
 			names = append(names, fmt.Sprintf("[%s](artifact:%s)", a.Title, a.ID))
 		}
 		fmt.Fprintf(&b, "- Its artifacts: %s.\n", strings.Join(names, ", "))
 	}
-	if evs, err := e.st.RecentEvents(asker.ID, []string{"tool_call"}, 12); err == nil && len(evs) > 0 {
-		b.WriteString("- Its latest steps:\n")
-		for _, ev := range evs {
-			var s toolStep
-			if json.Unmarshal(ev.Payload, &s) == nil && s.Title != "" {
-				fmt.Fprintf(&b, "  - %s (%s)\n", stateLine(s.Title, 120), s.Status)
+	if !full {
+		if evs, err := e.st.RecentEvents(asker.ID, []string{"tool_call"}, 12); err == nil && len(evs) > 0 {
+			b.WriteString("- Its latest steps:\n")
+			for _, ev := range evs {
+				var s toolStep
+				if json.Unmarshal(ev.Payload, &s) == nil && s.Title != "" {
+					fmt.Fprintf(&b, "  - %s (%s)\n", stateLine(s.Title, 120), s.Status)
+				}
 			}
 		}
+	}
+	cut := clip
+	if full {
+		b.WriteString(e.priorWork(asker, since))
+		mask := e.masker(asker.ProjectID)
+		cut = func(s string, n int) string { return clipKeep(mask(s), n) }
 	}
 	if evs, err := e.st.RecentEvents(asker.ID, []string{"user_message", "assistant_text", "agent_message", contextCleared}, 10); err == nil && len(evs) > 0 {
 		var lines []string
 		for _, ev := range evs {
+			if ev.ID <= since {
+				continue
+			}
 			var p map[string]any
 			_ = json.Unmarshal(ev.Payload, &p)
 			text, _ := p["text"].(string)
@@ -730,17 +757,19 @@ func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary,
 				lines = nil
 				continue
 			case "user_message":
-				lines = append(lines, "USER: "+clip(mentionedText(ev.Payload, false), 1500))
+				lines = append(lines, "USER: "+cut(mentionedText(ev.Payload, false), 1500))
 			case "assistant_text":
-				lines = append(lines, "ASSISTANT: "+clip(text, 1500))
+				lines = append(lines, "ASSISTANT: "+cut(text, 1500))
 			case "agent_message":
 				from, _ := p["from"].(string)
-				lines = append(lines, "AGENT "+from+": "+clip(text, 1500))
+				lines = append(lines, "AGENT "+from+": "+cut(text, 1500))
 			}
 		}
 		if len(lines) > 0 {
 			conv := strings.Join(lines, "\n\n")
-			if len(conv) > 9000 {
+			if full {
+				conv = fitLines(lines, "\n\n", recordConversation, "messages")
+			} else if len(conv) > 9000 {
 				conv = strings.ToValidUTF8(conv[len(conv)-9000:], "")
 			}
 			b.WriteString("\n## Its recent conversation\n\n" + conv + "\n")
@@ -755,6 +784,250 @@ func (e *Engine) consultTask(c, asker *store.Thread, rec consultRecord, summary,
 		"switch branches: leave your changes uncommitted for it. When you're done, report with switchboard_report: what you found and did, the files you changed, " +
 		"how you verified it.")
 	return b.String()
+}
+
+// The full record's budgets, in characters. (A line is at most a third of its part's: fitLines.)
+const (
+	recordTask         = 12000
+	recordMessages     = 12000
+	recordMessage      = 3000
+	recordTodos        = 8000
+	recordTodo         = 300
+	recordCalls        = 8000
+	recordCall         = 160
+	recordFiles        = 2000 // (of one folder)
+	recordConversation = 9000
+)
+
+// fullRecord: the planner and a consult the user asked carry on from the asker's work, so they
+// get all of it; a tester, a reviewer or a consult an agent asked gets its latest only.
+func fullRecord(rec consultRecord) bool { return rec.Initiator == "" || rec.Stage == stagePlanner }
+
+// contextStart is the event a chat's context begins after, and its time: its last clear (0: none).
+// While a clear is pending, everything so far is before it.
+func (e *Engine) contextStart(t *store.Thread) (id, ts int64) {
+	if e.clearing(t.ID) {
+		return math.MaxInt64, math.MaxInt64
+	}
+	evs, err := e.st.RecentEvents(t.ID, []string{contextCleared}, 1)
+	if err != nil || len(evs) == 0 {
+		return 0, 0
+	}
+	return evs[0].ID, evs[0].TS
+}
+
+// masker masks the project's secrets: before a cut, since a cut secret wouldn't match.
+func (e *Engine) masker(projectID string) func(string) string {
+	secrets := e.secretValues(projectID)
+	return func(s string) string { return maskString(s, secrets) }
+}
+
+// priorWork is the full record's own part: the chat's task, what it was told, its todos and its
+// calls, from after the event since.
+func (e *Engine) priorWork(t *store.Thread, since int64) string {
+	mask := e.masker(t.ProjectID)
+	line := func(s string, n int) string { return stateLine(clipKeep(mask(s), n), 2*n) }
+	var task string
+	var told, todos []string
+	calls := workCalls{mask: mask, files: map[string]*folderFiles{}}
+	err := e.eachEvent(t.ID, since, func(ev store.Event) {
+		switch ev.Type {
+		case "user_message", "agent_message":
+			var p struct{ Text, To, Kind string }
+			_ = json.Unmarshal(ev.Payload, &p)
+			who, text := toldBy(t, ev)
+			switch {
+			case p.Kind == "task" && p.To == t.ID && task == "":
+				if task = p.Text; isConsult(t) { // (its event has the whole first message)
+					task = e.consultRec(t.ID).Task
+				}
+			case who == "User":
+				told = append(told, clipKeep(who+": "+mask(mentionedText(ev.Payload, false)), recordMessage))
+			case who != "":
+				told = append(told, clipKeep(who+": "+mask(text), recordMessage))
+			}
+		case "tool_call":
+			var s toolStep
+			_ = json.Unmarshal(ev.Payload, &s)
+			calls.add(s)
+		}
+	})
+	if !e.clearing(t.ID) {
+		for _, it := range e.todosOf(t) {
+			todos = append(todos, "- "+todoMark(it.Status)+" "+line(it.Content, recordTodo))
+		}
+	}
+	var b strings.Builder
+	section := func(title, body string) {
+		if body != "" {
+			fmt.Fprintf(&b, "\n## %s\n\n%s\n", title, body)
+		}
+	}
+	if err != nil {
+		b.WriteString("- Its record couldn't be read whole: parts of what follows are missing.\n")
+	}
+	section("Its task, as given", clipKeep(mask(task), recordTask))
+	section("What the user and its coordinator told it (oldest first)", fitLines(told, "\n\n", recordMessages, "messages"))
+	section("Its todos ([x] done, [>] in progress, [ ] open, [-] cancelled)", fitLines(todos, "\n", recordTodos, "todos"))
+	section("What it read, searched, ran and changed (each call once, by its latest use; without the output)", fitLines(calls.lines(), "\n", recordCalls, "calls"))
+	return b.String()
+}
+
+// workCalls are a chat's calls for its record: the files it read or edited by folder, and its
+// searches and commands, each once.
+type workCalls struct {
+	mask    func(string) string
+	calls   callList
+	files   map[string]*folderFiles // by their line in calls: the call and the whole folder, not cut
+	unnamed int                     // edits with files the record doesn't name
+}
+
+type folderFiles struct {
+	head string // "read /work/app/:"
+	callList
+}
+
+func (w *workCalls) add(s toolStep) {
+	in, on := callOn(s.Input)
+	failed := ""
+	if s.Exit != nil && *s.Exit != 0 {
+		failed = fmt.Sprintf(" (exit %d)", *s.Exit)
+	} else if s.Status == "failed" {
+		failed = " (failed)"
+	}
+	if input := parseInput(s.Input); input.isEdit(s.Kind) {
+		paths, whole := editedFiles(s, input.ok)
+		for _, p := range paths {
+			w.file("edit", p, failed)
+		}
+		if !whole {
+			w.unnamed++
+		}
+		return
+	} else if on == "" && (input.ok || !strings.Contains(s.Input, `"command"`)) { // (a command the record cut: its title has it)
+		return
+	}
+	if s.Kind == "read" {
+		w.file("read", on, failed)
+		return
+	}
+	if p, _ := in["pattern"].(string); p != on { // (a search in a path)
+		on = strings.TrimSpace(p + " " + on)
+	}
+	if strings.Contains(s.Title, on) { // (a shell call's title is its command)
+		on = ""
+	}
+	if l := w.line(s.Title + " " + on); l != "" {
+		w.calls.add(l + failed)
+	}
+}
+
+func (w *workCalls) line(s string) string {
+	return stateLine(clipKeep(w.mask(s), recordCall), 2*recordCall)
+}
+
+func (w *workCalls) file(verb, path, failed string) {
+	if !filepath.IsAbs(path) { // (a patch's, the work tree's)
+		path = "/work/" + path
+	}
+	dir, name := filepath.Split(w.mask(path)) // (whole: a secret may have a slash)
+	if name == "" {
+		name = map[string]string{"read": "(the folder)", "edit": "(many)"}[verb]
+	}
+	folder := verb + " " + dir + failed
+	if w.files[folder] == nil {
+		w.files[folder] = &folderFiles{head: w.line(verb+" "+dir) + failed + ":"}
+	}
+	w.files[folder].add(w.line(name))
+	w.calls.add(folder)
+}
+
+func (w *workCalls) lines() []string {
+	lines := w.calls.lines()
+	for i, c := range w.calls.calls {
+		if fs := w.files[c.line]; fs != nil {
+			lines[i] = "- " + fs.head + " " + fitLines(fs.names(), ", ", recordFiles, "files")
+		}
+	}
+	if w.unnamed > 0 {
+		lines = append(lines, fmt.Sprintf("- …(edits with files not named here: %d)…", w.unnamed))
+	}
+	return lines
+}
+
+var (
+	patchArg    = lazyRegexp(`"(?:patchText|input)"\s*:\s*"((?:[^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*)`) // (its end may be cut)
+	patchedFile = lazyRegexp(`(?m)^\*\*\* (?:(?:Add|Update|Delete) File|Move to): ([^\r\n]+)\r?\n`)                 // (a whole line)
+)
+
+// patchedFiles are the files a patch names, as far as its call's recorded input goes.
+func patchedFiles(input string, inputWhole bool) (paths []string) {
+	var patch string
+	if m := patchArg.FindStringSubmatch(input); m == nil || json.Unmarshal([]byte(`"`+m[1]+`"`), &patch) != nil {
+		return nil
+	}
+	if inputWhole {
+		patch += "\n"
+	}
+	for _, m := range patchedFile.FindAllStringSubmatch(patch, -1) {
+		paths = append(paths, m[1])
+	}
+	return paths
+}
+
+// editedFiles are the files an edit changed, and whether that's all of them. The record cuts a
+// long input (inputWhole false), maybe before its path or a patch's later files: then they're the
+// files the work tree says changed.
+func editedFiles(s toolStep, inputWhole bool) (paths []string, whole bool) {
+	if p := argOf(s.Input, "filePath", "file_path", "path"); p != "" {
+		return []string{p}, true
+	}
+	if inputWhole || len(s.TreeChanged) == 0 {
+		if paths = patchedFiles(s.Input, inputWhole); len(paths) > 0 {
+			return paths, inputWhole
+		}
+	}
+	return s.TreeChanged, len(s.TreeChanged) > 0 && s.TreeMore == 0
+}
+
+// eachEvent visits a chat's events after since, oldest first, without tool calls' output.
+func (e *Engine) eachEvent(id string, since int64, visit func(store.Event)) error {
+	for {
+		last := since
+		err := e.st.ThreadEvents(id, store.EventsQuery{Since: since, Lean: true}, func(evs []store.Event) error {
+			for _, ev := range evs {
+				visit(ev)
+				last = ev.ID
+			}
+			return nil
+		})
+		if err != nil || last == since { // (ThreadEvents stops at 5000)
+			return err
+		}
+		since = last
+	}
+}
+
+// fitLines joins lines within budget characters: when they don't all fit, the first of them (a
+// third of the room) and the latest, with how many were left out between.
+func fitLines(lines []string, sep string, budget int, what string) string {
+	size := func(s string) int { return utf8.RuneCountInString(s) + len(sep) }
+	total := 0
+	for _, l := range lines {
+		total += size(l)
+	}
+	if total <= budget {
+		return strings.Join(lines, sep)
+	}
+	budget -= 60 // (the line that says so)
+	head, tail, room := 0, len(lines), budget/3
+	for ; head < tail && size(lines[head]) <= room; head++ {
+		room -= size(lines[head])
+	}
+	for room += budget - budget/3; tail > head && size(lines[tail-1]) <= room; tail-- {
+		room -= size(lines[tail-1])
+	}
+	return strings.Join(slices.Concat(lines[:head], []string{fmt.Sprintf("…(%d %s left out)…", tail-head, what)}, lines[tail:]), sep)
 }
 
 // ---------- the guest runner ----------
