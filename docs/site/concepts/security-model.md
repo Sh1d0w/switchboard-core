@@ -73,13 +73,11 @@ flowchart LR
   device or the bootstrap secret — a device never confirms its own change). A server's first device is claimed with the **bootstrap
   secret** it prints at its first start (kept 0600 in `<data>/bootstrap-secret`, never in the
   log); other devices pair with a single-use 8-character code from an Owner's screen (a code
-  can carry the Owner scope too — raising it is an Owner action either way). Unpaired
-  callers (no token at all) are served with a warning while an upgraded server's grace runs;
-  its planned end is a banner's date, not a cutoff — nothing ends the grace by itself, the
-  Owner ends it (`POST /auth/enforce`, the API route of `swbctl auth enforce`) and a claimed
-  server refuses unpaired callers (`401 pair_required`) from the start. A token that matches no
-  active device — a revoked one — is refused (`401 device_revoked`) in every mode, grace
-  included: revoking a stolen phone works at once. A pending confirmation the device raised
+  can carry the Owner scope too — raising it is an Owner action either way). A caller
+  with no token is refused (`401 pair_required`), and so is a revoked device's
+  (`401 device_revoked`): revoking a stolen phone works at once. A server is `locked` (only a
+  claim works) until it has its first Owner, and `enforced` from then on; one that ran in the
+  old `optional` or `grace` mode moves to one of the two at its next start. A pending confirmation the device raised
   can be cancelled (`DELETE /auth/confirmations/{id}`); another Owner denies it instead of
   cancelling. Any device can sign itself out (revoke its own id, no confirmation); demoting,
   or revoking, **another** Owner device needs a confirmation like promoting one does, so one
@@ -87,7 +85,7 @@ flowchart LR
   Owner (`409 last_owner`, checked in the change's own transaction). Revoking a device ends
   the confirmations it issued and its open streams and live screens: at once when the revoke
   goes through the API, within 15 seconds when it is made on the server's shell
-  (`swbctl auth recover`); enforcing ends the unpaired callers' streams the same way. See
+  (`swbctl auth recover`). See
   [Open-by-design decisions](access-decisions.md#device-auth) for what stays open and why.
 - **The mesh is still the network's lock.** Device auth sorts callers; it doesn't replace your
   mesh membership — keep the tailnet or mesh to your own devices (or use its ACLs). The network

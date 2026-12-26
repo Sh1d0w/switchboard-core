@@ -1617,7 +1617,8 @@ This registers a machine with `POST /api/v1/machines`. `--label` gives it labels
 for (repeatable). `--capacity` is how many chats it runs at once; the default is 4.
 
 It prints an install command to run on the new machine, and a one-time token. **The token is
-shown only this once**, and the server keeps only its hash. If the install command has
+shown only this once**, and the server keeps only its hash. The server asks for a confirmation
+first: approve it on another Owner device, or set `SWB_CONFIRM_SECRET` to the bootstrap secret. If the install command has
 `127.0.0.1` or `localhost` in it, swbctl warns you, because another machine can't reach that
 address. Put `tailscale serve` in front of the server and restart it with `PUBLIC_URL` set to
 your tailnet name.

@@ -132,6 +132,35 @@ what is installed. See the
 
 <!-- source: internal/api/update.go; internal/cli/update.go; internal/release -->
 
+## Paired devices only
+
+A server released after 26 December 2026 serves **paired devices only**. Before, one set up in an
+older version could still serve devices that weren't paired (its `optional` and `grace` modes).
+At its first start on the new version such a server:
+
+- with an Owner device: refuses every device that isn't paired. Paired ones carry on.
+- with none: is locked until you claim it.
+
+An app that isn't paired shows its pairing screen. Make a code on an Owner device (**Settings →
+Security → Add a device**), or pair the first one with the bootstrap secret, which the server's
+own shell shows:
+
+```sh
+swbctl auth bootstrap            # the secret that claims a server with no Owner
+swbctl auth recover              # every device lost: a new secret, and every device revoked
+```
+
+Before you update, note:
+
+- **If your only device is a phone that isn't paired, you need the server's shell** for that
+  secret.
+- **An app from before the pairing screen can't connect** until you update it.
+- `swbctl` and your scripts need a token too: `swbctl auth claim` or `swbctl auth pair`.
+- `-auth optional`, `-auth grace` and `-grace` in a service file are ignored, with a warning in
+  its log: take them out.
+
+<!-- source: internal/core/auth.go (InitAuth); internal/daemon/serve.go -->
+
 ## Update swbctl on your own computer
 
 ```sh

@@ -30,6 +30,7 @@ const (
 	EventAuth     = "auth"
 	EventSign     = "sign"
 	EventProgress = "progress"
+	EventNotice   = "notice"
 	EventResult   = "result"
 	EventDone     = "done"
 	EventError    = "error"
@@ -54,6 +55,7 @@ type Event struct {
 	Auth     *Auth
 	Sign     *Sign
 	Progress *Progress
+	Notice   *Notice
 	Result   *Result
 	Err      *Failure
 }
@@ -113,6 +115,10 @@ type Progress struct {
 	ID          string
 	Done, Total int64
 }
+
+// Notice is what the setup waits for outside it, before its first step (another Owner device
+// approving the new machine).
+type Notice struct{ Text string }
 
 // Result is what a finished setup gives: url and network, and (for the views) how to go on.
 type Result struct {

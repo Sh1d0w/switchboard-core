@@ -259,6 +259,10 @@ func (m *model) wizardPage() []string {
 			lines = append(lines, indent(m.wrap(m.failure.Message, m.inner(), m.st.fail), margin)...)
 		} else if m.stopping {
 			lines = append(lines, margin+m.st.dim.Render("Stopping…"))
+		} else if m.notice != "" {
+			text := m.wrap(m.notice, m.inner()-2, m.st.title)
+			lines = append(lines, margin+m.spinner.View()+" "+text[0])
+			lines = append(lines, indent(text[1:], margin+"  ")...)
 		} else {
 			lines = append(lines, margin+m.spinner.View()+" "+m.st.dim.Render("Getting ready…"))
 		}

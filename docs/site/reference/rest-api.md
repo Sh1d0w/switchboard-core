@@ -33,10 +33,9 @@ Since 2026-12-16 every `/api/v1/` caller is checked against the server's paired 
 (device auth): a caller presents its device token — `Authorization: Bearer sbd_…` — and the
 routes that hand over the server or its secrets need an **Owner**-scope token, the most
 sensitive a **confirm token** on top (`X-Switchboard-Confirm`; see
-[Device auth](#device-auth)). Unpaired callers (no token) are served with a warning while an
-upgraded server is in `optional` or `grace`, until the Owner enforces, and refused with
-`401 {"error": "pair_required"}` on an enforced or fresh server; a revoked device's token is
-refused with `401 {"error": "device_revoked"}` in every mode. There are still no accounts: a device is the whole identity. The server is reachable
+[Device auth](#device-auth)). Unpaired callers (no token) are refused with
+`401 {"error": "pair_required"}`, a revoked device's token with
+`401 {"error": "device_revoked"}`. There are still no accounts: a device is the whole identity. The server is reachable
 from this computer or your tailnet or mesh alone, and agents can't reach it (their containers
 have no network, and their proxy refuses local, tailnet and mesh addresses).
 
@@ -77,7 +76,7 @@ the [access decisions](../concepts/access-decisions.md#device-auth).
 | `GET` | `/api/v1/auth/confirmations/{id}` | Owner | One card, to poll while it waits: `{id, device_id, purpose, method, path, body_sha256, status, expires_at, answered_by, answered_at, created}` |
 | `POST` | `/api/v1/auth/confirmations/{id}/answer` | Owner (another device than the one that raised it) | `{approve}` → `{ok: true}` |
 | `DELETE` | `/api/v1/auth/confirmations/{id}` | Owner (the device that raised or issued it) | Cancel a `pending` or `issued` card (an issued card's token dies with it) |
-| `POST` | `/api/v1/auth/enforce` | Owner | End `optional`/`grace` now: unpaired callers are refused, their streams end |
+| `POST` | `/api/v1/auth/enforce` | Owner | Kept for older apps: the server is `enforced` (it is already, once claimed) |
 | `GET` | `/api/v1/auth/audit` | Owner | The last 200 auth events |
 
 A card's `status` is `pending` (waiting for another Owner device), `issued` (a confirm token's
@@ -134,14 +133,13 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 ```
 
 `security` says the server's device auth state: `mode` (`none` — a server that doesn't check
-devices — `locked`, `optional`, `grace` or `enforced`), `claimed` (an Owner device exists),
-`grace_until` (ms; when the grace was planned to end, 0: none), `grace_expired` and
+devices — `locked`: no Owner yet, or `enforced`), `claimed` (an Owner device exists),
+`grace_until` and `grace_expired` (always `0` and `false`: kept for older apps) and
 `claim_available` (a server with no Owner yet can be claimed with its bootstrap secret).
 For a paired caller it also names the caller's own device: `device` (`{id, name, scope, caps}`,
 as the server has it now; absent for an unpaired caller).
-**`network` is trimmed for unpaired callers**: a server serving unpaired requests (`grace`,
-`optional`) answers them without its network map, so a client that isn't paired yet sees
-`security` and little else until it pairs.
+**`network` is trimmed for unpaired callers**: a client that isn't paired yet sees `security`
+and little else until it pairs.
 
 `network` says how the server is reached: its kind (the `-network` label, or inferred), its public URLs (the main one first), whether other computers can join as machines, and each listener (a mesh one with `interface`, `port`, `addresses`, the `sources` it accepts, `up` and an `error` when it's down). It's read-only: the network changes only from the server's shell. See the [client contract](client-contract.md#health-whoami-and-versions).
 
@@ -182,7 +180,7 @@ curl -s "$SB/api/v1/log?lines=100&grep=image"
 | `POST` | `/api/v1/providers` | Add a provider and list its models |
 | `DELETE` | `/api/v1/providers/{id}` | Remove a provider |
 | `POST` | `/api/v1/providers/{id}/refresh` | List the provider's models again; answers the models |
-| `PATCH` | `/api/v1/providers/{id}` | Rename it, set its service tier (OpenRouter) or replace its key: any of `{"name", "service_tier", "api_key"}` |
+| `PATCH` | `/api/v1/providers/{id}` | Rename it, set its service tier (OpenRouter) or replace its key (a key: + confirm): any of `{"name", "service_tier", "api_key"}` |
 | `GET` | `/api/v1/providers/{id}/catalog` | OpenRouter: its whole catalog (`?fresh=1` reloads it) |
 | `PUT` | `/api/v1/providers/{id}/models` | OpenRouter: the catalog models to use, `{"enabled": [ids]}` |
 | `GET` | `/api/v1/providers/{id}/account` | OpenRouter: the key's label, spend and limit |
@@ -244,7 +242,7 @@ curl -s -X POST $SB/api/v1/providers \
 | `GET` | `/api/v1/projects` | List projects |
 | `POST` | `/api/v1/projects` | Create a project (and its main chat) |
 | `GET` | `/api/v1/projects/{id}` | A project, the names of its secrets and its registry logins' hosts |
-| `PATCH` | `/api/v1/projects/{id}` | Change a project's settings |
+| `PATCH` | `/api/v1/projects/{id}` | Change a project's settings (+ confirm, unless only its models, efforts or stage agents change) |
 | `DELETE` | `/api/v1/projects/{id}` | Delete a project and everything it made |
 | `POST` | `/api/v1/projects/{id}/build` | Build the project's container image |
 | `POST` | `/api/v1/projects/{id}/main` | The project's main chat (its coordinator), created if missing |
@@ -1006,7 +1004,7 @@ Payloads vary by type and aren't a stable contract yet; read them from the strea
 | `POST` | `/api/v1/connections/gitlab` | Connect GitLab with a personal access token |
 | `POST` | `/api/v1/connections/github` | Start connecting GitHub with a new GitHub App (`{name}`); answers a URL to open in a browser |
 | `POST` | `/api/v1/connections/github/token` | Connect a GitHub account with a personal access token (`{name, token}`) |
-| `PATCH` | `/api/v1/connections/{id}` | Rename a connection (`{name}`) and/or replace its token (`{token}`) |
+| `PATCH` | `/api/v1/connections/{id}` | Rename a connection (`{name}`) and/or replace its token (`{token}`: + confirm) |
 | `GET` | `/api/v1/connections/{id}/repos` | Repositories a connection can reach (`?q=` filters) |
 | `DELETE` | `/api/v1/connections/{id}` | Forget a connection |
 | `GET` | `/connect/github/start` | Browser page: sends you to GitHub to create the app |
@@ -1051,7 +1049,7 @@ An expired or reused `state` shows "Link expired".
 | Method | Path | What it does |
 | --- | --- | --- |
 | `GET` | `/api/v1/machines` | The machine pool |
-| `POST` | `/api/v1/machines` | Add a machine; answers its token and install command |
+| `POST` | `/api/v1/machines` | Add a machine (+ confirm); answers its token and install command |
 | `PATCH` | `/api/v1/machines/{id}` | Change name, labels, capacity or state |
 | `GET` | `/api/v1/machines/{id}/usage` | A live snapshot: CPU, memory, disks, Docker |
 | `GET` | `/api/v1/machines/{id}/storage` | What Switchboard keeps on the machine's disk, item by item, with the clean-ups each allows |
@@ -1211,7 +1209,7 @@ Backups go to S3-compatible storage, encrypted with a key the server makes ([Bac
 | `POST` | `/api/v1/vault/rotate` | A new key: everything sealed is re-sealed under it (Owner + confirm) |
 | `POST` | `/api/v1/vault/retired-keys/forget` | Forget retired keys (Owner + confirm) |
 
-The vault key seals every stored credential and is kept out of the backups, so a restore asks for it ([security model](../concepts/security-model.md)). These are the hardening's admin routes: an unpaired caller gets `401 pair_required` in every mode.
+The vault key seals every stored credential and is kept out of the backups, so a restore asks for it ([security model](../concepts/security-model.md)). These are the hardening's admin routes: an unpaired caller gets `401 pair_required`.
 
 **`GET /api/v1/vault`** answers `{key_id, rotating, exported_at, exported_stale, old_keys, retired_keys, format}`: `key_id` is the fingerprint of the key in use; `rotating` says a rotation is under way or didn't finish (the server's next start adopts or discards it); `exported_at` (ms, `0`: never) is when a client last **acknowledged** an export as kept, and `exported_stale` says that export was under a key rotated away since (it can't restore later backups); `retired_keys` is `[{key_id, created}]`, the keys rotations left behind, oldest first (`[]` when none; `created` is when the rotation kept it), and `old_keys` their count; `format` is `"sbvk1"`.
 

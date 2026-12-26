@@ -180,7 +180,7 @@ func TestContractHealthAndWhoami(t *testing.T) {
 	// /whoami: the full key set for a paired device, trimmed for an unpaired caller. The
 	// test engine starts without auth: initialise it (an empty store infers locked) and
 	// claim the first Owner device with the bootstrap secret.
-	if _, err := e.InitAuth("", "", io.Discard); err != nil {
+	if _, err := e.InitAuth("", io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	secret, err := os.ReadFile(filepath.Join(e.DataDir(), "bootstrap-secret"))
