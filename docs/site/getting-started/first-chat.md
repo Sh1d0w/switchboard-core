@@ -62,7 +62,7 @@ work, the rest the project's:
   network. Click it for the list under it, with a way to the project's settings; click it again
   or press Esc to close the list.
 
-Hover a pill for the details and its shortcut (Tools has none). In a narrow window the pills
+Hover a pill for its count in words. In a narrow window the pills
 keep their numbers and drop their words.
 
 <!-- source: Sh1d0w/switchboard:src/ChatDock.qml; Sh1d0w/switchboard:src/Main.qml (inspect); internal/core/prompts/orchestrator.md:46-58 -->
