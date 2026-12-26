@@ -89,6 +89,18 @@ func (b *workBench) ask(th *store.Thread, q string) *store.InboxItem {
 	return it
 }
 
+// answer answers a question. Its chat doesn't start on it: with no model here, that fails at some
+// moment during the test.
+func (b *workBench) answer(it *store.InboxItem, text string) {
+	b.Helper()
+	start := b.e.lock("start:" + it.ThreadID)
+	start.Lock()
+	b.Cleanup(start.Unlock)
+	if err := b.e.AnswerInbox(it.ID, text); err != nil {
+		b.Fatal(err)
+	}
+}
+
 func (b *workBench) view() *WorkView {
 	b.Helper()
 	v, err := b.e.Work(b.p.ID, b.coord.ID)
@@ -213,9 +225,7 @@ func TestWorkNews(t *testing.T) {
 	b.move(a, pr, func(p *store.PullRequest) { p.State = "merged" })
 	expect("merged", true, "pull_merged")
 	it := b.ask(a, "Which one?")
-	if err := b.e.AnswerInbox(it.ID, "This one"); err != nil {
-		t.Fatal(err)
-	}
+	b.answer(it, "This one")
 	if c := b.card(a.ID); c.New || c.Group == workNeeds {
 		t.Errorf("an answered question: new %v, %s", c.New, c.Group)
 	}
@@ -691,9 +701,7 @@ func TestWorkCoordinatorQuestion(t *testing.T) {
 	if b.see(c.ID); b.card(c.ID).New {
 		t.Error("still new once seen")
 	}
-	if err := b.e.AnswerInbox(it.ID, "The API"); err != nil {
-		t.Fatal(err)
-	}
+	b.answer(it, "The API")
 	if v := b.view(); len(v.Cards) != 0 {
 		t.Errorf("cards after the answer = %v", v.Cards)
 	}
