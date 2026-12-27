@@ -289,7 +289,9 @@ export default {
       if (r?.interrupted) await new Promise((resolve) => setTimeout(resolve, INTERRUPT_MS).unref());
     });
     await ctx.session.hook("compaction", (event: any) => {
-      if (event.messages.slice(-2).some(isEmptyNudge)) quiet.add(event.sessionID); // (its own ask may follow)
+      // (OpenCode adds its ask after this hook; a prompt after a silent end is to be answered)
+      if (isEmptyNudge(event.messages.at(-1))) quiet.add(event.sessionID);
+      else quiet.delete(event.sessionID);
       event.messages = withoutNudges(event.messages);
     });
     await ctx.tool.hook("execute.before", async (event: any) => {

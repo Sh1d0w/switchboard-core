@@ -147,7 +147,7 @@ func TestTurnEndsOnAReplyWithNoText(t *testing.T) {
 	}
 	bin := needOpenCode(t)
 	stub := &shellCallStub{command: "echo hi", silent: true}
-	prompt, _ := startShellAgent(t, bin, stub, os.Environ())
+	prompt, home := startShellAgent(t, bin, stub, os.Environ())
 	for i, text := range []string{"run the check", "and again"} {
 		if got := prompt(text); got != "cancelled" {
 			t.Errorf("turn %d ended with %q, want the plugin's interrupt", i+1, got)
@@ -186,6 +186,32 @@ func TestTurnEndsOnAReplyWithNoText(t *testing.T) {
 		if want := map[bool]int{false: 1, true: 2}[full]; compactions != want {
 			t.Errorf("full %v: %d compactions, want %d", full, compactions, want)
 		}
+	}
+
+	// The user's next prompt that itself brings the compaction, right after a silent end, is answered.
+	var cfg struct {
+		Compaction struct{ Reserved int }
+	}
+	b, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil || json.Unmarshal(b, &cfg) != nil || cfg.Compaction.Reserved == 0 {
+		t.Fatalf("the chat's compaction reserve: %v", err)
+	}
+	stub.mu.Lock()
+	stub.full, stub.used = false, 262_000-cfg.Compaction.Reserved-2000
+	stub.mu.Unlock()
+	prompt("one more")
+	stub.mu.Lock()
+	stub.silent, stub.used = false, 0
+	before, compactions := stub.steps, stub.compactions
+	stub.mu.Unlock()
+	if got := prompt("and " + strings.Repeat("this too ", 4000)); got != "end_turn" {
+		t.Errorf("a prompt that brings the compaction ended with %q, want its answer", got)
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	// (the stub makes its shell call again, the checkpoint in place of the first, then answers)
+	if stub.steps != before+2 || stub.compactions != compactions+1 {
+		t.Errorf("a prompt that brings the compaction: %d model calls and %d compactions, want 2 and 1", stub.steps-before, stub.compactions-compactions)
 	}
 }
 
@@ -231,6 +257,7 @@ type shellCallStub struct {
 	steps   int    // the agent's model calls (a title's has no tools)
 	last    string // the last one's messages
 	full    bool   // its answers say the window is full
+	used    int    // or that this much of it is used
 
 	compactions int
 	tool        string
@@ -301,6 +328,8 @@ func (s *shellCallStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	prompted := len(body) / 4
 	if s.full && !compaction {
 		prompted = 261_000
+	} else if s.used > 0 && !compaction {
+		prompted = s.used
 	}
 	s.mu.Unlock()
 	if compaction { // (every section its template asks for)

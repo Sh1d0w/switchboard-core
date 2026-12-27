@@ -87,9 +87,13 @@ const checkpoint = (recent) => say("user", "<conversation-checkpoint>\n<recent-c
 const copied = checkpoint("\n\n[Synthetic context]: " + nudge.content[0].text);
 interrupts.length = 0;
 const clean = [await turn("context", "copied", copied), await turn("context", "later", copied, say("user", "b")), await turn("compaction", "again", copied, say("user", "ask"))];
-await turn("compaction", "summed", say("user", "a"), nudge, say("user", "ask"));
+await turn("compaction", "summed", say("user", "a"), nudge);
 await turn("context", "summed", checkpoint(""));
 await turn("context", "summed", checkpoint("")); // (said once: this one goes on)
+// the user's next prompt brings the compaction: it is answered, also when one for the silent end was stopped before
+await turn("compaction", "prompted", say("user", "a"), nudge);
+await turn("compaction", "prompted", say("user", "a"), nudge, say("user", "b"));
+await turn("context", "prompted", checkpoint("\n\n[User]: b"));
 out.checkpoint = { text: [clean.some((x) => x.includes("no visible output")), clean.every((x) => x.includes("[User]: a")), interrupts].join(" ") };
 console.log(JSON.stringify(out));
 srv.close();
