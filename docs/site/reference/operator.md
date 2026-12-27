@@ -9,7 +9,7 @@ This page is the contract between the server and the apps: routes, the stream, o
 deep links and the rendering rules. The user guide is [Operator](../concepts/operator.md); the
 access decisions are rows `operator-*` in [Access decisions](../concepts/access-decisions.md).
 
-<!-- source: internal/core/operator*.go, internal/core/prompts/operator.md, internal/store/operator.go, internal/api/operator.go -->
+<!-- source: internal/core/operator*.go, internal/core/prompts/operator.md, internal/store/operator*.go, internal/api/operator.go -->
 
 ## Gate
 
@@ -22,6 +22,10 @@ Operator data never appears in `GET /threads`, `GET /inbox`, `GET /stream` or an
 events: it has its own routes and its own stream, below. An older app sees nothing of it, except
 the feed items Operator posts, which are ordinary feed items with `"from": "operator"`.
 
+`"operator_global": true` says that every conversation is over **every project**: an
+app then shows no scope to pick, the **Following** line, and effort and context size in the
+settings. Without it (an older server) a conversation belongs to the `scope` it was started with.
+
 ## Objects
 
 ### Settings
@@ -32,6 +36,11 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
   "model_id": "pv_a8d80dffd4/unsloth/Qwen4-35B-A3B-GGUF",
   "model_ok": true,
   "model_local": true,
+  "effort": "high",
+  "efforts": ["low", "medium", "high"],
+  "context": 0,
+  "context_default": 100000,
+  "context_model": 262144,
   "daily_cap": 2000000,
   "used_today": 183402,
   "proposable": ["set_model_label", "..."]
@@ -41,6 +50,9 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 - `model_id`: the model Operator runs on; `""` when none is chosen (Operator is then off, whatever `enabled` says).
 - `model_ok`: the model exists, is enabled and passed the tool-call test. When false, the page says so and offers Settings.
 - `model_local`: the model's provider is an openai-compatible endpoint on a loopback, private, tailnet or mesh address. When false, Settings shows the notice "Operator sends what it reads (masked) to *provider · host*".
+- Beside the model, the apps always say that its provider sees text from every project.
+- `effort`: the reasoning effort sent with each request, one of `efforts` (the model's levels; empty when it takes none), `""` for the model's default. Choosing a model that doesn't take the effort clears it.
+- `context`: the most tokens of context a step sends, 32,000 to 1,000,000; `0` is the default (`context_default`). Never more than the model takes (`context_model`, `0` when that isn't known). A longer conversation is summarised to fit.
 - `daily_cap`: total tokens a day, input, cache reads and writes, and output (server's local midnight). `0` means no cap.
 - `used_today`: tokens used since midnight.
 - `proposable`: the change kinds Operator may propose (read-only; for the Settings list).
@@ -50,22 +62,30 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 ```json
 {
   "id": "op_3f2a9c1b7e",
-  "scope": "pj_7a2a88628a",
-  "scope_name": "Harbor Lights",
+  "scope": "",
+  "scope_name": "Server",
   "title": "Why is the booking agent stuck?",
   "created": 1797310590000,
   "updated": 1797310620000,
   "chat": "t5f6a7b8c9d",
   "running": false,
-  "waiting": 1
+  "waiting": 1,
+  "origin": "pj_7a2a88628a",
+  "origin_name": "Harbor Lights",
+  "read_only": false,
+  "following": [{"chat": "t5f6a7b8c9d", "project": "pj_7a2a88628a", "title": "Booking flow", "project_name": "Harbor Lights", "state": "working", "since": 1797310610000}],
+  "following_paused": false
 }
 ```
 
-- `scope`: a project id, or `""` for **Server** (settings, machines, models, health; no transcripts).
+- `scope`: `""`, every project. A project's id only on a conversation from before that key: it is `read_only`, so it can be read and deleted, its waiting cards answered, and a message to it is a `409`.
+- `origin`, `origin_name`: the project an app opened it from (the `scope` of `POST`), or omitted. Operator is told, in its first turn, that what the user asks is most likely about it; it limits nothing.
 - `title`: the first user message, clipped to 60 characters (no model call).
 - `chat`: the chat the conversation was opened about ("Ask Operator about this chat"), or omitted.
 - `running`: a turn is under way.
 - `waiting`: the number of its proposals in state `waiting`.
+- `following`: the chats it [hears back from](#following), oldest first. `state`: `working` | `asks` (it asks the user something) | `finished` | `failed` | `stopped`; `since`: when it came to that.
+- `following_paused`: the chats have started as many turns by themselves as they may: their news waits for the user's next message or answer.
 
 ### Proposal
 
@@ -81,6 +101,8 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
   "warning": "",
   "note": "pier has been offline since 04:12; atlas is at 12% CPU.",
   "state": "waiting",
+  "confirm": true,
+  "chat": "",
   "error": "",
   "created": 1797310600000,
   "expires": 1797397000000,
@@ -88,17 +110,20 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 }
 ```
 
-- `title`, `target`, `changes`, `effects` and `warning` are written by the server from its own templates and the stored change. `note` is the only model-written text: plain text, one line, at most 200 characters. Show it last, dimmed, prefixed "Operator:". One kind's change is the model's text too: a [`send_message`](#send_message) card's `after` is the message itself, shown whole.
+- `title`, `target`, `changes`, `effects` and `warning` are written by the server from its own templates and the stored change. `note` is the only model-written text: plain text, one line, at most 200 characters. Show it last, dimmed, prefixed "Operator:". Some changes are the model's text too, marked `"text": true` (a message, a new chat's first message, an answer, an automation's task, a memory line): show those whole.
+- `changes[].text`: a text the user reads whole, as plain text (never markdown), with its line breaks, never shortened. Show no `before` when it is empty: there was none.
+- `confirm`: approving it needs a second Owner device, exactly when the same change in Settings does (machine labels, network, permission mode, allowed domains, Docker, Android or the browser for agents). `POST …/answer` with `approve` then answers `409` `confirm_required` until it carries a [confirmation](client-contract.md) for that request. Models, effort and stage agents need none, and `deny` never does.
+- `chat`: the chat its approval started or gave work to, or omitted.
 - `target.name` is clipped to 60 characters; always show `target.id` beside it (small, monospace).
 - `warning`: non-empty when the change sends data somewhere new (a model on another provider or host). Show it as a red line with the alert icon.
 - `state`: `waiting` | `applied` | `denied` | `stale` (a value changed since it was proposed; nothing applied) | `expired` (24 h) | `cancelled` (what it changes was deleted; a proposal whose conversation is deleted goes with it, and only the audit keeps it, as cancelled) | `failed` (`error` says why).
-- There is no approve-all and no "always". A conversation has at most 2 waiting proposals.
-- A project conversation proposes changes to its project only (its settings, automations and chats). The kinds whose target every project shares (a model, a machine, the server) come from a server conversation.
+- There is no approve-all and no "always". A conversation has at most 10 waiting proposals.
+- `title` ends with the project's name in parentheses for what isn't a project but belongs to one (a chat, an automation).
 - A value is stored and shown as it is applied: a fraction where the setting takes whole numbers, a credential (or what looks like one) and invisible characters are refused when proposed. The same check runs again when the user approves: a value that holds a secret registered since is not applied (`failed`, `error` names the field, never the value), and a card is read (`GET /operator/proposals`, the answer's reply) masked like its events, so such a secret shows as `•••`.
 - A model shows as its display name (else its name at its provider) and its id, `Claude Opus 5.5 (pv_…/claude-opus-5-5)`, the same in `before` and `after`.
 - A `set_project_machines` card's first effect names where chats can start after the change: the machines that carry **all** of the labels (`Chats can start only on a machine with all of these labels: atlas, pier (offline)`), or that none does. Labels are all-of: a project that should run on either of two machines needs one label both carry.
 - An approval is applied whole once it is given: it doesn't stop when the app that sent it goes away, and a conversation deleted meanwhile is deleted after the change is made (the card's answer is `applied`, as the audit says, never a `404`).
-- If the server stops while an approved change is being made, the next start settles that proposal alone: `applied` when the change is in place, `waiting` again when it isn't, `failed` for a chat's stop, restart or retry and for a message (look at the chat). No other waiting proposal is ever applied without its answer.
+- If the server stops while an approved change is being made, the next start settles that proposal alone: `applied` when the change is in place, `waiting` again when it isn't, `failed` for what is done once and can't be read back (a chat's stop, a message, a new chat, an automation's change or run): look whether it was done. No other waiting proposal is ever applied without its answer.
 
 ### Proposal kinds
 
@@ -117,24 +142,40 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 | `tighten_project_permissions` | project | Permission mode, network, allowed domains (only ever stricter) |
 | `set_machine_limits` | machine | Capacity, image cache |
 | `disable_automation` | automation | On |
-| `send_message` | chat | Message: the text, sent to the chat as the user's own message when approved ([below](#send_message)) |
+| `send_message` | chat | Message, and when given: May push its branch, May open a pull request ([below](#send_message)) |
+| `start_chat` | project | Chat (its title), Kind (`chat` or `orchestrator`), First message (at most 8000 characters), and the same two permissions. It runs on the project's default model |
+| `answer_question` | question | Answer: to an agent's plain question. One that asks for a permission (a pull request, a network host), a change of the user's rules, or an approval, is answered on its own card only |
+| `mark_done` | chat | State. Never discards work: refused while the chat or an agent of it works or has work that isn't committed |
+| `create_automation` | project | Name, Task, Timetable (cron) or Once at, Time zone, Repositories, Model, Runs as, Tells you, Finished chats, May push its branches, May open pull requests |
+| `edit_automation` | automation | Any of those, and On. One edited since is `stale` |
+| `run_automation` | automation | Run (once, now). One edited since is `stale` |
+| `edit_memory` | project | File, Removed, Added: one exact edit of the project's memory. Never the work log or the archive |
 | `stop_chat`, `restart_chat`, `retry_start` | chat | State (a chat in another state than when proposed, or archived or taken out of the archive since, is `stale`). A restart or a retry isn't proposed for an archived chat, and an archived chat makes its card `stale` when approved: either would take it out of the archive. |
 
 There is no server-wide default effort (efforts are per chat and per project), so no kind sets one.
+The kinds that give agents work (`send_message` to `run_automation`) are done once. A `warning` names it when one lets work leave the server (a push, a pull request).
 A stop, restart or retry shows in that chat as a `warning` row: "Stopped by Operator, approved by you." (or Restarted, Started again).
 
 ### `send_message`
 
-A message for a chat (a project's orchestrator, an agent, a plain chat), which only the user's Approve sends. Operator never messages an agent itself, and no tool sends or answers one.
+A message for a chat (a project's orchestrator, an agent, a plain chat), which only the user's Approve sends. No tool sends or answers one.
 
-- **Target:** a chat of the conversation's project (a server conversation: any project's chat). Refused when proposed: an unknown chat, an Operator conversation's id, an archived chat (a message would take it out of the archive), a consult agent's ended chat.
-- **Value:** the text, one message of at most 4000 characters, plain text with newlines and tabs. Refused, never rewritten: an empty text; one that starts with `/` (the server would run a skill with it, which the card doesn't say: a draft link is for that); one that holds a project's secret, a credential the server holds or what looks like one; any invisible or control character (a carriage return too). Checked again at Approve: a secret registered after the card was written makes it `failed`, and nothing is sent.
-- **The card:** `title` is `Send a message · <chat title> (<project>)`. `changes` has one entry, `{"field": "text", "label": "Message", "before": "", "after": "<the text>"}`: `after` is the whole message as it will be sent, and may hold several lines. It is the model's text, like `note`: render it as plain text, never as markdown, and never shorten it (no single line, no ellipsis). Show no `before` for it. `effects` are the server's: `The agent reads it as your message and acts on it with <project>'s permissions`, then how it reaches the chat as it was when proposed: `It starts the chat's next turn`, `It waits for the agent's current step, then the agent reads it`, or `It waits until the chat's machine is back`. `warning` is empty.
-- **Approved:** the text goes through the same path as `POST /threads/{id}/messages` with `{"text": …}` alone: no grant (`push` and `pr` false), no files, no `@model` mentions (an `@` in it is text), queued while the agent works and waking the chat as any message does. Its `user_message` event carries `"via": "operator"` ([client contract](client-contract.md), `user_message`).
+- **Target:** any project's chat. Refused when proposed: an unknown chat, an Operator conversation's id, an archived chat (a message would take it out of the archive), a consult agent's ended chat.
+- **Value:** the text, or `{"text", "push", "pr"}`: one message of at most 4000 characters, plain text with newlines and tabs. Refused, never rewritten: an empty text; one that starts with `/` (the server would run a skill with it, which the card doesn't say: a draft link is for that); one that holds a project's secret, a credential the server holds or what looks like one; any invisible or control character (a carriage return too). Checked again at Approve: a secret registered after the card was written makes it `failed`, and nothing is sent.
+- **The card:** `title` is `Send a message · <chat title> (<project>)`. `changes` has the text, `{"field": "text", "label": "Message", "before": "", "after": "<the text>", "text": true}`, then `push` and `pr` only when the card gives them. `effects` are the server's: `The agent acts on it with <project>'s permissions, and reads it as Operator's, approved by you`, how it reaches the chat as it was when proposed (`It starts the chat's next turn`, `It waits for the agent's current step, then the agent reads it`, or `It waits until the chat's machine is back`), and that Operator hears back.
+- **Approved:** the agent gets it as **Operator's** message, not the user's: in a frame of its own, under a `[Switchboard]` line that says the user approved the text and which permission it carries. It can't change the user's rules or automations, and gives no permission to push or open a pull request unless the card showed one. It is queued while the agent works and wakes the chat as any message does; no files, no `@model` mentions (an `@` in it is text). Its `user_message` event carries `"via": "operator"` ([client contract](client-contract.md), `user_message`).
 - **Stale** (nothing sent): the chat was archived since. A chat deleted since, or whose project was, takes its cards with it (`cancelled`, as every kind). The chat's state is not compared (it moves on its own), and there is no value to compare.
 - **Once:** a proposal is answered once (`409` after), so the message is sent at most once. If the server stops while an approved one is being sent, the next start marks it `failed` ("look at the chat to see whether it was") and never sends it again.
 
 A deep link `switchboard:draft/<chat>?text=…` remains for a message the user wants to edit before sending.
+
+### Following
+
+A conversation follows a chat from the moment one of its cards gave it work (a message, an answer, a new chat, an automation's run), at most 20 chats at a time.
+
+- **News:** the chat finished its turn with nothing of it still working (its agents included), failed, was stopped, or asks the user something. News is gathered for 30 seconds and told together: an `op_news` event for each chat, then one turn. Operator is given the chats' ids and states in the server's words, and reads the chats itself.
+- **Until:** a chat that finished, failed or was stopped isn't followed any more; one that asks stays followed. The user stops it with `DELETE /operator/conversations/{id}/following/{chat}`. A deleted chat goes with its follow.
+- **Limits:** 8 such turns until the user writes or answers a card in the conversation. Past that, while Operator is off, or once the daily cap is reached, news is **held** (`"held": true`) and goes with the turn the user's next message starts. A turn started by news counts toward the daily cap as any other. **Stop** holds what was queued.
 
 ### Usage
 
@@ -154,20 +195,23 @@ All under `/api/v1`. Writes need the usual cross-site guard (no foreign `Origin`
 | Route | Body / query | Answer |
 |---|---|---|
 | `GET /operator` | | `{"settings", "conversations": [Conversation…], "last_event": N}`: conversations newest first (at most 50); `last_event` is the newest stored id of Operator's stream, so a client that has just read this snapshot opens the stream with `since=N` instead of replaying it all |
-| `PUT /operator/settings` | `{"enabled"?, "model_id"?, "daily_cap"?}` | Settings |
-| `POST /operator/conversations` | `{"scope": "" \| "pj_…", "chat"?: "t…"}` | Conversation. `chat` attaches a chat of that project (the "Ask Operator about this chat" entry); the first turn then starts with that chat's id in context. |
+| `PUT /operator/settings` | `{"enabled"?, "model_id"?, "effort"?, "context"?, "daily_cap"?}` | Settings |
+| `POST /operator/conversations` | `{"scope": "" \| "pj_…", "chat"?: "t…"}` | Conversation, over every project. `scope` (optional) is only the project the user came from (`origin`). `chat` attaches a chat of that project (the "Ask Operator about this chat" entry); the first turn then starts with that chat's id in context. |
 | `DELETE /operator/conversations/{id}` | | `{"ok": true}`; its proposals go with it (a waiting one is audited as `cancelled`): drop them, and their count in the badge, on `op_conversation_deleted` |
 | `DELETE /operator/conversations` | | `{"ok": true}`: deletes every conversation |
 | `GET /operator/conversations/{id}/events` | `last=N`, `before=id`, `since=id` | `[Event…]` oldest first, same paging as a chat's events |
 | `POST /operator/conversations/{id}/messages` | `{"text"}` (at most 16 KB) | `{"ok": true}`. While a turn runs, the message is queued and starts the next turn; at most 8 wait (then `409`). |
 | `POST /operator/conversations/{id}/stop` | | `{"ok": true}`: ends the turn now |
+| `DELETE /operator/conversations/{id}/following/{chat}` | | Conversation: stops following that chat (it works on) |
 | `GET /operator/proposals` | `state=waiting` (optional) | `[Proposal…]` |
-| `POST /operator/proposals/{id}/answer` | `{"answer": "approve" \| "deny"}` | Proposal, in its new state. Approving a stale one answers `200` with `state: "stale"`. |
+| `POST /operator/proposals/{id}/answer` | `{"answer": "approve" \| "deny"}` | Proposal, in its new state. Approving a stale one answers `200` with `state: "stale"`; one with `confirm` needs a confirmation (`409` `confirm_required`). |
 | `GET /operator/stream` | `since=id` | SSE, below |
 | `GET /log` | `lines=N` (≤ 2000, default 300), `grep=text`, `before=seq` | `{"lines": [{"seq", "ts", "text"}], "more": bool}` |
 | `PATCH /models/{id}` | adds `"label"`: string (`""` clears; at most 60 characters, one line, no backticks, control or hidden characters) | as before |
 
-Errors are the usual `{"error": "..."}` with 400 (bad input), 404, 409 (a proposal no longer `waiting`; 8 messages already wait for a turn), 429 (the daily cap is reached: the message says so).
+Errors are the usual `{"error": "..."}` with 400 (bad input), 404, 409 (a proposal no longer `waiting`; a `read_only` conversation; 8 messages already wait for a turn), 429 (the daily cap is reached: the message says so).
+
+**Deletes.** A deleted chat or project leaves every conversation: the results that read it, what Operator wrote in those turns (its answers, reasoning and the texts of its cards) and the conversation's summary are removed or replaced by "Removed" stubs. A later turn that repeats a fact in its own words keeps those words.
 
 ## The stream
 
@@ -176,8 +220,8 @@ an increasing `id` (Operator's own sequence, not `/stream`'s), then `event: read
 events, a `: ping` every 20 s. A client opens it only while the Operator page is open or a badge
 must stay current; it reopens 1.5 s after it drops, with `since=<highest id>`.
 
-The envelope is the usual one: `thread_id` is the conversation id (`op_…`), `project_id` is the
-conversation's scope (`""` for Server).
+The envelope is the usual one: `thread_id` is the conversation id (`op_…`), `project_id` is
+`""` (an old conversation's: its `scope`).
 
 A conversation's events are stored until it is deleted. Events of no conversation
 (`op_settings`, `op_conversation_deleted`) are kept 30 days (the newest id is never reused). A
@@ -208,9 +252,10 @@ Operator-only types:
 
 | Type | Stored | Payload |
 |---|---|---|
-| `op_conversation` | yes | Conversation (created, retitled, running changed, waiting changed) |
+| `op_conversation` | yes | Conversation (created, retitled, running, waiting or following changed) |
 | `op_conversation_deleted` | yes | `{"id"}` (`"*"`: all) |
 | `op_proposal` | yes | Proposal (new, or its state changed) |
+| `op_news` | yes | `{"chat", "title", "project", "project_name", "news", "held"}`: what a followed chat came to (`news`: `finished` \| `failed` \| `stopped` \| `asks`). Show it as a dim line that opens the chat; with `held`, that Operator looks at it with the user's next message |
 | `op_feed_post` | yes | `{"item_id", "project_id", "kind", "title", "due"?}`; `due` is Unix milliseconds, as a feed item's |
 | `op_settings` | yes | Settings |
 | `op_health` | yes | `{"areas": [{"area": "server" \| "machines" \| "models" \| "agents" \| "automations" \| "backups", "level": "ok" \| "warn" \| "bad", "text"}], "took_ms"}`, written by the `health_check` tool from server data (no model text) |
@@ -219,7 +264,7 @@ A `tool_call`'s `title` is a short server-written line ("Read transcript · Book
 
 ## Rendering rules
 
-- **No external links.** Operator's markdown (its `assistant_text`) renders in a no-external-links mode: a link whose target isn't a `switchboard:` deep link shows as plain text (its label, then the URL in parentheses), never clickable. Images are shown as their alt text. The server also strips them, so this is a second net. The server keeps a `switchboard:chat/…` or `switchboard:draft/…` link only for a chat the conversation may read (in a project conversation, a chat of that project): another shows as plain text. The server keeps only the exact forms below, as written (lower case `switchboard:`, no `//`, nothing percent-encoded in the path, no `..`, no fragment, a query only on a draft and only its `text`): `switchboard://draft/…`, `switchboard:/draft/…`, `switchboard:draft/<t…>/../<t…>` or `switchboard:%64raft/…` are plain text.
+- **No external links.** Operator's markdown (its `assistant_text`) renders in a no-external-links mode: a link whose target isn't a `switchboard:` deep link shows as plain text (its label, then the URL in parentheses), never clickable. Images are shown as their alt text. The server also strips them, so this is a second net. The server keeps a `switchboard:chat/…` or `switchboard:draft/…` link only for a chat that exists: another shows as plain text. The server keeps only the exact forms below, as written (lower case `switchboard:`, no `//`, nothing percent-encoded in the path, no `..`, no fragment, a query only on a draft and only its `text`): `switchboard://draft/…`, `switchboard:/draft/…`, `switchboard:draft/<t…>/../<t…>` or `switchboard:%64raft/…` are plain text.
 - **Deep links** are `switchboard:` URIs, shown as small buttons with an icon:
   - `switchboard:settings/<tab>`, tab one of `models`, `connections`, `operator`, `web-search`, `chat`, `notifications`, `server`, `machines`, `resources`, `backups`, `usage`, `export`;
   - `switchboard:project/<pj_…>/<section>`, section one of `general`, `image`, `environment`, `models`, `permissions`, `network`, `machines`, `automations`, `resources`, `danger`;
@@ -229,6 +274,9 @@ A `tool_call`'s `title` is a short server-written line ("Read transcript · Book
   - `switchboard:draft/<t…>?text=<urlencoded>`: opens that chat with the text in its composer (never sent by the app on its own).
   An unknown form shows as plain text.
 - **Proposal cards** show `title`, `target.id`, the `changes` as a diff (`before` red, `after` green, monospace), `effects` as dim lines, `warning` as a red line, `note` last, then **Approve** / **Deny** while `waiting`, or the state as a pill otherwise.
+- **Following** is one line above the message box while `following` isn't empty: "Following N chats", the chats with their states when opened, each with a way to stop following it. With `following_paused`: that their news waits for the user's next message.
+- **A card with `confirm`** says before the click that approving it asks for a second device; Approve then runs the app's confirmation, as Settings does. Deny is one tap.
+- **An old project conversation** (`read_only`) shows no message box, and says why.
 - **Health board**: an `op_health` event is a card titled "Health check" with one line per area: a dot (ok green, warn amber, bad red), the area's name, its `text`, and "look into it", which sends "Look into <area>: <text>" as a message.
 - **Suggestions** on a new conversation: "Run a health check", "What did agents cost this week?", "Anything waiting on me?", "Which models are slow?". Tapping one sends it.
 - **Badge**: the sidebar/drawer entry shows the total `waiting` over all conversations.

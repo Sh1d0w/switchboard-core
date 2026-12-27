@@ -2689,10 +2689,12 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 
 ### OPS-001 · Operator's settings
 
-- **Behaviour:** Operator runs on one model the user picks; it can be turned off, and has a daily token cap (every token, the cache included, from the server's midnight; 2,000,000 by default, 0 none).
+- **Behaviour:** Operator runs on one model the user picks; it can be turned off, and has a daily token cap (every token, the cache included, from the server's midnight; 2,000,000 by default, 0 none), a reasoning effort and a context size.
 - **Acceptance:**
   - a model that can't call tools is refused; a self-hosted one not tested yet is tested in the background, and Operator stays off (`model_ok` false) until it passes;
   - `model_local` is true only for an OpenAI-compatible endpoint on a loopback, private, tailnet or mesh address (a public-looking name isn't local); when false, Settings shows "Operator sends what it reads (masked) to *provider · host*";
+  - an effort the model doesn't take is refused, and one it no longer takes is cleared with the model; the context size is 32,000 to 1,000,000 tokens (0: 100,000), never more than the model takes;
+  - beside the model, Settings says that its provider sees text from every project;
   - a negative cap is refused; `used_today` counts Operator's own usage rows since midnight;
   - every app hears of a change (`op_settings`).
 - **API / events / tools:** API: `GET /operator` (`settings`), `PUT /operator/settings`; events: `op_settings` (Operator's stream).
@@ -2701,12 +2703,13 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 
 ### OPS-002 · Conversations
 
-- **Behaviour:** A conversation is about one project or the server. Its title is the first message, clipped to 60 characters. "Ask Operator about this chat" opens one with the chat attached: its first turn starts with the chat's id.
+- **Behaviour:** Every conversation is over every project; an app sends the project it was opened from only as a hint (`origin`). Conversations about one project from before are read-only. The title is the first message, clipped to 60 characters. "Ask Operator about this chat" opens one with the chat attached: its first turn starts with the chat's id.
 - **Acceptance:**
   - an unknown project, or an attached chat of another project, is refused;
   - the snapshot lists the newest 50, newest first, with `last_event` (open the stream from it);
   - deleting one ends its turn first and deletes its proposals (a waiting one is audited as cancelled); deleting all does so for each;
-  - deleting a project deletes its conversations (the apps get `op_conversation_deleted`); deleting a chat leaves Operator's records that read it as stubs ("Removed: its chat was deleted.").
+  - an old project conversation takes no message (409), can be read and deleted, and goes with its project;
+  - deleting a chat or a project takes its text out of every conversation: what read it, what Operator wrote in those turns, and the summary; deleting a chat leaves Operator's records that read it as stubs ("Removed: its chat was deleted.").
 - **API / events / tools:** API: `POST /operator/conversations`, `DELETE /operator/conversations[/{id}]`, `GET /operator/conversations/{id}/events`; events: `op_conversation`, `op_conversation_deleted`.
 - **Desktop:** the Operator page (sidebar, Ctrl+O); a chat's menu.
 - **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
@@ -2718,7 +2721,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - a turn ends at 10 minutes with `run_finished {reason: "cap"}` and a note, however many tools it calls or input tokens its steps take; so does one whose own tool calls fill the model's context (asking again carries on); a model silent for 2 minutes ends it with `reason: "error"`;
   - at the daily cap a message is refused with 429, and a turn under way ends with `reason: "cap"`;
   - a message is at most 16 KB; at most 8 wait for a turn (the next is refused with 409);
-  - an endpoint that reports no usage is charged an estimate, so the daily cap counts it; a step sends at most 100,000 tokens of context, whatever its model takes;
+  - an endpoint that reports no usage is charged an estimate, so the daily cap counts it; a step sends at most 100,000 tokens of context, whatever its model takes, unless the user sets another size;
   - a tool call left without its result (the server was killed between the two) is answered "Not run" when the conversation is next sent, so the conversation goes on;
   - Operator's usage is recorded with no project and the conversation as its thread, and shows as the usage report's `"operator": true` row;
   - older tool results are sent as one-line stubs; near the model's context limit every older result goes, then older turns are summarised from the user's and Operator's words only;
@@ -2731,8 +2734,8 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 
 - **Behaviour:** Operator reads the server through typed tools, each a view of only the fields it shows: health_check, server_log, list_chats, chat_info, read_transcript, chat_stats, chat_build_log, agent_tree, list_providers, list_models, test_model, list_projects, project_settings, project_memory, project_bootstrap, project_bootstrap_save, list_machines, machine_usage, machine_storage, list_automations, automation_runs, usage_report, waiting_on_you, docs (the embedded user guide), backup_status, network_mode, list_feed, read_feed_item, feed_post, feed_dismiss, propose.
 - **Acceptance:**
-  - every result is masked (the scope's project secrets, every server credential; a server conversation's every project's), scrubbed, clipped and framed as untrusted data, hidden characters stripped; so is every stored event;
-  - a project conversation refuses another project's ids; a server conversation has no transcript, memory or feed-item read, and only it reads the server's log;
+  - every result is masked (every project's secrets, every server credential), scrubbed, clipped and framed as untrusted data, hidden characters stripped; so is every stored event;
+  - every tool reads every project; one about a single project (settings, memory, bootstrap, feed) needs its id, and each result is recorded with the projects it shows, so a delete reaches it;
   - records are read by id or page, never searched; a transcript page is at most about 12,000 characters;
   - `chat_build_log` reads a chat's newest build attempt (PROJ-007 — its start's, or the build of a script it proposed): how it ended, the step a failed build died at, the steps' times, its exit status, and the log a page (about 12,000 characters) at a time, oldest kept line first, the log masked whole before it is paged (a secret cut across pages can't survive); a start that reused the image on this computer says no build ran, and one on a pool machine that reused its image (no attempt recorded) shows the chat's previous attempt or "no recorded build";
   - `project_bootstrap` reads the project's bootstrap script (a page at a time), the image's build state, the names of its build secrets and variables (never their values) and the end of its last build's log; `project_bootstrap_save` proposes a whole new script through the chat's own approval card (SKILL-005), never as an Operator proposal: the description says so, and nothing lands until the user approves it there;
@@ -2747,14 +2750,14 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **Behaviour:** A change Operator suggests is a card the server writes (title, target, diff, effects, a red warning when a project's data would go to a provider outside the user's network), with Operator's one-line note; the user approves or denies it. Kinds: `proposable` in the settings.
 - **Acceptance:**
   - a change is checked as its API route checks it when proposed, and refused when it changes nothing;
-  - at most 2 wait per conversation; one expires after 24 hours; deleting its conversation cancels it;
-  - a project conversation proposes changes to its project only (its settings, automations and chats): a model and a machine, which every project shares, are a server conversation's to propose;
+  - approving needs a second Owner device exactly when the same change in Settings does (`confirm`), denying never;
+  - at most 10 wait per conversation; one expires after 24 hours; deleting its conversation cancels it;
   - a number that isn't whole where the setting takes whole ones (a capacity, an image cache, a context size) is refused, and so is a value that holds a credential, what looks like one, or an invisible character: the card shows exactly what is applied;
   - approving applies it under one lock through the API's own Engine method, unless the values changed since it was proposed (`stale`: nothing applied; for a chat, its state or whether it's archived) or it expired; applying again answers 409; every answer leaves an audit row;
   - at boot only the proposal the user had approved when the server stopped is settled: `applied` when its change is in place, waiting again when it isn't, `failed` for a chat's stop or restart (which can't be read back); a change the user made by hand never turns a card `applied`;
   - the warning names every provider the change adds;
   - Operator is told how each ended at the start of its next turn, in the server's words only (the id, kind and state; a failure's reason framed as data, never a title); no tool answers one;
-  - a stop, restart or retry shows in that chat as done by Operator, approved by the user; a message is OPS-008;
+  - a stop, restart or retry shows in that chat as done by Operator, approved by the user; the cards that give agents work are OPS-008;
   - `tighten_project_permissions` only ever tightens.
 - **API / events / tools:** API: `GET /operator/proposals`, `POST /operator/proposals/{id}/answer`; events: `op_proposal`.
 - **Desktop:** proposal cards on the Operator page; the badge on its entry (waiting proposals).
@@ -2763,7 +2766,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 ### OPS-006 · Links and rendering
 
 - **Behaviour:** Operator's text renders with no external links: only `switchboard:` deep links (settings tabs, project sections, machines, chats, automations, and drafts into a chat's composer) are buttons; any other link is plain text, an image its alt text.
-- **Acceptance:** the server stores `assistant_text` with every link that isn't a deep link made plain text (its label, then the address in parentheses), images as their alt text, reference definitions literal (in quotes and lists too), email autolinks plain, the tags that load or open something and any tag with an attribute removed, and whatever is still a link's `](` parted (`] (`), code untouched; a deep link to a chat, or a draft for one, stays a link only for a chat the conversation may read (a project conversation: its project's); the apps render the same way as a second net.
+- **Acceptance:** the server stores `assistant_text` with every link that isn't a deep link made plain text (its label, then the address in parentheses), images as their alt text, reference definitions literal (in quotes and lists too), email autolinks plain, the tags that load or open something and any tag with an attribute removed, and whatever is still a link's `](` parted (`] (`), code untouched; a deep link to a chat, or a draft for one, stays a link only for a chat that exists; the apps render the same way as a second net.
 - **API / events / tools:** events: `assistant_text`.
 - **Desktop:** the Operator page.
 - **Parity:** Desktop ◐ · Android ◐ · swbctl n/a
@@ -2776,22 +2779,37 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **Desktop:** n/a (the server's).
 - **Parity:** server-side.
 
-### OPS-008 · Messages to agents
+### OPS-008 · Giving agents work
 
-- **Behaviour:** Operator may propose sending a chat a message (`send_message`: a project's orchestrator, an agent, a plain chat); only the user's Approve sends it, as the user's own message. Drafts (`switchboard:draft/…`) stay for a message the user wants to edit first.
+- **Behaviour:** Operator may propose sending a chat a message (`send_message`: a project's orchestrator, an agent, a plain chat), starting a chat, answering an agent's question, marking a chat done, creating, changing or running an automation, and editing a project's memory; only the user's Approve does it, once. The agent reads the text as Operator's, approved by the user. Drafts (`switchboard:draft/…`) stay for a message the user wants to edit first.
 - **Acceptance:**
-  - the card is the server's but for the text: "Send a message · <chat> (<project>)", the whole message as the change (multi-line, never shortened, plain text), that the agent reads it as the user's message and acts on it with the project's permissions, and how it reaches the chat as it was when proposed (starts the next turn, waits for the current step, waits for the chat's machine);
-  - a project conversation's target is a chat of its project, a server conversation's any chat; an unknown chat, an Operator conversation, an archived chat and a consult agent's ended chat are refused;
+  - the card is the server's but for the text: "Send a message · <chat> (<project>)", the whole message as the change (multi-line, never shortened, plain text), that the agent reads it as Operator's and acts on it with the project's permissions, and how it reaches the chat as it was when proposed (starts the next turn, waits for the current step, waits for the chat's machine);
+  - an unknown chat, an Operator conversation, an archived chat and a consult agent's ended chat are refused;
   - the text is at most 4000 characters, not empty, doesn't start with `/`, and is refused (never rewritten) when it holds a project's secret, a server credential, what looks like one, or an invisible or control character other than a newline or a tab; checked again at Approve, so a secret registered after the card was written makes it `failed` and nothing is sent (the card reads back masked);
-  - approving sends it once through the path of `POST /threads/{id}/messages` (queued while the agent works, mail, the wake), with no grant, files or mentions, and its `user_message` says `via: "operator"`; a second answer is 409; the audit keeps a row;
+  - approving sends it once through the path of `POST /threads/{id}/messages` (queued while the agent works, mail, the wake), with no files or mentions, a push or pull request permission only when the card showed it, and its `user_message` says `via: "operator"`; a second answer is 409; the audit keeps a row;
   - nothing is compared but the target: a chat archived since makes the card `stale` and nothing is sent, and one deleted since (or whose project was) cancels it; a server stop mid-send ends it `failed`, never sent again;
-  - it counts toward the 2 waiting; no tool sends a message or answers a card, so text Operator read can at most produce a card;
-  - the apps show "via Operator" with the headset icon under that message's bubble, and list "Sending a message to an agent" under what it may propose (Settings → Operator), with "Starting agents" staying the user's only.
-- **API / events / tools:** kind `send_message` (`proposable`); events: `op_proposal`, `user_message` (`via`).
+  - the agent's instructions and the message's frame say it is not the user's own words and changes no rule or automation;
+  - an answer is only for a plain question: one that gives a permission or changes a rule, and any approval, is refused; marking done never discards work; an automation's connected-tool permission can't be set; memory's work log and archive can't be edited;
+  - it counts toward the 10 waiting; no tool sends a message or answers a card, so text Operator read can at most produce a card;
+  - the apps show "via Operator" with the headset icon under that message's bubble, and list each kind under what it may propose (Settings → Operator).
+- **API / events / tools:** kinds `send_message`, `start_chat`, `answer_question`, `mark_done`, `create_automation`, `edit_automation`, `run_automation`, `edit_memory` (`proposable`); events: `op_proposal`, `user_message` (`via`).
 - **Desktop:** the message card on the Operator page (the text whole, wrapped); the "via Operator" note in the chat; Settings → Operator's lists.
 - **Android:** the same card, note and lists.
-- **Parity:** Desktop ◐ · Android ◐ (both built on their `feat/operator-send` branches, not released yet) · swbctl ☐
+- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
 
-<!-- source: internal/core/operator.go, internal/core/operatorloop.go, internal/core/operatortools.go, internal/core/operatorproposals.go, internal/store/operator.go, internal/api/operator.go -->
+### OPS-009 · Hearing back
+
+- **Behaviour:** A conversation follows the chats its approved cards gave work to. When one finishes, fails, is stopped or asks the user something, Operator's next turn starts by itself and tells the user what came of it.
+- **Acceptance:**
+  - news of several chats within 30 seconds is one turn; a chat with agents still at work hasn't finished; what ended while the server was down is told at the next start;
+  - the turn is given ids and states in the server's words, never a title or an agent's text;
+  - at most 8 such turns until the user writes or answers a card, and none while Operator is off or past its daily cap: the news is held for the user's next message; a Stop holds what was queued;
+  - at most 20 chats a conversation; the user stops following one from the **Following N chats** line, and the chat works on.
+- **API / events / tools:** API: `following` and `following_paused` on a conversation, `DELETE /operator/conversations/{id}/following/{chat}`; events: `op_news`, `op_conversation`.
+- **Desktop:** the Operator page: the Following line above the message box, the news lines in the conversation.
+- **Android:** the same.
+- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
+
+<!-- source: internal/core/operator.go, internal/core/operatorloop.go, internal/core/operatortools.go, internal/core/operatorproposals.go, internal/core/operatorwork.go, internal/core/operatorfollow.go, internal/store/operator.go, internal/store/operatorfollow.go, internal/api/operator.go -->
 
 <!-- source: Sh1d0w/switchboard:src (Main.qml, Sidebar.qml, ChatPane.qml, MessageDelegate.qml, TodoPanel.qml, Settings.qml, ProjectDialog.qml, ArtifactsBrowser.qml, SkillPicker.qml, SkillsEditor.qml, MemoryView.qml, MachinesPane.qml, Welcome.qml), internal/cli, internal/api/*.go, internal/core/tools.go; see each linked page for line-level sources -->

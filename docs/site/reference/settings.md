@@ -18,7 +18,7 @@ These apply to every project on the server. They are stored in the server's data
 | Setting | Default | Where in the app | API / CLI |
 |---|---|---|---|
 | Model providers (name, kind, address, API key) | none | Settings → Models → Add a provider | `POST /api/v1/providers`, `swbctl provider add` |
-| Operator (the server's assistant): on, its model, its daily token cap | on, no model (off until one is chosen), 2,000,000 tokens a day | Settings → Operator | `PUT /api/v1/operator/settings` with `enabled`, `model_id`, `daily_cap`. See [Operator](../concepts/operator.md) |
+| Operator (the server's assistant): on, its model, effort and context size, its daily token cap | on, no model (off until one is chosen), the model's own effort, 100,000 tokens of context, 2,000,000 tokens a day | Settings → Operator | `PUT /api/v1/operator/settings` with `enabled`, `model_id`, `effort`, `context`, `daily_cap`. See [Operator](../concepts/operator.md) |
 | Docker for agents: new machines set it up | off | Settings → Docker & devices | `PUT /api/v1/settings/resources` with `docker_keep` |
 | Docker without a VM (weaker isolation), per machine without KVM | off | Settings → Machines (the machine), Settings → Docker & devices | `PATCH /api/v1/machines/{id}` with `docker_no_vm` ([how-to](../how-to/docker-for-agents.md#docker-without-a-vm)) |
 | Docker for agents: how much a machine's image cache keeps | 20 GiB | not in the apps yet (`swbctl`) | `PATCH /api/v1/machines/{id}` with `docker_cache_max` (bytes; 0: the default), `swbctl machine image-cache <id> 50GB` ([how-to](../how-to/docker-for-agents.md#the-image-cache)) |
