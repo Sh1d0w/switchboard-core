@@ -28,15 +28,13 @@ var (
 	startTmp          = os.TempDir() // (the probe runs in a test, which may have set TMPDIR)
 )
 
-// pullProbeImage gets the image prepareDockerHost probes with. Its error fails the Docker tests:
-// without the setup they'd fail in an agent's Docker VM with unrelated permission errors, and
-// a skip would pass a run that tested nothing.
+// pullProbeImage gets the image prepareDockerHost probes with.
 func pullProbeImage() error {
 	if _, err := probeDocker("image", "inspect", dockerProbeImage); err == nil {
 		return nil
 	}
-	if out, err := probeDocker("pull", "-q", dockerProbeImage); err != nil {
-		return fmt.Errorf("docker pull %s: %w: %s", dockerProbeImage, err, strings.TrimSpace(out))
+	if _, err := probeDocker("pull", "-q", dockerProbeImage); err != nil {
+		return fmt.Errorf("docker pull %s: %w", dockerProbeImage, err)
 	}
 	return nil
 }
@@ -44,51 +42,50 @@ func pullProbeImage() error {
 // prepareDockerHost fits the Docker tests to an agent's Docker VM, which shares only the
 // workspace, with root as this user, its own device numbers and a lookup cache: their temporary
 // directories go in the workspace (dockerTmp) and containers see the files as here (dockerShift).
-// A host's own Docker changes nothing. needDocker runs it once, after pullProbeImage; TestMain
-// undoes it.
-func prepareDockerHost() (cleanup func()) {
+// A host's own Docker changes nothing. needDocker runs it once; TestMain undoes it, after an
+// error too.
+func prepareDockerHost() (cleanup func(), err error) {
 	cleanup = func() {}
-	if _, err := exec.LookPath("docker"); err != nil {
-		return
-	}
-	if _, err := probeDocker("info", "--format", "{{.ServerVersion}}"); err != nil {
-		return
+	if err := pullProbeImage(); err != nil {
+		return cleanup, err
 	}
 	base, err := os.MkdirTemp(startTmp, "sb-docker-probe-")
 	if err != nil {
-		return
+		return cleanup, err
 	}
 	defer os.RemoveAll(base)
-	if !dockerSees(base) {
+	if unseen := dockerSees(base); unseen != nil { // (some Dockers refuse the mount, others show an empty directory)
 		root, err := moduleRoot()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "docker test host: Docker can't see %s, and %v\n", startTmp, err)
-			return
+			return cleanup, fmt.Errorf("%w; and %w", unseen, err)
 		}
 		top := filepath.Join(root, ".testtmp")
 		if err := os.MkdirAll(top, 0o700); err != nil {
-			return
+			return cleanup, err
 		}
 		run, err := os.MkdirTemp(top, "r") // (a run's own: another run may share top)
 		if err != nil {
-			return
+			return cleanup, err
 		}
 		cleanup = func() { _ = os.RemoveAll(run); _ = os.Remove(top) }
 		probe, err := os.MkdirTemp(run, "probe-")
 		if err != nil {
-			return
+			return cleanup, err
 		}
 		defer os.RemoveAll(probe)
-		if !dockerSees(probe) {
-			fmt.Fprintf(os.Stderr, "docker test host: Docker sees neither %s nor %s\n", startTmp, top)
-			return
+		if err := dockerSees(probe); err != nil {
+			return cleanup, fmt.Errorf("%w; and %w", unseen, err)
 		}
 		dockerTmp, base = run, probe
 	}
 	v, err := dockerShows(base)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "docker test host: couldn't tell how a container sees %s (%v); tests use Docker as it is\n", base, err)
-		return cleanup
+		err = fmt.Errorf("couldn't tell how a container sees %s: %w", base, err)
+		if dockerTmp != "" {
+			return cleanup, err
+		}
+		fmt.Fprintf(os.Stderr, "docker test host: %v; tests use Docker as it is\n", err)
+		return cleanup, nil
 	}
 	if v.owner != procOwner() || v.devs[devOf(base)] != devOf(base) {
 		if fresh, stop, err := vmCacheDropper(); err == nil {
@@ -99,7 +96,7 @@ func prepareDockerHost() (cleanup func()) {
 		}
 		dockerShift.Store(v)
 	}
-	return cleanup
+	return cleanup, nil
 }
 
 // vmCacheDropper: the VM keeps a lookup of a shared file for about a second (a ref git just
@@ -107,16 +104,14 @@ func prepareDockerHost() (cleanup func()) {
 // makes it see them as they are.
 func vmCacheDropper() (fresh, stop func(), err error) {
 	name := fmt.Sprintf("sb-test-vmcache-%d", os.Getpid())
-	if out, err := probeDocker("run", "-d", "--rm", "--name", name, "--privileged", "--pull=never", "--network", "none",
+	if _, err := probeDocker("run", "-d", "--rm", "--name", name, "--privileged", "--pull=never", "--network", "none",
 		dockerProbeImage, "sleep", "infinity"); err != nil {
-		return nil, nil, fmt.Errorf("%v: %s", err, strings.TrimSpace(out))
+		return nil, nil, err
 	}
 	stop = func() { _, _ = probeDocker("rm", "-f", name) }
 	drop := func() error {
-		if out, err := probeDocker("exec", name, "sh", "-c", "echo 2 > /proc/sys/vm/drop_caches"); err != nil {
-			return fmt.Errorf("%v: %s", err, strings.TrimSpace(out))
-		}
-		return nil
+		_, err := probeDocker("exec", name, "sh", "-c", "echo 2 > /proc/sys/vm/drop_caches")
+		return err
 	}
 	if err := drop(); err != nil { // (rootless Docker: no VM cache to drop)
 		stop()
@@ -130,13 +125,19 @@ func vmCacheDropper() (fresh, stop func(), err error) {
 	return fresh, stop, nil
 }
 
-// dockerSees: a container that mounts dir finds the file put in it here.
-func dockerSees(dir string) bool {
+// dockerSees: nil when a container that mounts dir finds the file put in it here.
+func dockerSees(dir string) error {
 	if err := os.WriteFile(filepath.Join(dir, "probe"), []byte("here\n"), 0o644); err != nil {
-		return false
+		return err
 	}
 	out, err := probeDocker("run", "--rm", "--pull=never", "--network", "none", "-v", dir+":/p:ro", dockerProbeImage, "cat", "/p/probe")
-	return err == nil && strings.TrimSpace(out) == "here"
+	if err == nil && strings.TrimSpace(out) != "here" {
+		err = fmt.Errorf("read %q", out)
+	}
+	if err != nil {
+		return fmt.Errorf("a container can't see %s: %w", dir, err)
+	}
+	return nil
 }
 
 // dockerShows is how a container sees a directory this process made under base (0700, as a
@@ -155,16 +156,16 @@ func dockerShows(base string) (*dockerView, error) {
 	here := fi.Sys().(*syscall.Stat_t)
 	out, err := probeDocker("run", "--rm", "--pull=never", "--network", "none", "-v", d+":/p:ro", dockerProbeImage, "stat", "-c", "%u:%g:%d:%i", "/p")
 	if err != nil {
-		return nil, fmt.Errorf("stat: %v: %s", err, strings.TrimSpace(out))
+		return nil, fmt.Errorf("stat: %w", err)
 	}
 	var o Owner
 	var dev, ino uint64
 	if _, err := fmt.Sscanf(strings.TrimSpace(out), "%d:%d:%d:%d", &o.UID, &o.GID, &dev, &ino); err != nil || ino != here.Ino {
 		return nil, fmt.Errorf("stat gave %q for inode %d", strings.TrimSpace(out), here.Ino)
 	}
-	if out, err := probeDocker("run", "--rm", "--pull=never", "--network", "none", "--user", o.Flag(), "--cap-drop", "ALL",
+	if _, err := probeDocker("run", "--rm", "--pull=never", "--network", "none", "--user", o.Flag(), "--cap-drop", "ALL",
 		"-v", d+":/p", dockerProbeImage, "touch", "/p/made"); err != nil {
-		return nil, fmt.Errorf("writing as %s: %v: %s", o.Flag(), err, strings.TrimSpace(out))
+		return nil, fmt.Errorf("writing as %s: %w", o.Flag(), err)
 	}
 	made, err := os.Lstat(filepath.Join(d, "made"))
 	if err != nil {
@@ -199,6 +200,9 @@ func probeDocker(args ...string) (string, error) {
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
 	if err != nil && ctx.Err() != nil { // (otherwise only "signal: killed")
 		err = fmt.Errorf("no answer within %s", limit)
+	}
+	if msg := strings.TrimSpace(string(out)); err != nil && msg != "" {
+		err = fmt.Errorf("%w: %s", err, msg)
 	}
 	return string(out), err
 }
