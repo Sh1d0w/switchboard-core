@@ -325,9 +325,10 @@ func TestCommandWaitsWithinGrace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	commandLook.setFor(t, 100*time.Millisecond)
 	machineGrace.setFor(t, 2*time.Minute)
 	offline(t, e, m, time.Minute, "boot-1")
-	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second) // past the 5s tick
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second) // (several looks)
 	defer cancel()
 	_, err = e.commandData(ctx, m.ID, "usage", struct{}{})
 	if err == nil || !strings.Contains(err.Error(), "didn't answer") {

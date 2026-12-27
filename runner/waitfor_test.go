@@ -33,7 +33,7 @@ const oneLog = async () => {
   setTimeout(() => fs.appendFileSync(log, "> Task :test\nBUILD SUCCESSFUL in 3s\n"), 1500);
   out.file = await waitFor({ file: log, pattern: "BUILD (SUCCESSFUL|FAILED)", timeout_seconds: 10 }, no);
   // a job still writing the log (it holds it open): the wait runs to its timeout, or a message
-  const writer = spawn("sh", ["-c", "exec 3>>" + log + "; sleep 30"]);
+  const writer = spawn("sh", ["-c", "exec 3>>" + log + "; exec sleep 30"]);
   await new Promise((r) => setTimeout(r, 300));
   out.timeout = await waitFor({ file: log, pattern: "never-there", timeout_seconds: 5 }, no);
   out.mail = await waitFor({ file: log, pattern: "never-there", timeout_seconds: 60 }, async () => true);
