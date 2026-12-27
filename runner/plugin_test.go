@@ -94,6 +94,11 @@ await turn("context", "summed", checkpoint("")); // (said once: this one goes on
 await turn("compaction", "prompted", say("user", "a"), nudge);
 await turn("compaction", "prompted", say("user", "a"), nudge, say("user", "b"));
 await turn("context", "prompted", checkpoint("\n\n[User]: b"));
+// a system update (changed instructions) can come after it
+const update = say("system", "changed");
+await turn("context", "updated", say("user", "a"), nudge, update);
+await turn("compaction", "updated2", say("user", "a"), nudge, update);
+await turn("context", "updated2", checkpoint(""), update);
 out.checkpoint = { text: [clean.some((x) => x.includes("no visible output")), clean.every((x) => x.includes("[User]: a")), interrupts].join(" ") };
 console.log(JSON.stringify(out));
 srv.close();
@@ -149,7 +154,7 @@ srv.close();
 	if want := "a | a,b | a,c | interrupted: ends"; got["quiet"].Text != want {
 		t.Errorf("replies with no text: %q, want %q", got["quiet"].Text, want)
 	}
-	if want := "false true copied,summed"; got["checkpoint"].Text != want {
+	if want := "false true copied,summed,updated,updated2"; got["checkpoint"].Text != want {
 		t.Errorf("a checkpoint after a reply with no text: %q, want %q", got["checkpoint"].Text, want)
 	}
 	b, _ := room("sh")

@@ -205,6 +205,11 @@ function isEmptyNudge(m: any): boolean {
   return m?.role === "user" && resultText(m.content) === EMPTY_NUDGE;
 }
 
+// lastSaid is the last message but for OpenCode's own system updates (changed instructions, the date), which can follow its nudge.
+function lastSaid(messages: any[]): any {
+  return messages.findLast((m) => m?.role !== "system");
+}
+
 function isCheckpoint(m: any): boolean {
   return m?.role === "user" && resultText(m.content).startsWith(CHECKPOINT);
 }
@@ -281,7 +286,7 @@ export default {
       });
     });
     await ctx.session.hook("context", async (event: any) => {
-      const last = event.messages.at(-1);
+      const last = lastSaid(event.messages);
       const compacted = quiet.delete(event.sessionID) || resultText(last?.content).includes(`${NUDGE_LINE}\n</recent-context>`);
       event.messages = withoutNudges(event.messages);
       if (!isEmptyNudge(last) && !(compacted && isCheckpoint(last))) return;
@@ -290,7 +295,7 @@ export default {
     });
     await ctx.session.hook("compaction", (event: any) => {
       // (OpenCode adds its ask after this hook; a prompt after a silent end is to be answered)
-      if (isEmptyNudge(event.messages.at(-1))) quiet.add(event.sessionID);
+      if (isEmptyNudge(lastSaid(event.messages))) quiet.add(event.sessionID);
       else quiet.delete(event.sessionID);
       event.messages = withoutNudges(event.messages);
     });
