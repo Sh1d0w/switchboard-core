@@ -264,8 +264,8 @@ var opWorkKinds = map[string]*opKind{
 			return append(opNextRuns(after, now.values["tz"]), "A run under way carries on as it started")
 		},
 		warning: func(e *Engine, now opNow, after map[string]string) string {
-			for _, f := range []string{"task", "cron", "once_at", "repos", "model", "mode", "enabled", "allow_push", "allow_pr"} { // (what changes the work)
-				if after[f] != "" && after[f] != "no" {
+			for _, f := range []string{"task", "cron", "once_at", "tz", "repos", "model", "mode", "enabled", "allow_push", "allow_pr"} { // (what changes the work)
+				if v, set := after[f]; set && v != "no" { // ("" is a choice: all, the project's)
 					return opPushWarning("allow_push", "allow_pr", "Lets its runs")(e, now, after)
 				}
 			}

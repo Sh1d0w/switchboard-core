@@ -193,7 +193,7 @@ func TestOperatorMarkDoneWaits(t *testing.T) {
 func TestOperatorAutomationCards(t *testing.T) {
 	s := newOpSetup(t, KindCompatible)
 	c := s.conv(t, "")
-	p := s.approve(t, c, "create_automation", s.p.ID, `{"name": "Nightly", "task": "Check it.", "cron": "0 3 * * *", "allow_push": true}`)
+	p := s.approve(t, c, "create_automation", s.p.ID, `{"name": "Nightly", "task": "Check it.", "cron": "0 3 * * *", "allow_push": true, "model": "`+s.model+`"}`)
 	if p.Warning != "Lets its runs push its branch to Harbor Lights's repositories" || !strings.Contains(p.Effects[0], "next on") {
 		t.Errorf("card: %q %q", p.Warning, p.Effects)
 	}
@@ -219,6 +219,9 @@ func TestOperatorAutomationCards(t *testing.T) {
 		{"edit_automation", `{"name": "Weekly"}`, ""},
 		{"edit_automation", `{"task": "Look.", "allow_push": false}`, ""},
 		{"edit_automation", `{"cron": "0 4 * * *"}`, "Lets its runs" + pushes},
+		{"edit_automation", `{"tz": "Asia/Tokyo"}`, "Lets its runs" + pushes},
+		{"edit_automation", `{"model": ""}`, "Lets its runs" + pushes},
+		{"edit_automation", `{"enabled": false}`, ""},
 		{"run_automation", "", "Lets this run" + pushes},
 	} {
 		if p, err := s.e.opProposal(context.Background(), c, x.kind, xs[0].ID, x.value, "why"); err != nil || p.Warning != x.warning {
