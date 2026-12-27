@@ -213,9 +213,7 @@ async function sendPrompt(params: any): Promise<any> {
   cutShort = false;
   try {
     await syncTools(TOOLS_SOCK); // (a tool a /name skill brought, or one a clear took: there from the turn's first step)
-    const r = await acp.request("session/prompt", params);
-    // (the agent's plugin ended it, on a reply with no text: an ordinary end)
-    return r?.stopReason === "cancelled" && !cutShort ? { ...r, stopReason: "end_turn" } : r;
+    return await acp.request("session/prompt", params);
   } finally {
     prompting--;
     promptEnded = Date.now();
@@ -459,6 +457,8 @@ async function runPrompt(text: string, mailIds: number[], files: PromptFile[] = 
   try {
     const r = await sendPrompt({ sessionId, prompt });
     stopReason = r?.stopReason ?? "end_turn";
+    // (the agent's plugin ended it, on a reply with no text: an ordinary end)
+    if (stopReason === "cancelled" && !cutShort) stopReason = "end_turn";
     usage = r?.usage;
   } catch (e: any) {
     emit("error", { message: `agent error: ${e?.message ?? e}` });
