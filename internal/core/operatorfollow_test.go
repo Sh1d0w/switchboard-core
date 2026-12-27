@@ -156,6 +156,13 @@ func TestOperatorHearsQuestions(t *testing.T) {
 	if n := len(s.fake.requests()); n != 2 {
 		t.Errorf("a second question: %d requests", n)
 	}
+	// it fails with the question still open: that is the news, and it isn't followed any more
+	s.settle(t, s.chat.ID, "error")
+	s.e.opTellNews(c.ID)
+	s.idle(t, c.ID)
+	if n := len(s.fake.requests()); n != 3 || len(s.follows(t, c.ID)) != 0 {
+		t.Errorf("failed with a question open: %d requests, following %v", n, s.follows(t, c.ID))
+	}
 }
 
 // Followed chats start opMaxWakes turns by themselves; news past that waits for the user, as it
@@ -253,7 +260,12 @@ func TestOperatorUnfollow(t *testing.T) {
 	if got := s.follows(t, c.ID); len(got) != 0 {
 		t.Errorf("a deleted chat is followed: %v", got)
 	}
-	// more than it may: the message goes, the card said Operator doesn't hear back
+	// more than it may: the message goes, the card says Operator doesn't hear back, whether it
+	// was so when it was proposed or only by the time it was approved
+	early, err := s.e.opProposal(context.Background(), c, opSendMessage, s.chat.ID, "first", "why")
+	if err != nil || !strings.Contains(strings.Join(early.Effects, "\n"), opHearsBack) {
+		t.Fatalf("%v %+v", err, early)
+	}
 	for range opMaxFollows {
 		if err := s.e.st.FollowOpChat(c.ID, s.newChat(t, "x").ID, s.p.ID, opMaxFollows); err != nil {
 			t.Fatal(err)
@@ -262,6 +274,10 @@ func TestOperatorUnfollow(t *testing.T) {
 	p, err := s.e.opProposal(context.Background(), c, opSendMessage, s.chat.ID, "hello", "why")
 	if err != nil || !strings.Contains(strings.Join(p.Effects, "\n"), "follows 20 chats already") {
 		t.Errorf("%v %+v", err, p)
+	}
+	early, err = s.e.AnswerOperatorProposal(context.Background(), early.ID, "approve")
+	if err != nil || early.State != store.OpApplied || !slices.Contains(early.Effects, opNotFollowed) || slices.Contains(early.Effects, opHearsBack) {
+		t.Errorf("approved past the limit: %v %+v", err, early)
 	}
 }
 
@@ -299,7 +315,9 @@ func TestOperatorFollowRunner(t *testing.T) {
 	s.settle(t, s.chat.ID, "idle")
 	s.e.Emit(s.p.ID, helper.ID, "status", map[string]string{"status": "idle"}, false)
 	told(2)
-	s.e.opFollow(c.ID, s.newChat(t, "Ended before it was followed").ID)
+	if err := s.e.opFollow(c.ID, s.newChat(t, "Ended before it was followed").ID); err != nil {
+		t.Fatal(err)
+	}
 	told(3)
 	if got := s.follows(t, c.ID); len(got) != 0 {
 		t.Errorf("following: %v", got)

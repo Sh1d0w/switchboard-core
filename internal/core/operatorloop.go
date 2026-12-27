@@ -55,7 +55,7 @@ type opTurnState struct {
 // opTurn runs one turn of a conversation for the messages that were waiting.
 func (e *Engine) opTurn(ctx context.Context, id string, queued []store.OpQueued, r *opRun) {
 	c, err := e.OperatorConversation(id)
-	if err != nil {
+	if err != nil || c.ReadOnly { // (its mask is one project's, the tools' reach is every project's)
 		return
 	}
 	_ = e.st.SetOpRunning(id, true)

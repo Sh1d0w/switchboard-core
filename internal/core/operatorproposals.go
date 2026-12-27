@@ -28,12 +28,9 @@ import (
 // same Engine method the API's route does, and the audit keeps a row. No tool answers one: only
 // the user's POST …/answer does.
 //
-// Some kinds change no setting but give agents work (operatorwork.go): a message, a new chat, an
-// answer, an automation. Their text is the model's (the one thing on a card that is, besides the
-// note), shown whole and stored as it will be sent: one a mask or the scrubber would change is
-// refused, when proposed and again when approved (a secret registered in between: opUnsafe). An
-// agent reads it as Operator's, approved by the user (operatorMessage), never as the user's own
-// words. It is done once: an approval the server stopped in ends failed, never done again.
+// Some kinds give agents work instead (operatorwork.go). Their text is the model's: shown whole,
+// refused when a mask would change it (opUnsafe), and read by the agent as Operator's. Each is
+// done once: an approval the server stopped in ends failed, never done again.
 
 // opKind is one kind of change.
 type opKind struct {
@@ -1068,7 +1065,7 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 	effects := k.effects(e, now, after)
 	if i := slices.Index(effects, opHearsBack); i >= 0 {
 		if fs, _ := e.st.OpFollows(c.ID); len(fs) >= opMaxFollows && !slices.ContainsFunc(fs, func(f store.OpFollow) bool { return f.ChatID == target }) {
-			effects[i] = fmt.Sprintf("Operator follows %d chats already, so it doesn't hear back from this one", len(fs))
+			effects[i] = opNotFollowed
 		}
 	}
 	p := &store.OpProposal{ConversationID: c.ID, Scope: c.Scope, Kind: kind, Title: title,
@@ -1131,7 +1128,15 @@ func (e *Engine) AnswerOperatorProposal(ctx context.Context, id, answer string) 
 		state, errText, chat = e.opApply(ctx, p)
 	}
 	if chat != "" && state == store.OpApplied {
-		e.opFollow(p.ConversationID, chat)
+		said, now := opNotFollowed, opHearsBack // (the card may have waited: it says how it is by now)
+		if err := e.opFollow(p.ConversationID, chat); err != nil {
+			log.Printf("operator: %s: following %s: %v", p.ConversationID, chat, err)
+			said, now = opHearsBack, opNotFollowed
+		}
+		if i := slices.Index(p.Effects, said); i >= 0 {
+			p.Effects[i] = now
+			_ = e.st.SetOpEffects(p.ID, p.Effects)
+		}
 	}
 	p, err = e.opResolve(p, state, answer, errText, chat)
 	if answer == "approve" && (err == nil || errors.Is(err, store.ErrNotFound)) { // (settled, or gone with its conversation)

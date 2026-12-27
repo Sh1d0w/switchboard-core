@@ -25,6 +25,9 @@ const (
 // opHearsBack is the last effect of a card whose chat the conversation follows once approved.
 const opHearsBack = "Operator hears back when it finishes, asks you something or fails"
 
+// opNotFollowed takes its place when the conversation follows as many as it may.
+var opNotFollowed = fmt.Sprintf("Operator follows %d chats already, so it doesn't hear back from this one", opMaxFollows)
+
 var opWorkKinds = map[string]*opKind{
 	opSendMessage: {target: "chat", verb: "Send a message", compare: []string{"archived"}, help: "value: the message's text, as the user asked for it to be said (plain text, at most 4000 characters, one message; it can't start with /), or {\"text\", \"push\": true, \"pr\": true} when the user also said the agent may push its branch, or open a pull request, for it. The user reads it whole on the card; approved, it reaches the agent as yours",
 		fields: []opField{{name: "text", label: "Message", show: opShowText, text: true}, opMayPush, opMayPR},
@@ -104,7 +107,11 @@ var opWorkKinds = map[string]*opKind{
 			if err != nil {
 				return "", err
 			}
-			return t.ID, e.postOperatorMessage(t.ID, after["text"], opGrant(after))
+			if err := e.postOperatorMessage(t.ID, after["text"], opGrant(after)); err != nil {
+				_ = e.DeleteChat(t.ID) // (without its task it is an empty chat)
+				return "", err
+			}
+			return t.ID, nil
 		},
 		effects: func(e *Engine, now opNow, _ map[string]string) []string {
 			return []string{"A new chat starts in " + opCardName(e, now.name) + " on " + opShowModel("no model")(e, now.values["default_model"]) + ", with the project's settings and permissions",

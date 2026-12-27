@@ -13,13 +13,9 @@ import (
 
 // ---------- Operator hears back from the chats it gave work to ----------
 
-// A conversation follows a chat from the moment one of its cards gave the chat work (a message,
-// an answer, a new chat, an automation's run) until the chat finishes, fails or is stopped, or
-// the user stops following it. What the chat came to is news: a note of the server's own words
-// (ids and a state, never what the agent wrote) that starts a turn. News waits opWakeDelay for
-// more, and is read afresh then, so a chat between two of its turns isn't told as finished. A
-// conversation starts opMaxWakes turns this way until the user acts in it again; past that, or
-// when Operator can't run (off, the daily cap), news waits for the user's next message.
+// A conversation follows a chat its card gave work to until the chat ends or the user stops it.
+// The news is the server's own words, never the agent's. It waits opWakeDelay, so a chat between
+// two of its turns isn't told as finished, and starts at most opMaxWakes turns until the user acts.
 
 // opFollowing are the chats a conversation follows, as the apps show them.
 func (e *Engine) opFollowing(conv string) []store.OpFollow {
@@ -36,20 +32,25 @@ func (e *Engine) opFollowing(conv string) []store.OpFollow {
 	return fs
 }
 
-// opFollow follows a chat that a card of the conversation just gave work to.
-func (e *Engine) opFollow(conv, chat string) {
-	t, err := e.st.Thread(chat)
-	if err == nil {
-		err = e.st.FollowOpChat(conv, t.ID, t.ProjectID, opMaxFollows)
+// opFollow follows a chat that a card of the conversation just gave work to. One from before
+// Operator was one chat takes no turn, so it follows nothing.
+func (e *Engine) opFollow(conv, chat string) error {
+	c, err := e.st.OpConversation(conv)
+	if err != nil || c.ReadOnly {
+		return err
 	}
+	t, err := e.st.Thread(chat)
 	if err != nil {
-		log.Printf("operator: %s: following %s: %v", conv, chat, err)
-		return
+		return err
+	}
+	if err := e.st.FollowOpChat(conv, t.ID, t.ProjectID, opMaxFollows); err != nil {
+		return err
 	}
 	select { // (it may have ended before it was followed)
-	case e.op.followed <- conv:
-	default:
+	case e.op.followed <- struct{}{}:
+	default: // (a look at every follow is due already)
 	}
+	return nil
 }
 
 // OperatorUnfollow stops a conversation's following of a chat, at the user's word.
@@ -70,9 +71,6 @@ func (e *Engine) opFollowState(chat string) (state, ask string) {
 	if err != nil {
 		return "stopped", ""
 	}
-	if open, err := e.st.OpenInboxOf([]string{t.ID}); err == nil && len(open) > 0 {
-		return "asks", open[len(open)-1].ID
-	}
 	switch t.Status {
 	case "error":
 		if e.ModelWaitOf(t.ID) == nil { // (else it carries on by itself: modelwait.go)
@@ -82,7 +80,11 @@ func (e *Engine) opFollowState(chat string) (state, ask string) {
 		return "stopped", ""
 	case "done":
 		return "finished", ""
-	case "idle":
+	}
+	if open, err := e.st.OpenInboxOf([]string{t.ID}); err == nil && len(open) > 0 {
+		return "asks", open[len(open)-1].ID
+	}
+	if t.Status == "idle" {
 		mail, _ := e.st.PendingMail(t.ID)
 		if mail == 0 && !e.busy(t.ID) && !e.modelResuming(t.ID) && !e.busyHelpers(t.ID, 0) {
 			return "finished", ""
@@ -104,7 +106,7 @@ func (e *Engine) opTellNews(conv string) {
 	e.op.newsMu.Lock()
 	defer e.op.newsMu.Unlock()
 	c, err := e.st.OpConversation(conv)
-	if err != nil {
+	if err != nil || c.ReadOnly {
 		return
 	}
 	follows := e.opFollowing(conv)
@@ -211,8 +213,8 @@ func (e *Engine) RunOperatorFollow(ctx context.Context) {
 					e.opTellNews(id)
 				}
 			}
-		case id := <-e.op.followed:
-			soon([]string{id})
+		case <-e.op.followed:
+			all()
 		case ev := <-sub.C:
 			if sub.TakeLagged() {
 				all()

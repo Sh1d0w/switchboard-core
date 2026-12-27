@@ -87,8 +87,8 @@ type opState struct {
 	runs    map[string]*opRun // conversation id → its runner, while it has work
 	applyMu sync.Mutex        // one proposal's answer at a time (operatorproposals.go)
 	newsMu  sync.Mutex        // one look at what followed chats came to at a time (operatorfollow.go)
-	// followed: conversations that just followed a chat, for RunOperatorFollow
-	followed chan string
+	// followed: a conversation just followed a chat, for RunOperatorFollow
+	followed chan struct{}
 	// network: how the server is reached, from the API (network_mode; nil until it's set)
 	network func() map[string]any
 }
@@ -475,7 +475,9 @@ func (e *Engine) opProjectDeleting(projectID string) (own, naming []string) {
 		e.opEnd(c.ID)
 		own = append(own, c.ID)
 	}
-	naming, _ = e.st.OpConversationsOf(projectID)
+	if naming, err = e.st.OpConversationsOf(projectID); err != nil {
+		log.Printf("operator: the conversations that name project %s: %v", projectID, err)
+	}
 	return own, naming
 }
 

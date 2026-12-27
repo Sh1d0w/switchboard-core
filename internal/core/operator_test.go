@@ -511,6 +511,21 @@ func TestOperatorOldProjectConversation(t *testing.T) {
 	if err := s.e.PostOperatorMessage(old.ID, "hello"); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("a message to it: %v", err)
 	}
+	// a card left waiting in it is answered, and what its chat comes to starts nothing
+	p := s.approve(t, old, opSendMessage, s.chat.ID, "Run the tests")
+	if p.Chat != s.chat.ID || len(s.follows(t, old.ID)) != 0 {
+		t.Errorf("it follows a chat: %+v", s.follows(t, old.ID))
+	}
+	if err := s.e.st.FollowOpChat(old.ID, s.chat.ID, s.p.ID, opMaxFollows); err != nil {
+		t.Fatal(err)
+	}
+	s.settle(t, s.chat.ID, "idle")
+	s.e.opTellNews(old.ID)
+	if err := s.e.st.QueueOpNews(old.ID, "news", nil, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	s.e.opKick(old.ID)
+	s.idle(t, old.ID)
 	if len(s.fake.requests()) != 0 {
 		t.Error("a turn started")
 	}

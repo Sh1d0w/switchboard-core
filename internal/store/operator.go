@@ -670,6 +670,15 @@ func (s *Store) MarkOpTold(ids []string) error {
 	return err
 }
 
+// SetOpEffects rewrites what a proposal's card says it does.
+func (s *Store) SetOpEffects(id string, effects []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, _ := json.Marshal(effects)
+	_, err := s.db.Exec(`UPDATE op_proposals SET effects=? WHERE id=?`, string(raw), id)
+	return err
+}
+
 // ResolveOpProposal ends a waiting proposal: state, with errText for a failure, and an audit
 // row of the answer ("approve", "deny", or "" when the server ended it). ErrConflict: it isn't
 // waiting any more. chat: the chat it started or gave work to ("" none). It returns the
