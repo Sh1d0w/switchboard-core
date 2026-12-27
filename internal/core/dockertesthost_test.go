@@ -23,14 +23,29 @@ var dockerTmp string
 
 var (
 	dockerHostOnce    sync.Once
+	dockerHostErr     error // why needDocker fails every Docker test
 	dockerHostCleanup = func() {}
 	startTmp          = os.TempDir() // (the probe runs in a test, which may have set TMPDIR)
 )
 
+// pullProbeImage gets the image prepareDockerHost probes with. Its error fails the Docker tests:
+// without the setup they'd fail in an agent's Docker VM with unrelated permission errors, and
+// a skip would pass a run that tested nothing.
+func pullProbeImage() error {
+	if _, err := probeDocker("image", "inspect", dockerProbeImage); err == nil {
+		return nil
+	}
+	if out, err := probeDocker("pull", "-q", dockerProbeImage); err != nil {
+		return fmt.Errorf("docker pull %s: %w: %s", dockerProbeImage, err, strings.TrimSpace(out))
+	}
+	return nil
+}
+
 // prepareDockerHost fits the Docker tests to an agent's Docker VM, which shares only the
 // workspace, with root as this user, its own device numbers and a lookup cache: their temporary
 // directories go in the workspace (dockerTmp) and containers see the files as here (dockerShift).
-// A host's own Docker changes nothing. needDocker runs it once; TestMain undoes it.
+// A host's own Docker changes nothing. needDocker runs it once, after pullProbeImage; TestMain
+// undoes it.
 func prepareDockerHost() (cleanup func()) {
 	cleanup = func() {}
 	if _, err := exec.LookPath("docker"); err != nil {
@@ -38,12 +53,6 @@ func prepareDockerHost() (cleanup func()) {
 	}
 	if _, err := probeDocker("info", "--format", "{{.ServerVersion}}"); err != nil {
 		return
-	}
-	if _, err := probeDocker("image", "inspect", dockerProbeImage); err != nil {
-		if out, err := probeDocker("pull", "-q", dockerProbeImage); err != nil {
-			fmt.Fprintf(os.Stderr, "docker test host: no %s to probe Docker with (%v: %s); tests use it as it is\n", dockerProbeImage, err, out)
-			return
-		}
 	}
 	base, err := os.MkdirTemp(startTmp, "sb-docker-probe-")
 	if err != nil {
@@ -184,9 +193,13 @@ func devOf(path string) uint64 {
 }
 
 func probeDocker(args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	const limit = 2 * time.Minute
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
 	defer cancel()
 	out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+	if err != nil && ctx.Err() != nil { // (otherwise only "signal: killed")
+		err = fmt.Errorf("no answer within %s", limit)
+	}
 	return string(out), err
 }
 

@@ -33,7 +33,14 @@ func needDocker(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
 		t.Skipf("skipped: this test needs Docker, and its daemon isn't reachable (docker info: %v: %s)", err, strings.TrimSpace(string(out)))
 	}
-	dockerHostOnce.Do(func() { dockerHostCleanup = prepareDockerHost() })
+	dockerHostOnce.Do(func() {
+		if dockerHostErr = pullProbeImage(); dockerHostErr == nil {
+			dockerHostCleanup = prepareDockerHost()
+		}
+	})
+	if dockerHostErr != nil {
+		t.Fatalf("this test needs an image it couldn't pull, so it didn't run: %v", dockerHostErr)
+	}
 	if dockerTmp != "" {
 		t.Setenv("TMPDIR", dockerTmp)
 		if d := t.TempDir(); !strings.HasPrefix(d, dockerTmp+string(filepath.Separator)) {
