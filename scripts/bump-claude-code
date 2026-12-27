@@ -28,10 +28,20 @@ def get_json(url):
         return json.load(r)
 
 
-def parts(version):
-    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
-        sys.exit(f"Claude Code {version}: not a.b.c, so it can't be compared with the pin")
+def parts(version, where):
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        sys.exit(f"{where}: the version {version!r} isn't a.b.c: nothing changed")
     return tuple(int(x) for x in version.split("."))
+
+
+def pinned():
+    try:
+        with open(LOCK) as f:
+            version = json.load(f)["version"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        sys.exit(f"claude-code.lock: can't read the pinned version ({e!r}): nothing changed")
+    parts(version, "claude-code.lock")
+    return version
 
 
 def resolve(want):
@@ -66,10 +76,9 @@ def main():
     if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
         sys.exit(__doc__)
     want = sys.argv[1]
+    current = pinned()
     version = resolve(want)
-    with open(LOCK) as f:
-        current = json.load(f)["version"]
-    if parts(version) <= parts(current):
+    if parts(version, "npm") <= parts(current, "claude-code.lock"):
         name = version if want == version else f"{want} ({version})"
         print(f"the pin is {current}, already at or ahead of {name}: nothing to do")
         return

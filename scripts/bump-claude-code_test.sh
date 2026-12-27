@@ -61,23 +61,26 @@ ok = sys.argv[3] == "0" and lock["version"] == want and sorted(lock["archives"])
 sys.exit(not (ok and all(a["url"].endswith(f"-{want}.tgz") and a["size"] and len(a["sha256"]) == 64 for a in lock["archives"].values())))
 EOF
 }
-# refuses NAME PIN STABLE ARG: exit 1, the lock untouched
+# refuses NAME PIN STABLE ARG SAYS: exit 1 with SAYS in its message, the lock untouched
 refuses() {
   bump "$2" "$3" "$4"
-  if [ "$rc" != 1 ] || ! cmp -s "$lock" "$tmp/before"; then fail "$1: exit $rc, lock $(cat "$lock"): $out"; fi
+  if [ "$rc" != 1 ] || ! cmp -s "$lock" "$tmp/before"; then fail "$1: exit $rc, lock $(cat "$lock"): $out"; return 0; fi
+  case "$out" in *"$5"*) ;; *) fail "$1: said '$out'" ;; esac
 }
 
 stays "stable behind the pin" 2.1.354 2.1.352 stable
 stays "stable is the pin" 2.1.354 2.1.354 stable
 stays "an older version by number" 2.1.354 2.1.352 2.1.352
+stays "the pin itself by number" 2.1.354 2.1.352 2.1.354
 stays "compared as numbers, not text" 2.1.354 2.1.99 stable
 moves "stable ahead of the pin" 2.1.352 2.1.354 stable 2.1.354
 moves "a newer version by number" 2.1.354 2.1.352 2.1.358 2.1.358
 moves "latest" 2.1.354 2.1.352 latest 2.1.358
 moves "ahead as a number, behind as text" 2.1.99 2.1.352 stable 2.1.352
 moves "a new minor" 2.1.354 2.2.0 stable 2.2.0
-refuses "a version npm doesn't have" 2.1.354 2.1.352 9.9.9
-refuses "a pre-release" 2.1.354 2.1.352 2.2.0-beta.1
+refuses "a version npm doesn't have" 2.1.354 2.1.352 9.9.9 "no Claude Code 9.9.9 on npm"
+refuses "a pre-release" 2.1.354 2.1.352 2.2.0-beta.1 "npm: the version"
+refuses "a pin that isn't a.b.c" 2.1.354-beta 2.1.358 stable "claude-code.lock: the version"
 
 echo "bump-claude-code_test.sh: $((runs - fails))/$runs passed"
 [ "$fails" -eq 0 ]
