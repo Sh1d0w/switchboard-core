@@ -34,8 +34,10 @@ more. A test it doesn't have counts as quick, so a new one always runs. When a q
 slow or a slow one quick, `go run ./scripts/shardtest -record` writes it again (all tests, one at
 a time; Docker running, or the Docker tests keep the times they had).
 
-With Docker, the base image is built once before the tests, within 15 minutes. A plain
-`go test -timeout 30m ./...` still runs everything, one test at a time in each package.
+With Docker, the base image is built once before the tests, within 15 minutes. `internal/core`'s
+Docker tests also need `busybox:1.37`, pulled when it isn't there; if that or the rest of their
+setup fails, each of them fails at once with the reason. A plain `go test -timeout 30m ./...`
+still runs everything, one test at a time in each package.
 
 CI runs the fast tests on a draft pull request, and everything once it is ready for review: that
 run must pass before merging. One that only changes `docs/` or the top-level `*.md` files gets the

@@ -16,8 +16,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// newRepoProject makes a project whose one repo is a local bare repository standing in for
-// GitHub/GitLab, plus a chat whose branch has one commit in the project's mirror.
+// needDocker skips the test without Docker, and fails it when Docker can't be set up for it.
 func needDocker(t *testing.T) {
 	t.Helper()
 	if testing.Short() {
@@ -33,7 +32,10 @@ func needDocker(t *testing.T) {
 	if out, err := exec.CommandContext(ctx, "docker", "info", "--format", "{{.ServerVersion}}").CombinedOutput(); err != nil {
 		t.Skipf("skipped: this test needs Docker, and its daemon isn't reachable (docker info: %v: %s)", err, strings.TrimSpace(string(out)))
 	}
-	dockerHostOnce.Do(func() { dockerHostCleanup = prepareDockerHost() })
+	dockerHostOnce.Do(func() { dockerHostCleanup, dockerHostErr = prepareDockerHost() })
+	if dockerHostErr != nil { // (not a skip: Docker is here, and a skip would pass the run)
+		t.Fatalf("the Docker tests' setup failed, so this test didn't run: %v", dockerHostErr)
+	}
 	if dockerTmp != "" {
 		t.Setenv("TMPDIR", dockerTmp)
 		if d := t.TempDir(); !strings.HasPrefix(d, dockerTmp+string(filepath.Separator)) {
@@ -68,6 +70,8 @@ func grantTurn(t *testing.T, e *Engine, threadID string, g store.Grant) {
 	}
 }
 
+// newRepoProject makes a project whose one repo is a local bare repository standing in for
+// GitHub/GitLab, plus a chat whose branch has one commit in the project's mirror.
 func newRepoProject(t *testing.T) (*Engine, *store.Project, *store.Thread, string) {
 	t.Helper()
 	needDocker(t)
