@@ -840,7 +840,7 @@ func (e *Engine) stagesHandedOver(t *store.Thread) error {
 	_, err = e.updateStages(t.ID, func(r *stageRecord) {
 		r.Reported, r.Delivered, r.DeliveredAt, r.Reminded = at, "", 0, false
 		r.FollowUp = slices.ContainsFunc(mail, func(m store.Mail) bool {
-			return m.Kind == "user" || m.FromThread == t.ParentID || m.ID == r.Reviewed
+			return m.Kind == "user" || m.Kind == store.OperatorMail || m.FromThread == t.ParentID || m.ID == r.Reviewed
 		})
 		if r.codeKnown() {
 			r.Delivered = r.Code

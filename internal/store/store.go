@@ -337,6 +337,14 @@ ALTER TABLE usage_models ADD COLUMN requests INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE usage_models ADD COLUMN folded_before INTEGER NOT NULL DEFAULT 0`, `UPDATE usage_models SET folded_before=1`},
 	// a chat's agents, for the walk down its tree (ChatUsage) and Children
 	{`CREATE INDEX threads_parent ON threads(parent_id)`, ""},
+	// Operator as one conversation over every project (operator.go): the project an older app
+	// opened it from, the turns its followed chats started since the user last spoke, the notes
+	// that start them, and the chats it follows
+	{`ALTER TABLE op_conversations ADD COLUMN origin TEXT NOT NULL DEFAULT '';
+ALTER TABLE op_conversations ADD COLUMN wakes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE op_queue ADD COLUMN wake INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE op_proposals ADD COLUMN chat TEXT NOT NULL DEFAULT ''`, ""},
+	{opFollowsTable, opFollowsIndex},
 }
 
 type Store struct {
@@ -2270,7 +2278,7 @@ func (s *Store) PutMail(m *Mail) error {
 			}
 		}
 		m.Attachments = keep
-		if !m.PassedOn {
+		if !m.PassedOn && m.Kind != OperatorMail {
 			m.Grant = Grant{Ask: m.Grant.Ask} // only the user's own words grant anything
 		}
 		m.Grant.User = false // (not stored: a turn is the user's by who wrote its messages)
@@ -2342,7 +2350,7 @@ func sortMail(ms []Mail) { slices.SortFunc(ms, func(a, b Mail) int { return cmp.
 func (s *Store) TakeMail(threadID string, n int, inFlight bool) ([]Mail, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	q := `SELECT id,thread_id,from_thread,kind,body,created,attachments,run_line,event_id FROM mailbox WHERE thread_id=? AND delivered=0` + takeOrderBy
+	q := `SELECT id,thread_id,from_thread,kind,body,created,attachments,run_line,event_id,grant_push,grant_pr FROM mailbox WHERE thread_id=? AND delivered=0` + takeOrderBy
 	args := []any{threadID}
 	if n > 0 {
 		q += ` LIMIT ?`
@@ -2356,10 +2364,12 @@ func (s *Store) TakeMail(threadID string, n int, inFlight bool) ([]Mail, error) 
 	for rows.Next() {
 		var m Mail
 		var atts string
-		if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &atts, &m.RunLine, &m.EventID); err != nil {
+		var push, pr int
+		if err := rows.Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &atts, &m.RunLine, &m.EventID, &push, &pr); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		m.Grant = shownGrant(m.Kind, push, pr)
 		m.Attachments = parseAttachments(atts)
 		out = append(out, m)
 	}
@@ -2429,6 +2439,15 @@ func (s *Store) TakeMailBudget(threadID string, n, maxBytes int, inFlight bool) 
 	return taken, left, nil
 }
 
+// shownGrant is the permission a message read back carries: Operator's says it to its agent, any
+// other's is only counted (ConfirmMail).
+func shownGrant(kind string, push, pr int) Grant {
+	if kind != OperatorMail {
+		return Grant{}
+	}
+	return Grant{Push: push == 1, PR: pr == 1}
+}
+
 // pendingMail is a waiting message's row without its body (pendingMeta).
 type pendingMail struct {
 	m     Mail
@@ -2455,6 +2474,7 @@ func (s *Store) pendingMeta(threadID string) ([]pendingMail, error) {
 		if err := rows.Scan(&x.m.ID, &x.m.ThreadID, &x.m.FromThread, &x.m.Kind, &x.m.Created, &x.p, &x.r, &atts, &x.ask, &x.m.RunLine, &x.m.EventID, &ms, &x.bytes, &x.m.Lines); err != nil {
 			return nil, err
 		}
+		x.m.Grant = shownGrant(x.m.Kind, x.p, x.r)
 		x.m.Attachments = parseAttachments(atts)
 		x.m.Mentions = parseMentions(ms)
 		x.ms = ms
@@ -2912,11 +2932,13 @@ func MailLines(s string) int {
 func (s *Store) MailByID(id int64) (Mail, error) {
 	var m Mail
 	var atts string
-	err := s.db.QueryRow(`SELECT id,thread_id,from_thread,kind,body,created,attachments,run_line,event_id,delivered FROM mailbox WHERE id=?`, id).
-		Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &atts, &m.RunLine, &m.EventID, &m.Delivered)
+	var push, pr int
+	err := s.db.QueryRow(`SELECT id,thread_id,from_thread,kind,body,created,attachments,run_line,event_id,delivered,grant_push,grant_pr FROM mailbox WHERE id=?`, id).
+		Scan(&m.ID, &m.ThreadID, &m.FromThread, &m.Kind, &m.Body, &m.Created, &atts, &m.RunLine, &m.EventID, &m.Delivered, &push, &pr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Mail{}, ErrNotFound
 	}
+	m.Grant = shownGrant(m.Kind, push, pr)
 	m.Attachments = parseAttachments(atts)
 	return m, err
 }
@@ -2964,10 +2986,10 @@ func (s *Store) RequeueMail(threadID string) error {
 	return err
 }
 
-// QueuedEvents: the user_message events of each chat's messages from the user still waiting
+// QueuedEvents: the user_message events of each chat's messages from the user (Operator's among them) still waiting
 // for its agent (not handed over or in flight), oldest first; threadID "" for every chat.
 func (s *Store) QueuedEvents(threadID string) (map[string][]int64, error) {
-	q := `SELECT thread_id, event_id FROM mailbox WHERE delivered=0 AND kind='user' AND from_thread='user' AND event_id>0`
+	q := `SELECT thread_id, event_id FROM mailbox WHERE delivered=0 AND (kind='user' AND from_thread='user' OR kind='` + OperatorMail + `') AND event_id>0`
 	args := []any{}
 	if threadID != "" {
 		q += ` AND thread_id=?`
@@ -3031,10 +3053,15 @@ func (s *Store) SetTitleIf(id, old, title string) (bool, error) {
 // HeldMail is an agent's message to its coordinator sent in the middle of its turn (progress,
 // news): it waits the same way, and becomes an "agent" message that starts a turn once the
 // agent asks for an answer, its turn ends, or it has waited too long (ReleaseHeldMail).
+// OperatorMail is a message Operator wrote and the user approved on its card: it starts a turn
+// as the user's own does and carries the push or pull request permission the card showed, but
+// the turn isn't the user's (no rule, automation or pull request state changes with it).
 const (
 	NoteMail  = "note"
 	RelayMail = "relay"
 	HeldMail  = "held"
+
+	OperatorMail = "operator"
 )
 
 // StartingMail counts a chat's waiting mail that starts a turn (all but notes, relays and held).

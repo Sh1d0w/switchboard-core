@@ -47,12 +47,13 @@ func TestOperatorProposalKinds(t *testing.T) {
 		}
 		return false
 	}
-	cases := []struct {
+	type kindCase struct {
 		kind, target, value string
 		bad                 string // a value it refuses ("" none tried)
 		title               string
 		applied             func() bool
-	}{
+	}
+	cases := []kindCase{
 		{"set_model_label", s.model, "Fast Qwen", "a `b`", "Change m · Display name", func() bool { return model().Caps.LabelUser == "Fast Qwen" }},
 		{"set_model_prices", s.model, `{"price_in": 1.5, "price_out": 3}`, `{"price_in": 20000}`, "Change", func() bool { return model().Caps.PriceIn == 1.5 && model().Caps.PriceOut == 3 }},
 		{"set_model_context", s.model, "32768", "100", "Change", func() bool { return model().Caps.ContextUser == 32768 }},
@@ -84,22 +85,52 @@ func TestOperatorProposalKinds(t *testing.T) {
 			return false
 		}},
 	}
+	asking := &store.Thread{ProjectID: s.p.ID, Kind: "chat", Title: "Storage layer", ModelID: s.model, Status: "idle"}
+	if err := s.e.st.CreateThread(asking); err != nil {
+		t.Fatal(err)
+	}
+	question := &store.InboxItem{ProjectID: s.p.ID, ThreadID: asking.ID, Kind: "question", Body: "Which database?", Ask: json.RawMessage(`{"kind":"choice","options":[{"label":"PostgreSQL"},{"label":"SQLite"}]}`)}
+	if err := s.e.st.PutInbox(question); err != nil {
+		t.Fatal(err)
+	}
+	idle := &store.Thread{ProjectID: s.p.ID, Kind: "chat", Title: "Finished work", ModelID: s.model, Status: "idle"}
+	if err := s.e.st.CreateThread(idle); err != nil {
+		t.Fatal(err)
+	}
+	newest := func(title string) *store.Thread {
+		ts, _ := s.e.st.Threads(s.p.ID)
+		for i := range ts {
+			if ts[i].Title == title {
+				return &ts[i]
+			}
+		}
+		return nil
+	}
+	cases = append(cases, []kindCase{
+		{"start_chat", s.p.ID, `{"title": "Fix the login", "text": "Fix the login redirect.", "push": true}`, `{"title": "Fix", "text": "/deploy"}`, "Start a chat · Fix the login (Harbor Lights)", func() bool { return newest("Fix the login") != nil }},
+		{"answer_question", question.ID, `{"answer": "SQLite"}`, `{"answer": "Oracle"}`, "Answer a question · Storage layer (Harbor Lights)", func() bool { it, _ := s.e.st.InboxItem(question.ID); return it.Answered != 0 && it.Answer == "SQLite" }},
+		{"mark_done", idle.ID, "", "", "Mark a chat done · Finished work (Harbor Lights)", func() bool { th, _ := s.e.st.Thread(idle.ID); return th.Archived }},
+		{"create_automation", s.p.ID, `{"name": "Weekly report", "task": "Write the report.", "cron": "0 9 * * 1", "tz": "Europe/Berlin"}`, `{"name": "Weekly", "task": "x", "cron": "often"}`, "Create an automation · Weekly report (Harbor Lights)", func() bool {
+			xs, _ := s.e.Automations(s.p.ID)
+			for _, x := range xs {
+				if x.Name == "Weekly report" {
+					return x.Enabled && x.Cron == "0 9 * * 1" && x.TZ == "Europe/Berlin" && !x.AllowPush && !x.AllowPR
+				}
+			}
+			return false
+		}},
+		{"edit_automation", auto.ID, `{"task": "check twice", "allow_pr": true}`, `{"cron": "often"}`, "Change Nightly (Harbor Lights) · Task, May open pull requests", func() bool { x, _ := s.e.st.Automation(auto.ID); return x.Task == "check twice" && x.AllowPR }},
+		{"run_automation", auto.ID, "", "", "Run Nightly (Harbor Lights)", func() bool { rs, _ := s.e.st.Runs(auto.ID, 10); return len(rs) == 1 }},
+		{"edit_memory", s.p.ID, `{"file": "MEMORY.md", "new": "- Builds run with make"}`, `{"file": "work/2026-12.md", "new": "- x"}`, "Edit the memory of Harbor Lights", func() bool { m, _ := s.e.MemoryRead(s.p.ID, indexFile); return strings.Contains(m, "- Builds run with make") }},
+	}...)
 	if len(cases) != len(opKinds) {
 		t.Errorf("%d kinds tested of %d", len(cases), len(opKinds))
 	}
 	for _, x := range cases {
-		scope := s.p.ID
-		if tg := opKinds[x.kind].target; tg == "model" || tg == "machine" {
-			// what every project shares is a Server conversation's to propose, never a project's
-			if _, err := s.e.opProposal(ctx, s.conv(t, s.p.ID), x.kind, x.target, x.value, "why"); err == nil || !strings.Contains(err.Error(), "Server conversation") {
-				t.Errorf("%s from a project conversation: %v", x.kind, err)
-			}
-			scope = ""
-		}
 		if x.applied() {
 			t.Errorf("%s applied by a refused proposal", x.kind)
 		}
-		c := s.conv(t, scope)
+		c := s.conv(t, s.p.ID)
 		if x.bad != "" {
 			if _, err := s.e.opProposal(ctx, c, x.kind, x.target, x.bad, "why"); err == nil {
 				t.Errorf("%s took %s", x.kind, x.bad)
@@ -137,12 +168,10 @@ func TestOperatorProposalKinds(t *testing.T) {
 			t.Errorf("%s answered twice: %v", x.kind, err)
 		}
 	}
-	// what's refused whatever the value: an unknown kind, another project's target, nothing to change
+	// what's refused whatever the value: an unknown target, nothing to change
 	c := s.conv(t, s.p.ID)
-	other := &store.Project{Name: "Other"}
-	_ = s.e.st.CreateProject(other)
-	if _, err := s.e.opProposal(ctx, c, "set_project_effort", other.ID, "low", "why"); err == nil || !strings.Contains(err.Error(), "Harbor Lights only") {
-		t.Errorf("another project's: %v", err)
+	if _, err := s.e.opProposal(ctx, c, "set_project_effort", "pj_none", "low", "why"); err == nil || !strings.Contains(err.Error(), "no project") {
+		t.Errorf("an unknown project: %v", err)
 	}
 	if _, err := s.e.opProposal(ctx, c, "set_project_effort", s.p.ID, "high", "why"); err == nil || !strings.Contains(err.Error(), "already") {
 		t.Errorf("no change: %v", err)
@@ -250,7 +279,7 @@ func TestOperatorProposalReconcile(t *testing.T) {
 	}
 }
 
-// Stale, denied, expired, at most two waiting, reconciled at boot; the note is one line of at
+// Stale, denied, expired, at most ten waiting, reconciled at boot; the note is one line of at
 // most 200 characters; Operator hears how they ended at its next turn.
 func TestOperatorProposalLifecycle(t *testing.T) {
 	s := newOpSetup(t, KindCompatible)
@@ -285,16 +314,21 @@ func TestOperatorProposalLifecycle(t *testing.T) {
 		t.Error("an answer that isn't approve or deny")
 	}
 
-	// at most two waiting
+	// at most ten waiting
 	a, _ := s.e.opProposal(ctx, c, "set_project_effort", s.p.ID, "high", "why")
 	b, _ := s.e.opProposal(ctx, c, "set_project_stage", s.p.ID, `{"stage": "advisor", "model": "`+s.model+`"}`, "why")
 	if a == nil || b == nil {
 		t.Fatal("two proposals")
 	}
-	if _, err := s.e.opProposal(ctx, c, "set_project_machines", s.p.ID, "gpu", "why"); err == nil || !strings.Contains(err.Error(), "2 of your proposals") {
-		t.Errorf("a third: %v", err)
+	for range opMaxWaiting - 2 {
+		if _, err := s.e.opProposal(ctx, c, "send_message", s.chat.ID, "hello", "why"); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if conv, _ := s.e.OperatorConversation(c.ID); conv.Waiting != 2 {
+	if _, err := s.e.opProposal(ctx, c, "set_project_machines", s.p.ID, "gpu", "why"); err == nil || !strings.Contains(err.Error(), "10 of your proposals") {
+		t.Errorf("an eleventh: %v", err)
+	}
+	if conv, _ := s.e.OperatorConversation(c.ID); conv.Waiting != 10 {
 		t.Errorf("waiting: %d", conv.Waiting)
 	}
 
@@ -435,7 +469,7 @@ func TestOperatorProposeTool(t *testing.T) {
 	if conv, _ := s.e.OperatorConversation(c.ID); conv.Waiting != 2 {
 		t.Errorf("waiting: %d", conv.Waiting)
 	}
-	for _, tl := range opToolDefs(s.p.ID) {
+	for _, tl := range opToolDefs() {
 		if strings.Contains(tl.Name, "answer") || strings.Contains(tl.Name, "approve") {
 			t.Errorf("a tool answers proposals: %s", tl.Name)
 		}

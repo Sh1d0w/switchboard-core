@@ -344,7 +344,7 @@ func opProjectBootstrapSave(c *opCallCtx, a opArgs) opResult {
 		if t, err = c.chat(id); err != nil {
 			return opResult{err: err}
 		}
-		if t.ProjectID != p.ID { // (a server conversation may name any chat: the proposal is for this project's)
+		if t.ProjectID != p.ID {
 			return opFail("that chat is not in this project: name one of its chats (chat, from list_chats)")
 		}
 	} else if ts, terr := e.st.Threads(p.ID); terr == nil {

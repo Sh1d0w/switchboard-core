@@ -151,7 +151,7 @@ func ownerRoute(pattern string) bool {
 		switch p {
 		case "/api/v1/artifacts/{id}", "/api/v1/automations/{id}", "/api/v1/mcp/auth/{state}",
 			"/api/v1/openrouter/auth/{state}",
-			"/api/v1/operator/conversations", "/api/v1/operator/conversations/{id}",
+			"/api/v1/operator/conversations", "/api/v1/operator/conversations/{id}", "/api/v1/operator/conversations/{id}/following/{chat}",
 			"/api/v1/projects/{id}/cache", "/api/v1/projects/{id}/mcp/{server}",
 			"/api/v1/projects/{id}/memory/{path...}", "/api/v1/projects/{id}/skill-imports/{iid}",
 			"/api/v1/projects/{id}/skills/{name}", "/api/v1/projects/{id}/skills/{name}/files/{path...}",

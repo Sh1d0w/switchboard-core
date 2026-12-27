@@ -1002,9 +1002,9 @@ func TestPageWordsReachNoModel(t *testing.T) {
 		"chat_info": {"chat": agent.ID}, "read_transcript": {"chat": agent.ID}, "agent_tree": {"chat": lead.ID},
 		"list_chats": {}, "waiting_on_you": {}, "health_check": nil,
 	} {
-		tl, ok := opToolByName(tool, c.Scope)
+		tl, ok := opToolByName(tool)
 		if !ok {
-			tl, ok = opToolByName(tool, "")
+			tl, ok = opToolByName(tool)
 		}
 		if !ok {
 			t.Fatalf("no tool %s", tool)

@@ -90,7 +90,8 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			// server's addresses (the appendix: /whoami trims network for unpaired callers)
 			out["network"] = a.net.Summary() // read-only: it changes only from the server's shell
 		}
-		out["operator"] = true // Operator's routes and stream are served (operator.go)
+		out["operator"] = true        // Operator's routes and stream are served (operator.go)
+		out["operator_global"] = true // its conversations are over every project: no scope to pick
 		out["security"] = a.securityInfo(r)
 		writeJSON(w, 200, out)
 		return nil
@@ -1405,13 +1406,7 @@ func (a *API) getProject(w http.ResponseWriter, r *http.Request) error {
 
 func (a *API) patchProject(w http.ResponseWriter, r *http.Request) error {
 	var req core.ProjectPatch
-	if ok, err := a.decodeGuarded(w, r, &req, func() bool {
-		rest := req
-		rest.DefaultModel, rest.FallbackModel, rest.DefaultEffort = nil, nil, nil
-		rest.DefaultAgentModel, rest.DefaultAgentEffort = nil, nil
-		rest.Stages, rest.Advisor = nil, nil
-		return !reflect.ValueOf(rest).IsZero()
-	}); !ok {
+	if ok, err := a.decodeGuarded(w, r, &req, func() bool { return req.NeedsConfirm() }); !ok {
 		return err
 	}
 	p, err := a.e.PatchProject(r.Context(), r.PathValue("id"), req)
@@ -1468,43 +1463,9 @@ func (a *API) createThread(w http.ResponseWriter, r *http.Request) error {
 	if !a.grantAllowed(w, r, req.Grant) {
 		return nil
 	}
-	p, err := a.st.Project(r.PathValue("id"))
+	t, err := a.e.CreateChat(r.PathValue("id"), core.NewChat{Kind: req.Kind, Title: req.Title, ModelID: req.ModelID, Text: req.Text, Grant: req.Grant, Mentions: req.Mentions})
 	if err != nil {
 		return err
-	}
-	if req.Kind == "" {
-		req.Kind = "chat"
-	}
-	if req.Kind != "chat" && req.Kind != "orchestrator" {
-		return fmt.Errorf("kind must be chat or orchestrator")
-	}
-	if req.ModelID == "" {
-		req.ModelID = p.DefaultModel
-	}
-	if _, err := a.st.Model(req.ModelID); err != nil {
-		return fmt.Errorf("pick a model (add a provider first): %q is unknown", req.ModelID)
-	}
-	if req.Title == "" {
-		req.Title = map[string]string{"orchestrator": "Orchestrator", "chat": "New chat"}[req.Kind]
-	}
-	t := &store.Thread{ProjectID: p.ID, Kind: req.Kind, Title: req.Title, ModelID: req.ModelID}
-	// (no chat is made for a bad first message; one that mentions a model starts on it, and
-	// mentions without a token have the server write it into the text)
-	switchTo, first, err := a.e.CheckMentions(t, req.Text, req.Mentions)
-	if err != nil {
-		return err
-	}
-	if switchTo != "" {
-		t.ModelID = switchTo
-	}
-	if err := a.st.CreateThread(t); err != nil {
-		return err
-	}
-	a.e.Emit(p.ID, t.ID, "thread", t, false)
-	if strings.TrimSpace(first) != "" {
-		if err := a.e.PostUserMessageWith(t.ID, req.Text, req.Grant, nil, req.Mentions); err != nil {
-			return err
-		}
 	}
 	writeJSON(w, 201, t)
 	return nil

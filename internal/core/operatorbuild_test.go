@@ -13,7 +13,7 @@ import (
 // opCallTool calls a tool of a conversation the way the loop does.
 func opCallTool(t *testing.T, s *opSetup, c *store.OpConversation, tool string, args map[string]any) opResult {
 	t.Helper()
-	tl, ok := opToolByName(tool, c.Scope)
+	tl, ok := opToolByName(tool)
 	if !ok {
 		return opFail("not offered")
 	}
@@ -158,33 +158,6 @@ func TestOpChatBuildLogMasks(t *testing.T) {
 	}
 }
 
-// Scoping: a project conversation reads its project's chats only; a server conversation any.
-func TestOpChatBuildLogScope(t *testing.T) {
-	s := newOpSetup(t, KindCompatible)
-	other := &store.Project{Name: "Other"}
-	if err := s.e.st.CreateProject(other); err != nil {
-		t.Fatal(err)
-	}
-	theirs := &store.Thread{ProjectID: other.ID, Kind: "chat", Title: "theirs", Status: "idle"}
-	if err := s.e.st.CreateThread(theirs); err != nil {
-		t.Fatal(err)
-	}
-	seedAttempt(t, s, theirs, "built", "log of theirs", "")
-
-	pc, sc := s.conv(t, s.p.ID), s.conv(t, "")
-	res := opCallTool(t, s, pc, "chat_build_log", map[string]any{"chat": theirs.ID})
-	if res.err == nil || !strings.Contains(res.err.Error(), "Harbor Lights only") {
-		t.Errorf("a project conversation read another project's chat: %v", res.err)
-	}
-	res = opCallTool(t, s, sc, "chat_build_log", map[string]any{"chat": theirs.ID})
-	if res.err != nil {
-		t.Errorf("a server conversation was refused: %v", res.err)
-	}
-	if _, ok := opToolByName("chat_build_log", ""); !ok {
-		t.Error("a server conversation has no chat_build_log")
-	}
-}
-
 // project_bootstrap: the script, the build state, the secrets' and variables' names (never
 // their values), the end of the last build's log, and any proposal waiting for the user.
 func TestOpProjectBootstrap(t *testing.T) {
@@ -205,7 +178,7 @@ func TestOpProjectBootstrap(t *testing.T) {
 	}
 	seedAttempt(t, s, s.chat, "built", "#4 DONE 1.0s\n#5 [2/2] RUN echo hi\n#5 0.2 hi\n", "")
 
-	res := opCallTool(t, s, c, "project_bootstrap", nil)
+	res := opCallTool(t, s, c, "project_bootstrap", map[string]any{"project": s.p.ID})
 	if res.err != nil {
 		t.Fatal(res.err)
 	}
@@ -225,7 +198,7 @@ func TestOpProjectBootstrap(t *testing.T) {
 		t.Fatal(err)
 	}
 	cc := s.conv(t, plain.ID)
-	out = opViewText(opCallTool(t, s, cc, "project_bootstrap", nil).view)
+	out = opViewText(opCallTool(t, s, cc, "project_bootstrap", map[string]any{"project": plain.ID}).view)
 	if !strings.Contains(out, "no bootstrap script") {
 		t.Errorf("no-script project: %s", out)
 	}
@@ -241,7 +214,7 @@ func TestOpProjectBootstrapSave(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res := opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"script": "apt-get install -y jq\n", "reason": "the user asked for jq"})
+	res := opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"project": s.p.ID, "script": "apt-get install -y jq\n", "reason": "the user asked for jq"})
 	if res.err != nil {
 		t.Fatal(res.err)
 	}
@@ -257,7 +230,7 @@ func TestOpProjectBootstrapSave(t *testing.T) {
 	}
 
 	// the project's script again: nothing proposed
-	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"script": "echo hi\n", "reason": "again"})
+	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"project": s.p.ID, "script": "echo hi\n", "reason": "again"})
 	if res.err != nil || !strings.Contains(opViewText(res.view), "already is exactly that") {
 		t.Errorf("no-op: %v %s", res.err, opViewText(res.view))
 	}
@@ -270,17 +243,17 @@ func TestOpProjectBootstrapSave(t *testing.T) {
 	if err := s.e.st.PutSecret(s.p.ID, "TOK", secret, "build"); err != nil {
 		t.Fatal(err)
 	}
-	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"script": "echo " + secret + "\n", "reason": "x"})
+	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"project": s.p.ID, "script": "echo " + secret + "\n", "reason": "x"})
 	if res.err == nil || !strings.Contains(res.err.Error(), "/run/secrets/") {
 		t.Errorf("a secret in the script: %v", res.err)
 	}
 
 	// empty without clear is refused; with clear it proposes removing the script
-	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"script": "  \n", "reason": "x"})
+	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"project": s.p.ID, "script": "  \n", "reason": "x"})
 	if res.err == nil || !strings.Contains(res.err.Error(), "clear=true") {
 		t.Errorf("empty script: %v", res.err)
 	}
-	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"script": "", "reason": "drop it", "clear": true})
+	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"project": s.p.ID, "script": "", "reason": "drop it", "clear": true})
 	if res.err != nil {
 		t.Fatal(res.err)
 	}
@@ -298,7 +271,7 @@ func TestOpProjectBootstrapSave(t *testing.T) {
 	if ok, err := s.e.st.SetTitleIf(second.ID, second.Title, "newest used"); !ok || err != nil {
 		t.Fatal(err)
 	}
-	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"script": "echo x\n", "reason": "x"})
+	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"project": s.p.ID, "script": "echo x\n", "reason": "x"})
 	if res.err != nil {
 		t.Fatal(res.err)
 	}
@@ -307,18 +280,17 @@ func TestOpProjectBootstrapSave(t *testing.T) {
 		t.Errorf("the proposal went to %+v, not the most recently used chat %s", items, second.ID)
 	}
 
-	// a project conversation can't propose for another project
+	// another project's proposal shows in a chat of its own, which it needs
 	other := &store.Project{Name: "Other"}
 	if err := s.e.st.CreateProject(other); err != nil {
 		t.Fatal(err)
 	}
 	res = opCallTool(t, s, c, "project_bootstrap_save", map[string]any{"project": other.ID, "script": "echo x\n", "reason": "x"})
-	if res.err == nil || !strings.Contains(res.err.Error(), "Harbor Lights only") {
+	if res.err == nil || !strings.Contains(res.err.Error(), "has no chat to show") {
 		t.Errorf("another project: %v", res.err)
 	}
 
-	// a server conversation may name any chat to read, but the proposal's chat must be in the
-	// project it proposes for
+	// the proposal's chat must be in the project it proposes for
 	foreign := &store.Thread{ProjectID: other.ID, Kind: "chat", Title: "foreign", Status: "idle"}
 	if err := s.e.st.CreateThread(foreign); err != nil {
 		t.Fatal(err)

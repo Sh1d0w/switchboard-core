@@ -57,7 +57,7 @@ func mailKindLabel(kind string) string {
 // as they are.
 func agentWritten(kind string) bool {
 	switch kind {
-	case "user", "answer", store.RelayMail, "system", prMailKind, store.NoteMail:
+	case "user", "answer", store.RelayMail, "system", prMailKind, store.NoteMail, store.OperatorMail:
 		return false
 	}
 	return true
@@ -350,7 +350,9 @@ func (e *Engine) readMailTool(t *store.Thread, id int64, offset, limit int) (str
 		b.WriteString("\n" + runLineNote(oneLine(e.mailText(t.ProjectID, m.RunLine), 2000)))
 	}
 	b.WriteString("\n\n")
-	if agentWritten(m.Kind) {
+	if m.Kind == store.OperatorMail {
+		b.WriteString(operatorMessage(chunk, m.Grant))
+	} else if agentWritten(m.Kind) {
 		b.WriteString(agentMessage(e.agentLabel(m.FromThread), agentFrameKind(m.Kind), chunk))
 	} else {
 		b.WriteString(chunk)

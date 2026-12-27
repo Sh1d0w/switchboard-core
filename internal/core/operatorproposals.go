@@ -13,7 +13,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -29,16 +28,16 @@ import (
 // same Engine method the API's route does, and the audit keeps a row. No tool answers one: only
 // the user's POST …/answer does.
 //
-// One kind changes no setting: send_message, a message for a chat. Its text is the model's (the
-// one thing on a card that is, besides the note), shown whole and stored as it will be sent:
-// one a mask or the scrubber would change is refused, when proposed and again when approved (a
-// secret registered in between: opUnsafe). Approved, it is the user's message in
-// every way (postUserMessage, as POST /threads/{id}/messages), marked `via: operator`. It is
-// sent once: an approval the server stopped in ends failed, never sent again.
+// Some kinds change no setting but give agents work (operatorwork.go): a message, a new chat, an
+// answer, an automation. Their text is the model's (the one thing on a card that is, besides the
+// note), shown whole and stored as it will be sent: one a mask or the scrubber would change is
+// refused, when proposed and again when approved (a secret registered in between: opUnsafe). An
+// agent reads it as Operator's, approved by the user (operatorMessage), never as the user's own
+// words. It is done once: an approval the server stopped in ends failed, never done again.
 
 // opKind is one kind of change.
 type opKind struct {
-	target string    // what it changes: model | project | machine | automation | chat | server
+	target string    // what it changes: model | project | machine | automation | chat | question
 	fields []opField // the fields it may change, in the card's order
 	help   string    // its value, for the tool's description
 	// verb: the title's ("Change": "Change Harbor Lights · Machines")
@@ -51,6 +50,15 @@ type opKind struct {
 	// check says whether the API would take the change now; apply makes it
 	check func(ctx context.Context, e *Engine, id string, after map[string]string) error
 	apply func(ctx context.Context, e *Engine, id string, after map[string]string) error
+	// work is apply for a kind that gives agents work: it answers the chat that has it ("" none)
+	work func(ctx context.Context, e *Engine, id string, after map[string]string) (chat string, err error)
+	// compare: what of the target must still be as it was proposed against, for a kind that isn't
+	// a change of its fields' values (nil: those values). Such a kind is done once.
+	compare []string
+	// titled: the field that names what the card makes (a title says "Verb · its name")
+	titled string
+	// confirm: approving it needs the confirmation the same change needs in Settings (nil: none)
+	confirm func(after map[string]string) bool
 	// effects: what the change does beyond its fields (server-written lines)
 	effects func(e *Engine, now opNow, after map[string]string) []string
 	// warning: a red line when the change sends data somewhere new ("" none)
@@ -61,6 +69,7 @@ type opKind struct {
 type opField struct {
 	name, label string
 	show        func(e *Engine, v string) string // nil: as it is, "(none)" when empty
+	text        bool                             // a text the user reads whole, not a value
 }
 
 // opNow is a target as it is now.
@@ -80,15 +89,8 @@ const opNoteMax = 200 // the model's note, in characters
 
 // opFreeText: the fields whose value is the model's own text (the others are ids, numbers and
 // fixed words): the scrubber reads these too before one is stored (opProposal).
-var opFreeText = map[string]bool{"label": true, "machines": true, "allow": true, "text": true}
-
-// opSendMessage is the kind that sends a chat a message, and opMessageMax its text's length in
-// characters. It isn't a setting: nothing is compared but whether the chat is still there and
-// out of the archive, and it is sent once (opApply, opReconcileProposals).
-const (
-	opSendMessage = "send_message"
-	opMessageMax  = 4000
-)
+var opFreeText = map[string]bool{"label": true, "machines": true, "allow": true, "text": true, "title": true, "name": true,
+	"task": true, "answer": true, "old": true, "new": true}
 
 // opApplyingSetting names the proposal whose approved change is being made ("" none): what a
 // stop in the middle leaves for opReconcileProposals.
@@ -171,7 +173,7 @@ var opKinds = map[string]*opKind{
 			}
 			return out, nil
 		},
-		check: opCheckProject, apply: opApplyProject,
+		check: opCheckProject, apply: opApplyProject, confirm: opConfirmProject,
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Chats and agents started from now on use it; running chats keep their model"}
 		},
@@ -182,7 +184,7 @@ var opKinds = map[string]*opKind{
 		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
 			return map[string]string{"default_effort": opText(v)}, nil
 		},
-		check: opCheckProject, apply: opApplyProject,
+		check: opCheckProject, apply: opApplyProject, confirm: opConfirmProject,
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Chats that set no effort use it from their next request"}
 		}},
@@ -200,7 +202,7 @@ var opKinds = map[string]*opKind{
 			}
 			return map[string]string{m["stage"]: opStage(store.StageAgent{Model: m["model"], Effort: m["effort"]})}, nil
 		},
-		check: opCheckProject, apply: opApplyProject,
+		check: opCheckProject, apply: opApplyProject, confirm: opConfirmProject,
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Running chats learn of it after their current turn"}
 		},
@@ -217,7 +219,7 @@ var opKinds = map[string]*opKind{
 			}
 			return out, err
 		},
-		check: opCheckProject, apply: opApplyProject,
+		check: opCheckProject, apply: opApplyProject, confirm: opConfirmProject,
 		effects: func(_ *Engine, _ opNow, after map[string]string) []string {
 			if after["browser"] == "off" {
 				return []string{"Running chats' browsers stop now (their profiles kept); the rest is got or lost when a chat's container next starts"}
@@ -231,7 +233,7 @@ var opKinds = map[string]*opKind{
 			labels, err := opList(opJSON(v))
 			return map[string]string{"machines": strings.Join(CleanLabels(labels), ", ")}, err
 		},
-		check: opCheckProject, apply: opApplyProject,
+		check: opCheckProject, apply: opApplyProject, confirm: opConfirmProject,
 		effects: func(e *Engine, _ opNow, after map[string]string) []string {
 			return []string{opMachinesEffect(e, opSplit(after["machines"])), "Nothing running is restarted"}
 		}},
@@ -239,7 +241,7 @@ var opKinds = map[string]*opKind{
 		fields: []opField{{name: "permission", label: "Permission mode"}, {name: "network", label: "Network"}, {name: "allow", label: "Allowed domains", show: opShowOr("none")}},
 		read:   opReadProject,
 		value:  opTightenValue,
-		check:  opCheckProject, apply: opApplyProject,
+		check:  opCheckProject, apply: opApplyProject, confirm: opConfirmProject,
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Running chats switch after their current turn", "Agents may stop to ask you, or fail to reach sites they used"}
 		}},
@@ -286,7 +288,7 @@ var opKinds = map[string]*opKind{
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"It doesn't run again until it's switched back on", "A run under way finishes"}
 		}},
-	"stop_chat": {target: "chat", verb: "Stop", help: "no value: stops the chat and its agents, as the user's Stop",
+	"stop_chat": {target: "chat", compare: []string{"status", "archived"}, verb: "Stop", help: "no value: stops the chat and its agents, as the user's Stop",
 		fields: []opField{{name: "status", label: "State"}},
 		read:   opReadChat,
 		value: func(_ *Engine, now opNow, _ string) (map[string]string, error) {
@@ -306,7 +308,7 @@ var opKinds = map[string]*opKind{
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Its turn ends now, and its agents' too", "Its workspace and branch are kept: a message brings it back"}
 		}},
-	"restart_chat": {target: "chat", verb: "Restart", help: "no value: its container is stopped and started again",
+	"restart_chat": {target: "chat", compare: []string{"status", "archived"}, verb: "Restart", help: "no value: its container is stopped and started again",
 		fields: []opField{{name: "status", label: "State"}},
 		read:   opReadChat,
 		value: func(_ *Engine, now opNow, _ string) (map[string]string, error) {
@@ -329,7 +331,7 @@ var opKinds = map[string]*opKind{
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Its container is stopped and started again; a turn under way ends", "Its conversation, workspace and branch are kept"}
 		}},
-	"retry_start": {target: "chat", verb: "Retry", help: "no value: a chat whose start failed (state error) tries again",
+	"retry_start": {target: "chat", compare: []string{"status", "archived"}, verb: "Retry", help: "no value: a chat whose start failed (state error) tries again",
 		fields: []opField{{name: "status", label: "State"}},
 		read:   opReadChat,
 		value: func(_ *Engine, now opNow, _ string) (map[string]string, error) {
@@ -354,52 +356,10 @@ var opKinds = map[string]*opKind{
 		effects: func(*Engine, opNow, map[string]string) []string {
 			return []string{"Its start is tried again, on the machine placement picks"}
 		}},
-	opSendMessage: {target: "chat", verb: "Send a message", help: "value: the message's text, as the user asked for it to be said (plain text, at most 4000 characters, one message; it can't start with /). The user reads it whole on the card; approved, it reaches the chat as the user's own message",
-		fields: []opField{{name: "text", label: "Message", show: func(_ *Engine, v string) string { return v }}},
-		read:   opReadRecipient,
-		value: func(_ *Engine, now opNow, v string) (map[string]string, error) {
-			if err := opCanReceive(now); err != nil {
-				return nil, err
-			}
-			text := strings.TrimSpace(v)
-			switch {
-			case text == "":
-				return nil, errors.New("value is the message's text")
-			case utf8.RuneCountInString(text) > opMessageMax:
-				return nil, fmt.Errorf("a message is at most %d characters: say it shorter, or write a draft link for the user to edit", opMessageMax)
-			case strings.HasPrefix(text, "/"): // (the server would run a skill with it, which the card doesn't say)
-				return nil, errors.New("a message that starts with / runs a skill or a command: write a draft link, and the user sends it themselves")
-			}
-			if bad := hiddenIn(text); bad != "" {
-				return nil, fmt.Errorf("the message holds an invisible character (%s): it can't be proposed", bad)
-			}
-			return map[string]string{"text": text}, nil
-		},
-		check: func(_ context.Context, e *Engine, id string, after map[string]string) error {
-			now, err := opReadRecipient(e, id)
-			if err != nil {
-				return err
-			}
-			if strings.TrimSpace(after["text"]) == "" {
-				return errors.New("the message is empty")
-			}
-			return opCanReceive(now)
-		},
-		apply: func(_ context.Context, e *Engine, id string, after map[string]string) error {
-			// the user's own message in every way (queued while the agent works, mail, the wake),
-			// with no grant of its own and nothing attached; its event says it came through Operator
-			return e.postUserMessage(id, after["text"], store.Grant{}, nil, nil, "operator")
-		},
-		effects: func(e *Engine, now opNow, _ map[string]string) []string {
-			out := []string{"The agent reads it as your message and acts on it with " + opCardName(e, e.projectLabel(now.project)) + "'s permissions"}
-			switch now.values["delivery"] {
-			case "machine":
-				return append(out, "It waits until the chat's machine is back")
-			case "queued":
-				return append(out, "It waits for the agent's current step, then the agent reads it")
-			}
-			return append(out, "It starts the chat's next turn")
-		}},
+}
+
+func init() { // (they reach back to the table through the tools' descriptions)
+	maps.Copy(opKinds, opWorkKinds)
 }
 
 // opProposable are the kinds' names, sorted.
@@ -556,6 +516,7 @@ func (e *Engine) opUnsafe(scope string, after map[string]string) string {
 // are (opEmit). What was stored passed the mask when it was proposed; a secret registered since
 // is masked here too.
 func (e *Engine) opMasked(p *store.OpProposal) *store.OpProposal {
+	p.Confirm = opNeedsConfirm(p)
 	raw, err := json.Marshal(p)
 	if err != nil {
 		return p
@@ -566,6 +527,34 @@ func (e *Engine) opMasked(p *store.OpProposal) *store.OpProposal {
 		return p
 	}
 	return &out
+}
+
+// opOptions reads an object's text and yes-or-no fields (only those it has; a no of a
+// yes-or-no field as "no").
+func opOptions(v any, texts []string, flags ...string) (map[string]string, error) {
+	m, ok := v.(map[string]any)
+	all := slices.Concat(texts, flags)
+	if !ok {
+		return nil, fmt.Errorf("value is an object with any of: %s", strings.Join(all, ", "))
+	}
+	out := map[string]string{}
+	for k, raw := range m {
+		s, isText := raw.(string)
+		b, isFlag := raw.(bool)
+		switch {
+		case slices.Contains(texts, k) && isText:
+			out[k] = strings.TrimSpace(s)
+		case slices.Contains(flags, k) && isFlag:
+			out[k] = opYes(b)
+		case !slices.Contains(all, k):
+			return nil, fmt.Errorf("value has no field %q: it takes %s", k, strings.Join(all, ", "))
+		case slices.Contains(flags, k):
+			return nil, fmt.Errorf("%s is true or false", k)
+		default:
+			return nil, fmt.Errorf("%s is a string", k)
+		}
+	}
+	return out, nil
 }
 
 func opYes(b bool) string {
@@ -766,6 +755,25 @@ func opCheckProject(ctx context.Context, e *Engine, id string, after map[string]
 func opApplyProject(ctx context.Context, e *Engine, id string, after map[string]string) error {
 	_, err := e.PatchProject(ctx, id, opProjectPatch(after))
 	return err
+}
+
+func opConfirmProject(after map[string]string) bool { return opProjectPatch(after).NeedsConfirm() }
+
+// opNeedsConfirm: approving the proposal needs a second Owner device's confirmation.
+func opNeedsConfirm(p *store.OpProposal) bool {
+	k := opKinds[p.Kind]
+	var plan opPlan
+	return k != nil && k.confirm != nil && json.Unmarshal(p.Plan, &plan) == nil && k.confirm(plan.After)
+}
+
+// OperatorAnswerNeedsConfirm: this answer would apply a waiting proposal that needs the
+// confirmation (an answered or expired one asks for none: its answer changes nothing).
+func (e *Engine) OperatorAnswerNeedsConfirm(id, answer string) bool {
+	if answer != "approve" {
+		return false
+	}
+	p, err := e.st.OpProposal(id)
+	return err == nil && p.State == store.OpWaiting && e.now().UnixMilli() <= p.Expires && opNeedsConfirm(p)
 }
 
 // opModelPatch is the change to a model's fields, as the API takes it.
@@ -972,6 +980,8 @@ func opPropose(c *opCallCtx, a opArgs) opResult {
 		ref := store.OpRef{ProjectID: p.TargetProject}
 		if p.Target.Type == "chat" {
 			ref.ChatID = p.Target.ID
+		} else if it, err := c.e.st.InboxItem(p.Target.ID); err == nil && p.Target.Type == "question" {
+			ref.ChatID = it.ThreadID
 		}
 		refs = []store.OpRef{ref}
 	}
@@ -995,15 +1005,6 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 	if err != nil {
 		return nil, err
 	}
-	// A project conversation, which reads what the project's agents wrote, proposes changes to
-	// that project only: not to another, and not to what every project shares (a model, a
-	// machine), which a Server conversation proposes.
-	switch {
-	case c.Scope != "" && now.project == "":
-		return nil, fmt.Errorf("a %s is shared by every project, and this conversation is about %s only: the user opens a Server conversation to change it, or changes it in Settings", k.target, e.projectLabel(c.Scope))
-	case c.Scope != "" && now.project != c.Scope:
-		return nil, fmt.Errorf("this conversation is about %s only: for another project, the user opens a conversation there", e.projectLabel(c.Scope))
-	}
 	after, err := k.value(e, now, value)
 	if err != nil {
 		return nil, err
@@ -1025,11 +1026,15 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 			continue
 		}
 		plan.Before[f.name] = now.values[f.name]
-		if v == now.values[f.name] && k.target != "chat" {
+		if v == now.values[f.name] && k.compare == nil {
 			delete(after, f.name)
 			continue
 		}
-		changes = append(changes, store.OpChange{Field: f.name, Label: f.label, Before: f.display(e, now.values[f.name]), After: f.display(e, v)})
+		c := store.OpChange{Field: f.name, Label: f.label, Before: f.display(e, now.values[f.name]), After: f.display(e, v), Text: f.text}
+		if _, had := now.values[f.name]; !had { // (new: there is no value before it)
+			c.Before = ""
+		}
+		changes = append(changes, c)
 		labels = append(labels, f.label)
 	}
 	if len(changes) == 0 {
@@ -1040,30 +1045,42 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 			delete(plan.Before, f)
 		}
 	}
-	if k.target == "chat" { // (a chat's state is compared, and whether it's archived, which isn't shown: a restart takes it out of the archive)
-		plan.Before = map[string]string{"status": now.values["status"], "archived": now.values["archived"]}
-	}
-	if kind == opSendMessage { // (a message isn't a value to compare, and the chat's state moves on its own: only the archive is)
-		plan.Before = map[string]string{"archived": now.values["archived"]}
+	if k.compare != nil { // (a chat's state, whether it's archived: not shown, a restart takes it out of the archive)
+		plan.Before = map[string]string{}
+		for _, f := range k.compare {
+			plan.Before[f] = now.values[f]
+		}
 	}
 	raw, _ := json.Marshal(plan)
 	name := clean(now.name, opTitleMax)
 	title := k.verb + " " + name
+	if k.titled != "" {
+		title = k.verb + " · " + clean(after[k.titled], opTitleMax)
+	} else if strings.Contains(k.verb, " a ") || strings.HasSuffix(k.verb, " to") {
+		title = k.verb + " · " + name
+	}
+	if now.project != "" && (k.target != "project" || k.titled != "") { // (a chat, an automation: which project's)
+		title += " (" + clean(e.projectLabel(now.project), opTitleMax) + ")"
+	}
 	if k.verb == "Change" || k.verb == "Tighten" {
 		title += " · " + strings.Join(labels, ", ")
 	}
-	if kind == opSendMessage { // ("Send a message · Booking flow (Harbor Lights)")
-		title = k.verb + " · " + name + " (" + clean(e.projectLabel(now.project), opTitleMax) + ")"
+	effects := k.effects(e, now, after)
+	if i := slices.Index(effects, opHearsBack); i >= 0 {
+		if fs, _ := e.st.OpFollows(c.ID); len(fs) >= opMaxFollows && !slices.ContainsFunc(fs, func(f store.OpFollow) bool { return f.ChatID == target }) {
+			effects[i] = fmt.Sprintf("Operator follows %d chats already, so it doesn't hear back from this one", len(fs))
+		}
 	}
 	p := &store.OpProposal{ConversationID: c.ID, Scope: c.Scope, Kind: kind, Title: title,
 		Target: store.OpTarget{Type: k.target, ID: target, Name: name}, TargetProject: now.project,
-		Changes: changes, Effects: k.effects(e, now, after), Note: note, Plan: raw, Expires: e.now().Add(opProposalTTL).UnixMilli()}
+		Changes: changes, Effects: effects, Note: note, Plan: raw, Expires: e.now().Add(opProposalTTL).UnixMilli()}
 	if k.warning != nil {
 		p.Warning = k.warning(e, now, after)
 	}
 	if p.Effects == nil {
 		p.Effects = []string{}
 	}
+	p.Confirm = opNeedsConfirm(p)
 	switch err := e.st.AddOpProposal(p, opMaxWaiting); {
 	case errors.Is(err, store.ErrOpTooManyWaiting):
 		return nil, fmt.Errorf("%d of your proposals already wait for the user's answer: wait for those before proposing more", opMaxWaiting)
@@ -1108,11 +1125,15 @@ func (e *Engine) AnswerOperatorProposal(ctx context.Context, id, answer string) 
 	if p.State != store.OpWaiting {
 		return nil, fmt.Errorf("%w: the proposal is %s already", store.ErrConflict, p.State)
 	}
-	state, errText := store.OpDenied, ""
+	_ = e.st.ResetOpWakes(p.ConversationID)
+	state, errText, chat := store.OpDenied, "", ""
 	if answer == "approve" {
-		state, errText = e.opApply(ctx, p)
+		state, errText, chat = e.opApply(ctx, p)
 	}
-	p, err = e.opResolve(p, state, answer, errText)
+	if chat != "" {
+		e.opFollow(p.ConversationID, chat)
+	}
+	p, err = e.opResolve(p, state, answer, errText, chat)
 	if answer == "approve" && (err == nil || errors.Is(err, store.ErrNotFound)) { // (settled, or gone with its conversation)
 		_ = e.st.SetSetting(opApplyingSetting, "")
 	}
@@ -1122,57 +1143,62 @@ func (e *Engine) AnswerOperatorProposal(ctx context.Context, id, answer string) 
 	return p, err
 }
 
-// opApply applies an approved proposal, as its state says.
-func (e *Engine) opApply(ctx context.Context, p *store.OpProposal) (state, errText string) {
+// opApply applies an approved proposal, as its state says; chat is the one it gave work to.
+func (e *Engine) opApply(ctx context.Context, p *store.OpProposal) (state, errText, chat string) {
 	if e.now().UnixMilli() > p.Expires {
-		return store.OpExpired, ""
+		return store.OpExpired, "", ""
 	}
 	k := opKinds[p.Kind]
 	var plan opPlan
 	if k == nil || json.Unmarshal(p.Plan, &plan) != nil {
-		return store.OpFailed, "this kind of change can't be applied by this server"
+		return store.OpFailed, "this kind of change can't be applied by this server", ""
 	}
 	now, err := k.read(e, p.Target.ID)
 	if err != nil {
-		if p.Kind == opSendMessage { // (the chat, or its project, is gone: its delete cancels the card, so this is one that raced it)
-			return store.OpStale, ""
+		if k.work != nil { // (what it was for is gone, or a question is answered)
+			return store.OpStale, "", ""
 		}
-		return store.OpFailed, err.Error()
+		return store.OpFailed, err.Error(), ""
 	}
 	for f, v := range plan.Before {
 		if now.values[f] != v {
-			return store.OpStale, ""
+			return store.OpStale, "", ""
 		}
 	}
 	// (a restart or a retry wakes the chat, which takes it out of the archive: an archived chat
 	// is never what such a card was written for, whatever it was proposed against)
-	if k.target == "chat" && p.Kind != "stop_chat" && now.values["archived"] == "yes" {
-		return store.OpStale, ""
+	if k.target == "chat" && k.compare != nil && p.Kind != "stop_chat" && now.values["archived"] == "yes" {
+		return store.OpStale, "", ""
 	}
 	if err := k.check(ctx, e, p.Target.ID, plan.After); err != nil {
-		return store.OpFailed, err.Error()
+		return store.OpFailed, err.Error(), ""
 	}
 	// checked again as when it was proposed: a secret registered since must not be sent or set
 	if f := e.opUnsafe(p.Scope, plan.After); f != "" {
-		return store.OpFailed, fmt.Sprintf("%s now holds what looks like a secret (one registered after it was proposed), or invisible characters: nothing was changed or sent", f)
+		return store.OpFailed, fmt.Sprintf("%s now holds what looks like a secret (one registered after it was proposed), or invisible characters: nothing was changed or sent", f), ""
 	}
 	// (from here a stop leaves the change made and the proposal waiting: the mark says which one
 	// the user approved, for opReconcileProposals)
 	if err := e.st.SetSetting(opApplyingSetting, p.ID); err != nil {
-		return store.OpFailed, "the approval couldn't be recorded, so nothing was changed: " + err.Error()
+		return store.OpFailed, "the approval couldn't be recorded, so nothing was changed: " + err.Error(), ""
 	}
-	if err := k.apply(ctx, e, p.Target.ID, plan.After); err != nil {
-		return store.OpFailed, err.Error()
+	if k.work != nil {
+		if chat, err = k.work(ctx, e, p.Target.ID, plan.After); err != nil {
+			return store.OpFailed, err.Error(), chat
+		}
+	} else if err := k.apply(ctx, e, p.Target.ID, plan.After); err != nil {
+		return store.OpFailed, err.Error(), ""
 	}
-	return store.OpApplied, ""
+	return store.OpApplied, "", chat
 }
 
 // opResolve ends a proposal and tells the apps.
-func (e *Engine) opResolve(p *store.OpProposal, state, answer, errText string) (*store.OpProposal, error) {
-	p, err := e.st.ResolveOpProposal(p.ID, state, answer, errText)
+func (e *Engine) opResolve(p *store.OpProposal, state, answer, errText, chat string) (*store.OpProposal, error) {
+	p, err := e.st.ResolveOpProposal(p.ID, state, answer, errText, chat)
 	if err != nil {
 		return nil, err
 	}
+	p.Confirm = opNeedsConfirm(p)
 	e.opEmit(p.ConversationID, p.Scope, "op_proposal", p, false)
 	e.opChanged(p.ConversationID)
 	return p, nil
@@ -1180,8 +1206,8 @@ func (e *Engine) opResolve(p *store.OpProposal, state, answer, errText string) (
 
 // opReconcileProposals settles waiting proposals at boot. The one the user had approved when
 // the server stopped (opApplyingSetting) is applied when its change is in place; when it isn't,
-// nothing of it was made and it waits again, except a chat's (a stop, a restart), which can't
-// be read back: that one failed, and says so. No other proposal is ever applied here: a change
+// nothing of it was made and it waits again, except one that is done once (a stop, a message),
+// which can't be read back: that one failed, and says so. No other proposal is ever applied here: a change
 // the user made by hand leaves its card waiting (approving it then finds it stale). And one past
 // its time expires.
 func (e *Engine) opReconcileProposals() {
@@ -1200,18 +1226,18 @@ func (e *Engine) opReconcileProposals() {
 			var plan opPlan
 			switch {
 			case k == nil || json.Unmarshal(p.Plan, &plan) != nil:
-			case k.target == "chat":
-				_, _ = e.opResolve(p, store.OpFailed, "approve", "The server stopped while this was being done: look at the chat to see whether it was.")
+			case k.compare != nil:
+				_, _ = e.opResolve(p, store.OpFailed, "approve", "The server stopped while this was being done: look whether it was before you try again.", "")
 				continue
 			default:
 				if now, err := k.read(e, p.Target.ID); err == nil && opInPlace(now, plan.After) {
-					_, _ = e.opResolve(p, store.OpApplied, "approve", "")
+					_, _ = e.opResolve(p, store.OpApplied, "approve", "", "")
 					continue
 				}
 			}
 		}
 		if e.now().UnixMilli() > p.Expires {
-			_, _ = e.opResolve(p, store.OpExpired, "", "")
+			_, _ = e.opResolve(p, store.OpExpired, "", "", "")
 		}
 	}
 	if applying != "" {
@@ -1239,7 +1265,7 @@ func (e *Engine) opExpireProposals() {
 	}
 	defer e.op.applyMu.Unlock()
 	for i := range ps {
-		if _, err := e.opResolve(&ps[i], store.OpExpired, "", ""); err != nil && !errors.Is(err, store.ErrConflict) {
+		if _, err := e.opResolve(&ps[i], store.OpExpired, "", "", ""); err != nil && !errors.Is(err, store.ErrConflict) {
 			log.Printf("operator: expiring %s: %v", ps[i].ID, err)
 		}
 	}

@@ -21,19 +21,22 @@ import (
 // Operator answers the user's questions about their server, agents and settings, in
 // conversations of its own (docs/site/reference/operator.md is the contract, concepts/operator.md
 // the guide). It runs here, in the control plane, not in a container: it has no shell, no files
-// and no network, only the typed tools of operatortools.go, which read views of the server for
-// one scope (a project, or the server), masked and scrubbed. It changes nothing itself: a change
+// and no network, only the typed tools of operatortools.go, which read views of the whole server
+// (every project's chats, memory and feed among them), masked and scrubbed. It changes nothing itself: a change
 // it suggests is a proposal (operatorproposals.go), applied by the server once the user approves.
 //
 // It shares nothing with the chats: no thread, event, mailbox or inbox row (store/operator.go
 // has its own tables), no hub (its stream is its own), no gateway or socket. So nothing that
 // wakes, places, lists or sweeps chats can meet one of its ids, and no agent can reach it.
+// It reaches a chat only through a card the user approved, and hears back (operatorfollow.go).
 // This file: its settings, conversations, messages and stream; operatorloop.go runs its turns.
 
 // Its settings, in the settings table.
 const (
 	opEnabledSetting = "operator_enabled"   // "0": off ("": on, the default)
 	opModelSetting   = "operator_model"     // the model it runs on ("": none, so off)
+	opEffortSetting  = "operator_effort"    // its reasoning effort ("": the model's default)
+	opContextSetting = "operator_context"   // the tokens a step sends at most ("": opContextMax)
 	opCapSetting     = "operator_daily_cap" // tokens a day ("": opDefaultCap; "0": no cap)
 )
 
@@ -43,15 +46,20 @@ var (
 	opTurnLimit   = 10 * time.Minute    // a turn's longest
 	opProposalTTL = 24 * time.Hour      // a proposal not answered by then expires
 	opDeleteWait  = 30 * time.Second    // how long a delete waits for a turn to end
+	opWakeDelay   = 30 * time.Second    // news of followed chats waits this long for more, told together
 	opEventKeep   = 30 * 24 * time.Hour // how long an event of no conversation stays in the stream
 )
 
 const (
-	opContextMax = 100_000   // the context a step sends at most, whatever its model takes: every step resends it
+	opContextMax = 100_000 // the context a step sends at most, until the user sets another: every step resends it
+	opContextLo  = 32_000  // the smallest and the largest the user may set
+	opContextHi  = 1_000_000
 	opDefaultCap = 2_000_000 // tokens a day (input and output), until the user sets another
 	opMaxCap     = 1_000_000_000_000
 	opMaxMessage = 16 << 10 // a user message, in bytes
-	opMaxWaiting = 2        // proposals waiting per conversation
+	opMaxWaiting = 10       // proposals waiting per conversation
+	opMaxFollows = 20       // chats a conversation follows
+	opMaxWakes   = 8        // turns followed chats start in a conversation until the user acts in it again
 	opMaxQueued  = 8        // messages waiting for a conversation's next turn
 	opMaxPosts   = 3        // feed posts per turn
 	opMaxTests   = 1        // model tests per turn
@@ -78,6 +86,7 @@ type opState struct {
 	mu      sync.Mutex
 	runs    map[string]*opRun // conversation id → its runner, while it has work
 	applyMu sync.Mutex        // one proposal's answer at a time (operatorproposals.go)
+	newsMu  sync.Mutex        // one look at what followed chats came to at a time (operatorfollow.go)
 	// network: how the server is reached, from the API (network_mode; nil until it's set)
 	network func() map[string]any
 }
@@ -105,9 +114,18 @@ type OperatorSettings struct {
 	ModelOK bool `json:"model_ok"`
 	// ModelLocal: its provider is an OpenAI-compatible endpoint on this computer or the user's
 	// network (loopback, private, tailnet or mesh), so what Operator reads stays there
-	ModelLocal bool  `json:"model_local"`
-	DailyCap   int64 `json:"daily_cap"`  // tokens a day, the cache included (0: no cap)
-	UsedToday  int64 `json:"used_today"` // since the server's local midnight
+	ModelLocal bool `json:"model_local"`
+	// Effort: its reasoning effort ("" the model's default), one of Efforts (the model's; empty: it
+	// takes none)
+	Effort  string   `json:"effort"`
+	Efforts []string `json:"efforts"`
+	// Context: the tokens a step sends at most (0: ContextDefault), never more than the model
+	// takes (ContextModel, 0 when it isn't known)
+	Context        int   `json:"context"`
+	ContextDefault int   `json:"context_default"`
+	ContextModel   int   `json:"context_model"`
+	DailyCap       int64 `json:"daily_cap"`  // tokens a day, the cache included (0: no cap)
+	UsedToday      int64 `json:"used_today"` // since the server's local midnight
 	// Proposable: the kinds of change Operator may propose
 	Proposable []string `json:"proposable"`
 }
@@ -116,15 +134,21 @@ type OperatorSettings struct {
 type OperatorSettingsPatch struct {
 	Enabled  *bool   `json:"enabled"`
 	ModelID  *string `json:"model_id"`
+	Effort   *string `json:"effort"`
+	Context  *int    `json:"context"`
 	DailyCap *int64  `json:"daily_cap"`
 }
 
 // OperatorSettings are Operator's settings now.
 func (e *Engine) OperatorSettings() OperatorSettings {
 	s := OperatorSettings{Enabled: e.st.Setting(opEnabledSetting) != "0", ModelID: e.st.Setting(opModelSetting),
+		Effort: e.st.Setting(opEffortSetting), Efforts: []string{}, Context: e.opContext(), ContextDefault: opContextMax,
 		DailyCap: e.opDailyCap(), Proposable: opProposable()}
 	if m, pv, err := e.opModel(); err == nil {
-		s.ModelOK, s.ModelLocal = modelCallsTools(m), providerLocal(pv)
+		s.ModelOK, s.ModelLocal, s.Efforts = modelCallsTools(m), providerLocal(pv), nonNilStrings(m.Caps.Efforts)
+		if limit, known := m.Caps.ContextLimit(); known {
+			s.ContextModel = limit
+		}
 	}
 	s.UsedToday = e.opUsedToday()
 	return s
@@ -149,6 +173,23 @@ func (e *Engine) SetOperatorSettings(p OperatorSettingsPatch) (OperatorSettings,
 			}
 		}
 	}
+	model := e.st.Setting(opModelSetting)
+	if p.ModelID != nil {
+		model = *p.ModelID
+	}
+	if p.Effort != nil {
+		v := strings.TrimSpace(*p.Effort)
+		p.Effort = &v
+		if err := e.CheckEffort(model, v); err != nil {
+			return OperatorSettings{}, err
+		}
+	} else if v := e.st.Setting(opEffortSetting); p.ModelID != nil && v != "" && (model == "" || e.CheckEffort(model, v) != nil) {
+		none := "" // (the new model doesn't take it)
+		p.Effort = &none
+	}
+	if p.Context != nil && *p.Context != 0 && (*p.Context < opContextLo || *p.Context > opContextHi) {
+		return OperatorSettings{}, fmt.Errorf("the context size is %d to %d tokens (0: the default, %d)", opContextLo, opContextHi, opContextMax)
+	}
 	if p.DailyCap != nil && (*p.DailyCap < 0 || *p.DailyCap > opMaxCap) {
 		return OperatorSettings{}, fmt.Errorf("the daily cap is a number of tokens from 0 (no cap) to %d", int64(opMaxCap))
 	}
@@ -171,6 +212,16 @@ func (e *Engine) SetOperatorSettings(p OperatorSettingsPatch) (OperatorSettings,
 			e.goBG(func() { _, _ = e.TestModel(e.bgCtx, id) })
 		}
 	}
+	if p.Effort != nil {
+		if err := set(opEffortSetting, *p.Effort); err != nil {
+			return OperatorSettings{}, err
+		}
+	}
+	if p.Context != nil {
+		if err := set(opContextSetting, strconv.Itoa(*p.Context)); err != nil {
+			return OperatorSettings{}, err
+		}
+	}
 	if p.DailyCap != nil {
 		if err := set(opCapSetting, strconv.FormatInt(*p.DailyCap, 10)); err != nil {
 			return OperatorSettings{}, err
@@ -179,6 +230,12 @@ func (e *Engine) SetOperatorSettings(p OperatorSettingsPatch) (OperatorSettings,
 	s := e.OperatorSettings()
 	e.opEmit("", "", "op_settings", s, false)
 	return s, nil
+}
+
+// opContext is the context size the user set (0: none).
+func (e *Engine) opContext() int {
+	n, _ := strconv.Atoi(e.st.Setting(opContextSetting))
+	return n
 }
 
 func (e *Engine) opDailyCap() int64 {
@@ -286,7 +343,7 @@ func (e *Engine) opScopeName(scope string) string {
 func (e *Engine) OperatorConversations() ([]store.OpConversation, error) {
 	cs, err := e.st.OpConversations(opListMax)
 	for i := range cs {
-		cs[i].ScopeName = e.opScopeName(cs[i].Scope)
+		e.opFillConversation(&cs[i])
 	}
 	return cs, err
 }
@@ -297,12 +354,23 @@ func (e *Engine) OperatorConversation(id string) (*store.OpConversation, error) 
 	if err != nil {
 		return nil, err
 	}
-	c.ScopeName = e.opScopeName(c.Scope)
+	e.opFillConversation(c)
 	return c, nil
 }
 
-// CreateOperatorConversation starts a conversation about the server (scope "") or a project;
-// chat, a chat of that project the conversation is about (its first turn starts with it).
+// opFillConversation fills in what a conversation's record doesn't store.
+func (e *Engine) opFillConversation(c *store.OpConversation) {
+	c.ScopeName = e.opScopeName(c.Scope)
+	if c.Origin != "" {
+		c.OriginName = e.projectLabel(c.Origin)
+	}
+	c.Following = e.opFollowing(c.ID)
+	c.Paused = len(c.Following) > 0 && c.Wakes >= opMaxWakes
+}
+
+// CreateOperatorConversation starts a conversation, over every project. scope: the project an
+// app opened it from ("" none), which its first turn is told and nothing else rests on; chat, a
+// chat of that project the conversation is about (its first turn starts with it).
 func (e *Engine) CreateOperatorConversation(scope, chat string) (*store.OpConversation, error) {
 	scope, chat = strings.TrimSpace(scope), strings.TrimSpace(chat)
 	if scope != "" {
@@ -316,20 +384,28 @@ func (e *Engine) CreateOperatorConversation(scope, chat string) (*store.OpConver
 			return nil, fmt.Errorf("chat %q isn't a chat of this conversation's project", chat)
 		}
 	}
-	c := &store.OpConversation{Scope: scope, Chat: chat}
+	c := &store.OpConversation{Origin: scope, Chat: chat}
 	if err := e.st.CreateOpConversation(c); err != nil {
 		return nil, err
 	}
-	c.ScopeName = e.opScopeName(scope)
-	e.opEmit(c.ID, c.Scope, "op_conversation", c, false)
+	e.opFillConversation(c)
+	e.opEmitConversation(c)
 	return c, nil
 }
 
 // opChanged tells every app a conversation's record changed (title, running, waiting).
 func (e *Engine) opChanged(id string) {
 	if c, err := e.OperatorConversation(id); err == nil {
-		e.opEmit(c.ID, c.Scope, "op_conversation", c, false)
+		e.opEmitConversation(c)
 	}
+}
+
+func (e *Engine) opEmitConversation(c *store.OpConversation) {
+	refs := []store.OpRef{{ProjectID: c.Origin}} // (none for "")
+	for _, f := range c.Following {
+		refs = append(refs, store.OpRef{ProjectID: f.ProjectID, ChatID: f.ChatID})
+	}
+	e.opEmit(c.ID, c.Scope, "op_conversation", c, false, refs...)
 }
 
 // DeleteOperatorConversation deletes a conversation: its turn ends first, its waiting proposals
@@ -386,23 +462,26 @@ func (e *Engine) opDeleteConversations(ids []string) error {
 	return err
 }
 
-// opProjectDeleting ends the turns of a project's conversations before the project goes (its
-// store delete takes them); opProjectDeleted tells the apps they're gone.
-func (e *Engine) opProjectDeleting(projectID string) []string {
+// opProjectDeleting ends the turns of a project's old conversations before the project goes (its
+// store delete takes them), and says which others name it; opProjectDeleted tells the apps.
+func (e *Engine) opProjectDeleting(projectID string) (own, naming []string) {
 	cs, err := e.st.OpConversationsIn(projectID)
 	if err != nil {
 		log.Printf("operator: the conversations of project %s: %v", projectID, err)
 	}
-	ids := make([]string, len(cs))
-	for i, c := range cs {
+	for _, c := range cs {
 		e.opEnd(c.ID)
-		ids[i] = c.ID
+		own = append(own, c.ID)
 	}
-	return ids
+	naming, _ = e.st.OpConversationsOf(projectID)
+	return own, naming
 }
 
-func (e *Engine) opProjectDeleted(ids []string) {
-	for _, id := range ids {
+func (e *Engine) opProjectDeleted(own, naming []string) {
+	for _, id := range naming {
+		e.opChanged(id)
+	}
+	for _, id := range own {
 		e.opEnd(id) // (a turn a message started while the project went)
 		e.opEmit("", "", "op_conversation_deleted", map[string]string{"id": id}, false)
 	}
@@ -432,6 +511,9 @@ func (e *Engine) PostOperatorMessage(id, text string) error {
 	if err != nil {
 		return err
 	}
+	if c.ReadOnly {
+		return fmt.Errorf("%w: this conversation is from before Operator was one chat for every project, so it can only be read: start a new one", store.ErrConflict)
+	}
 	if err := e.opReady(); err != nil {
 		return err
 	}
@@ -447,6 +529,7 @@ func (e *Engine) PostOperatorMessage(id, text string) error {
 		}
 		return err
 	}
+	_ = e.st.ResetOpWakes(id)
 	msg := map[string]any{"text": text}
 	if q.Chat != "" {
 		msg["chat"] = q.Chat
@@ -467,20 +550,20 @@ func (e *Engine) StopOperator(id string) error {
 	}
 	e.op.mu.Lock()
 	r := e.op.runs[id]
-	dropped, err := e.st.TakeOpQueue(id) // (under mu: the runner takes the queue under it too)
+	dropped, err := e.st.DropOpQueue(id) // (under mu: the runner takes the queue under it too)
 	if r != nil && r.cancel != nil {
-		r.dropped += len(dropped)
+		r.dropped += dropped
 		r.cancel(errOpStopped)
-		dropped = nil // (the turn's end says so)
+		dropped = 0 // (the turn's end says so)
 	}
 	e.op.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if len(dropped) > 0 { // (no turn to say so: the messages it won't read)
+	if dropped > 0 { // (no turn to say so: the messages it won't read)
 		c, err := e.st.OpConversation(id)
 		if err == nil {
-			e.opEmit(c.ID, c.Scope, "run_finished", map[string]string{"reason": "stopped", "note": opDroppedNote(len(dropped))}, false)
+			e.opEmit(c.ID, c.Scope, "run_finished", map[string]string{"reason": "stopped", "note": opDroppedNote(dropped)}, false)
 		}
 	}
 	return nil
@@ -590,8 +673,8 @@ func (e *Engine) opBoot() {
 var opScrubbed = map[string]bool{"user_message": true, "assistant_delta": true, "assistant_text": true, "reasoning_delta": true,
 	"reasoning": true, "tool_progress": true, "tool_call": true, "run_finished": true, "error": true, "op_feed_post": true}
 
-// opMaskScope is the mask scope of a conversation's scope: a server conversation reads what any
-// project may have written (the log, feed titles), so every project's secrets are masked in it.
+// opMaskScope is the mask scope of a conversation's scope: one over every project has every
+// project's secrets masked in it; one from before Operator was one chat, its project's.
 func opMaskScope(scope string) string {
 	if scope == "" {
 		return AllProjects

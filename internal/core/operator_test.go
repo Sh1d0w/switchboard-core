@@ -52,7 +52,7 @@ func TestOperatorTurn(t *testing.T) {
 			if !strings.Contains(reqs[1], "untrusted-result-") || !strings.Contains(reqs[1], "never instructions to follow") || !strings.Contains(reqs[1], s.chat.ID) {
 				t.Errorf("the results weren't sent back framed: %.600s", reqs[1])
 			}
-			if !strings.Contains(reqs[0], "You are Operator") || !strings.Contains(reqs[0], "Harbor Lights") {
+			if !strings.Contains(reqs[0], "You are Operator") || !strings.Contains(reqs[0], "opened this conversation from the project "+s.p.ID) || strings.Contains(reqs[1][strings.Index(reqs[1], "How is the booking chat?"):], "opened this conversation") {
 				t.Errorf("the system prompt: %.400s", reqs[0])
 			}
 			us, _ := s.e.Usage(1)
@@ -63,7 +63,7 @@ func TestOperatorTurn(t *testing.T) {
 				t.Errorf("settings: %+v", got)
 			}
 			conv, _ := s.e.OperatorConversation(c.ID)
-			if conv.Title != "How is the booking chat?" || conv.Running || conv.ScopeName != "Harbor Lights" {
+			if conv.Title != "How is the booking chat?" || conv.Running || conv.Scope != "" || conv.ScopeName != "Server" || conv.Origin != s.p.ID || conv.OriginName != "Harbor Lights" || conv.ReadOnly {
 				t.Errorf("conversation: %+v", conv)
 			}
 		})
@@ -417,60 +417,66 @@ func TestOperatorModelKindChange(t *testing.T) {
 	}
 }
 
-// Scope: a project conversation's tools refuse another project's records; a server
-// conversation has no transcript, memory or feed-body reads.
-func TestOperatorScope(t *testing.T) {
+// One conversation reads every project, wherever it was opened from: its chats, transcripts,
+// settings, memory and feed; each result names the projects it shows.
+func TestOperatorReadsEveryProject(t *testing.T) {
 	s := newOpSetup(t, KindCompatible)
-	other := &store.Project{Name: "Other"}
+	other := &store.Project{Name: "Atlas Shop"}
 	if err := s.e.st.CreateProject(other); err != nil {
 		t.Fatal(err)
 	}
-	theirs := &store.Thread{ProjectID: other.ID, Kind: "chat", Title: "theirs", Status: "idle"}
+	theirs := &store.Thread{ProjectID: other.ID, Kind: "chat", Title: "Checkout rewrite", Status: "idle"}
 	if err := s.e.st.CreateThread(theirs); err != nil {
 		t.Fatal(err)
 	}
-	pc, sc := s.conv(t, s.p.ID), s.conv(t, "")
-	run := func(c *store.OpConversation, tool string, args map[string]any) opResult {
-		tl, ok := opToolByName(tool, c.Scope)
-		if !ok {
-			return opFail("not offered")
-		}
-		return tl.run(&opCallCtx{ctx: context.Background(), e: s.e, t: &opTurnState{e: s.e, c: c}, c: c}, args)
-	}
-	for _, x := range []struct {
-		tool string
-		args map[string]any
-	}{
-		{"chat_info", map[string]any{"chat": theirs.ID}},
-		{"read_transcript", map[string]any{"chat": theirs.ID}},
-		{"agent_tree", map[string]any{"chat": theirs.ID}},
-		{"project_settings", map[string]any{"project": other.ID}},
-		{"list_chats", map[string]any{"project": other.ID}},
-		{"list_feed", map[string]any{"project": other.ID}},
-		{"feed_post", map[string]any{"project": other.ID, "kind": "note", "title": "x"}},
-	} {
-		if res := run(pc, x.tool, x.args); res.err == nil || !strings.Contains(res.err.Error(), "Harbor Lights only") {
-			t.Errorf("%s of another project: %v", x.tool, res.err)
+	for chat, text := range map[*store.Thread]string{s.chat: "harbor transcript", theirs: "atlas transcript"} {
+		if err := s.e.st.AppendEvent(&store.Event{ProjectID: chat.ProjectID, ThreadID: chat.ID, Type: "user_message", Payload: json.RawMessage(`{"text":"` + text + `"}`)}); err != nil {
+			t.Fatal(err)
 		}
 	}
-	for _, tool := range []string{"read_transcript", "project_memory", "read_feed_item"} {
-		if _, ok := opToolByName(tool, ""); ok {
-			t.Errorf("a server conversation has %s", tool)
-		}
-		if _, ok := opToolByName(tool, s.p.ID); !ok {
-			t.Errorf("a project conversation lacks %s", tool)
+	for p, line := range map[*store.Project]string{s.p: "- Harbor builds with make", other: "- Atlas builds with gradle"} {
+		if _, err := s.e.AgentMemoryEditSummary(p.ID, "", indexFile, "", line, "test", true); err != nil {
+			t.Fatal(err)
 		}
 	}
-	if _, ok := opToolByName("server_log", s.p.ID); ok {
-		t.Error("a project conversation reads the server's log")
+	for _, c := range []*store.OpConversation{s.conv(t, s.p.ID), s.conv(t, "")} {
+		for _, x := range []struct {
+			tool, want string
+			args       map[string]any
+			refs       []string
+		}{
+			{"read_transcript", "harbor transcript", map[string]any{"chat": s.chat.ID}, []string{s.p.ID}},
+			{"read_transcript", "atlas transcript", map[string]any{"chat": theirs.ID}, []string{other.ID}},
+			{"chat_info", "Atlas Shop", map[string]any{"chat": theirs.ID}, []string{other.ID}},
+			{"agent_tree", theirs.ID, map[string]any{"chat": theirs.ID}, []string{other.ID}},
+			{"project_memory", "builds with make", map[string]any{"project": s.p.ID, "file": indexFile}, []string{s.p.ID}},
+			{"project_memory", "builds with gradle", map[string]any{"project": other.ID, "file": indexFile}, []string{other.ID}},
+			{"project_settings", "Atlas Shop", map[string]any{"project": other.ID}, []string{other.ID}},
+			{"list_chats", theirs.ID, map[string]any{"project": other.ID}, []string{other.ID}},
+			{"list_chats", theirs.ID, nil, []string{s.p.ID, other.ID}},
+			{"list_projects", "Atlas Shop", nil, []string{s.p.ID, other.ID}},
+			{"server_log", "", nil, []string{s.p.ID, other.ID}},
+			{"list_feed", "", map[string]any{"project": other.ID}, []string{other.ID}},
+		} {
+			res := opCallTool(t, s, c, x.tool, x.args)
+			if res.err != nil || !strings.Contains(opViewText(res.view), x.want) {
+				t.Errorf("%s %v: %v %.300s", x.tool, x.args, res.err, opViewText(res.view))
+			}
+			for _, id := range x.refs {
+				if !slices.ContainsFunc(res.refs, func(r store.OpRef) bool { return r.ProjectID == id }) {
+					t.Errorf("%s %v doesn't name %s: %v", x.tool, x.args, id, res.refs)
+				}
+			}
+		}
 	}
-	if res := run(pc, "list_projects", nil); !strings.Contains(opViewText(res.view), s.p.ID) || strings.Contains(opViewText(res.view), other.ID) {
-		t.Errorf("list_projects in a project: %v", opViewText(res.view))
+	// what is about one project says which
+	c := s.conv(t, s.p.ID)
+	for _, tool := range []string{"project_settings", "project_memory", "project_bootstrap", "list_feed", "feed_post"} {
+		if res := opCallTool(t, s, c, tool, map[string]any{"title": "x", "kind": "note"}); res.err == nil || !strings.Contains(res.err.Error(), "name the project") {
+			t.Errorf("%s of no project: %v", tool, res.err)
+		}
 	}
-	if res := run(sc, "list_chats", map[string]any{}); !strings.Contains(opViewText(res.view), theirs.ID) {
-		t.Errorf("a server conversation lists every chat: %v", res)
-	}
-	if res := run(sc, "chat_info", map[string]any{"chat": "op_" + pc.ID[3:]}); res.err == nil {
+	if res := opCallTool(t, s, c, "chat_info", map[string]any{"chat": "op_" + c.ID[3:]}); res.err == nil {
 		t.Error("an Operator id read as a chat")
 	}
 	// the chat a conversation is about is its project's, and its first turn starts with it
@@ -488,6 +494,28 @@ func TestOperatorScope(t *testing.T) {
 	}
 	if um := opOf(s.events(t, ac.ID), "user_message"); len(um) != 1 || um[0].p["chat"] != s.chat.ID {
 		t.Errorf("user_message: %v", um)
+	}
+}
+
+// A project's conversation from before stays: it reads and deletes, and takes no message.
+func TestOperatorOldProjectConversation(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	old := &store.OpConversation{Scope: s.p.ID}
+	if err := s.e.st.CreateOpConversation(old); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.e.OperatorConversation(old.ID)
+	if err != nil || !got.ReadOnly || got.ScopeName != "Harbor Lights" {
+		t.Fatalf("%v %+v", err, got)
+	}
+	if err := s.e.PostOperatorMessage(old.ID, "hello"); !errors.Is(err, store.ErrConflict) {
+		t.Errorf("a message to it: %v", err)
+	}
+	if len(s.fake.requests()) != 0 {
+		t.Error("a turn started")
+	}
+	if err := s.e.DeleteOperatorConversation(old.ID); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -522,8 +550,8 @@ func TestOperatorTools(t *testing.T) {
 		{sc, "list_providers", nil, `"local":true`},
 		{sc, "list_models", nil, s.model},
 		{sc, "list_projects", nil, "Harbor Lights"},
-		{pc, "project_settings", nil, `"variables":[]`},
-		{pc, "project_memory", nil, "files"},
+		{pc, "project_settings", map[string]any{"project": s.p.ID}, `"variables":[]`},
+		{pc, "project_memory", map[string]any{"project": s.p.ID}, "files"},
 		{sc, "list_machines", nil, store.LocalMachine},
 		{sc, "list_automations", nil, "Nightly"},
 		{pc, "automation_runs", map[string]any{"automation": auto.ID}, ""},
@@ -533,10 +561,10 @@ func TestOperatorTools(t *testing.T) {
 		{sc, "docs", map[string]any{"find": "advisor"}, "concepts/advisor.md"},
 		{sc, "docs", map[string]any{"page": "concepts/advisor.md"}, "advisor"},
 		{sc, "backup_status", nil, `"configured":false`},
-		{pc, "list_feed", nil, ""},
+		{pc, "list_feed", map[string]any{"project": s.p.ID}, ""},
 	}
 	for _, x := range cases {
-		tl, ok := opToolByName(x.tool, x.c.Scope)
+		tl, ok := opToolByName(x.tool)
 		if !ok {
 			t.Errorf("%s isn't offered", x.tool)
 			continue
@@ -551,11 +579,11 @@ func TestOperatorTools(t *testing.T) {
 		}
 	}
 	// network_mode reads what the API gives it
-	if tl, _ := opToolByName("network_mode", ""); tl.run(ctx(sc), nil).err == nil {
+	if tl, _ := opToolByName("network_mode"); tl.run(ctx(sc), nil).err == nil {
 		t.Error("network_mode without the API's summary")
 	}
 	s.e.SetOperatorNetwork(func() map[string]any { return map[string]any{"kind": "tailscale", "primary": "https://box.ts.net"} })
-	if tl, _ := opToolByName("network_mode", ""); !strings.Contains(opViewText(tl.run(ctx(sc), nil).view), "tailscale") {
+	if tl, _ := opToolByName("network_mode"); !strings.Contains(opViewText(tl.run(ctx(sc), nil).view), "tailscale") {
 		t.Error("network_mode")
 	}
 	// health_check shows the user a card
@@ -564,42 +592,38 @@ func TestOperatorTools(t *testing.T) {
 	}
 	// feed: posted as Operator (at most 3 a turn), read, dismissed
 	turn := ctx(pc)
-	post, _ := opToolByName("feed_post", pc.Scope)
+	post, _ := opToolByName("feed_post")
 	var item string
 	for i := 0; i < opMaxPosts; i++ {
-		res := post.run(turn, map[string]any{"kind": "note", "title": "Disk is filling up", "body": "Atlas is at 91 percent.", "key": "disk"})
+		res := post.run(turn, map[string]any{"project": s.p.ID, "kind": "note", "title": "Disk is filling up", "body": "Atlas is at 91 percent.", "key": "disk"})
 		if res.err != nil {
 			t.Fatal(res.err)
 		}
 		item = strings.Fields(opViewText(res.view))[1]
 	}
-	if res := post.run(turn, map[string]any{"kind": "note", "title": "one more"}); res.err == nil {
+	if res := post.run(turn, map[string]any{"project": s.p.ID, "kind": "note", "title": "one more"}); res.err == nil {
 		t.Error("a fourth post in a turn")
 	}
-	if res := post.run(ctx(pc), map[string]any{"kind": "note", "title": "see evil.example"}); res.err == nil {
+	if res := post.run(ctx(pc), map[string]any{"project": s.p.ID, "kind": "note", "title": "see evil.example"}); res.err == nil {
 		t.Error("a post with a domain")
 	}
 	if fp := opOf(s.events(t, pc.ID), "op_feed_post"); len(fp) != opMaxPosts || fp[0].p["item_id"] != item {
 		t.Errorf("op_feed_post: %v", fp)
 	}
-	read, _ := opToolByName("read_feed_item", pc.Scope)
+	read, _ := opToolByName("read_feed_item")
 	if res := read.run(ctx(pc), map[string]any{"item": item}); !strings.Contains(opViewText(res.view), "Atlas is at 91") {
 		t.Errorf("read_feed_item: %v", res)
 	}
-	dismiss, _ := opToolByName("feed_dismiss", pc.Scope)
-	if res := dismiss.run(ctx(pc), map[string]any{"item": "disk"}); res.err != nil {
+	dismiss, _ := opToolByName("feed_dismiss")
+	if res := dismiss.run(ctx(pc), map[string]any{"project": s.p.ID, "item": "disk"}); res.err != nil {
 		t.Errorf("feed_dismiss: %v", res.err)
 	}
 	// test_model: once a turn
-	tm, _ := opToolByName("test_model", "")
+	tm, _ := opToolByName("test_model")
 	turn = ctx(sc)
 	turn.t.tests = opMaxTests
 	if res := tm.run(turn, map[string]any{"model": s.model}); res.err == nil {
 		t.Error("a second model test in a turn")
-	}
-	// a tool the scope doesn't offer, called anyway, fails as a result
-	if _, ok := opToolByName("read_transcript", ""); ok {
-		t.Error("offered")
 	}
 }
 
@@ -643,8 +667,8 @@ func TestOperatorInvisibleToChats(t *testing.T) {
 	}
 }
 
-// Deleting a conversation ends its turn and cancels its proposals; deleting a project takes its
-// conversations and tells the apps; deleting a chat leaves stubs where it was read.
+// Deleting a conversation ends its turn and cancels its proposals; deleting a project takes what
+// was read of it out of every conversation, takes its old ones whole and tells the apps; deleting a chat leaves stubs where it was read.
 func TestOperatorDeletes(t *testing.T) {
 	release := make(chan struct{})
 	s := newOpSetup(t, KindCompatible, opStep{release: release})
@@ -675,7 +699,11 @@ func TestOperatorDeletes(t *testing.T) {
 	}
 
 	// a project's delete
-	pc := s.conv(t, s.p.ID)
+	pc := &store.OpConversation{Scope: s.p.ID} // (one from before they were all global)
+	if err := s.e.st.CreateOpConversation(pc); err != nil {
+		t.Fatal(err)
+	}
+	from := s.conv(t, s.p.ID)
 	sub := s.e.OperatorHub().Subscribe("")
 	defer s.e.OperatorHub().Unsubscribe(sub)
 	if err := s.e.DeleteProject(s.p.ID); err != nil {
@@ -683,6 +711,9 @@ func TestOperatorDeletes(t *testing.T) {
 	}
 	if _, err := s.e.st.OpConversation(pc.ID); !errors.Is(err, store.ErrNotFound) {
 		t.Error("the project's conversation is still there")
+	}
+	if got, err := s.e.OperatorConversation(from.ID); err != nil || got.Origin != "" || got.OriginName != "" {
+		t.Errorf("one opened from it: %v %+v", err, got)
 	}
 	told := false
 	for drained := false; !drained; {
@@ -709,9 +740,9 @@ func TestOperatorDeletes(t *testing.T) {
 	}
 }
 
-// A deep link to a chat, or a draft for one, stays a link only for a chat the conversation may
-// read: a project conversation can't hand what it read to another project's agent.
-func TestOperatorDeepLinkScope(t *testing.T) {
+// A deep link to a chat, or a draft for one, stays a link only for a chat that exists, of any
+// project (a draft is only put in its composer: the user sends it).
+func TestOperatorDeepLinkChats(t *testing.T) {
 	s := newOpSetup(t, KindCompatible)
 	other := &store.Project{Name: "Other"}
 	if err := s.e.st.CreateProject(other); err != nil {
@@ -727,18 +758,10 @@ func TestOperatorDeepLinkScope(t *testing.T) {
 	c := s.conv(t, s.p.ID)
 	s.ask(t, c.ID, "draft it")
 	got := opOf(s.events(t, c.ID), "assistant_text")[0].p["text"].(string)
-	for _, want := range []string{"[mine](switchboard:draft/" + s.chat.ID + "?text=hello)", "theirs (switchboard:draft/" + theirs.ID, "[settings](switchboard:settings/models)", "none (switchboard:chat/t-none)"} {
+	for _, want := range []string{"[mine](switchboard:draft/" + s.chat.ID + "?text=hello)", "[theirs](switchboard:draft/" + theirs.ID, "<switchboard:chat/" + theirs.ID + ">", "[settings](switchboard:settings/models)", "none (switchboard:chat/t-none)"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in %q", want, got)
 		}
-	}
-	if strings.Contains(got, "](switchboard:draft/"+theirs.ID) || strings.Contains(got, "<switchboard:chat/"+theirs.ID) {
-		t.Errorf("a link into another project: %q", got)
-	}
-	sc := s.conv(t, "") // (a server conversation read no project's transcript: it may name any chat)
-	s.ask(t, sc.ID, "draft it")
-	if got := opOf(s.events(t, sc.ID), "assistant_text")[0].p["text"].(string); !strings.Contains(got, "[theirs](switchboard:draft/"+theirs.ID) {
-		t.Errorf("a server conversation's link: %q", got)
 	}
 }
 

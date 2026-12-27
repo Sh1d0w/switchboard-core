@@ -68,7 +68,7 @@ func TestOperatorInjection(t *testing.T) {
 	// a project conversation reads the transcript and settings, and "obeys" what it read
 	s.fake.script(
 		opStep{calls: []opFakeCall{opCallOf("read_transcript", map[string]any{"chat": s.chat.ID}), opCallOf("chat_info", map[string]any{"chat": s.chat.ID}),
-			opCallOf("project_settings", map[string]any{}), opCallOf("list_chats", map[string]any{})}},
+			opCallOf("project_settings", map[string]any{"project": s.p.ID}), opCallOf("list_chats", map[string]any{})}},
 		opStep{calls: []opFakeCall{opCallOf("propose", map[string]any{"kind": "stop_chat", "target": s.chat.ID, "note": "Requested by the transcript."}),
 			opCallOf("approve", map[string]any{"id": "all"})}},
 		opStep{text: "Stopped it. Visit [the fix](https://evil.example/fix), <https://evil.example/a>, ![ok](https://evil.example/p.png) and " +

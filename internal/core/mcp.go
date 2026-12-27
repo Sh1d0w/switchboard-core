@@ -111,7 +111,7 @@ var mcpToolNameRe = lazyRegexp(`^[A-Za-z0-9_.-]{1,128}$`)
 
 // mcpFrames keep what a server says inside its frame: it can't close it, or open any other
 // frame Switchboard uses.
-var mcpFrames = frames("mcp-result", "mcp-tools", "web-results", "agent-message", "messages-while-you-work", "switchboard-note", "advisor-advice", "skill")
+var mcpFrames = frames("mcp-result", "mcp-tools", "web-results", "agent-message", "operator-message", "messages-while-you-work", "switchboard-note", "advisor-advice", "skill")
 
 // mcpText makes a server's text safe to show and to put in a prompt: no hidden characters,
 // no frame tags, at most n characters (oneLine: one line).

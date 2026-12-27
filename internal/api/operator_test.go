@@ -79,7 +79,7 @@ func TestOperatorRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, r := do(t, h, "GET", "/api/v1/whoami", "", ""); r["operator"] != true {
+	if _, r := do(t, h, "GET", "/api/v1/whoami", "", ""); r["operator"] != true || r["operator_global"] != true {
 		t.Errorf("whoami: %v", r)
 	}
 	code, snap := do(t, h, "GET", "/api/v1/operator", "", "")
@@ -89,8 +89,13 @@ func TestOperatorRoutes(t *testing.T) {
 	if code, r := do(t, h, "PUT", "/api/v1/operator/settings", "", `{"model_id": "`+pv.ID+`/m"}`); code != 200 || r["model_ok"] != true || r["model_local"] != true {
 		t.Errorf("settings: %d %v", code, r)
 	}
-	if code, _ := do(t, h, "PUT", "/api/v1/operator/settings", "", `{"daily_cap": -1}`); code != 400 {
-		t.Errorf("a negative cap: %d", code)
+	for _, bad := range []string{`{"daily_cap": -1}`, `{"context": 5}`, `{"context": 2000000}`, `{"effort": "turbo"}`} {
+		if code, _ := do(t, h, "PUT", "/api/v1/operator/settings", "", bad); code != 400 {
+			t.Errorf("settings %s: %d", bad, code)
+		}
+	}
+	if code, r := do(t, h, "PUT", "/api/v1/operator/settings", "", `{"context": 64000}`); code != 200 || r["context"] != 64000.0 || r["context_default"] != 100000.0 {
+		t.Errorf("context: %d %v", code, r)
 	}
 	if code, _ := do(t, h, "POST", "/api/v1/operator/conversations", "", `{"scope": "pj_missing"}`); code != 400 {
 		t.Errorf("an unknown project: %d", code)
@@ -99,7 +104,7 @@ func TestOperatorRoutes(t *testing.T) {
 		t.Errorf("a chat of no project: %d", code)
 	}
 	code, conv := do(t, h, "POST", "/api/v1/operator/conversations", "", `{"scope": "`+p.ID+`", "chat": "`+chat.ID+`"}`)
-	if code != 200 || conv["scope_name"] != "Harbor Lights" || conv["chat"] != chat.ID {
+	if code != 200 || conv["scope"] != "" || conv["scope_name"] != "Server" || conv["origin_name"] != "Harbor Lights" || conv["read_only"] != false || conv["chat"] != chat.ID {
 		t.Fatalf("conversation: %d %v", code, conv)
 	}
 	id := conv["id"].(string)
@@ -121,7 +126,7 @@ func TestOperatorRoutes(t *testing.T) {
 	}
 	idle()
 	all := eventsOf(t, h, base+"/events")
-	for _, want := range []string{`"type":"user_message"`, `"type":"op_proposal"`, `"text":"Done."`, `"thread_id":"` + id + `"`, `"project_id":"` + p.ID + `"`} {
+	for _, want := range []string{`"type":"user_message"`, `"type":"op_proposal"`, `"text":"Done."`, `"thread_id":"` + id + `"`} {
 		if !strings.Contains(all, want) {
 			t.Errorf("events lack %s", want)
 		}
@@ -276,6 +281,7 @@ func TestOperatorWritesRefuseWebPages(t *testing.T) {
 		{"POST", "/api/v1/operator/conversations/" + conv.ID + "/messages", `{"text": "hello"}`},
 		{"POST", "/api/v1/operator/conversations/" + conv.ID + "/stop", ``},
 		{"POST", "/api/v1/operator/proposals/" + p.ID + "/answer", `{"answer": "deny"}`},
+		{"DELETE", "/api/v1/operator/conversations/" + conv.ID + "/following/t1", ``},
 		{"DELETE", "/api/v1/operator/conversations/" + conv.ID, ``},
 		{"DELETE", "/api/v1/operator/conversations", ``},
 	}
@@ -331,5 +337,73 @@ func TestOperatorWritesRefuseWebPages(t *testing.T) {
 	}
 	if code := send("DELETE", "/api/v1/operator/conversations/"+conv.ID, "", map[string]string{"Origin": "https://box.example.ts.net", "Sec-Fetch-Site": "same-origin"}); code != 200 {
 		t.Errorf("the server's own origin: %d", code)
+	}
+}
+
+// Approving a card asks for the confirmation exactly when the same change does in Settings, and
+// runs only the card it was given for; denying one never does.
+func TestOperatorAnswerConfirmed(t *testing.T) {
+	e, h, secret := newAuthTestAPI(t, "")
+	st := e.Store()
+	owner := claimOwner(t, e, h, secret)
+	pairDevice(t, e, h, owner, "device", secret)
+	pj := &store.Project{Name: "Harbor Lights"}
+	if err := st.CreateProject(pj); err != nil {
+		t.Fatal(err)
+	}
+	conv, err := e.CreateOperatorConversation("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := func(kind, plan string) string {
+		t.Helper()
+		p := &store.OpProposal{ConversationID: conv.ID, Kind: kind, Title: kind, Target: store.OpTarget{Type: "project", ID: pj.ID, Name: pj.Name},
+			TargetProject: pj.ID, Changes: []store.OpChange{}, Effects: []string{}, Note: "why", Plan: json.RawMessage(plan), Expires: time.Now().Add(time.Hour).UnixMilli()}
+		if err := st.AddOpProposal(p, 10); err != nil {
+			t.Fatal(err)
+		}
+		return p.ID
+	}
+	path := func(id string) string { return "/api/v1/operator/proposals/" + id + "/answer" }
+	const approve = `{"answer":"approve"}`
+
+	effort := card("set_project_effort", `{"before":{"default_effort":""},"after":{"default_effort":"high"}}`)
+	if code, out := doReq(t, h, "POST", path(effort), owner, approve, nil); code != 200 || out["state"] != "applied" || out["confirm"] == true {
+		t.Errorf("an effort: %d %v", code, out)
+	}
+	denied := card("set_project_machines", `{"before":{"machines":""},"after":{"machines":"gpu"}}`)
+	if code, out := doReq(t, h, "POST", path(denied), owner, `{"answer":"deny"}`, nil); code != 200 || out["state"] != "denied" {
+		t.Errorf("a deny: %d %v", code, out)
+	}
+	labels := card("set_project_machines", `{"before":{"machines":""},"after":{"machines":"gpu"}}`)
+	other := card("tighten_project_permissions", `{"before":{"permission":"auto"},"after":{"permission":"ask"}}`)
+	if code, out := doReq(t, h, "POST", path(labels), owner, approve, nil); code != 409 || out["error"] != "confirm_required" {
+		t.Fatalf("machine labels, unconfirmed: %d %v", code, out)
+	}
+	for _, sameChange := range []struct{ body, id string }{{`{"machine_labels":["gpu"]}`, labels}, {`{"permission":"ask"}`, other}, {`{"default_effort":"low"}`, ""}} {
+		_, settings := doReq(t, h, "PATCH", "/api/v1/projects/"+pj.ID, owner, sameChange.body, nil)
+		if asks := settings["error"] == "confirm_required"; asks != (sameChange.id != "") {
+			t.Errorf("Settings, %s: %v", sameChange.body, settings)
+		}
+	}
+	if p, _ := st.Project(pj.ID); len(p.MachineLabels) != 0 {
+		t.Fatal("applied without its confirmation")
+	}
+	token := map[string]string{"X-Switchboard-Confirm": secretToken(t, h, secret, "POST", path(labels), approve)}
+	if code, _ := doReq(t, h, "POST", path(other), owner, approve, token); code != 409 {
+		t.Errorf("another card on the same confirmation: %d", code)
+	}
+	if code, out := doReq(t, h, "POST", path(labels), owner, approve, token); code != 200 || out["state"] != "applied" {
+		t.Errorf("confirmed: %d %v", code, out)
+	}
+	if p, _ := st.Project(pj.ID); len(p.MachineLabels) != 1 {
+		t.Error("not applied")
+	}
+	if code, out := doReq(t, h, "POST", path(labels), owner, approve, nil); code != 409 || out["error"] == "confirm_required" {
+		t.Errorf("answered already: %d %v", code, out)
+	}
+	_, list := doReq(t, h, "GET", "/api/v1/operator", owner, "", nil)
+	if list["conversations"] == nil {
+		t.Errorf("snapshot: %v", list)
 	}
 }

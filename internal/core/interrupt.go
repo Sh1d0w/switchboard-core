@@ -19,11 +19,11 @@ import (
 // it, and the waiting messages start the next turn at once. The interrupted turn's end says
 // nothing to the coordinator (it didn't end silently: the user redirected it).
 
-// userEvents: the user_message events of the user's own messages among mails.
+// userEvents: the user_message events of the user's own messages, and Operator's, among mails.
 func userEvents(mails []store.Mail) []int64 {
 	var out []int64
 	for _, m := range mails {
-		if m.Kind == "user" && m.FromThread == "user" && m.EventID > 0 {
+		if (m.Kind == "user" && m.FromThread == "user" || m.Kind == store.OperatorMail) && m.EventID > 0 {
 			out = append(out, m.EventID)
 		}
 	}
