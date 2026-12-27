@@ -44,6 +44,7 @@ const (
 	agentGone    = 2 * time.Hour    // the launcher stops its device when no machine agent asked after it for this long
 	bootTimeout  = 4 * time.Minute
 	tickEvery    = 15 * time.Second
+	stopEvery    = 300 * time.Millisecond
 	stopWait     = 45 * time.Second
 	maxSockConns = 64
 	// MemoryMax: the guest's 3 GB and the emulator's own. Spike S6: 4.25 GB after boot,
@@ -160,6 +161,7 @@ type Manager struct {
 	closed   chan struct{}
 	watch    map[string]*rotationPoll // chat → its device's rotation poll, while watched
 	rotEvery time.Duration            // how often it asks (rotationEvery; tests: less)
+	stopPoll time.Duration            // how often a stop looks whether the unit is gone (stopEvery; tests: less)
 	freeing  map[string]*freeMark     // chat → its device's files going (Free, Forget)
 	uidOnce  sync.Once
 	uid      int // the units' user (unitUID)
@@ -192,7 +194,7 @@ func New(cfg Config) (*Manager, error) {
 	}
 	_ = os.Chmod(filepath.Join(cfg.Dir, "shared"), 0o755)
 	m := &Manager{cfg: cfg, units: cfg.Units, system: system, devs: map[string]*device{}, jobs: map[string]*prepJob{},
-		lastUse: map[string]time.Time{}, closed: make(chan struct{}), rotEvery: rotationEvery, unitPre: sidecar.UnitPrefix(unitPrefix, cfg.Dir)}
+		lastUse: map[string]time.Time{}, closed: make(chan struct{}), rotEvery: rotationEvery, stopPoll: stopEvery, unitPre: sidecar.UnitPrefix(unitPrefix, cfg.Dir)}
 	return m, nil
 }
 

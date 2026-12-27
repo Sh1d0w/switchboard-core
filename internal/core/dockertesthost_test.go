@@ -209,9 +209,10 @@ func moduleRoot() (string, error) {
 // prebuildBase builds the base image before m.Run starts the -timeout alarm: a cold build takes
 // minutes and would otherwise count against whichever Docker test needs it first. go test still
 // kills the binary at -timeout + 1 minute from its start, so the build gets 15 minutes, not more.
-// Only for a full run (no -run, not -short) where Docker answers; otherwise that test builds it.
+// Only for a full run (no -run, not -short), or when scripts/shardtest asks before its shards,
+// where Docker answers; otherwise that test builds it.
 func prebuildBase() {
-	if testing.Short() || flag.Lookup("test.run").Value.String() != "" {
+	if os.Getenv("SB_TEST_PREBUILD") == "" && (testing.Short() || flag.Lookup("test.run").Value.String() != "") {
 		return
 	}
 	if _, err := exec.LookPath("docker"); err != nil {

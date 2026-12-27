@@ -20,6 +20,9 @@ import (
 // GitHub/GitLab, plus a chat whose branch has one commit in the project's mirror.
 func needDocker(t *testing.T) {
 	t.Helper()
+	if testing.Short() {
+		t.Skip("skipped: this test needs Docker, and this is the short run")
+	}
 	if _, err := exec.LookPath("docker"); err != nil {
 		t.Skip("skipped: this test needs Docker, and the docker command isn't installed")
 	}
