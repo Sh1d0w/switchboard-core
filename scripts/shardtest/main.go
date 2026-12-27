@@ -357,6 +357,10 @@ func runAll(jobs []job, o options) []result {
 func runJob(j job, o options) result {
 	start := time.Now()
 	cmd := exec.Command("go", j.args(o)...)
+	if o.fast {
+		// (a chat that a test wakes would build the base image in the background)
+		cmd.Env = append(os.Environ(), "DOCKER_HOST=unix:///nonexistent/docker.sock")
+	}
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	r := result{job: j, tests: map[string]outcome{}}
