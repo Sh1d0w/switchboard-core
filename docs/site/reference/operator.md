@@ -171,7 +171,7 @@ A deep link `switchboard:draft/<chat>?text=…` remains for a message the user w
 
 ### Following
 
-A conversation follows a chat from the moment one of its cards gave it work (a message, an answer, a new chat, an automation's run), at most 20 chats at a time.
+A conversation follows a chat from the moment one of its cards gave it work (a message, an answer, a new chat, an automation's run), at most 20 chats at a time: `effects` says when one past that is not followed. A `read_only` conversation follows none and starts no turn.
 
 - **News:** the chat finished its turn with nothing of it still working (its agents included), failed, was stopped, or asks the user something. News is gathered for 30 seconds and told together: an `op_news` event for each chat, then one turn. Operator is given the chats' ids and states in the server's words, and reads the chats itself.
 - **Until:** a chat that finished, failed or was stopped isn't followed any more; one that asks stays followed. The user stops it with `DELETE /operator/conversations/{id}/following/{chat}`. A deleted chat goes with its follow.
