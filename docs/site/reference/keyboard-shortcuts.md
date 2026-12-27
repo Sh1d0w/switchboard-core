@@ -21,8 +21,8 @@ model) is a button, or a row in **Ctrl+P**.
 |---|---|
 | **Ctrl+E** | Go to a chat: every project's coordinator and the agents at work (working, needing you, queued), grouped by project, collapsed projects included. Type to filter, **↑** / **↓** to move, **Enter** to open, **Esc** to close |
 | **Ctrl+P** | The open project's and chat's actions: Pull requests, Artifacts, Memory, Skills, Connected tools, Project settings, Ask coordinator; for the chat: Switch model, Timers, Ask Operator about this chat, Stop. Filter, arrows and **Enter** as in Ctrl+E (when a project is open) |
-| **Ctrl+D** | Dashboard: every project at a glance (pressed again, or Esc: back to the chat) |
-| **Ctrl+O** | Operator, the assistant built into the server (when the server has it; pressed again, or Esc: back to the chat) |
+| **Ctrl+D** | Dashboard: every project at a glance (pressed again, or Esc: back to where you were) |
+| **Ctrl+O** | Operator, the assistant built into the server (when the server has it; pressed again, or Esc: back to where you were) |
 | **Ctrl+A** | Automations (pressed again: the same as Esc). In a text field, such as the message box, Ctrl+A selects all instead |
 | **Ctrl+M** | Settings › Machines (the server's owner only) |
 | **Ctrl+,** | Settings (models, connections, usage, server, machines, chat) |

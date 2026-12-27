@@ -77,8 +77,8 @@ aside) becomes an **approval card**:
    server from its own staged copy, not from the agent's copy of the repository: an agent
    can't change what you see there after asking. It's compared with the branch the PR targets,
    or the remote's default branch.
-3. It appears in the chat and under **Needs you** (from the Dashboard, whose
-   sidebar entry counts what needs you).
+3. It appears in the chat, in the project's work and under **Needs you** on the Dashboard, whose
+   sidebar entry counts what needs you.
 4. **Approve** publishes exactly the staged commit, even if the agent committed more since.
    **Deny** refuses. Either way the agent is told.
 
@@ -165,4 +165,4 @@ and under **Needs you**) showing the exact command or file: **Allow** or **Deny*
 **Needs you** also collects agents' **questions** (`ask_user`). Answer them there or in the
 chat. See [Projects, the coordinator and agents](projects-and-agents.md#questions-for-you).
 
-![Needs you: everything waiting for you, across projects](../assets/sidebar-archive-needs-you.png)
+![Needs you: everything waiting for you, across projects](../assets/needs-you.png)

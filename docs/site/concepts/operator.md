@@ -23,7 +23,7 @@ assistant for every project: ask it about any of them from anywhere, have it giv
 agents, and it tells you what came of it.
 
 Open it from the sidebar (desktop: **Operator**, or **Ctrl+O**), or from a chat's menu with
-**Ask Operator about this chat**.
+**Ask Operator about this chat**, which names the chat in your message for you to finish and send.
 
 ## Setting it up
 

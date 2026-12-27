@@ -43,7 +43,7 @@ works from your laptop. More in [Add providers and models](../how-to/providers-a
 
 ## 2. Create the project
 
-Press **New project** at the bottom of the sidebar.
+Press **+** beside *Projects* in the sidebar.
 
 ![Project settings: name, repositories, bootstrap script, start hook, variables](../assets/project-settings.png)
 
