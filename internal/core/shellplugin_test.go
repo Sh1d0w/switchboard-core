@@ -65,6 +65,14 @@ func TestShellCommandsRunFromAFile(t *testing.T) {
 func runShellCall(t *testing.T, bin, command string, env []string) (stub *shellCallStub, home string) {
 	t.Helper()
 	stub = &shellCallStub{command: command}
+	prompt, home := startShellAgent(t, bin, stub, env)
+	prompt("run the check")
+	return stub, home
+}
+
+// startShellAgent starts OpenCode as runShellCall does, on stub; prompt runs a turn and gives its stop reason.
+func startShellAgent(t *testing.T, bin string, stub *shellCallStub, env []string) (prompt func(text string) string, home string) {
+	t.Helper()
 	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
 	e := newTestEngine(t)
@@ -114,11 +122,93 @@ func runShellCall(t *testing.T, bin, command string, env []string) (stub *shellC
 		SessionID string `json:"sessionId"`
 	}
 	_ = json.Unmarshal(raw, &s)
-	if _, err := c.request("session/prompt", map[string]any{"sessionId": s.SessionID,
-		"prompt": []map[string]string{{"type": "text", "text": "run the check"}}}); err != nil {
-		t.Fatal(err)
+	return func(text string) string {
+		t.Helper()
+		raw, err := c.request("session/prompt", map[string]any{"sessionId": s.SessionID,
+			"prompt": []map[string]string{{"type": "text", "text": text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r struct {
+			StopReason string `json:"stopReason"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		return r.StopReason
+	}, home
+}
+
+// A reply with no text ends the turn ("cancelled": the plugin's interrupt), though OpenCode since 2.6.5 asks the model again.
+func TestTurnEndsOnAReplyWithNoText(t *testing.T) {
+	if testing.Short() {
+		t.Skip("drives the agent: slow")
 	}
-	return stub, home
+	bin := needOpenCode(t)
+	stub := &shellCallStub{command: "echo hi", silent: true}
+	prompt, home := startShellAgent(t, bin, stub, os.Environ())
+	for i, text := range []string{"run the check", "and again"} {
+		if got := prompt(text); got != "cancelled" {
+			t.Errorf("turn %d ended with %q, want the plugin's interrupt", i+1, got)
+		}
+		stub.mu.Lock()
+		steps, last := stub.steps, stub.last
+		stub.mu.Unlock()
+		if steps != i+2 { // (the shell call and its silent end, then one more silent end)
+			t.Errorf("after turn %d: %d model calls, want %d", i+1, steps, i+2)
+		}
+		if strings.Contains(last, "no visible output") {
+			t.Errorf("turn %d's request carries OpenCode's message: %s", i+1, last)
+		}
+	}
+
+	// A compaction copies OpenCode's message into its checkpoint, and can come on the silent reply itself (full).
+	prompt("/compact")
+	for _, full := range []bool{false, true} {
+		stub.mu.Lock()
+		before := stub.steps
+		stub.full = full
+		stub.mu.Unlock()
+		if got := prompt("once more"); got != "cancelled" {
+			t.Errorf("after a compaction (full %v): the turn ended with %q", full, got)
+		}
+		stub.mu.Lock()
+		steps, last, compactions := stub.steps-before, stub.last, stub.compactions
+		stub.mu.Unlock()
+		if steps != 1 {
+			t.Errorf("after a compaction (full %v): %d model calls, want 1", full, steps)
+		}
+		if !strings.Contains(last, "conversation-checkpoint") || strings.Contains(last, "no visible output") {
+			t.Errorf("after a compaction (full %v), want the checkpoint without OpenCode's message: %s", full, last)
+		}
+		if want := map[bool]int{false: 1, true: 2}[full]; compactions != want {
+			t.Errorf("full %v: %d compactions, want %d", full, compactions, want)
+		}
+	}
+
+	// The user's next prompt that itself brings the compaction, right after a silent end, is answered.
+	var cfg struct {
+		Compaction struct{ Reserved int }
+	}
+	b, err := os.ReadFile(filepath.Join(home, ".config", "opencode", "opencode.json"))
+	if err != nil || json.Unmarshal(b, &cfg) != nil || cfg.Compaction.Reserved == 0 {
+		t.Fatalf("the chat's compaction reserve: %v", err)
+	}
+	stub.mu.Lock()
+	stub.full, stub.used = false, 262_000-cfg.Compaction.Reserved-2000
+	stub.mu.Unlock()
+	prompt("one more")
+	stub.mu.Lock()
+	stub.silent, stub.used = false, 0
+	before, compactions := stub.steps, stub.compactions
+	stub.mu.Unlock()
+	if got := prompt("and " + strings.Repeat("this too ", 4000)); got != "end_turn" {
+		t.Errorf("a prompt that brings the compaction ended with %q, want its answer", got)
+	}
+	stub.mu.Lock()
+	defer stub.mu.Unlock()
+	// (the stub makes its shell call again, the checkpoint in place of the first, then answers)
+	if stub.steps != before+2 || stub.compactions != compactions+1 {
+		t.Errorf("a prompt that brings the compaction: %d model calls and %d compactions, want 2 and 1", stub.steps-before, stub.compactions-compactions)
+	}
 }
 
 // A shell command gets the project's variables as they are, whatever OpenCode sets for shell
@@ -158,9 +248,16 @@ func TestShellCommandsKeepTheProjectsVariables(t *testing.T) {
 // and the next with a text, keeping the call's result.
 type shellCallStub struct {
 	command string
+	silent  bool // its answer after the call has no text
 	mu      sync.Mutex
-	tool    string
-	out     string
+	steps   int    // the agent's model calls (a title's has no tools)
+	last    string // the last one's messages
+	full    bool   // its answers say the window is full
+	used    int    // or that this much of it is used
+
+	compactions int
+	tool        string
+	out         string
 }
 
 func (s *shellCallStub) result() string {
@@ -211,8 +308,34 @@ func (s *shellCallStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.tool = tool
+	ask := ""
+	if n := len(req.Messages); n > 0 {
+		ask = string(req.Messages[n-1].Content)
+	}
+	compaction := strings.Contains(ask, "structured summary") || strings.Contains(ask, "Update the existing checkpoint")
+	if compaction {
+		s.compactions++
+	} else if tool != "" {
+		s.steps++
+		b, _ := json.Marshal(req.Messages)
+		s.last = string(b)
+	}
+	silent := tool != "" && s.silent && s.steps > 1
+	prompted := len(body) / 4
+	if s.full && !compaction {
+		prompted = 261_000
+	} else if s.used > 0 && !compaction {
+		prompted = s.used
+	}
 	s.mu.Unlock()
-	if tool == "" || answered {
+	if compaction { // (every section its template asks for)
+		summary := strings.Join(regexp.MustCompile(`## [A-Z][A-Za-z &]+`).FindAllString(ask, -1), "\n- x\n\n") + "\n- x"
+		send(chunk(map[string]any{"role": "assistant", "content": summary}, nil))
+		send(chunk(map[string]any{}, "stop"))
+	} else if silent {
+		send(chunk(map[string]any{"role": "assistant", "content": ""}, nil))
+		send(chunk(map[string]any{}, "stop"))
+	} else if tool == "" || answered {
 		send(chunk(map[string]any{"role": "assistant", "content": "Done."}, nil))
 		send(chunk(map[string]any{}, "stop"))
 	} else {
@@ -222,6 +345,6 @@ func (s *shellCallStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		send(chunk(map[string]any{}, "tool_calls"))
 	}
 	send(map[string]any{"id": "c", "object": "chat.completion.chunk", "created": time.Now().Unix(), "model": "m", "choices": []any{},
-		"usage": map[string]any{"prompt_tokens": len(body) / 4, "completion_tokens": 20, "total_tokens": len(body)/4 + 20}})
+		"usage": map[string]any{"prompt_tokens": prompted, "completion_tokens": 20, "total_tokens": prompted + 20}})
 	fmt.Fprint(w, "data: [DONE]\n\n")
 }
