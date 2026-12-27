@@ -173,12 +173,12 @@ func (e *Engine) recentHistory(t *store.Thread, mails []store.Mail) string {
 	// user_message events: each mail of the user's own makes one (PostUserMessage, deliverUser)
 	waiting := 0
 	for _, m := range mails {
-		if m.FromThread == "user" && m.Kind == "user" { // (an answer is no user_message)
+		if m.FromThread == "user" && m.Kind == "user" || m.Kind == store.OperatorMail && m.EventID > 0 { // (an answer is no user_message)
 			waiting++
 		}
 	}
-	more, _ := e.st.WaitingMailFrom(t.ID, "user", "user")
-	waiting += more
+	more, _ := e.st.QueuedEvents(t.ID)
+	waiting += len(more[t.ID])
 	evs, err := e.st.RecentEvents(t.ID, []string{"user_message", "assistant_text", contextCleared}, 4*refreshTurns+waiting)
 	if err != nil {
 		return ""

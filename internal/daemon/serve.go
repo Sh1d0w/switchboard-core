@@ -157,6 +157,7 @@ func Serve(args []string) error {
 	go eng.RunDevices(ctx)   // Android devices: this server's chats' devices
 	go eng.RunBrowsers(ctx)  // agents' browser: this server's chats' browsers, every machine's idle rule
 	go eng.RunAutomations(ctx)
+	go eng.RunOperatorFollow(ctx) // news of the chats Operator gave work to
 	go eng.RunMemoryTidies(ctx)
 	go eng.RunMcpKeepAlive(ctx) // connected tools' sign-ins, renewed weekly
 	// usage samples for placing new chats, while there's a choice of machines

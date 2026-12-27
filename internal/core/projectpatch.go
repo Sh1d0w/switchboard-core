@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -51,6 +52,16 @@ type ProjectPatch struct {
 	Browser      *string `json:"browser"`
 	BrowserShape *string `json:"browser_shape"`
 	BrowserWebGL *bool   `json:"browser_webgl"`
+}
+
+// NeedsConfirm: the patch changes something a second Owner device (or the bootstrap secret)
+// confirms: any field but the models, efforts and stage agents. PATCH /projects/{id} and
+// Operator's cards both ask it.
+func (req ProjectPatch) NeedsConfirm() bool {
+	req.DefaultModel, req.FallbackModel, req.DefaultEffort = nil, nil, nil
+	req.DefaultAgentModel, req.DefaultAgentEffort = nil, nil
+	req.Stages, req.Advisor = nil, nil
+	return !reflect.ValueOf(req).IsZero()
 }
 
 // StagePatch is a stage slot as it will be, whole: its model ("" none; required, so that an

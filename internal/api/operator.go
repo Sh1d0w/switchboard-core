@@ -83,6 +83,14 @@ func (a *API) operatorRoutes(h func(string, func(http.ResponseWriter, *http.Requ
 	h("POST /api/v1/operator/conversations/{id}/stop", func(w http.ResponseWriter, r *http.Request) error {
 		return ok(w, a.e.StopOperator(r.PathValue("id")))
 	})
+	h("DELETE /api/v1/operator/conversations/{id}/following/{chat}", func(w http.ResponseWriter, r *http.Request) error {
+		c, err := a.e.OperatorUnfollow(r.PathValue("id"), r.PathValue("chat"))
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, c)
+		return nil
+	})
 	h("GET /api/v1/operator/proposals", func(w http.ResponseWriter, r *http.Request) error {
 		ps, err := a.e.OperatorProposals(r.URL.Query().Get("state"))
 		if err != nil {
@@ -95,7 +103,7 @@ func (a *API) operatorRoutes(h func(string, func(http.ResponseWriter, *http.Requ
 		var req struct {
 			Answer string `json:"answer"`
 		}
-		if err := decode(r, &req); err != nil {
+		if ok, err := a.decodeGuarded(w, r, &req, func() bool { return a.e.OperatorAnswerNeedsConfirm(r.PathValue("id"), req.Answer) }); !ok {
 			return err
 		}
 		p, err := a.e.AnswerOperatorProposal(r.Context(), r.PathValue("id"), req.Answer)

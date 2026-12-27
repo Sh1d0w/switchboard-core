@@ -72,6 +72,7 @@ var goldenRouteScopes = map[string]string{
 	"DELETE /api/v1/openrouter/auth/{state}":                        "owner",
 	"DELETE /api/v1/operator/conversations":                         "owner",
 	"DELETE /api/v1/operator/conversations/{id}":                    "owner",
+	"DELETE /api/v1/operator/conversations/{id}/following/{chat}":   "owner",
 	"DELETE /api/v1/pending-spawns/{id}":                            "device",
 	"DELETE /api/v1/projects/{id}":                                  "owner+confirm",
 	"DELETE /api/v1/projects/{id}/cache":                            "owner",

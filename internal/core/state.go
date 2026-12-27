@@ -663,7 +663,7 @@ func (e *Engine) followUpTodoNote(t *store.Thread, mails []store.Mail) string {
 		switch m.Kind {
 		case "task":
 			return ""
-		case "user":
+		case "user", store.OperatorMail:
 			work = true
 		case "agent":
 			work = work || t.Kind == "sub"

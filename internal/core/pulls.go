@@ -811,7 +811,7 @@ func clipList(xs []string, n int) []string {
 // reviewFrames: a reviewer's comment (anyone, on a public repository) stays inside its
 // frame: it can't close it, open another, or pose as Switchboard's note (the mail it's in
 // reaches the agent inside the chat's keyed frame: notekey.go).
-var reviewFrames = frames("untrusted-review-comments", "untrusted-pr-description", "switchboard-note", "advisor-advice", "agent-message", "messages-while-you-work", "skill", "mcp-result", "mcp-tools", "web-results")
+var reviewFrames = frames("untrusted-review-comments", "untrusted-pr-description", "switchboard-note", "advisor-advice", "agent-message", "operator-message", "messages-while-you-work", "skill", "mcp-result", "mcp-tools", "web-results")
 
 func reviewText(s string) string {
 	return strings.ReplaceAll(reviewFrames.Replace(clipKeep(s, 1500)), "[Switchboard]", "[Switchboard?]")

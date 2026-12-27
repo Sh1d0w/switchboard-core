@@ -1935,6 +1935,51 @@ func (e *Engine) reconcileOne(ctx context.Context, id string, rt *threadRT, runn
 
 // ---------- user-facing operations ----------
 
+// NewChat is a chat to start: its kind ("" a chat), title and model ("" the project's), and
+// the user's first message, if any.
+type NewChat struct {
+	Kind, Title, ModelID, Text string
+	Grant                      store.Grant
+	Mentions                   []Mention
+}
+
+// CreateChat starts a chat in a project. Nothing is made when its first message can't be sent.
+func (e *Engine) CreateChat(projectID string, n NewChat) (*store.Thread, error) {
+	p, err := e.st.Project(projectID)
+	if err != nil {
+		return nil, err
+	}
+	t := &store.Thread{ProjectID: p.ID, Kind: cmp.Or(n.Kind, "chat"), Title: n.Title, ModelID: cmp.Or(n.ModelID, p.DefaultModel)}
+	if t.Kind != "chat" && t.Kind != "orchestrator" {
+		return nil, fmt.Errorf("kind must be chat or orchestrator")
+	}
+	if _, err := e.st.Model(t.ModelID); err != nil {
+		return nil, fmt.Errorf("pick a model (add a provider first): %q is unknown", t.ModelID)
+	}
+	if t.Title == "" {
+		t.Title = map[string]string{"orchestrator": "Orchestrator", "chat": "New chat"}[t.Kind]
+	}
+	// (one that mentions a model starts on it, and mentions without a token have the server
+	// write it into the text)
+	switchTo, first, err := e.CheckMentions(t, n.Text, n.Mentions)
+	if err != nil {
+		return nil, err
+	}
+	if switchTo != "" {
+		t.ModelID = switchTo
+	}
+	if err := e.st.CreateThread(t); err != nil {
+		return nil, err
+	}
+	e.Emit(p.ID, t.ID, "thread", t, false)
+	if strings.TrimSpace(first) != "" {
+		if err := e.PostUserMessageWith(t.ID, n.Text, n.Grant, nil, n.Mentions); err != nil {
+			return nil, err
+		}
+	}
+	return t, nil
+}
+
 // PostUserMessage appends the user's message and wakes (or starts) the chat. grant is the
 // permission the message itself gives (e.g. "push it and open a PR"); attachments are files
 // uploaded with UploadAttachment.
@@ -1946,13 +1991,6 @@ func (e *Engine) PostUserMessage(threadID, text string, grant store.Grant, attac
 // everything is checked first; in a chat other than the coordinator the message then asks a
 // consult agent on the mentioned model (consult.go).
 func (e *Engine) PostUserMessageWith(threadID, text string, grant store.Grant, attachments []store.Attachment, mentions []Mention) error {
-	return e.postUserMessage(threadID, text, grant, attachments, mentions, "")
-}
-
-// postUserMessage is the user's message, by whichever way it came: via "" from an app or
-// swbctl, "operator" for one Operator proposed and the user approved (operatorproposals.go:
-// the same message in every other way, its user_message event says `via`).
-func (e *Engine) postUserMessage(threadID, text string, grant store.Grant, attachments []store.Attachment, mentions []Mention, via string) error {
 	t, err := e.st.Thread(threadID)
 	if err != nil {
 		return err
@@ -1997,9 +2035,6 @@ func (e *Engine) postUserMessage(threadID, text string, grant store.Grant, attac
 	if len(plan.snaps) > 0 {
 		payload["mentions"] = plan.snaps
 	}
-	if via != "" {
-		payload["via"] = via
-	}
 	m := &store.Mail{ThreadID: t.ID, FromThread: "user", Kind: "user", Body: body, Grant: grant, Attachments: atts}
 	if leanChat(t) { // (the turn it starts gives them to a spawn_agent without `model`: spawnguard.go)
 		for _, s := range plan.snaps {
@@ -2021,6 +2056,40 @@ func (e *Engine) postUserMessage(threadID, text string, grant store.Grant, attac
 	}
 	e.wakeForUser(t)
 	e.relayToCoordinator(t, said, len(atts))
+	return nil
+}
+
+// fromOperator is who Operator's messages are from: the mail's sender, and the `via` of the
+// events the apps show them by.
+const fromOperator = "operator"
+
+// postOperatorMessage sends a chat a message Operator wrote and the user approved on its card.
+// The apps show it as a user_message event marked `via`; the agent reads it as Operator's
+// (operatorMessage), so its turn is never the user's own. grant: the push or pull request
+// permission the card showed.
+func (e *Engine) postOperatorMessage(threadID, text string, grant store.Grant) error {
+	t, err := e.st.Thread(threadID)
+	if err != nil {
+		return err
+	}
+	switch {
+	case t.Consult == consultEnded:
+		return errConsultEnded
+	case strings.TrimSpace(text) == "":
+		return fmt.Errorf("empty message")
+	}
+	grant = store.Grant{Push: grant.Push || grant.PR, PR: grant.PR}
+	m := &store.Mail{ThreadID: t.ID, FromThread: fromOperator, Kind: store.OperatorMail, Body: e.withArtifactRefs(t.ProjectID, text, text), Grant: grant}
+	if err := e.putUserMail(t, map[string]any{"text": text, "grant": grant, "via": fromOperator}, m); err != nil {
+		return err
+	}
+	e.wakeForUser(t)
+	said := text
+	if len(said) > maxRelay {
+		said = strings.ToValidUTF8(said[:maxRelay], "") + "… (cut: the agent has all of it)"
+	}
+	e.relayMail(t, store.NoteMail, fmt.Sprintf("[Switchboard] Operator sent this to your agent %s, approved by the user. That agent has it and acts on it; this is for your information:\n<operator-message>\n%s\n</operator-message>",
+		e.agentLabel(t.ID), agentFrames.Replace(said)))
 	return nil
 }
 
@@ -2171,7 +2240,7 @@ func (e *Engine) stopMail(t *store.Thread, keepUser bool) error {
 	var kept []store.Mail
 	for _, m := range ms {
 		upTo = max(upTo, m.ID)
-		if e.keptOnStop(t, m) || keepUser && m.Kind == "user" {
+		if e.keptOnStop(t, m) || keepUser && (m.Kind == "user" || m.Kind == store.OperatorMail) {
 			kept = append(kept, m)
 		}
 	}

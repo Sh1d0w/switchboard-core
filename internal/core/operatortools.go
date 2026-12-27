@@ -10,6 +10,7 @@ import (
 	"maps"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -25,9 +26,8 @@ import (
 // Every tool reads the server through a view: a struct of the fields Operator may see, never a
 // record as it's stored (no key, token, environment value or prompt). Records are read by id
 // or by index (a page, an event id), never searched: Operator finds a chat from the lists, not
-// by what was said in it. A tool is for one scope: a project conversation's tools refuse
-// another project's ids, and a server conversation has no tool that reads a transcript, a
-// feed item's body or a project's memory. What a tool returns is masked and scrubbed, then
+// by what was said in it. Every tool reads every project; a result names each project (and chat)
+// it shows in its refs, so a delete reaches it. What a tool returns is masked and scrubbed, then
 // framed as untrusted data, in opCall.
 
 // opArgs are a call's arguments.
@@ -77,18 +77,10 @@ type opCallCtx struct {
 	c   *store.OpConversation
 }
 
-// Where a tool is offered.
-const (
-	opAnyScope     = iota
-	opProjectScope // a project conversation's only (it reads a project's content)
-	opServerScope  // a server conversation's only
-)
-
 type opTool struct {
 	name, title, desc string
 	params            map[string]any
 	required          []string
-	scope             int
 	run               func(*opCallCtx, opArgs) opResult
 }
 
@@ -109,8 +101,11 @@ func opEnum(desc string, values ...string) map[string]any {
 	return map[string]any{"type": "string", "enum": values, "description": desc}
 }
 
-// opProjectArg: the project argument, which a project conversation may leave out.
-var opProjectArg = str("The project's id (pj_…); in a project conversation, left out: this one")
+// opProjectArg: the project argument a tool needs, opProjectFilter one that narrows a list.
+var (
+	opProjectArg    = str("The project's id (pj_…)")
+	opProjectFilter = str("Only this project's (its id, pj_…); left out: every project's")
+)
 
 // opTools are every tool, in the order the model is given them. (A func, not a variable: a
 // tool's run reaches back to the table through opProposalHelp's kinds.)
@@ -118,16 +113,16 @@ func opTools() []opTool {
 	return []opTool{
 		{name: "health_check", title: "Health check", desc: "Check the server's health: the server, machines, models, agents, automations and backups, each ok, warn or bad with a line on why. The user sees the result as a card. Start here when something seems wrong.",
 			run: opHealthCheck},
-		{name: "server_log", title: "Server log", scope: opServerScope, desc: "Read the server's log, newest lines last (masked). Narrow it with grep (any case); page back with before (the first line's seq).",
+		{name: "server_log", title: "Server log", desc: "Read the server's log, newest lines last (masked). Narrow it with grep (any case); page back with before (the first line's seq).",
 			params: map[string]any{"lines": opInt("How many lines (default 100, at most 300)"), "grep": str("Only lines holding this text"), "before": opInt("Only lines older than this seq (the previous page's first)")},
 			run:    opServerLog},
-		{name: "list_chats", title: "List chats", desc: "List chats with their status, kind, model and when they last changed, newest first, a page at a time. In a server conversation, every project's (titles and states only).",
-			params: map[string]any{"project": opProjectArg, "status": opEnum("Only chats in this state", "idle", "starting", "running", "done", "stopped", "error"),
+		{name: "list_chats", title: "List chats", desc: "List chats with their status, kind, model and when they last changed, newest first, a page at a time.",
+			params: map[string]any{"project": opProjectFilter, "status": opEnum("Only chats in this state", "idle", "starting", "running", "done", "stopped", "error"),
 				"archived": opBool("Include archived chats"), "page": opInt("The page, from 1")},
 			run: opListChats},
 		{name: "chat_info", title: "Chat", desc: "One chat's record: its state, model, effort, machine, where its start is, whether it waits for its model, its open questions and its agents.",
 			params: map[string]any{"chat": str("The chat's id (t…)")}, required: []string{"chat"}, run: opChatInfo},
-		{name: "read_transcript", title: "Read transcript", scope: opProjectScope, desc: "Read a chat's transcript, a page (about 12,000 characters) at a time: from the start (from 0), from an event id (the previous page's next), or its last page (last true). Tool output is clipped; reasoning is left out.",
+		{name: "read_transcript", title: "Read transcript", desc: "Read a chat's transcript, a page (about 12,000 characters) at a time: from the start (from 0), from an event id (the previous page's next), or its last page (last true). Tool output is clipped; reasoning is left out.",
 			params: map[string]any{"chat": str("The chat's id (t…)"), "from": opInt("Events after this id (0: from the start)"), "last": opBool("The last page instead")}, required: []string{"chat"},
 			run: opReadTranscript},
 		{name: "chat_stats", title: "Chat stats", desc: "A chat's context use and speed: tokens in its context, its model's limit, tokens per second, time to first token, compactions.",
@@ -143,14 +138,14 @@ func opTools() []opTool {
 			params: map[string]any{"provider": str("Only this provider's (its id)")}, run: opListModels},
 		{name: "test_model", title: "Test model", desc: "Test a model now (at most once a turn): a short request that checks it answers and calls tools. It costs a little.",
 			params: map[string]any{"model": str("The model's id")}, required: []string{"model"}, run: opTestModel},
-		{name: "list_projects", title: "Projects", desc: "The projects, with their default models and how many chats run. In a project conversation, this one only.",
+		{name: "list_projects", title: "Projects", desc: "The projects, with their default models and how many chats run.",
 			run: opListProjects},
 		{name: "project_settings", title: "Project settings", desc: "A project's settings: models, effort, stage agents (planner, advisor, tester, reviewer), network and allow list, permission mode, machine labels (its chats start only on a machine that carries ALL of them; none: any machine), Docker, Android and the browser for agents, repositories, and its variables' names (never their values).",
-			params: map[string]any{"project": opProjectArg}, run: opProjectSettings},
-		{name: "project_memory", title: "Project memory", scope: opProjectScope, desc: "The project's memory: its files (no file given), or one file, a page at a time.",
-			params: map[string]any{"file": str("A file from the list"), "page": opInt("The page, from 1")}, run: opProjectMemory},
+			params: map[string]any{"project": opProjectArg}, required: []string{"project"}, run: opProjectSettings},
+		{name: "project_memory", title: "Project memory", desc: "A project's memory: its files (no file given), or one file, a page at a time.",
+			params: map[string]any{"project": opProjectArg, "file": str("A file from the list"), "page": opInt("The page, from 1")}, required: []string{"project"}, run: opProjectMemory},
 		{name: "project_bootstrap", title: "Bootstrap script", desc: "Read the project's bootstrap script (the image every chat starts from is built from it), the image's build state, the names of its build secrets and environment variables, and the end of its last build's log. The script is a page (about 12,000 characters) at a time. Changing it is a proposal only: project_bootstrap_save.",
-			params: map[string]any{"project": opProjectArg, "part": opInt("The part of the script, from 1")}, run: opProjectBootstrap},
+			params: map[string]any{"project": opProjectArg, "part": opInt("The part of the script, from 1")}, required: []string{"project"}, run: opProjectBootstrap},
 		{name: "project_bootstrap_save", title: "Propose bootstrap script", desc: "Propose a new bootstrap script for the project: the WHOLE script, which replaces the current one (read it first with project_bootstrap). Only when the user asks you to set, change or fix it. The user sees it as a diff, in a chat of the project (the one you name, else its most recently used), and approves or declines it there: the proposal lands only once the user approves it — then the image is built from it and, if that build succeeds, the script is saved (a failing script never replaces a working one), and the chat is told how it went. An empty script with clear=true removes it (chats then use the base image).",
 			params: map[string]any{"project": opProjectArg,
 				"script": str("The complete new script, as it goes in the settings: no shebang (Switchboard adds `#!/usr/bin/env bash` and `set -euo pipefail`), one command per line, no secrets"),
@@ -158,7 +153,7 @@ func opTools() []opTool {
 				"notes":  str("Optional: what the user should add in Project settings themselves (build secrets, environment variables, a start hook)"),
 				"clear":  map[string]any{"type": "boolean", "description": "true with an empty script: remove the bootstrap script"},
 				"chat":   str("The chat the approval card shows in and hears the build's outcome from (t…); left out: the project's most recently used chat")},
-			required: []string{"script"}, run: opProjectBootstrapSave},
+			required: []string{"project", "script"}, run: opProjectBootstrapSave},
 		{name: "list_machines", title: "Machines", desc: "The machines chats run on: online or not, draining, capacity, chats running, labels, CPUs, memory, free disk, whether one is out of date. A project with machine labels starts its chats only on a machine that carries ALL of its labels: to let it use either of two machines, both need one label in common, and the project that label alone.",
 			run: opListMachines},
 		{name: "machine_usage", title: "Machine usage", desc: "A machine's CPU, memory, disks and Docker right now.",
@@ -166,22 +161,22 @@ func opTools() []opTool {
 		{name: "machine_storage", title: "Machine storage", desc: "What takes a machine's disk: images, build cache, projects' workspaces, chats, and what can be reclaimed.",
 			params: map[string]any{"machine": str("The machine's id")}, required: []string{"machine"}, run: opMachineStorage},
 		{name: "list_automations", title: "Automations", desc: "Automations: when they run, on what model, whether they're on, and their last run.",
-			params: map[string]any{"project": opProjectArg}, run: opListAutomations},
+			params: map[string]any{"project": opProjectFilter}, run: opListAutomations},
 		{name: "automation_runs", title: "Automation runs", desc: "An automation's recent runs, newest first: when, how it ended, its chat, its error.",
 			params: map[string]any{"automation": str("The automation's id"), "limit": opInt("How many (default 10, at most 30)")}, required: []string{"automation"}, run: opAutomationRuns},
-		{name: "usage_report", title: "Usage", desc: "Tokens and cost by project and model over the last days (Operator's own as its own row in a server conversation).",
+		{name: "usage_report", title: "Usage", desc: "Tokens and cost by project and model over the last days (Operator's own as its own row).",
 			params: map[string]any{"days": opInt("Days back (default 7, at most 90)")}, run: opUsageReport},
-		{name: "waiting_on_you", title: "Waiting on you", desc: "What waits for the user: agents' questions and approvals, and your own proposals not answered yet.",
-			params: map[string]any{"project": opProjectArg}, run: opWaitingOnYou},
+		{name: "waiting_on_you", title: "Waiting on you", desc: "What waits for the user: agents' questions (with their text and options: the id answers one with propose) and approvals, and your own proposals not answered yet.",
+			params: map[string]any{"project": opProjectFilter}, run: opWaitingOnYou},
 		{name: "docs", title: "User guide", desc: "Switchboard's user guide: its pages (no page given), pages whose text holds find, or a page, 12,000 characters at a time. Answer how-to questions from it.",
 			params: map[string]any{"page": str("A page's path, e.g. concepts/operator.md"), "find": str("A word or phrase to look for"), "part": opInt("The part, from 1")}, run: opDocs},
 		{name: "backup_status", title: "Backups", desc: "Whether backups are set up and on, when they run, the last success and failure, and one under way.",
 			run: opBackupStatus},
 		{name: "network_mode", title: "Network", desc: "How the server is reached: local, Tailscale, a mesh network or a proxy, and its addresses.",
 			run: opNetworkMode},
-		{name: "list_feed", title: "Feed", desc: "A project's feed, newest first: titles, kinds and states (read an item with read_feed_item in a project conversation).",
-			params: map[string]any{"project": opProjectArg, "unread": opBool("Only unread items")}, run: opListFeed},
-		{name: "read_feed_item", title: "Read feed item", scope: opProjectScope, desc: "One feed item of this project, whole.",
+		{name: "list_feed", title: "Feed", desc: "A project's feed, newest first: titles, kinds and states (read an item with read_feed_item).",
+			params: map[string]any{"project": opProjectArg, "unread": opBool("Only unread items")}, required: []string{"project"}, run: opListFeed},
+		{name: "read_feed_item", title: "Read feed item", desc: "One feed item, whole.",
 			params: map[string]any{"item": str("The item's id (fi_…)")}, required: []string{"item"}, run: opReadFeedItem},
 		{name: "feed_post", title: "Post to feed", desc: fmt.Sprintf("Post one short item to a project's feed, as Operator (at most %d a turn): a note, a reminder, a list. Plain text only: no link, URL, domain name, email address or HTML of any kind. Posting with the same key replaces your earlier item.", opMaxPosts),
 			params: map[string]any{"project": opProjectArg,
@@ -192,49 +187,36 @@ func opTools() []opTool {
 				"labels":   map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "At most 6 tags, each at most 24 characters"},
 				"key":      str("Optional: a stable key (a-z, 0-9, . _ / -) so posting again replaces the item"),
 				"due":      str("Reminders only: \"YYYY-MM-DD HH:MM\""),
-				"tz":       str("Reminders only: the time zone name, e.g. Europe/Berlin (default: the server's)")}, required: []string{"kind", "title"},
+				"tz":       str("Reminders only: the time zone name, e.g. Europe/Berlin (default: the server's)")}, required: []string{"project", "kind", "title"},
 			run: opFeedPost},
 		{name: "feed_dismiss", title: "Dismiss feed item", desc: "Dismiss one of your own feed items (by its id or the key you posted it with).",
-			params: map[string]any{"project": opProjectArg, "item": str("The item's id (fi_…) or key")}, required: []string{"item"}, run: opFeedDismiss},
-		{name: "propose", title: "Propose", desc: "Propose a change for the user to approve or deny: it shows as a card with the change as the server will apply it. Nothing changes until the user approves, and you can't approve it. At most 2 of yours wait at a time. Kinds and their fields: " + opProposalHelp(),
+			params: map[string]any{"project": opProjectArg, "item": str("The item's id (fi_…) or key")}, required: []string{"project", "item"}, run: opFeedDismiss},
+		{name: "propose", title: "Propose", desc: "Propose a change for the user to approve or deny: it shows as a card with the change as the server will apply it. Nothing changes until the user approves, and you can't approve it. At most " + strconv.Itoa(opMaxWaiting) + " of yours wait at a time. Kinds and their fields: " + opProposalHelp(),
 			params: map[string]any{"kind": opEnum("The kind of change", opProposable()...),
-				"target": str("What it changes: a model id, project id (pj_…), machine id, automation id or chat id (t…), as the kind says"),
+				"target": str("What it changes: a model id, project id (pj_…), machine id, automation id, chat id (t…) or question id (from waiting_on_you), as the kind says"),
 				"value":  str("The new value, as the kind says: text, a number, or an object or list written as JSON"),
 				"note":   str("Why, in one line of plain text (at most 200 characters): shown on the card as yours")}, required: []string{"kind", "target", "note"},
 			run: opPropose},
 	}
 }
 
-// opToolByName is a tool offered in a scope.
-func opToolByName(name, scope string) (opTool, bool) {
+// opToolByName is a tool.
+func opToolByName(name string) (opTool, bool) {
 	for _, t := range opTools() {
-		if t.name == name && opOffered(t, scope) {
+		if t.name == name {
 			return t, true
 		}
 	}
 	return opTool{}, false
 }
 
-func opOffered(t opTool, scope string) bool {
-	switch t.scope {
-	case opProjectScope:
-		return scope != ""
-	case opServerScope:
-		return scope == ""
-	}
-	return true
-}
-
-// opToolTitle is the line for a call of a tool that isn't offered.
+// opToolTitle is the line for a call of a tool there isn't.
 func opToolTitle(name string) string { return "Unknown tool · " + clip(oneLine(name, 200), 40) }
 
-// opToolDefs are the tools as the model is given them, for a scope.
-func opToolDefs(scope string) []llm.Tool {
+// opToolDefs are the tools as the model is given them.
+func opToolDefs() []llm.Tool {
 	var out []llm.Tool
 	for _, t := range opTools() {
-		if !opOffered(t, scope) {
-			continue
-		}
 		params := t.params
 		if params == nil {
 			params = map[string]any{}
@@ -246,28 +228,21 @@ func opToolDefs(scope string) []llm.Tool {
 }
 
 // opToolsTokens is about what the tools' definitions take of the context.
-func opToolsTokens(scope string) int64 {
+func opToolsTokens() int64 {
 	var n int64
-	for _, t := range opToolDefs(scope) {
+	for _, t := range opToolDefs() {
 		n += estimateTokensText(t.Name+t.Description+string(t.Schema)) + 8
 	}
 	return n
 }
 
-// ---------- scope ----------
+// ---------- what a call is about ----------
 
-// project is the project a call is about: the argument, which must be the conversation's
-// project in a project conversation (where it may be left out), and is needed in a server one.
+// project is the project a call names.
 func (c *opCallCtx) project(a opArgs) (*store.Project, error) {
 	id := a.str("project")
-	if c.c.Scope != "" {
-		if id != "" && id != c.c.Scope {
-			return nil, c.otherProject()
-		}
-		id = c.c.Scope
-	}
 	if id == "" {
-		return nil, errors.New("this is a server conversation: name the project (its id, pj_…, from list_projects)")
+		return nil, errors.New("name the project (its id, pj_…, from list_projects)")
 	}
 	p, err := c.e.st.Project(id)
 	if err != nil {
@@ -276,10 +251,9 @@ func (c *opCallCtx) project(a opArgs) (*store.Project, error) {
 	return p, nil
 }
 
-// optionalProject is the project a call is limited to: the conversation's, else the argument's
-// ("" in a server conversation without one: every project).
+// optionalProject is the project a call is limited to ("" every project).
 func (c *opCallCtx) optionalProject(a opArgs) (string, error) {
-	if c.c.Scope == "" && a.str("project") == "" {
+	if a.str("project") == "" {
 		return "", nil
 	}
 	p, err := c.project(a)
@@ -289,11 +263,7 @@ func (c *opCallCtx) optionalProject(a opArgs) (string, error) {
 	return p.ID, nil
 }
 
-func (c *opCallCtx) otherProject() error {
-	return fmt.Errorf("this conversation is about %s only: for another project, the user opens a conversation there", c.e.projectLabel(c.c.Scope))
-}
-
-// chat is a chat a call may read: one of the conversation's project in a project conversation.
+// chat is the chat a call names.
 func (c *opCallCtx) chat(id string) (*store.Thread, error) {
 	if id == "" {
 		return nil, errors.New("name the chat (its id, t…, from list_chats)")
@@ -302,20 +272,27 @@ func (c *opCallCtx) chat(id string) (*store.Thread, error) {
 	if err != nil {
 		return nil, fmt.Errorf("no chat %q", id)
 	}
-	if c.c.Scope != "" && t.ProjectID != c.c.Scope {
-		return nil, c.otherProject()
-	}
 	return t, nil
 }
-
-// inScope: a record of this project is one the conversation may see.
-func (c *opCallCtx) inScope(projectID string) bool { return c.c.Scope == "" || projectID == c.c.Scope }
 
 func opChatRef(t *store.Thread) []store.OpRef {
 	return []store.OpRef{{ProjectID: t.ProjectID, ChatID: t.ID}}
 }
 
 func opProjectRef(id string) []store.OpRef { return []store.OpRef{{ProjectID: id}} }
+
+// opProjectRefs is a ref for each project a result shows.
+type opProjectRefs map[string]bool
+
+func (r opProjectRefs) refs() []store.OpRef {
+	var out []store.OpRef
+	for _, id := range slices.Sorted(maps.Keys(r)) {
+		if id != "" {
+			out = append(out, store.OpRef{ProjectID: id})
+		}
+	}
+	return out
+}
 
 // opTime writes a time for the model: the server's local time, to the minute.
 func opTime(ms int64) string {
@@ -340,10 +317,11 @@ type opArea struct {
 func opHealthCheck(c *opCallCtx, _ opArgs) opResult {
 	began := time.Now()
 	e := c.e
-	areas := []opArea{e.opHealthServer(), e.opHealthMachines(), e.opHealthModels(), e.opHealthAgents(c.c.Scope), e.opHealthAutomations(c.c.Scope), e.opHealthBackups()}
+	automations, failing := e.opHealthAutomations()
+	areas := []opArea{e.opHealthServer(), e.opHealthMachines(), e.opHealthModels(), e.opHealthAgents(), automations, e.opHealthBackups()}
 	took := time.Since(began).Milliseconds()
-	e.opEmit(c.c.ID, c.c.Scope, "op_health", map[string]any{"areas": areas, "took_ms": took}, false)
-	return opResult{view: map[string]any{"areas": areas, "note": "The user sees this as a health card."}}
+	e.opEmit(c.c.ID, c.c.Scope, "op_health", map[string]any{"areas": areas, "took_ms": took}, false, failing...)
+	return opResult{view: map[string]any{"areas": areas, "note": "The user sees this as a health card."}, refs: failing}
 }
 
 func (e *Engine) opHealthServer() opArea {
@@ -438,8 +416,8 @@ func (e *Engine) opHealthModels() opArea {
 	return a
 }
 
-func (e *Engine) opHealthAgents(scope string) opArea {
-	ts, err := e.st.Threads(scope)
+func (e *Engine) opHealthAgents() opArea {
+	ts, err := e.st.Threads("")
 	if err != nil {
 		return opArea{Area: "agents", Level: "bad", Text: "The chats couldn't be read: " + err.Error()}
 	}
@@ -509,26 +487,27 @@ func (e *Engine) opWaitsForMachine(t *store.Thread, fits map[string]bool) bool {
 	return !ok
 }
 
-func (e *Engine) opHealthAutomations(scope string) opArea {
-	xs, err := e.Automations(scope)
+// opHealthAutomations: with the projects whose automations it names.
+func (e *Engine) opHealthAutomations() (opArea, []store.OpRef) {
+	xs, err := e.Automations("")
 	if err != nil {
-		return opArea{Area: "automations", Level: "bad", Text: "The automations couldn't be read: " + err.Error()}
+		return opArea{Area: "automations", Level: "bad", Text: "The automations couldn't be read: " + err.Error()}, nil
 	}
-	on, failing := 0, []string{}
+	on, failing, of := 0, []string{}, opProjectRefs{}
 	for _, x := range xs {
 		if !x.Enabled {
 			continue
 		}
 		on++
 		if x.Failing {
-			failing = append(failing, x.Name)
+			failing, of[x.ProjectID] = append(failing, x.Name), true
 		}
 	}
 	a := opArea{Area: "automations", Level: "ok", Text: fmt.Sprintf("%d on", on)}
 	if len(failing) > 0 {
 		a.Level, a.Text = "warn", a.Text+"; last run failed: "+strings.Join(failing, ", ")
 	}
-	return a
+	return a, of.refs()
 }
 
 func (e *Engine) opHealthBackups() opArea {
@@ -568,7 +547,13 @@ func opServerLog(c *opCallCtx, a opArgs) opResult {
 	if g := a.str("grep"); g != "" {
 		title += " · " + clip(oneLine(g, 200), 40)
 	}
-	return opResult{view: b.String(), title: title}
+	of := opProjectRefs{} // (any project's text may be in the log)
+	if ps, err := c.e.st.Projects(); err == nil {
+		for _, p := range ps {
+			of[p.ID] = true
+		}
+	}
+	return opResult{view: b.String(), title: title, refs: of.refs()}
 }
 
 // ---------- chats ----------
@@ -609,8 +594,10 @@ func opListChats(c *opCallCtx, a opArgs) opResult {
 	from := (page - 1) * opListPage
 	rows := []opChatRow{}
 	names := map[string]string{}
+	of := opProjectRefs{pid: true}
 	for i := from; i < len(ts) && i < from+opListPage; i++ {
 		name := ""
+		of[ts[i].ProjectID] = true
 		if pid == "" {
 			if _, ok := names[ts[i].ProjectID]; !ok {
 				names[ts[i].ProjectID] = c.e.projectLabel(ts[i].ProjectID) + " (" + ts[i].ProjectID + ")"
@@ -627,11 +614,7 @@ func opListChats(c *opCallCtx, a opArgs) opResult {
 	if pid != "" {
 		title += " · " + c.e.projectLabel(pid)
 	}
-	var refs []store.OpRef
-	if pid != "" {
-		refs = opProjectRef(pid)
-	}
-	return opResult{view: out, title: title, refs: refs}
+	return opResult{view: out, title: title, refs: of.refs()}
 }
 
 type opChatView struct {
@@ -1033,7 +1016,7 @@ func opListProjects(c *opCallCtx, _ opArgs) opResult {
 	if err != nil {
 		return opResult{err: err}
 	}
-	ts, _ := c.e.st.Threads(c.c.Scope)
+	ts, _ := c.e.st.Threads("")
 	chats, running := map[string]int{}, map[string]int{}
 	for _, t := range ts {
 		if !t.Archived {
@@ -1043,13 +1026,12 @@ func opListProjects(c *opCallCtx, _ opArgs) opResult {
 			running[t.ProjectID]++
 		}
 	}
-	out := []opProjectRow{}
+	out, of := []opProjectRow{}, opProjectRefs{}
 	for _, p := range ps {
-		if c.inScope(p.ID) {
-			out = append(out, opProjectRow{ID: p.ID, Name: p.Name, DefaultModel: p.DefaultModel, AgentModel: p.DefaultAgentModel, Chats: chats[p.ID], Running: running[p.ID]})
-		}
+		out = append(out, opProjectRow{ID: p.ID, Name: p.Name, DefaultModel: p.DefaultModel, AgentModel: p.DefaultAgentModel, Chats: chats[p.ID], Running: running[p.ID]})
+		of[p.ID] = true
 	}
-	return opResult{view: out}
+	return opResult{view: out, refs: of.refs()}
 }
 
 type opProjectView struct {
@@ -1220,18 +1202,17 @@ func opMachineStorage(c *opCallCtx, a opArgs) opResult {
 		return opResult{err: err, title: "Machine storage · " + m.Name}
 	}
 	gb := func(n int64) string { return opGB(uint64(max(n, 0))) }
-	projects := []string{}
+	projects, of := []string{}, opProjectRefs{}
 	for _, p := range r.Projects {
-		if c.inScope(p.ID) {
-			projects = append(projects, fmt.Sprintf("%s (%s): %s", p.Name, p.ID, gb(p.Size)))
-		}
+		projects = append(projects, fmt.Sprintf("%s (%s): %s", p.Name, p.ID, gb(p.Size)))
+		of[p.ID] = true
 	}
 	v := map[string]any{"machine": m.Name, "taken": r.Taken, "partial": r.Partial,
 		"disk":   map[string]any{"total": opGB(r.Disk.Total), "used": opGB(r.Disk.Used), "free": opGB(r.Disk.Free)},
 		"totals": map[string]any{"images": gb(r.Totals.Images), "build_cache": gb(r.Totals.BuildCache), "projects": gb(r.Totals.Projects), "chats": gb(r.Totals.Chats), "other": gb(r.Totals.Other), "resources": gb(r.Totals.Resources), "reclaimable": gb(r.Totals.Reclaimable), "tidy": gb(r.Totals.Tidy)},
 		"images": len(r.Images), "projects": projects,
 		"clean_up": "Settings → Machines → " + m.Name + " → Storage"}
-	return opResult{view: v, title: "Machine storage · " + m.Name}
+	return opResult{view: v, title: "Machine storage · " + m.Name, refs: of.refs()}
 }
 
 // ---------- automations ----------
@@ -1263,8 +1244,9 @@ func opListAutomations(c *opCallCtx, a opArgs) opResult {
 	if err != nil {
 		return opResult{err: err}
 	}
-	out := []opAutomationRow{}
+	out, of := []opAutomationRow{}, opProjectRefs{pid: true}
 	for _, x := range xs {
+		of[x.ProjectID] = true
 		r := opAutomationRow{ID: x.ID, Project: x.ProjectID, Name: x.Name, Task: clip(x.Task, 200), When: cmp.Or(x.Describe, x.Cron), TZ: x.TZ,
 			Model: x.Model, Mode: x.Mode, Enabled: x.Enabled, Failing: x.Failing, Running: x.RunningThread}
 		if l := x.Last; l != nil {
@@ -1272,21 +1254,14 @@ func opListAutomations(c *opCallCtx, a opArgs) opResult {
 		}
 		out = append(out, r)
 	}
-	var refs []store.OpRef
-	if pid != "" {
-		refs = opProjectRef(pid)
-	}
-	return opResult{view: out, refs: refs}
+	return opResult{view: out, refs: of.refs()}
 }
 
-// automation is an automation the conversation may see.
+// automation is the automation a call names.
 func (c *opCallCtx) automation(id string) (*store.Automation, error) {
 	x, err := c.e.st.Automation(id)
 	if err != nil {
 		return nil, fmt.Errorf("no automation %q", id)
-	}
-	if !c.inScope(x.ProjectID) {
-		return nil, c.otherProject()
 	}
 	return x, nil
 }
@@ -1341,11 +1316,9 @@ func opUsageReport(c *opCallCtx, a opArgs) opResult {
 	out := []row{}
 	var cost float64
 	var tokens int64
-	names := map[string]string{}
+	names, of := map[string]string{}, opProjectRefs{}
 	for _, u := range us {
-		if !c.inScope(u.ProjectID) || (c.c.Scope != "" && u.Operator) {
-			continue
-		}
+		of[u.ProjectID] = true
 		name := "Operator"
 		if !u.Operator {
 			if _, ok := names[u.ProjectID]; !ok {
@@ -1359,7 +1332,7 @@ func opUsageReport(c *opCallCtx, a opArgs) opResult {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].Cost > out[j].Cost })
 	return opResult{view: map[string]any{"days": days, "rows": out, "total_cost_usd": cost, "total_tokens": tokens, "note": "Costs use the models' prices as set (0 for a model without prices)."},
-		title: fmt.Sprintf("Usage · %d days", days)}
+		title: fmt.Sprintf("Usage · %d days", days), refs: of.refs()}
 }
 
 // ---------- what waits ----------
@@ -1379,32 +1352,39 @@ func opWaitingOnYou(c *opCallCtx, a opArgs) opResult {
 		Chat    string `json:"chat"`
 		Kind    string `json:"kind"`
 		Asked   string `json:"asked"`
-		Text    string `json:"text,omitempty"` // a project conversation's only
+		Text    string `json:"text,omitempty"`
+		// Options: a question's choices, one of which answers it unless Free
+		Options []string `json:"options,omitempty"`
+		Free    bool     `json:"free_answer,omitempty"`
+		Yours   bool     `json:"you_can_answer,omitempty"` // with propose answer_question
 	}
-	out := []item{}
+	out, of := []item{}, opProjectRefs{pid: true}
 	for _, it := range items {
 		if pid != "" && it.ProjectID != pid {
 			continue
 		}
 		v := item{ID: it.ID, Project: it.ProjectID, Chat: it.ThreadID, Kind: it.Kind, Asked: opTime(it.Created)}
-		if c.c.Scope != "" {
-			v.Text = clip(oneLine(it.Body, 4*opInboxBody), opInboxBody)
+		of[it.ProjectID] = true
+		v.Text = clip(oneLine(it.Body, 4*opInboxBody), opInboxBody)
+		if opAnswerable(&it) == nil {
+			ask := opAskOf(&it)
+			v.Yours, v.Free = true, ask.AllowOther || len(ask.Options) == 0
+			for _, o := range ask.Options {
+				v.Options = append(v.Options, o.Label)
+			}
 		}
 		out = append(out, v)
 	}
 	props, _ := c.e.st.OpProposals(store.OpWaiting)
 	mine := []string{}
 	for _, p := range props {
-		if c.inScope(p.Scope) {
+		if pid == "" || p.TargetProject == pid {
 			mine = append(mine, p.ID+": "+p.Title)
+			of[p.TargetProject] = true
 		}
 	}
-	var refs []store.OpRef
-	if pid != "" {
-		refs = opProjectRef(pid)
-	}
 	return opResult{view: map[string]any{"questions_and_approvals": out, "operator_proposals_waiting": mine,
-		"note": "The user answers questions in their chat (switchboard:chat/<id>)."}, refs: refs}
+		"note": "The user answers these in their chat (switchboard:chat/<id>); a question marked you_can_answer, you may propose an answer to when they tell you what it is."}, refs: of.refs()}
 }
 
 // ---------- the user guide ----------
@@ -1536,9 +1516,6 @@ func opReadFeedItem(c *opCallCtx, a opArgs) opResult {
 	it, err := c.e.st.FeedItemByID(a.str("item"))
 	if err != nil {
 		return opFail("no feed item %q", a.str("item"))
-	}
-	if !c.inScope(it.ProjectID) {
-		return opResult{err: c.otherProject()}
 	}
 	v := map[string]any{"id": it.ID, "kind": it.Kind, "severity": it.Severity, "title": it.Title, "body": it.Body, "labels": it.Labels,
 		"source": it.Source, "chat": it.ThreadID, "due": opTime(it.Due), "read": it.Read, "pinned": it.Pinned, "dismissed": it.Dismissed, "updated": opTime(it.Updated)}

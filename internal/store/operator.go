@@ -14,12 +14,15 @@ import (
 // Operator keeps nothing in the chats' tables: no thread, event, mailbox or inbox row, so no
 // path that wakes, places, lists or sweeps chats can meet one of its ids. Its own tables:
 //
-//	op_conversations  a conversation: its scope (a project, or "" for the server), title, the
+//	op_conversations  a conversation: its scope ("" for every project; a project's id only on
+//	                  those from before Operator was one chat, which are read-only), title, the
 //	                  chat it was opened about, whether a turn runs, its summary of older turns
 //	op_events         its transcript, in the chat event envelope (thread_id the conversation,
 //	                  project_id its scope), with an id sequence of its own (GET /operator/stream)
 //	op_messages       the conversation as its model is sent it (llm.Message JSON)
-//	op_queue          messages sent while a turn ran, taken by the next turn
+//	op_queue          messages sent while a turn ran, taken by the next turn, and the news of
+//	                  followed chats that starts one
+//	op_follows        the chats a conversation gave work to and hears back from (operatorfollow.go)
 //	op_refs           the projects and chats each stored tool result came from, so their deletion
 //	                  reaches them (OpForget…)
 //	op_proposals      its change cards: the exact change the server applies when the user approves
@@ -73,7 +76,7 @@ CREATE INDEX IF NOT EXISTS op_audit_project ON op_audit(target_project) WHERE ta
 // OpConversation is one of Operator's conversations.
 type OpConversation struct {
 	ID        string `json:"id"`
-	Scope     string `json:"scope"`      // a project id, or "" for the server
+	Scope     string `json:"scope"`      // "": every project (a project id: an old, read-only one)
 	ScopeName string `json:"scope_name"` // the project's name, "Server" (filled by the engine)
 	Title     string `json:"title"`      // the first message, clipped
 	Created   int64  `json:"created"`
@@ -81,25 +84,34 @@ type OpConversation struct {
 	Chat      string `json:"chat,omitempty"` // the chat it was opened about
 	Running   bool   `json:"running"`        // a turn is under way
 	Waiting   int    `json:"waiting"`        // its proposals waiting for an answer
+	// Origin: the project an app opened it from (OriginName, filled by the engine)
+	Origin     string `json:"origin,omitempty"`
+	OriginName string `json:"origin_name,omitempty"`
+	ReadOnly   bool   `json:"read_only"` // from before Operator was one chat: no new messages
+	// Following: the chats it hears back from; Paused: their news waits for the user, since it
+	// started as many turns by itself as it may (both filled by the engine)
+	Following []OpFollow `json:"following"`
+	Paused    bool       `json:"following_paused"`
+	Wakes     int        `json:"-"` // turns its followed chats started since the user last spoke
 	// Summary: its older user and assistant turns, summarised (never tool output); SummaryTo:
 	// the last op_messages id it covers. The model is sent the summary, then what came after.
 	Summary   string `json:"-"`
 	SummaryTo int64  `json:"-"`
 }
 
-const opConvCols = `id,scope,title,chat,running,summary,summary_to,created,updated,
+const opConvCols = `id,scope,title,chat,running,summary,summary_to,created,updated,origin,wakes,
 	(SELECT COUNT(*) FROM op_proposals p WHERE p.conversation_id=op_conversations.id AND p.state='waiting')`
 
 func scanOpConversation(sc interface{ Scan(...any) error }) (*OpConversation, error) {
 	var c OpConversation
 	var running int
-	if err := sc.Scan(&c.ID, &c.Scope, &c.Title, &c.Chat, &running, &c.Summary, &c.SummaryTo, &c.Created, &c.Updated, &c.Waiting); err != nil {
+	if err := sc.Scan(&c.ID, &c.Scope, &c.Title, &c.Chat, &running, &c.Summary, &c.SummaryTo, &c.Created, &c.Updated, &c.Origin, &c.Wakes, &c.Waiting); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
 		return nil, err
 	}
-	c.Running = running == 1
+	c.Running, c.ReadOnly, c.Following = running == 1, c.Scope != "", []OpFollow{}
 	return &c, nil
 }
 
@@ -108,9 +120,9 @@ func (s *Store) CreateOpConversation(c *OpConversation) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	c.ID, c.Created = NewID("op_"), now()
-	c.Updated = c.Created
-	_, err := s.db.Exec(`INSERT INTO op_conversations(id,scope,title,chat,created,updated) VALUES(?,?,?,?,?,?)`,
-		c.ID, c.Scope, c.Title, c.Chat, c.Created, c.Updated)
+	c.Updated, c.ReadOnly, c.Following = c.Created, c.Scope != "", []OpFollow{}
+	_, err := s.db.Exec(`INSERT INTO op_conversations(id,scope,title,chat,created,updated,origin) VALUES(?,?,?,?,?,?,?)`,
+		c.ID, c.Scope, c.Title, c.Chat, c.Created, c.Updated, c.Origin)
 	return err
 }
 
@@ -202,7 +214,7 @@ func (s *Store) DeleteOpConversations(ids []string) (cancelled []OpProposal, err
 			return nil, err
 		}
 	}
-	for _, t := range []string{"op_events", "op_messages", "op_queue", "op_refs", "op_proposals"} {
+	for _, t := range []string{"op_events", "op_messages", "op_queue", "op_refs", "op_follows", "op_proposals"} {
 		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE `+where, args...); err != nil {
 			return nil, err
 		}
@@ -424,6 +436,7 @@ func (s *Store) OpMessages(conv string, after int64) ([]OpMessage, error) {
 type OpQueued struct {
 	Text string
 	Chat string // the chat the conversation was opened about, with its first message
+	Wake bool   // news of followed chats, not the user's message (one held goes only with others)
 	TS   int64
 }
 
@@ -436,7 +449,7 @@ func (s *Store) QueueOpMessage(conv string, m OpQueued, max int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	var convs, waiting int
-	if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM op_conversations WHERE id=?1), (SELECT COUNT(*) FROM op_queue WHERE conversation_id=?1)`, conv).Scan(&convs, &waiting); err != nil {
+	if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM op_conversations WHERE id=?1), (SELECT COUNT(*) FROM op_queue WHERE conversation_id=?1 AND wake=0)`, conv).Scan(&convs, &waiting); err != nil {
 		return err
 	}
 	switch {
@@ -458,21 +471,24 @@ func (s *Store) TakeOpQueue(conv string) ([]OpQueued, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT text,chat,ts FROM op_queue WHERE conversation_id=? ORDER BY id`, conv)
+	rows, err := tx.Query(`SELECT text,chat,wake,ts FROM op_queue WHERE conversation_id=? ORDER BY id`, conv)
 	if err != nil {
 		return nil, err
 	}
 	var out []OpQueued
+	ready := false // (held news alone starts no turn: QueueOpNews)
 	for rows.Next() {
 		var m OpQueued
-		if err := rows.Scan(&m.Text, &m.Chat, &m.TS); err != nil {
+		var wake int
+		if err := rows.Scan(&m.Text, &m.Chat, &wake, &m.TS); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		m.Wake, ready = wake > 0, ready || wake < 2
 		out = append(out, m)
 	}
 	rows.Close()
-	if err := rows.Err(); err != nil {
+	if err := rows.Err(); err != nil || !ready {
 		return nil, err
 	}
 	if _, err := tx.Exec(`DELETE FROM op_queue WHERE conversation_id=?`, conv); err != nil {
@@ -507,6 +523,8 @@ type OpChange struct {
 	Label  string `json:"label"`
 	Before string `json:"before"`
 	After  string `json:"after"`
+	// Text: After is a text the user is to read whole (a message, a task), not a value
+	Text bool `json:"text,omitempty"`
 }
 
 // OpProposal is one of Operator's change cards. Everything but Note is the server's own text,
@@ -526,6 +544,10 @@ type OpProposal struct {
 	Created        int64      `json:"created"`
 	Expires        int64      `json:"expires"`
 	Resolved       int64      `json:"resolved"`
+	// Confirm: approving it needs a second Owner device (filled by the engine, not stored)
+	Confirm bool `json:"confirm"`
+	// Chat: the chat its approval started or gave work to ("" none)
+	Chat string `json:"chat,omitempty"`
 	// Scope: its conversation's; TargetProject: the project what it changes belongs to ("" for
 	// none: a model, a machine, the server); Plan: the exact change (core's); Told: Operator was
 	// told how it ended
@@ -535,14 +557,14 @@ type OpProposal struct {
 	Told          bool            `json:"-"`
 }
 
-const opPropCols = `id,conversation_id,scope,kind,title,target_type,target_id,target_name,target_project,changes,effects,warning,note,plan,state,error,told,created,expires,resolved`
+const opPropCols = `id,conversation_id,scope,kind,title,target_type,target_id,target_name,target_project,changes,effects,warning,note,plan,state,error,told,created,expires,resolved,chat`
 
 func scanOpProposal(sc interface{ Scan(...any) error }) (*OpProposal, error) {
 	var p OpProposal
 	var changes, effects, plan string
 	var told int
 	if err := sc.Scan(&p.ID, &p.ConversationID, &p.Scope, &p.Kind, &p.Title, &p.Target.Type, &p.Target.ID, &p.Target.Name, &p.TargetProject,
-		&changes, &effects, &p.Warning, &p.Note, &plan, &p.State, &p.Error, &told, &p.Created, &p.Expires, &p.Resolved); err != nil {
+		&changes, &effects, &p.Warning, &p.Note, &plan, &p.State, &p.Error, &told, &p.Created, &p.Expires, &p.Resolved, &p.Chat); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
 		}
@@ -610,7 +632,7 @@ func (s *Store) AddOpProposal(p *OpProposal, maxWaiting int) error {
 	p.ID, p.State, p.Created = NewID("opp_"), OpWaiting, now()
 	changes, _ := json.Marshal(p.Changes)
 	effects, _ := json.Marshal(p.Effects)
-	if _, err := tx.Exec(`INSERT INTO op_proposals(`+opPropCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+	if _, err := tx.Exec(`INSERT INTO op_proposals(`+opPropCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'')`,
 		p.ID, p.ConversationID, p.Scope, p.Kind, p.Title, p.Target.Type, p.Target.ID, p.Target.Name, p.TargetProject,
 		string(changes), string(effects), p.Warning, p.Note, string(p.Plan), p.State, p.Error, 0, p.Created, p.Expires, 0); err != nil {
 		return err
@@ -648,10 +670,20 @@ func (s *Store) MarkOpTold(ids []string) error {
 	return err
 }
 
+// SetOpEffects rewrites what a proposal's card says it does.
+func (s *Store) SetOpEffects(id string, effects []string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	raw, _ := json.Marshal(effects)
+	_, err := s.db.Exec(`UPDATE op_proposals SET effects=? WHERE id=?`, string(raw), id)
+	return err
+}
+
 // ResolveOpProposal ends a waiting proposal: state, with errText for a failure, and an audit
 // row of the answer ("approve", "deny", or "" when the server ended it). ErrConflict: it isn't
-// waiting any more. It returns the proposal as it is now.
-func (s *Store) ResolveOpProposal(id, state, answer, errText string) (*OpProposal, error) {
+// waiting any more. chat: the chat it started or gave work to ("" none). It returns the
+// proposal as it is now.
+func (s *Store) ResolveOpProposal(id, state, answer, errText, chat string) (*OpProposal, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
@@ -659,7 +691,7 @@ func (s *Store) ResolveOpProposal(id, state, answer, errText string) (*OpProposa
 		return nil, err
 	}
 	defer tx.Rollback()
-	res, err := tx.Exec(`UPDATE op_proposals SET state=?, error=?, resolved=? WHERE id=? AND state='waiting'`, state, errText, now(), id)
+	res, err := tx.Exec(`UPDATE op_proposals SET state=?, error=?, resolved=?, chat=? WHERE id=? AND state='waiting'`, state, errText, now(), chat, id)
 	if err != nil {
 		return nil, err
 	}
@@ -736,18 +768,27 @@ func (s *Store) OpTokensSince(since int64) (int64, error) {
 const (
 	opRemovedProject = "Removed: its project was deleted."
 	opRemovedChat    = "Removed: its chat was deleted."
+	// opRemovedDrew replaces what Operator wrote in a turn that read one of them
+	opRemovedDrew = "Removed: it drew on a project or chat that was deleted."
 )
 
 // opStub empties the events and messages the refs matching where point to: a tool step keeps
 // its place in the transcript as a "removed" line, a proposal its state as cancelled, a feed post
-// its kind; the model's copy of a tool result is that line too. (In the delete's transaction.)
-func opStub(tx execer, where, note string, args ...any) error {
+// its kind; the model's copy of a tool result is that line too. What Operator wrote in the turns
+// that read them goes as well (opRedactTurns). (In the delete's transaction.)
+func opStub(tx *sql.Tx, where, note string, args ...any) error {
+	if err := opRedactTurns(tx, where, append([]any{note}, args...)); err != nil {
+		return err
+	}
 	for _, q := range []string{
 		`UPDATE op_events SET payload = CASE type
 			WHEN 'tool_call' THEN json_set(payload, '$.title', ?1, '$.input', '', '$.output', '')
 			WHEN 'op_proposal' THEN json_set(payload, '$.title', ?1, '$.target', json_object('type', json_extract(payload, '$.target.type'), 'id', '', 'name', ''),
 				'$.changes', json('[]'), '$.effects', json('[]'), '$.warning', '', '$.note', '',
 				'$.state', CASE json_extract(payload, '$.state') WHEN 'waiting' THEN 'cancelled' ELSE json_extract(payload, '$.state') END)
+			WHEN 'op_conversation' THEN json_remove(json_set(payload, '$.following', json('[]')), '$.origin', '$.origin_name')
+			WHEN 'op_health' THEN json_object('areas', json_array(json_object('area', 'server', 'level', 'ok', 'text', ?1)), 'took_ms', 0)
+			WHEN 'op_news' THEN json_object('chat', '', 'title', '', 'project', '', 'project_name', '', 'news', json_extract(payload, '$.news'))
 			WHEN 'op_feed_post' THEN json_object('item_id', '', 'project_id', '', 'kind', json_extract(payload, '$.kind'), 'title', ?1)
 			ELSE json_object('message', ?1) END
 		WHERE json_valid(payload) AND id IN (SELECT owner FROM op_refs WHERE src='e' AND ` + where + `)`,
@@ -764,7 +805,7 @@ func opStub(tx execer, where, note string, args ...any) error {
 // opForgetChats: chats are being deleted (DeleteThreads' transaction). What Operator stored of
 // them goes, a "removed" line in its place; proposals about them still waiting are cancelled;
 // a conversation opened about one of them forgets it.
-func opForgetChats(tx execer, in string, args []any) error {
+func opForgetChats(tx *sql.Tx, in string, args []any) error {
 	// (the chats' ids are ?2… after the note, opStub's first argument)
 	if err := opStub(tx, "chat_id IN "+numberedIn(len(args), 2), opRemovedChat, args...); err != nil {
 		return err
@@ -772,6 +813,8 @@ func opForgetChats(tx execer, in string, args []any) error {
 	for _, q := range []string{
 		`UPDATE op_proposals SET state='cancelled', resolved=` + nowSQL + `, target_name='' WHERE target_type='chat' AND state='waiting' AND target_id IN ` + in,
 		`UPDATE op_proposals SET target_name='' WHERE target_type='chat' AND target_id IN ` + in,
+		`UPDATE op_proposals SET chat='' WHERE chat IN ` + in,
+		`DELETE FROM op_follows WHERE chat_id IN ` + in,
 		`UPDATE op_conversations SET chat='' WHERE chat IN ` + in,
 		`UPDATE op_events SET payload = json_remove(payload, '$.chat') WHERE type='user_message' AND json_valid(payload) AND json_extract(payload, '$.chat') IN ` + in,
 	} {
@@ -786,12 +829,14 @@ func opForgetChats(tx execer, in string, args []any) error {
 // whole (the engine has stopped their turns); what other conversations stored of it goes, a
 // "removed" line in its place; proposals about it are cancelled and lose its name; the audit
 // forgets it.
-func opForgetProject(tx execer, id string) error {
+func opForgetProject(tx *sql.Tx, id string) error {
 	for _, q := range []string{
 		`DELETE FROM op_events WHERE scope=?1`,
 		`DELETE FROM op_messages WHERE conversation_id IN (SELECT id FROM op_conversations WHERE scope=?1)`,
 		`DELETE FROM op_queue WHERE conversation_id IN (SELECT id FROM op_conversations WHERE scope=?1)`,
 		`DELETE FROM op_refs WHERE conversation_id IN (SELECT id FROM op_conversations WHERE scope=?1)`,
+		`DELETE FROM op_follows WHERE project_id=?1 OR conversation_id IN (SELECT id FROM op_conversations WHERE scope=?1)`,
+		`UPDATE op_conversations SET origin='' WHERE origin=?1`,
 		`DELETE FROM op_proposals WHERE scope=?1`,
 		`DELETE FROM op_audit WHERE target_project=?1 OR conversation_id IN (SELECT id FROM op_conversations WHERE scope=?1)`,
 		`DELETE FROM op_conversations WHERE scope=?1`,
@@ -804,8 +849,9 @@ func opForgetProject(tx execer, id string) error {
 		return err
 	}
 	_, err := tx.Exec(`UPDATE op_proposals SET state=CASE state WHEN 'waiting' THEN 'cancelled' ELSE state END,
-		resolved=CASE state WHEN 'waiting' THEN `+nowSQL+` ELSE resolved END, target_name='', target_id='', target_project=''
-		WHERE target_project=?`, id)
+		resolved=CASE state WHEN 'waiting' THEN `+nowSQL+` ELSE resolved END, target_name='', target_id='', target_project='',
+		title=?, changes='[]', effects='[]', warning='', note='', error='', plan='{}'
+		WHERE target_project=?`, opRemovedProject, id)
 	return err
 }
 

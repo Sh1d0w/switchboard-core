@@ -1694,8 +1694,19 @@ func (e *Engine) AnswerInbox(id, answer string) error {
 // AnswerInboxAlways is AnswerInbox; always, with an approved connected-tool call, also sets
 // that tool to Allow in the project.
 func (e *Engine) AnswerInboxAlways(id, answer string, always bool) error {
+	return e.answerInbox(id, answer, always, "")
+}
+
+// answerInbox: via "" the user's own answer; fromOperator, one Operator wrote and the user
+// approved, to a plain question only (opAnswerable), which reaches the agent as Operator's.
+func (e *Engine) answerInbox(id, answer string, always bool, via string) error {
 	var asked Ask
 	it, err := e.st.AnswerInbox(id, answer, func(it *store.InboxItem, answer string) (string, error) {
+		if via != "" {
+			if err := opAnswerable(it); err != nil {
+				return "", err
+			}
+		}
 		var ask Ask
 		if it.Kind != "question" || len(it.Ask) == 0 || json.Unmarshal(it.Ask, &ask) != nil {
 			return answer, nil
@@ -1722,8 +1733,20 @@ func (e *Engine) AnswerInboxAlways(id, answer string, always bool) error {
 		return err
 	}
 
-	e.Emit(it.ProjectID, it.ThreadID, "answer", map[string]string{"id": it.ID, "question": it.Body, "text": answer}, false)
+	shown := map[string]string{"id": it.ID, "question": it.Body, "text": answer}
+	if via != "" {
+		shown["via"] = via
+	}
+	e.Emit(it.ProjectID, it.ThreadID, "answer", shown, false)
 	_ = e.SetArchived(it.ThreadID, false) // it has work again
+	if via != "" {
+		if err := e.st.PutMail(&store.Mail{ThreadID: it.ThreadID, FromThread: fromOperator, Kind: store.OperatorMail,
+			Body: "The answer to your question.\nQ: " + it.Body + "\nA: " + answer}); err != nil {
+			return err
+		}
+		e.wake(it.ThreadID)
+		return nil
+	}
 	// A Yes to a question about one pull request permits that action on that request alone,
 	// for the turn this answer starts and once (askgrant.go).
 	if err := e.st.PutMail(&store.Mail{ThreadID: it.ThreadID, FromThread: "user", Kind: "answer",

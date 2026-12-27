@@ -176,14 +176,14 @@ func TestOpProposalLifecycle(t *testing.T) {
 	if err := s.AddOpProposal(&OpProposal{ConversationID: "op_gone", Plan: json.RawMessage(`{}`)}, 2); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("for a conversation that's gone: %v, want ErrNotFound", err)
 	}
-	p, err := s.ResolveOpProposal(a.ID, OpApplied, "approve", "")
+	p, err := s.ResolveOpProposal(a.ID, OpApplied, "approve", "", "")
 	if err != nil || p.State != OpApplied || p.Resolved == 0 {
 		t.Fatalf("resolved = %+v, %v", p, err)
 	}
-	if _, err := s.ResolveOpProposal(a.ID, OpDenied, "deny", ""); !errors.Is(err, ErrConflict) {
+	if _, err := s.ResolveOpProposal(a.ID, OpDenied, "deny", "", ""); !errors.Is(err, ErrConflict) {
 		t.Fatalf("answered twice: %v, want ErrConflict", err)
 	}
-	if _, err := s.ResolveOpProposal("opp_none", OpDenied, "deny", ""); !errors.Is(err, ErrNotFound) {
+	if _, err := s.ResolveOpProposal("opp_none", OpDenied, "deny", "", ""); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("no such proposal: %v, want ErrNotFound", err)
 	}
 	audit, err := s.OpAuditOf(a.ID)
@@ -309,7 +309,7 @@ func TestDeleteProjectReachesOperator(t *testing.T) {
 	settings := opEvent(t, s, server, "tool_call", `{"id":"c1","title":"Project settings · Harbor","kind":"operator","status":"completed","input":"{}","output":"Harbor's settings"}`, ref)
 	post := opEvent(t, s, server, "op_feed_post", `{"item_id":"fi_1","project_id":"`+p.ID+`","kind":"reminder","title":"Check Harbor"}`, ref)
 	prop := opProposal(t, s, server, "set_project_effort", "project", p.ID, p.ID)
-	if _, err := s.ResolveOpProposal(prop.ID, OpApplied, "approve", ""); err != nil {
+	if _, err := s.ResolveOpProposal(prop.ID, OpApplied, "approve", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	waiting := opProposal(t, s, server, "set_project_stage", "project", p.ID, p.ID)

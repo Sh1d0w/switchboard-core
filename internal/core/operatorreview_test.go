@@ -153,7 +153,7 @@ func TestOperatorRetryArchived(t *testing.T) {
 	plan.Before["archived"] = "yes"
 	raw, _ := json.Marshal(plan)
 	p.Plan = raw
-	if state, _ := s.e.opApply(ctx, p); state != store.OpStale {
+	if state, _, _ := s.e.opApply(ctx, p); state != store.OpStale {
 		t.Errorf("a retry applied to an archived chat: %s", state)
 	}
 	got, err := s.e.AnswerOperatorProposal(ctx, p.ID, "approve")
@@ -449,7 +449,7 @@ func TestOperatorMachinesCard(t *testing.T) {
 		t.Errorf("the kind's help: %q", help)
 	}
 	for _, name := range []string{"project_settings", "list_machines"} {
-		if tool, ok := opToolByName(name, ""); !ok || !strings.Contains(tool.desc, "ALL") {
+		if tool, ok := opToolByName(name); !ok || !strings.Contains(tool.desc, "ALL") {
 			t.Errorf("%s doesn't say labels are all-of: %q", name, tool.desc)
 		}
 	}
@@ -500,7 +500,7 @@ func TestOperatorModelCardSides(t *testing.T) {
 // machine can run it: its own is offline, or none online carries its project's labels.
 func TestOperatorHealthWaitingForMachine(t *testing.T) {
 	s := newOpSetup(t, KindCompatible)
-	if a := s.e.opHealthAgents(""); a.Level != "ok" || a.Text != "0 running" {
+	if a := s.e.opHealthAgents(); a.Level != "ok" || a.Text != "0 running" {
 		t.Fatalf("nothing waiting: %+v", a)
 	}
 	m, _, err := s.e.st.CreateMachine("pier", []string{"pier"}, 4)
@@ -514,10 +514,8 @@ func TestOperatorHealthWaitingForMachine(t *testing.T) {
 	if err := s.e.st.PutMail(&store.Mail{ThreadID: s.chat.ID, Kind: "user", Body: "run the tests"}); err != nil {
 		t.Fatal(err)
 	}
-	for _, scope := range []string{"", s.p.ID} {
-		if a := s.e.opHealthAgents(scope); a.Level != "warn" || a.Text != "0 running; 1 chat waits for a machine, with messages not delivered" {
-			t.Errorf("scope %q: %+v", scope, a)
-		}
+	if a := s.e.opHealthAgents(); a.Level != "warn" || a.Text != "0 running; 1 chat waits for a machine, with messages not delivered" {
+		t.Errorf("one waiting: %+v", a)
 	}
 	// one not placed yet, whose project needs a label no online machine carries
 	s.p.MachineLabels = []string{"pier"}
@@ -535,7 +533,7 @@ func TestOperatorHealthWaitingForMachine(t *testing.T) {
 	if err := s.e.st.PutMail(&store.Mail{ThreadID: fresh.ID, Kind: "user", Body: "hello"}); err != nil {
 		t.Fatal(err)
 	}
-	a := s.e.opHealthAgents(s.p.ID)
+	a := s.e.opHealthAgents()
 	if a.Level != "warn" || !strings.Contains(a.Text, "2 chats wait for a machine") || strings.Contains(a.Text, "Second") || strings.Contains(a.Text, "Nothing waits here") {
 		t.Errorf("two waiting: %+v", a)
 	}
@@ -551,7 +549,7 @@ func TestOperatorHealthWaitingForMachine(t *testing.T) {
 	if err := s.e.st.PutMail(&store.Mail{ThreadID: free.ID, Kind: "user", Body: "hello"}); err != nil {
 		t.Fatal(err)
 	}
-	if a := s.e.opHealthAgents(other.ID); a.Level != "ok" {
+	if a := s.e.opHealthAgents(); !strings.Contains(a.Text, "2 chats wait for a machine") {
 		t.Errorf("a chat any machine can run: %+v", a)
 	}
 }

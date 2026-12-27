@@ -55,7 +55,7 @@ type opTurnState struct {
 // opTurn runs one turn of a conversation for the messages that were waiting.
 func (e *Engine) opTurn(ctx context.Context, id string, queued []store.OpQueued, r *opRun) {
 	c, err := e.OperatorConversation(id)
-	if err != nil {
+	if err != nil || c.ReadOnly { // (its mask is one project's, the tools' reach is every project's)
 		return
 	}
 	_ = e.st.SetOpRunning(id, true)
@@ -192,6 +192,11 @@ func (t *opTurnState) addMessages(queued []store.OpQueued) error {
 		lead = append(lead, strings.Join(lines, "\n"))
 		defer func() { _ = e.st.MarkOpTold(ids) }()
 	}
+	if t.c.Origin != "" && t.c.SummaryTo == 0 {
+		if before, err := e.st.OpMessages(t.c.ID, 0); err == nil && len(before) == 0 {
+			lead = append(lead, "[Switchboard] The user opened this conversation from the project "+t.c.Origin+": what they ask is most likely about it, unless they name another.")
+		}
+	}
 	ms := make([]*store.OpMessage, 0, len(queued))
 	for i, q := range queued {
 		text := q.Text
@@ -216,7 +221,7 @@ func (t *opTurnState) addMessages(queued []store.OpQueued) error {
 	return nil
 }
 
-// clean masks and scrubs text for the conversation's scope.
+// clean masks and scrubs text for the conversation.
 func (t *opTurnState) clean(s string) string {
 	return ScrubSecrets(t.e.ServerMask(opMaskScope(t.c.Scope))(s))
 }
@@ -227,8 +232,8 @@ func (t *opTurnState) step(ctx context.Context, msgs []llm.Message) (llm.Message
 	defer cancel(nil)
 	idle := time.AfterFunc(opIdleWait, func() { cancel(errOpIdle) })
 	defer idle.Stop()
-	s, err := llm.Turn(sctx, llm.Request{Provider: providerOf(t.pv), Model: t.m.Name, System: t.e.opSystem(t.c),
-		Messages: msgs, Tools: opToolDefs(t.c.Scope), MaxTokens: int(opReserve(t.contextLimit()))})
+	s, err := llm.Turn(sctx, llm.Request{Provider: providerOf(t.pv), Model: t.m.Name, System: t.e.opSystem(),
+		Messages: msgs, Tools: opToolDefs(), MaxTokens: int(opReserve(t.contextLimit())), Effort: t.effort()})
 	if err != nil {
 		return llm.Message{}, "", opCause(sctx, err)
 	}
@@ -301,7 +306,7 @@ func (e *Engine) opShowAnswer(c *store.OpConversation, id string, msg llm.Messag
 		e.opEmit(c.ID, c.Scope, "reasoning", map[string]string{"message_id": id, "text": s}, false)
 	}
 	if msg.Text != "" {
-		e.opEmit(c.ID, c.Scope, "assistant_text", map[string]string{"message_id": id, "text": opPlainLinks(msg.Text, e.opLinkOK(c))}, false)
+		e.opEmit(c.ID, c.Scope, "assistant_text", map[string]string{"message_id": id, "text": opPlainLinks(msg.Text, e.opLinkOK)}, false)
 	}
 }
 
@@ -357,7 +362,7 @@ func (t *opTurnState) unanswered(calls []llm.ToolCall, from int, why string) {
 // and its result as the model got it (clipped); the model gets the result framed as untrusted.
 func (e *Engine) opCall(ctx context.Context, t *opTurnState, call llm.ToolCall) {
 	c := t.c
-	tool, known := opToolByName(call.Name, c.Scope)
+	tool, known := opToolByName(call.Name)
 	title := opToolTitle(call.Name)
 	if known {
 		title = tool.title
@@ -368,7 +373,7 @@ func (e *Engine) opCall(ctx context.Context, t *opTurnState, call llm.ToolCall) 
 	case call.Malformed != "":
 		res.err = fmt.Errorf("the call can't be run: %s", call.Malformed)
 	case !known:
-		res.err = fmt.Errorf("there is no tool %q in this conversation", call.Name)
+		res.err = fmt.Errorf("there is no tool %q", call.Name)
 	default:
 		var args opArgs
 		if err := json.Unmarshal([]byte(call.Args), &args); err != nil {
@@ -425,7 +430,7 @@ func opViewText(v any) string {
 // then the messages since, older tool results as stubs; made to fit the model's context.
 func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 	limit := t.contextLimit()
-	budget := int64(limit) - opReserve(limit) - estimateTokensText(t.e.opSystem(t.c)) - opToolsTokens(t.c.Scope)
+	budget := int64(limit) - opReserve(limit) - estimateTokensText(t.e.opSystem()) - opToolsTokens()
 	for summarised := false; ; summarised = true {
 		c, err := t.e.st.OpConversation(t.c.ID)
 		if err != nil {
@@ -461,11 +466,19 @@ func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 	}
 }
 
-// contextLimit is the context a step may fill: the model's, opContextMax at most (a model that
-// takes a million tokens would be sent them at every step).
+// contextLimit is the context a step may fill: the model's, and at most what the user set (every
+// step resends it).
 func (t *opTurnState) contextLimit() int {
 	limit, _ := t.m.Caps.ContextLimit()
-	return min(limit, opContextMax)
+	return min(limit, cmp.Or(t.e.opContext(), opContextMax))
+}
+
+// effort is the reasoning effort the user set, while the model takes it.
+func (t *opTurnState) effort() string {
+	if v := t.e.st.Setting(opEffortSetting); t.m.Caps.HasEffort(v) {
+		return v
+	}
+	return ""
 }
 
 // opPaired makes every tool call have its result and every result its call, as the vendors
@@ -770,18 +783,9 @@ func groupDigits(n int) string {
 
 // ---------- the system prompt ----------
 
-// opSystem is Operator's system prompt for a conversation: its instructions, then its scope
-// and the date.
-func (e *Engine) opSystem(c *store.OpConversation) string {
-	scope := "This conversation is about the whole server: settings, machines, models, providers, health and usage. " +
-		"It reads no project's chats, transcripts, memory or feed items: for those, the user opens a conversation in that project."
-	if c.Scope != "" {
-		scope = fmt.Sprintf("This conversation is about the project %q (%s): its chats, transcripts, settings, memory and feed, "+
-			"and the server-wide views (models, providers, machines, usage, health). Its tools refuse other projects. "+
-			"You can propose changes to this project only (its settings, automations and chats): a model and a machine are shared by "+
-			"every project, so for those tell the user to ask in a Server conversation, or to change them in Settings.", e.projectLabel(c.Scope), c.Scope)
-	}
-	return prompt("operator") + "\n\n## This conversation\n\n" + scope + "\n\nNow: " + e.now().Format("Monday 2 January 2006, 15:04 MST") + "."
+// opSystem is Operator's system prompt: its instructions, then the date.
+func (e *Engine) opSystem() string {
+	return prompt("operator") + "\n\nNow: " + e.now().Format("Monday 2 January 2006, 15:04 MST") + "."
 }
 
 // ---------- links ----------
@@ -801,7 +805,7 @@ var (
 )
 
 // opPlainLinks makes what Operator wrote safe to render: every link whose target isn't a
-// switchboard: deep link this conversation may show (ok; nil: any) becomes plain text (its
+// switchboard: deep link to something that exists (ok; nil: any) becomes plain text (its
 // label, then the address in parentheses), an image its alt text, a reference definition
 // literal text, and a tag that loads or opens something goes. What is still a link's "](" after
 // that, in a form the patterns don't read (brackets in its label, an address with spaces, a
@@ -872,16 +876,12 @@ func opPartLinks(s string, deep func(string) bool) string {
 	return b.String()
 }
 
-// opLinkOK says which chats a conversation's answers may link to (switchboard:chat/…, and
-// switchboard:draft/…, which puts Operator's text in that chat's composer): only a chat the
-// conversation may read. So a project conversation can't hand what it read to another project's
-// agent, even as a draft the user would have to send. It is asked with the chat's id exactly as
-// the link names it (opDeepLink reads it out of the one form that has it).
-func (e *Engine) opLinkOK(c *store.OpConversation) func(chat string) bool {
-	return func(chat string) bool {
-		t, err := e.st.Thread(chat)
-		return err == nil && (c.Scope == "" || t.ProjectID == c.Scope)
-	}
+// opLinkOK: the chats Operator's answers may link to (switchboard:chat/…, and
+// switchboard:draft/…, which puts its text in that chat's composer) are those that exist. It is
+// asked with the chat's id exactly as the link names it (opDeepLink).
+func (e *Engine) opLinkOK(chat string) bool {
+	_, err := e.st.Thread(chat)
+	return err == nil
 }
 
 // The deep links Operator may write (docs/site/reference/operator.md, "Rendering rules"): these

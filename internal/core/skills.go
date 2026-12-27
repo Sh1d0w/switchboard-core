@@ -710,7 +710,7 @@ func frames(tags ...string) frameTags {
 func (f frameTags) Replace(s string) string { return f.re.ReplaceAllString(s, "‹${1}${2}") }
 
 // skillFrames keep a skill's text inside its frame: text can't close it early or open one.
-var skillFrames = frames("skill", "mcp-result", "mcp-tools", "agent-message", "messages-while-you-work", "switchboard-note", "advisor-advice", "web-results")
+var skillFrames = frames("skill", "mcp-result", "mcp-tools", "agent-message", "operator-message", "messages-while-you-work", "switchboard-note", "advisor-advice", "web-results")
 
 // skillBlock is a skill's instructions as an agent receives them.
 func skillBlock(s *Skill) string {
