@@ -51,7 +51,6 @@ const (
 	castFPS     = 10 // the M record's max_fps
 	castBurst   = 2  // frames at once
 	worldName   = "switchboard-view"
-	callWait    = 3 * time.Second
 	maxTargets  = 1024
 	sawMax      = 256
 	lookupsMax  = 8 // labels looked up at once (a line past them has none)
@@ -77,6 +76,9 @@ type pageTarget struct {
 	sid         string    // the launcher's session on it ("": none yet)
 	world       int64     // the launcher's isolated world there (0: none)
 }
+
+// callWait is how long a command to Chrome may take (tests shrink it).
+var callWait = 3 * time.Second
 
 // browserView is the launcher's view of its browser.
 type browserView struct {

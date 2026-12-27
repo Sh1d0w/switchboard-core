@@ -28,56 +28,74 @@ const log = ` + "`" + log + "`" + `;
 const no = async () => false;
 const out = {};
 fs.writeFileSync(log, "> Task :compile\n");
-setTimeout(() => fs.appendFileSync(log, "> Task :test\nBUILD SUCCESSFUL in 3s\n"), 1500);
-out.file = await waitFor({ file: log, pattern: "BUILD (SUCCESSFUL|FAILED)", timeout_seconds: 10 }, no);
+// (each on its own files, side by side: the waits are real)
+const oneLog = async () => {
+  setTimeout(() => fs.appendFileSync(log, "> Task :test\nBUILD SUCCESSFUL in 3s\n"), 1500);
+  out.file = await waitFor({ file: log, pattern: "BUILD (SUCCESSFUL|FAILED)", timeout_seconds: 10 }, no);
+  // a job still writing the log (it holds it open): the wait runs to its timeout, or a message
+  const writer = spawn("sh", ["-c", "exec 3>>" + log + "; sleep 30"]);
+  await new Promise((r) => setTimeout(r, 300));
+  out.timeout = await waitFor({ file: log, pattern: "never-there", timeout_seconds: 5 }, no);
+  out.mail = await waitFor({ file: log, pattern: "never-there", timeout_seconds: 60 }, async () => true);
+  writer.kill();
+};
 // a port that opens while the wait runs: find a free one, close it, open it again later
-const probe = net.createServer();
-await new Promise((r) => probe.listen(0, "127.0.0.1", r));
-const port = probe.address().port;
-await new Promise((r) => probe.close(r));
-const srv = net.createServer();
-setTimeout(() => srv.listen(port, "127.0.0.1"), 1500);
-out.port = await waitFor({ port, timeout_seconds: 10 }, no);
-srv.close();
+const onePort = async () => {
+  const probe = net.createServer();
+  await new Promise((r) => probe.listen(0, "127.0.0.1", r));
+  const port = probe.address().port;
+  await new Promise((r) => probe.close(r));
+  const srv = net.createServer();
+  setTimeout(() => srv.listen(port, "127.0.0.1"), 1500);
+  out.port = await waitFor({ port, timeout_seconds: 10 }, no);
+  srv.close();
+};
 // a line already in a log written with >> (an earlier run): found, and said to be old
-const old = log + ".old";
-fs.writeFileSync(old, "BUILD FAILED in 9s\n");
-out.old = await waitFor({ file: old, pattern: "BUILD (SUCCESSFUL|FAILED)", timeout_seconds: 5 }, no);
+const oldLine = async () => {
+  const old = log + ".old";
+  fs.writeFileSync(old, "BUILD FAILED in 9s\n");
+  out.old = await waitFor({ file: old, pattern: "BUILD (SUCCESSFUL|FAILED)", timeout_seconds: 5 }, no);
+};
 // a progress bar's carriage returns: the line still matches
-const cr = log + ".cr";
-fs.writeFileSync(cr, "");
-setTimeout(() => fs.appendFileSync(cr, "10%\r50%\r100%\r\nDONE\r\n"), 1200);
-out.cr = await waitFor({ file: cr, pattern: "^DONE$", timeout_seconds: 5 }, no);
+const returns = async () => {
+  const cr = log + ".cr";
+  fs.writeFileSync(cr, "");
+  setTimeout(() => fs.appendFileSync(cr, "10%\r50%\r100%\r\nDONE\r\n"), 1200);
+  out.cr = await waitFor({ file: cr, pattern: "^DONE$", timeout_seconds: 5 }, no);
+};
 // a FIFO isn't waited on
-const fifo = log + ".fifo";
-spawn("mkfifo", [fifo]).on("exit", () => {});
-await new Promise((r) => setTimeout(r, 300));
-out.fifo = await waitFor({ file: fifo, pattern: "x", timeout_seconds: 3 }, no);
-const p = spawn("sleep", ["1.5"]);
-out.pid = await waitFor({ pid: p.pid, timeout_seconds: 10 }, no);
-// a job still writing the log (it holds it open): the wait runs to its timeout, or a message
-const writer = spawn("sh", ["-c", "exec 3>>" + log + "; sleep 30"]);
-await new Promise((r) => setTimeout(r, 300));
-out.timeout = await waitFor({ file: log, pattern: "never-there", timeout_seconds: 5 }, no);
-out.mail = await waitFor({ file: log, pattern: "never-there", timeout_seconds: 60 }, async () => true);
-writer.kill();
-await new Promise((r) => setTimeout(r, 300));
+const aFifo = async () => {
+  const fifo = log + ".fifo";
+  await new Promise((r) => spawn("mkfifo", [fifo]).on("exit", r));
+  out.fifo = await waitFor({ file: fifo, pattern: "x", timeout_seconds: 3 }, no);
+};
+const aProcess = async () => {
+  const p = spawn("sleep", ["1.5"]);
+  out.pid = await waitFor({ pid: p.pid, timeout_seconds: 10 }, no);
+};
 // a job that ended before the wait, without the line (its ERROR: in capitals, a pattern in
 // lower case): said after 10 s, with its last lines and the case hint, as what's seen
-const ended = log + ".ended";
-fs.writeFileSync(ended, "linuxdeploy\nERROR: No such file or directory: false\n");
-out.ended = await waitFor({ file: ended, pattern: "error|failed", timeout_seconds: 60 }, no);
-out.icase = await waitFor({ file: ended, pattern: "error|failed", ignore_case: true, timeout_seconds: 5 }, no);
+const endedBefore = async () => {
+  const ended = log + ".ended";
+  fs.writeFileSync(ended, "linuxdeploy\nERROR: No such file or directory: false\n");
+  out.ended = await waitFor({ file: ended, pattern: "error|failed", timeout_seconds: 60 }, no);
+  out.icase = await waitFor({ file: ended, pattern: "error|failed", ignore_case: true, timeout_seconds: 5 }, no);
+};
 // a job that writes the log during the wait and ends without the line: 3 s after its end
-const during = log + ".during";
-fs.writeFileSync(during, "");
-spawn("sh", ["-c", "exec >>" + during + "; echo compiling; sleep 2; echo ERROR: boom"]);
-out.during = await waitFor({ file: during, pattern: "BUILD", timeout_seconds: 60 }, no);
+const endsDuring = async () => {
+  const during = log + ".during";
+  fs.writeFileSync(during, "");
+  spawn("sh", ["-c", "exec >>" + during + "; echo compiling; sleep 2; echo ERROR: boom"]);
+  out.during = await waitFor({ file: during, pattern: "BUILD", timeout_seconds: 60 }, no);
+};
 // a stale log whose job opens it only later ((a && b > log) &): not taken for ended
-const late = log + ".late";
-fs.writeFileSync(late, "old run: BUILD FAILED\n");
-spawn("sh", ["-c", "sleep 4; echo 'new run: BUILD SUCCESSFUL' > " + late]);
-out.late = await waitFor({ file: late, pattern: "new run", timeout_seconds: 60 }, no);
+const opensLate = async () => {
+  const late = log + ".late";
+  fs.writeFileSync(late, "old run: BUILD FAILED\n");
+  spawn("sh", ["-c", "sleep 4; echo 'new run: BUILD SUCCESSFUL' > " + late]);
+  out.late = await waitFor({ file: late, pattern: "new run", timeout_seconds: 60 }, no);
+};
+await Promise.all([oneLog, onePort, oldLine, returns, aFifo, aProcess, endedBefore, endsDuring, opensLate].map((f) => f()));
 out.none = await waitFor({}, no);
 out.two = await waitFor({ port: 80, pid: 5 }, no);
 out.nopattern = await waitFor({ file: log }, no);

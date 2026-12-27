@@ -372,6 +372,9 @@ func TestControlRefusesTheAgent(t *testing.T) {
 // takes it (a second request 409), I records are done, the request outlives the server's
 // header timeout, and its end hands control back with the keys still held let go.
 func TestControlOverCtlSock(t *testing.T) {
+	was := ctlHeaderWait
+	ctlHeaderWait = time.Second
+	defer func() { ctlHeaderWait = was }()
 	v, f := controlView(t)
 	l := &launcher{view: v}
 	l.open.Store(true)
@@ -417,10 +420,10 @@ func TestControlOverCtlSock(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the key", func() bool { return len(sent(f, from, "Input.dispatchKeyEvent")) == 1 })
-	time.Sleep(11 * time.Second) // (past the server's ReadHeaderTimeout: control is still on)
+	time.Sleep(ctlHeaderWait + 500*time.Millisecond) // (past the server's ReadHeaderTimeout: control is still on)
 	from = mark(f)
 	if err := sidecar.WriteRecord(pw, sidecar.RecInput, msg(n, `[{"type":"down","x":5,"y":5,"button":"left"}]`)); err != nil {
-		t.Fatalf("after 11 s: %v", err)
+		t.Fatalf("after its header wait: %v", err)
 	}
 	waitFor(t, "the press", func() bool { return len(sent(f, from, "Input.dispatchMouseEvent")) == 1 })
 	from = mark(f)

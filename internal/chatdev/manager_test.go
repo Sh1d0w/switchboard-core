@@ -41,6 +41,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	r.m = r.manager()
+	r.m.stopPoll = 5 * time.Millisecond
 	return r
 }
 

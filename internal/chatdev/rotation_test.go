@@ -129,6 +129,7 @@ func TestScreenHubRotation(t *testing.T) {
 		f.Pix = append([]byte(nil), still.Pix...)
 		return f, nil
 	}, 40, 80)
+	h.still = 300 * time.Millisecond
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	pr, pw := io.Pipe()
@@ -167,7 +168,7 @@ func TestScreenHubRotation(t *testing.T) {
 		}
 	}
 	next('F', 2*time.Second)
-	time.Sleep(stillAfter + 1500*time.Millisecond) // (still: polled once a second now)
+	time.Sleep(h.still + 2*h.fast) // (still: polled once a second now)
 	for len(recs) > 0 {
 		<-recs
 	}

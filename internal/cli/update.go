@@ -429,7 +429,10 @@ func (c *countingReader) Read(b []byte) (int, error) {
 	return n, err
 }
 
-// waitForVersion polls /health once a second until the server answers as version.
+// versionPoll is the gap between waitForVersion's looks (tests shrink it).
+var versionPoll = time.Second
+
+// waitForVersion polls /health until the server answers as version.
 func waitForVersion(ctx context.Context, version string) error {
 	c := serverClient(5 * time.Second)
 	deadline := time.Now().Add(serverWait)
@@ -438,7 +441,7 @@ func waitForVersion(ctx context.Context, version string) error {
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
-		case <-time.After(time.Second):
+		case <-time.After(versionPoll):
 		}
 		req, err := http.NewRequestWithContext(ctx, "GET", base+"/api/v1/health", nil)
 		if err != nil {

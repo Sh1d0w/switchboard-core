@@ -600,7 +600,7 @@ func (m *Manager) StopWhy(ctx context.Context, thread, by, why string) error {
 				if ok, _ := m.units.Active(ctx, unit); !ok {
 					break
 				}
-				time.Sleep(300 * time.Millisecond)
+				time.Sleep(m.stopPoll)
 			}
 		}
 		cancel()

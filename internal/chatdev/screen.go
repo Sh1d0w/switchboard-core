@@ -223,10 +223,13 @@ type screenHub struct {
 	captureCalls int           // (tests: how many shots were taken)
 	rot          atomic.Int32  // the guest's display rotation, 0..3 (setRotation)
 	rotChanged   chan struct{} // (one waiting: the capture takes the next frame at once)
+
+	fast, slow, still time.Duration // fastEvery, slowEvery, stillAfter (tests shrink them)
 }
 
 func newScreenHub(s shot, devW, devH int) *screenHub {
-	h := &screenHub{shot: s, devW: devW, devH: devH, now: time.Now, rotChanged: make(chan struct{}, 1)}
+	h := &screenHub{shot: s, devW: devW, devH: devH, now: time.Now, rotChanged: make(chan struct{}, 1),
+		fast: fastEvery, slow: slowEvery, still: stillAfter}
 	h.Hub = sidecar.NewHub(h.capture, h.metaRecord)
 	return h
 }
@@ -321,9 +324,9 @@ func (h *screenHub) capture(ctx context.Context, gen int) {
 				}
 			}
 		}
-		every := fastEvery
-		if h.now().Sub(lastChange) > stillAfter {
-			every = slowEvery
+		every := h.fast
+		if h.now().Sub(lastChange) > h.still {
+			every = h.slow
 		}
 		wait := every - h.now().Sub(t0)
 		if wait < 10*time.Millisecond {
