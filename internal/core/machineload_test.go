@@ -273,6 +273,7 @@ func TestStoppedChatTakenBackStaysStopped(t *testing.T) {
 
 func TestMachineCountsAStoppedChatWithAConsultAtWork(t *testing.T) {
 	e, p, m := loadPool(t)
+	e.consultSeams = &consultSeams{config: (&configLog{}).add} // (no machine answers here: a minute's wait)
 	host, _ := loadChat(t, e, p.ID, m.ID, "sub", "stopped", 0)
 	e.markUserStopped(host.ID, false) // (else the consult's end wakes it)
 	c := &store.Thread{ProjectID: p.ID, ParentID: host.ID, Kind: "sub", Consult: consultHandover}

@@ -22,7 +22,7 @@ STAMP   = v="$$(scripts/version.sh)" && m="$$(go list -m)" &&
 GOBUILD = go build -ldflags "$(LDFLAGS) -X $$m/internal/core.Build=$$v"
 
 .DEFAULT_GOAL := help
-.PHONY: help build start stop restart status logs test smoke dist version
+.PHONY: help build start stop restart status logs test test-fast smoke dist version
 
 help: ## List commands
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  make %-12s %s\n", $$1, $$2}'
@@ -68,10 +68,13 @@ logs: ## Follow the server log
 version: ## Print this build's version
 	@scripts/version.sh
 
-test: ## go vet (also -tags notui), go test, and the scripts' tests
+test-fast: ## The Go tests under a second, without Docker (before a push to a draft)
+	go run ./scripts/shardtest -fast
+
+test: ## go vet (also -tags notui), every Go test, and the scripts' tests
 	go vet ./...
 	go vet -tags notui ./...
-	go test -timeout 30m ./...
+	go run ./scripts/shardtest
 	for t in scripts/*_test.sh; do sh "$$t" || exit 1; done
 
 smoke: ## End-to-end checks against a real model (ENDPOINT=http://localhost:8000/v1)

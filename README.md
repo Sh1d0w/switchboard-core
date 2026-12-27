@@ -329,7 +329,8 @@ You need Go 1.26 or newer (`go.mod` names the toolchain `go1.27.5`, which `go` f
 git clone https://github.com/Sh1d0w/switchboard-core && cd switchboard-core
 make build       # bin/swbctl, stamped with its version (make version prints it)
 make start       # run swbctl serve in the background on 127.0.0.1:7777; make stop, status, logs
-make test        # go vet (also -tags notui), go test ./... and the scripts' tests
+make test-fast   # the Go tests under a second, without Docker
+make test        # go vet (also -tags notui), every Go test and the scripts' tests
 make dist ARCH=arm64                                       # dist/swbctl-linux-arm64, static, as a release builds it
 swbctl setup server box --binary dist/swbctl-linux-arm64   # a development build sets up another CPU with it
 ```

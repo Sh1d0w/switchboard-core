@@ -3,9 +3,7 @@
 A walk through everything the app does, in the order you'd use it. Each step says what you
 should see. It drives the server in this repo through the desktop app, which lives in its own
 repo, [Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard). Automated coverage here:
-`go test -timeout 30m ./...` (`make test`; with Docker, `internal/core` builds the base image
-once before its tests, within 15 minutes: outside the tests' own alarm, though go test's
-kill at `-timeout` + 1 minute counts it) and `scripts/smoke.sh` (32 checks against a real model, including real pushes;
+[the Go tests](#the-automated-tests) and `scripts/smoke.sh` (32 checks against a real model, including real pushes;
 36 with `SMOKE_MACHINE=1`, which adds a second machine). The app's own tests (`bin/test`, the
 transcript benchmark, [pictures of the settings panels](#pictures-of-the-settings-panels)) run
 from its checkout.
@@ -16,6 +14,32 @@ Transcript performance, in the app's checkout: save a long chat's history
 after `bin/test` has built it. It prints the model load, the first frame of opening the chat,
 and per-frame times scrolling it through (300 px a frame), in the tidy and the details view. It
 runs with software rendering, so read it for comparisons, not absolute times.
+
+## The automated tests
+
+| When | Command | What runs |
+|---|---|---|
+| While editing | `go test ./internal/core -run TestName` | What you touched |
+| Before each push to a draft | `make test-fast` | Every Go test under a second, without Docker |
+| Before "ready for review" | `make test` | `go vet`, every Go test, the scripts' tests |
+
+Both `make` commands go through `scripts/shardtest`, which runs four test processes at once (fewer
+when the CPUs, or a container's CPU quota, are fewer) and splits `internal/core` and `runner`
+between them. So a test must not count on another one having run before it, nor on a fixed port or
+path. It lists the tests first and fails when one of them didn't run. As with `go test`, a passing
+result is reused while nothing it read has changed; `go run ./scripts/shardtest -fresh` runs all.
+
+`scripts/shardtest/timings.txt` balances the processes and says which tests take a second or
+more. A test it doesn't have counts as quick, so a new one always runs. When a quick test became
+slow or a slow one quick, `go run ./scripts/shardtest -record` writes it again (all tests, one at
+a time; Docker running, or the Docker tests keep the times they had).
+
+With Docker, the base image is built once before the tests, within 15 minutes. A plain
+`go test -timeout 30m ./...` still runs everything, one test at a time in each package.
+
+CI runs the fast tests on a draft pull request, and everything once it is ready for review: that
+run must pass before merging. One that only changes `docs/` or the top-level `*.md` files gets the
+fast tests and those that read `docs/`. A release runs everything.
 
 ## 0. Start
 
