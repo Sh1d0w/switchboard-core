@@ -44,6 +44,11 @@ func (e *Engine) opFollow(conv, chat string) {
 	}
 	if err != nil {
 		log.Printf("operator: %s: following %s: %v", conv, chat, err)
+		return
+	}
+	select { // (it may have ended before it was followed)
+	case e.op.followed <- conv:
+	default:
 	}
 }
 
@@ -206,6 +211,8 @@ func (e *Engine) RunOperatorFollow(ctx context.Context) {
 					e.opTellNews(id)
 				}
 			}
+		case id := <-e.op.followed:
+			soon([]string{id})
 		case ev := <-sub.C:
 			if sub.TakeLagged() {
 				all()

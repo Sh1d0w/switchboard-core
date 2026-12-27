@@ -87,6 +87,8 @@ type opState struct {
 	runs    map[string]*opRun // conversation id → its runner, while it has work
 	applyMu sync.Mutex        // one proposal's answer at a time (operatorproposals.go)
 	newsMu  sync.Mutex        // one look at what followed chats came to at a time (operatorfollow.go)
+	// followed: conversations that just followed a chat, for RunOperatorFollow
+	followed chan string
 	// network: how the server is reached, from the API (network_mode; nil until it's set)
 	network func() map[string]any
 }

@@ -186,6 +186,19 @@ func TestOperatorAutomationCards(t *testing.T) {
 	if err != nil || len(edit.Changes) != 1 || edit.Changes[0].Before != "Check it." {
 		t.Fatalf("%v %+v", err, edit)
 	}
+	const pushes = " push its branch to Harbor Lights's repositories"
+	if edit.Warning != "Lets its runs"+pushes {
+		t.Errorf("a new task for runs that push: %q", edit.Warning)
+	}
+	for _, x := range []struct{ kind, value, warning string }{
+		{"edit_automation", `{"name": "Weekly"}`, ""},
+		{"edit_automation", `{"task": "Look.", "allow_push": false}`, ""},
+		{"run_automation", "", "Lets this run" + pushes},
+	} {
+		if p, err := s.e.opProposal(context.Background(), c, x.kind, xs[0].ID, x.value, "why"); err != nil || p.Warning != x.warning {
+			t.Errorf("%s %s: %v %+v", x.kind, x.value, err, p)
+		}
+	}
 	task := "Something else."
 	if _, err := s.e.UpdateAutomation(xs[0].ID, AutomationPatch{Task: &task}, xs[0].Rev, ""); err != nil {
 		t.Fatal(err)

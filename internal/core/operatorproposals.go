@@ -1130,7 +1130,7 @@ func (e *Engine) AnswerOperatorProposal(ctx context.Context, id, answer string) 
 	if answer == "approve" {
 		state, errText, chat = e.opApply(ctx, p)
 	}
-	if chat != "" {
+	if chat != "" && state == store.OpApplied {
 		e.opFollow(p.ConversationID, chat)
 	}
 	p, err = e.opResolve(p, state, answer, errText, chat)

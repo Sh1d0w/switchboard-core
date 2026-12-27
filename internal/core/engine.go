@@ -291,7 +291,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 		cfg.MaxActive = 4
 	}
 	images := &ImageBuilder{ImagesDir: cfg.ImagesDir, WorkDir: filepath.Join(cfg.DataDir, "build"), SecretDir: filepath.Join(cfg.RunDir, "b")}
-	e := &Engine{cfg: cfg, st: st, hub: NewHub(), op: opState{hub: NewHub()}, rts: map[string]*threadRT{}, images: images, stats: map[string]ChatStats{}}
+	e := &Engine{cfg: cfg, st: st, hub: NewHub(), op: opState{hub: NewHub(), followed: make(chan string, 64)}, rts: map[string]*threadRT{}, images: images, stats: map[string]ChatStats{}}
 	images.Owner = e.hostLabel // (the instance is read below)
 	// The log is cleaned from here on: what the engine logs as it starts (migrations, sweeps)
 	// can hold a project's text too.

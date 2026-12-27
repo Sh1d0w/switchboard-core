@@ -153,7 +153,7 @@ settings. Without it (an older server) a conversation belongs to the `scope` it 
 | `stop_chat`, `restart_chat`, `retry_start` | chat | State (a chat in another state than when proposed, or archived or taken out of the archive since, is `stale`). A restart or a retry isn't proposed for an archived chat, and an archived chat makes its card `stale` when approved: either would take it out of the archive. |
 
 There is no server-wide default effort (efforts are per chat and per project), so no kind sets one.
-The kinds that give agents work (`send_message` to `run_automation`) are done once. A `warning` names it when one lets work leave the server (a push, a pull request).
+The kinds that give agents work (`send_message` to `run_automation`) are done once. A `warning` names it when one lets work leave the server (a push, a pull request), by a permission it gives or one its automation already has.
 A stop, restart or retry shows in that chat as a `warning` row: "Stopped by Operator, approved by you." (or Restarted, Started again).
 
 ### `send_message`

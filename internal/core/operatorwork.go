@@ -253,7 +253,14 @@ var opWorkKinds = map[string]*opKind{
 		effects: func(_ *Engine, now opNow, after map[string]string) []string {
 			return append(opNextRuns(after, now.values["tz"]), "A run under way carries on as it started")
 		},
-		warning: opPushWarning("allow_push", "allow_pr", "Lets its runs")},
+		warning: func(e *Engine, now opNow, after map[string]string) string {
+			for _, f := range []string{"task", "repos", "enabled", "allow_push", "allow_pr"} { // (what changes the work, or where it goes)
+				if after[f] != "" && after[f] != "no" {
+					return opPushWarning("allow_push", "allow_pr", "Lets its runs")(e, now, after)
+				}
+			}
+			return ""
+		}},
 
 	"run_automation": {target: "automation", verb: "Run", compare: []string{"rev"}, help: "no value: runs it once, now",
 		fields: []opField{{name: "run", label: "Run"}},
@@ -277,7 +284,8 @@ var opWorkKinds = map[string]*opKind{
 		},
 		effects: func(e *Engine, now opNow, _ map[string]string) []string {
 			return []string{"Its task: " + opCardText(e, now.values["task"], 600), "It runs with the automation's own permissions, and its timetable stays as it is", opHearsBack}
-		}},
+		},
+		warning: opPushWarning("allow_push", "allow_pr", "Lets this run")},
 
 	"edit_memory": {target: "project", verb: "Edit the memory of", compare: []string{}, help: "value: {\"file\": a memory file (project_memory lists them; RULES.md holds the user's rules, MEMORY.md facts), \"old\": exact text of it, which occurs once, to replace (left out: new is added as a line), \"new\": the text in its place (left out: old is removed)}",
 		fields: []opField{{name: "file", label: "File"}, {name: "old", label: "Removed", show: opShowText, text: true}, {name: "new", label: "Added", show: opShowText, text: true}},
@@ -377,14 +385,19 @@ func opGrant(after map[string]string) store.Grant {
 	return store.Grant{Push: after["push"] == "yes" || after["pr"] == "yes", PR: after["pr"] == "yes"}
 }
 
-// opPushWarning is the red line of a card that lets work leave the server.
+// opPushWarning is the red line of a card that lets work leave the server, by a permission it
+// gives or one its automation has already.
 func opPushWarning(push, pr, who string) func(*Engine, opNow, map[string]string) string {
 	return func(e *Engine, now opNow, after map[string]string) string {
 		where := opCardName(e, e.projectLabel(now.project)) + "'s repositories"
+		may := func(f string) bool {
+			v, set := after[f]
+			return v == "yes" || !set && now.values[f] == "yes"
+		}
 		switch {
-		case after[pr] == "yes":
+		case may(pr):
 			return who + " push its branch to " + where + " and open a pull request there"
-		case after[push] == "yes":
+		case may(push):
 			return who + " push its branch to " + where
 		}
 		return ""
