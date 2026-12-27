@@ -501,8 +501,7 @@ function watchControl(whole = false, abandon?: () => void) {
           if (!whole) {
             cutShort = true;
             acp.notify("session/cancel", { sessionId });
-          }
-          else if (cmd.type === "cancel" && ++stops >= 2) abandon?.();
+          } else if (cmd.type === "cancel" && ++stops >= 2) abandon?.();
           if (cmd.type === "restart") restartWith = cmd.preface ?? "";
         } else if (cmd.type === "reload") reload = true;
         else if (guestCommand(cmd)) continue; // (a consult agent's runner: guests.ts)
