@@ -278,7 +278,7 @@ internal/core TestCloseQuestionOverTheRunnerSocket 0.1
 internal/core TestCloseQuestionOwn 0.1
 internal/core TestCollectHostLoadIsLight 0.2
 internal/core TestCollectHostUsage 0.3
-internal/core TestCommandWaitsWithinGrace 11.1
+internal/core TestCommandWaitsWithinGrace 1.1
 internal/core TestCommsAnswerTurnEndingSilentlyReachesCoordinator 0.1
 internal/core TestCommsFollowUpInTheReportingTurn 0.2
 internal/core TestCommsIdlePausedCoordinatorIsWoken 0.1
@@ -859,7 +859,7 @@ runner TestWaitAsksAgainAfterStart 0.5
 runner TestWaitBehindHangingStart 2.6
 runner TestWaitCancelledAtServer 0.4
 runner TestWaitCancelledBehindStart 0.4
-runner TestWaitFor 32.2
+runner TestWaitFor 13.1
 runner TestWaitForTailStaysShort 1.1
 runner TestWaitGoesAfterStarts 2.4
 runner TestWebRelay 2.4
