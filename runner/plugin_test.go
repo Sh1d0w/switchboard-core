@@ -82,6 +82,15 @@ const turn = async (hook, sessionID, ...messages) => {
 out.quiet = { text: [
   await turn("context", "ends", say("user", "a"), nudge), await turn("context", "next", say("user", "a"), nudge, say("user", "b")),
   await turn("compaction", "sum", say("user", "a"), nudge, say("user", "c")), "interrupted: " + interrupts].join(" | ") };
+// a compaction's checkpoint keeps a copy of it: left out too, and one made on the reply with no text ends the turn
+const checkpoint = (recent) => say("user", "<conversation-checkpoint>\n<recent-context>\n[User]: a" + recent + "\n</recent-context>\n</conversation-checkpoint>");
+const copied = checkpoint("\n\n[Synthetic context]: " + nudge.content[0].text);
+interrupts.length = 0;
+const clean = [await turn("context", "copied", copied), await turn("context", "later", copied, say("user", "b")), await turn("compaction", "again", copied, say("user", "ask"))];
+await turn("compaction", "summed", say("user", "a"), nudge, say("user", "ask"));
+await turn("context", "summed", checkpoint(""));
+await turn("context", "summed", checkpoint("")); // (said once: this one goes on)
+out.checkpoint = { text: [clean.some((x) => x.includes("no visible output")), clean.every((x) => x.includes("[User]: a")), interrupts].join(" ") };
 console.log(JSON.stringify(out));
 srv.close();
 `
@@ -135,6 +144,9 @@ srv.close();
 	}
 	if want := "a | a,b | a,c | interrupted: ends"; got["quiet"].Text != want {
 		t.Errorf("replies with no text: %q, want %q", got["quiet"].Text, want)
+	}
+	if want := "false true copied,summed"; got["checkpoint"].Text != want {
+		t.Errorf("a checkpoint after a reply with no text: %q, want %q", got["checkpoint"].Text, want)
 	}
 	b, _ := room("sh")
 	sh := got["sh"].Text

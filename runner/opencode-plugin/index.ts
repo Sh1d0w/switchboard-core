@@ -198,9 +198,31 @@ const SHELL_TIMEOUT_DESCRIPTION = "Optional timeout in milliseconds (default 120
 const EMPTY_NUDGE = "Your previous response had no visible output. Continue and produce a visible response.";
 const INTERRUPT_MS = 5000; // how long the interrupt gets to land before the model is asked after all
 
+const CHECKPOINT = "<conversation-checkpoint>\n";
+const NUDGE_LINE = `[Synthetic context]: ${EMPTY_NUDGE}`; // how a compaction's checkpoint keeps it
+
 function isEmptyNudge(m: any): boolean {
   return m?.role === "user" && resultText(m.content) === EMPTY_NUDGE;
 }
+
+function isCheckpoint(m: any): boolean {
+  return m?.role === "user" && resultText(m.content).startsWith(CHECKPOINT);
+}
+
+// withoutNudges leaves OpenCode's message out of a request, a checkpoint's copy of it too.
+function withoutNudges(messages: any[]): any[] {
+  const strip = (text: string) => text.split("\n").filter((line) => line !== NUDGE_LINE).join("\n");
+  return messages
+    .filter((m) => !isEmptyNudge(m))
+    .map((m) => {
+      if (!isCheckpoint(m) || !resultText(m.content).includes(NUDGE_LINE)) return m;
+      const content = typeof m.content === "string" ? strip(m.content) : m.content.map((c: any) => (c?.type === "text" ? { ...c, text: strip(c.text) } : c));
+      return Object.assign(Object.create(Object.getPrototypeOf(m)), m, { content });
+    });
+}
+
+// Sessions whose conversation ended in a reply with no text when OpenCode began to compact it.
+const quiet = new Set<string>();
 
 function shQuote(s: string): string {
   return "'" + s.replace(/'/g, "'\\''") + "'";
@@ -259,14 +281,16 @@ export default {
       });
     });
     await ctx.session.hook("context", async (event: any) => {
-      const nudged = isEmptyNudge(event.messages.at(-1));
-      event.messages = event.messages.filter((m: any) => !isEmptyNudge(m));
-      if (!nudged) return;
+      const last = event.messages.at(-1);
+      const compacted = quiet.delete(event.sessionID) || resultText(last?.content).includes(`${NUDGE_LINE}\n</recent-context>`);
+      event.messages = withoutNudges(event.messages);
+      if (!isEmptyNudge(last) && !(compacted && isCheckpoint(last))) return;
       const r = await ctx.session.interrupt({ sessionID: event.sessionID });
       if (r?.interrupted) await new Promise((resolve) => setTimeout(resolve, INTERRUPT_MS).unref());
     });
     await ctx.session.hook("compaction", (event: any) => {
-      event.messages = event.messages.filter((m: any) => !isEmptyNudge(m));
+      if (event.messages.slice(-2).some(isEmptyNudge)) quiet.add(event.sessionID); // (its own ask may follow)
+      event.messages = withoutNudges(event.messages);
     });
     await ctx.tool.hook("execute.before", async (event: any) => {
       if (event.tool !== "shell" || typeof event.input?.command !== "string") return;
