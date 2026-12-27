@@ -13,6 +13,7 @@ import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDi
 import { checkConfigMounts } from "./mounts.ts";
 import { holdAfterTurn } from "./held.ts";
 import { recordOutput, shellResult } from "./toolcall.ts";
+import { turnEnd } from "./turnend.ts";
 import { mayTouchFiles, WorkTree } from "./tree.ts";
 import { flushSock, Outbox } from "./outbox.ts";
 import { syncTools, toolsSock } from "./toolsync.ts";
@@ -161,6 +162,7 @@ class Acp {
           await sleep(2000);
         }
       }
+      if (!allow) cutShort = true;
       const opts: any[] = m.params?.options ?? [];
       const pick =
         opts.find((o) => o.kind === (allow ? "allow_once" : "reject_once")) ??
@@ -200,6 +202,7 @@ let replaying = false; // ignore history replayed by session/load
 // they are its own.
 let prompting = 0;
 let promptEnded = 0; // ms
+let cutShort = false; // this turn was cancelled from here, or a call of it refused
 let strayTold = false;
 let strayCancelled = 0; // ms
 const TRAILING_MS = 3000;
@@ -208,6 +211,7 @@ const STRAY_UPDATES = new Set(["agent_message_chunk", "agent_thought_chunk", "to
 async function sendPrompt(params: any): Promise<any> {
   prompting++;
   strayTold = false;
+  cutShort = false;
   try {
     await syncTools(TOOLS_SOCK); // (a tool a /name skill brought, or one a clear took: there from the turn's first step)
     return await acp.request("session/prompt", params);
@@ -453,7 +457,7 @@ async function runPrompt(text: string, mailIds: number[], files: PromptFile[] = 
   let usage: unknown;
   try {
     const r = await sendPrompt({ sessionId, prompt });
-    stopReason = r?.stopReason ?? "end_turn";
+    stopReason = turnEnd(r?.stopReason, cutShort);
     usage = r?.usage;
   } catch (e: any) {
     emit("error", { message: `agent error: ${e?.message ?? e}` });
@@ -493,8 +497,10 @@ function watchControl(whole = false, abandon?: () => void) {
         }
         const cmd = r.json;
         if (cmd.type === "cancel" || cmd.type === "restart") {
-          if (!whole) acp.notify("session/cancel", { sessionId });
-          else if (cmd.type === "cancel" && ++stops >= 2) abandon?.();
+          if (!whole) {
+            cutShort = true;
+            acp.notify("session/cancel", { sessionId });
+          } else if (cmd.type === "cancel" && ++stops >= 2) abandon?.();
           if (cmd.type === "restart") restartWith = cmd.preface ?? "";
         } else if (cmd.type === "reload") reload = true;
         else if (guestCommand(cmd)) continue; // (a consult agent's runner: guests.ts)

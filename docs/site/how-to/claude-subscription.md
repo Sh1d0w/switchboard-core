@@ -177,8 +177,10 @@ only, the characters such tokens are made of).
 
 ## Moving the pin
 
-`scripts/bump-claude-code <version>|stable` downloads the release's Linux packages, checks
-them against npm's own integrity and writes the lock. Then run
+`scripts/bump-claude-code <version>|stable|latest` downloads the release's Linux packages, checks
+them against npm's own integrity and writes the lock. It only moves the pin forward: when the
+release isn't newer than the pin (npm's `stable` can be behind it), it says so and changes
+nothing. To go back, revert the bump's commit. After a bump, run
 `SB_CLAUDE_E2E=1 go test ./internal/claudecode -run TestPinnedBinaryOffline -v`: the new
 binary against a local mock, where nothing but `POST /v1/messages` may leave. Update the
 model list (`claudeSubModels`) if the release's models changed.

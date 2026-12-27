@@ -193,6 +193,41 @@ const SHELL_DESCRIPTION =
   "in /work/.scratch and wait for it with switchboard_wait_for.";
 const SHELL_TIMEOUT_DESCRIPTION = "Optional timeout in milliseconds (default 120000). When it expires, the command is stopped.";
 
+// OpenCode (since 2.6.5) answers a reply with no text with this; agents are told to end some turns that way, so the turn ends there.
+const EMPTY_NUDGE = "Your previous response had no visible output. Continue and produce a visible response.";
+const INTERRUPT_MS = 5000; // how long the interrupt gets to land before the model is asked after all
+
+const CHECKPOINT = "<conversation-checkpoint>\n";
+const NUDGE_LINE = `[Synthetic context]: ${EMPTY_NUDGE}`; // how a compaction's checkpoint keeps it
+
+function isEmptyNudge(m: any): boolean {
+  return m?.role === "user" && resultText(m.content) === EMPTY_NUDGE;
+}
+
+// lastSaid is the last message but for OpenCode's own system updates (changed instructions, the date), which can follow its nudge.
+function lastSaid(messages: any[]): any {
+  return messages.findLast((m) => m?.role !== "system");
+}
+
+function isCheckpoint(m: any): boolean {
+  return m?.role === "user" && resultText(m.content).startsWith(CHECKPOINT);
+}
+
+// withoutNudges leaves OpenCode's message out of a request, a checkpoint's copy of it too.
+function withoutNudges(messages: any[]): any[] {
+  const strip = (text: string) => text.split("\n").filter((line) => line !== NUDGE_LINE).join("\n");
+  return messages
+    .filter((m) => !isEmptyNudge(m))
+    .map((m) => {
+      if (!isCheckpoint(m) || !resultText(m.content).includes(NUDGE_LINE)) return m;
+      const content = typeof m.content === "string" ? strip(m.content) : m.content.map((c: any) => (c?.type === "text" ? { ...c, text: strip(c.text) } : c));
+      return Object.assign(Object.create(Object.getPrototypeOf(m)), m, { content });
+    });
+}
+
+// Sessions whose conversation ended in a reply with no text when OpenCode began to compact it.
+const quiet = new Set<string>();
+
 function shQuote(s: string): string {
   return "'" + s.replace(/'/g, "'\\''") + "'";
 }
@@ -248,6 +283,20 @@ export default {
           }));
         } catch {}
       });
+    });
+    await ctx.session.hook("context", async (event: any) => {
+      const last = lastSaid(event.messages);
+      const compacted = quiet.delete(event.sessionID) || resultText(last?.content).includes(`${NUDGE_LINE}\n</recent-context>`);
+      event.messages = withoutNudges(event.messages);
+      if (!isEmptyNudge(last) && !(compacted && isCheckpoint(last))) return;
+      const r = await ctx.session.interrupt({ sessionID: event.sessionID });
+      if (r?.interrupted) await new Promise((resolve) => setTimeout(resolve, INTERRUPT_MS).unref());
+    });
+    await ctx.session.hook("compaction", (event: any) => {
+      // (OpenCode adds its ask after this hook; a prompt after a silent end is to be answered)
+      if (isEmptyNudge(lastSaid(event.messages))) quiet.add(event.sessionID);
+      else quiet.delete(event.sessionID);
+      event.messages = withoutNudges(event.messages);
     });
     await ctx.tool.hook("execute.before", async (event: any) => {
       if (event.tool !== "shell" || typeof event.input?.command !== "string") return;

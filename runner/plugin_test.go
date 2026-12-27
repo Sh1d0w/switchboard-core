@@ -32,9 +32,11 @@ const srv = http.createServer((req, res) => {
 });
 await new Promise((r) => srv.listen(sock, r));
 let after, before, create;
+const session = {}, interrupts = [];
 const ctx = {
   tool: { transform: async () => {}, hook: async (name, fn) => { if (name === "execute.after") after = fn; if (name === "execute.before") before = fn; } },
   shell: { hook: async (name, fn) => { if (name === "create.before") create = fn; } },
+  session: { hook: async (name, fn) => { session[name] = fn; }, interrupt: async (x) => { interrupts.push(x.sessionID); return { interrupted: false }; } },
 };
 await plugin.setup(ctx);
 const text = (ev) => typeof ev.result.content === "string" ? ev.result.content : ev.result.content.map((x) => x.text || "").join("\n");
@@ -69,6 +71,35 @@ out.long.timeout = lcev.timeout;
 const eev = { command: "env", shell: "bash", env: { GIT_EDITOR: "false", GIT_SEQUENCE_EDITOR: "false", GH_PAGER: "cat", PAGER: "cat" } };
 await create(eev);
 out.env = { text: [eev.env.GIT_EDITOR, String(eev.env.GIT_SEQUENCE_EDITOR), eev.env.GH_PAGER, eev.env.PAGER].join(" ") };
+// OpenCode's message after a reply with no text: the turn is interrupted, and no request carries it
+const say = (role, text) => ({ role, content: [{ type: "text", text }] });
+const nudge = say("user", "Your previous response had no visible output. Continue and produce a visible response.");
+const turn = async (hook, sessionID, ...messages) => {
+  const ev = { sessionID, messages };
+  await session[hook](ev);
+  return ev.messages.map((m) => m.content[0].text).join(",");
+};
+out.quiet = { text: [
+  await turn("context", "ends", say("user", "a"), nudge), await turn("context", "next", say("user", "a"), nudge, say("user", "b")),
+  await turn("compaction", "sum", say("user", "a"), nudge, say("user", "c")), "interrupted: " + interrupts].join(" | ") };
+// a compaction's checkpoint keeps a copy of it: left out too, and one made on the reply with no text ends the turn
+const checkpoint = (recent) => say("user", "<conversation-checkpoint>\n<recent-context>\n[User]: a" + recent + "\n</recent-context>\n</conversation-checkpoint>");
+const copied = checkpoint("\n\n[Synthetic context]: " + nudge.content[0].text);
+interrupts.length = 0;
+const clean = [await turn("context", "copied", copied), await turn("context", "later", copied, say("user", "b")), await turn("compaction", "again", copied, say("user", "ask"))];
+await turn("compaction", "summed", say("user", "a"), nudge);
+await turn("context", "summed", checkpoint(""));
+await turn("context", "summed", checkpoint("")); // (said once: this one goes on)
+// the user's next prompt brings the compaction: it is answered, also when one for the silent end was stopped before
+await turn("compaction", "prompted", say("user", "a"), nudge);
+await turn("compaction", "prompted", say("user", "a"), nudge, say("user", "b"));
+await turn("context", "prompted", checkpoint("\n\n[User]: b"));
+// a system update (changed instructions) can come after it
+const update = say("system", "changed");
+await turn("context", "updated", say("user", "a"), nudge, update);
+await turn("compaction", "updated2", say("user", "a"), nudge, update);
+await turn("context", "updated2", checkpoint(""), update);
+out.checkpoint = { text: [clean.some((x) => x.includes("no visible output")), clean.every((x) => x.includes("[User]: a")), interrupts].join(" ") };
 console.log(JSON.stringify(out));
 srv.close();
 `
@@ -119,6 +150,12 @@ srv.close();
 		if !strings.Contains(got[c.name].Text, "MAIL") {
 			t.Errorf("%s: the answer wasn't appended", c.name)
 		}
+	}
+	if want := "a | a,b | a,c | interrupted: ends"; got["quiet"].Text != want {
+		t.Errorf("replies with no text: %q, want %q", got["quiet"].Text, want)
+	}
+	if want := "false true copied,summed,updated,updated2"; got["checkpoint"].Text != want {
+		t.Errorf("a checkpoint after a reply with no text: %q, want %q", got["checkpoint"].Text, want)
 	}
 	b, _ := room("sh")
 	sh := got["sh"].Text
