@@ -2699,7 +2699,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - every app hears of a change (`op_settings`).
 - **API / events / tools:** API: `GET /operator` (`settings`), `PUT /operator/settings`; events: `op_settings` (Operator's stream).
 - **Desktop:** Settings → Operator.
-- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 
 ### OPS-002 · Conversations
 
@@ -2712,7 +2712,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - deleting a chat or a project takes its text out of every conversation: what read it, what Operator wrote in those turns, and the summary; deleting a chat leaves Operator's records that read it as stubs ("Removed: its chat was deleted.").
 - **API / events / tools:** API: `POST /operator/conversations`, `DELETE /operator/conversations[/{id}]`, `GET /operator/conversations/{id}/events`; events: `op_conversation`, `op_conversation_deleted`.
 - **Desktop:** the Operator page (sidebar, Ctrl+O); a chat's menu.
-- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 
 ### OPS-003 · Turns
 
@@ -2761,7 +2761,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - `tighten_project_permissions` only ever tightens.
 - **API / events / tools:** API: `GET /operator/proposals`, `POST /operator/proposals/{id}/answer`; events: `op_proposal`.
 - **Desktop:** proposal cards on the Operator page; the badge on its entry (waiting proposals).
-- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 
 ### OPS-006 · Links and rendering
 
@@ -2795,7 +2795,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **API / events / tools:** kinds `send_message`, `start_chat`, `answer_question`, `mark_done`, `create_automation`, `edit_automation`, `run_automation`, `edit_memory` (`proposable`); events: `op_proposal`, `user_message` (`via`).
 - **Desktop:** the message card on the Operator page (the text whole, wrapped); the "via Operator" note in the chat; Settings → Operator's lists.
 - **Android:** the same card, note and lists.
-- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 
 ### OPS-009 · Hearing back
 
@@ -2808,7 +2808,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **API / events / tools:** API: `following` and `following_paused` on a conversation, `DELETE /operator/conversations/{id}/following/{chat}`; events: `op_news`, `op_conversation`.
 - **Desktop:** the Operator page: the Following line above the message box, the news lines in the conversation.
 - **Android:** the same.
-- **Parity:** Desktop ◐ · Android ◐ · swbctl ☐
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 
 <!-- source: internal/core/operator.go, internal/core/operatorloop.go, internal/core/operatortools.go, internal/core/operatorproposals.go, internal/core/operatorwork.go, internal/core/operatorfollow.go, internal/store/operator.go, internal/store/operatorfollow.go, internal/api/operator.go -->
 

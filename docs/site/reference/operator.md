@@ -146,10 +146,10 @@ settings. Without it (an older server) a conversation belongs to the `scope` it 
 | `start_chat` | project | Chat (its title), Kind (`chat` or `orchestrator`), First message (at most 8000 characters), and the same two permissions. It runs on the project's default model |
 | `answer_question` | question | Answer: to an agent's plain question. One that asks for a permission (a pull request, a network host), a change of the user's rules, or an approval, is answered on its own card only |
 | `mark_done` | chat | State. Never discards work: refused while the chat or an agent of it works or has work that isn't committed |
-| `create_automation` | project | Name, Task, Timetable (cron) or Once at, Time zone, Repositories, Model, Runs as, Tells you, Finished chats, May push its branches, May open pull requests |
-| `edit_automation` | automation | Any of those, and On. One edited since is `stale` |
+| `create_automation` | project | Name, Task, Timetable (cron) or Once at, Time zone, Repositories, Model, Runs as, Tells you, Finished chats, May push its branches, May open pull requests. A timetable or a time, not both |
+| `edit_automation` | automation | Any of those, and On. A new timetable takes a time's place, and a time a timetable's: both show. One edited since is `stale` |
 | `run_automation` | automation | Run (once, now). One edited since is `stale` |
-| `edit_memory` | project | File, Removed, Added: one exact edit of the project's memory. Never the work log or the archive |
+| `edit_memory` | project | File, Removed, Added: one exact edit of `RULES.md`, `MEMORY.md` or a `notes/…` file. Never the work log or the archive |
 | `stop_chat`, `restart_chat`, `retry_start` | chat | State (a chat in another state than when proposed, or archived or taken out of the archive since, is `stale`). A restart or a retry isn't proposed for an archived chat, and an archived chat makes its card `stale` when approved: either would take it out of the archive. |
 
 There is no server-wide default effort (efforts are per chat and per project), so no kind sets one.

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -158,10 +159,33 @@ func TestOperatorEditsMemory(t *testing.T) {
 		t.Error("it reached another project's memory")
 	}
 	for _, bad := range []string{`{"file": "work/2026-12.md", "new": "x"}`, `{"file": "archive/a.md", "new": "x"}`, `{"file": "../../etc/passwd", "new": "x"}`, `{"file": "/etc/x.md", "new": "x"}`,
-		`{"file": "notes/a.txt", "new": "x"}`, `{"file": "MEMORY.md", "old": "not there", "new": "x"}`, `{"file": "MEMORY.md"}`, `{"file": "./work/x.md", "new": "x"}`, `{"file": "notes/../work/x.md", "new": "x"}`} {
+		`{"file": "notes/a.txt", "new": "x"}`, `{"file": "random.md", "new": "x"}`, `{"file": "MEMORY.md", "old": "not there", "new": "x"}`, `{"file": "MEMORY.md"}`, `{"file": "./work/x.md", "new": "x"}`, `{"file": "notes/../work/x.md", "new": "x"}`} {
 		if _, err := s.e.opProposal(context.Background(), c, "edit_memory", other.ID, bad, "why"); err == nil {
 			t.Errorf("took %s", bad)
 		}
+	}
+}
+
+// Marking done never stops a turn: not when it is proposed, nor when it began since.
+func TestOperatorMarkDoneWaits(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	c := s.conv(t, "")
+	idle := s.newChat(t, "Finished work")
+	p, err := s.e.opProposal(context.Background(), c, "mark_done", idle.ID, "", "why")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.e.st.SetThreadStatus(idle.ID, "running"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.e.opProposal(context.Background(), c, "mark_done", idle.ID, "", "again"); err == nil || !strings.Contains(err.Error(), "still working") {
+		t.Errorf("proposed for a working chat: %v", err)
+	}
+	if got, err := s.e.AnswerOperatorProposal(context.Background(), p.ID, "approve"); err != nil || got.State == store.OpApplied {
+		t.Errorf("approved while it works: %v %+v", err, got)
+	}
+	if th, _ := s.e.st.Thread(idle.ID); th.Archived || th.DoneBy != "" {
+		t.Error("it was marked done while it worked")
 	}
 }
 
@@ -177,7 +201,8 @@ func TestOperatorAutomationCards(t *testing.T) {
 	if len(xs) != 1 || !xs[0].AllowPush || xs[0].AllowPR || xs[0].AllowMcpAsk {
 		t.Fatalf("made: %+v", xs)
 	}
-	for _, bad := range []string{`{"allow_mcp_ask": true}`, `{"once_at": "tomorrow"}`, `{"name": "Nightly"}`, `{}`} {
+	for _, bad := range []string{`{"allow_mcp_ask": true}`, `{"once_at": "tomorrow"}`, `{"name": "Nightly"}`, `{}`,
+		`{"cron": "0 4 * * *", "once_at": "2199-01-02 03:04"}`} {
 		if _, err := s.e.opProposal(context.Background(), c, "edit_automation", xs[0].ID, bad, "why"); err == nil {
 			t.Errorf("took %s", bad)
 		}
@@ -193,11 +218,16 @@ func TestOperatorAutomationCards(t *testing.T) {
 	for _, x := range []struct{ kind, value, warning string }{
 		{"edit_automation", `{"name": "Weekly"}`, ""},
 		{"edit_automation", `{"task": "Look.", "allow_push": false}`, ""},
+		{"edit_automation", `{"cron": "0 4 * * *"}`, "Lets its runs" + pushes},
 		{"run_automation", "", "Lets this run" + pushes},
 	} {
 		if p, err := s.e.opProposal(context.Background(), c, x.kind, xs[0].ID, x.value, "why"); err != nil || p.Warning != x.warning {
 			t.Errorf("%s %s: %v %+v", x.kind, x.value, err, p)
 		}
+	}
+	once, err := s.e.opProposal(context.Background(), c, "edit_automation", xs[0].ID, `{"once_at": "`+time.Now().AddDate(1, 0, 0).Format(opTimeForm)+`"}`, "why")
+	if err != nil || len(once.Changes) != 2 || once.Changes[0].Field != "cron" || once.Changes[0].Before != "0 3 * * *" || once.Changes[0].After != "(none)" {
+		t.Errorf("a time in the timetable's place: %v %+v", err, once)
 	}
 	task := "Something else."
 	if _, err := s.e.UpdateAutomation(xs[0].ID, AutomationPatch{Task: &task}, xs[0].Rev, ""); err != nil {

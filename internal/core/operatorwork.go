@@ -168,10 +168,15 @@ var opWorkKinds = map[string]*opKind{
 		},
 		check: func(_ context.Context, e *Engine, id string, _ map[string]string) error {
 			t, err := e.st.Thread(id)
-			if err == nil && isMainChat(t) {
+			switch {
+			case err != nil:
+				return err
+			case isMainChat(t):
 				return ErrMainChat
+			case working(t) || e.busy(id): // (the user's own Mark done would stop it)
+				return errors.New("it is still working: wait for it to finish, or stop it first")
 			}
-			return err
+			return nil
 		},
 		apply: func(ctx context.Context, e *Engine, id string, _ map[string]string) error {
 			_, err := e.UserMarkDone(ctx, id, false) // (never discarding: unsaved work refuses it)
@@ -224,6 +229,11 @@ var opWorkKinds = map[string]*opKind{
 					delete(after, f)
 				}
 			}
+			for f, other := range map[string]string{"cron": "once_at", "once_at": "cron"} { // (one takes the other's place)
+				if after[f] != "" && now.values[other] != "" {
+					after[other] = ""
+				}
+			}
 			return after, nil
 		},
 		check: func(_ context.Context, e *Engine, id string, after map[string]string) error {
@@ -254,7 +264,7 @@ var opWorkKinds = map[string]*opKind{
 			return append(opNextRuns(after, now.values["tz"]), "A run under way carries on as it started")
 		},
 		warning: func(e *Engine, now opNow, after map[string]string) string {
-			for _, f := range []string{"task", "repos", "enabled", "allow_push", "allow_pr"} { // (what changes the work, or where it goes)
+			for _, f := range []string{"task", "cron", "once_at", "repos", "model", "mode", "enabled", "allow_push", "allow_pr"} { // (what changes the work)
 				if after[f] != "" && after[f] != "no" {
 					return opPushWarning("allow_push", "allow_pr", "Lets its runs")(e, now, after)
 				}
@@ -311,7 +321,7 @@ var opWorkKinds = map[string]*opKind{
 			if strings.HasPrefix(rel, workDir) || strings.HasPrefix(rel, archiveDir) {
 				return fmt.Errorf("%s is Switchboard's own record: it can't be edited", rel)
 			}
-			if dir, _ := path.Split(rel); dir != "" && !strings.HasPrefix(dir, "notes/") {
+			if dir, _ := path.Split(rel); !strings.HasPrefix(dir, "notes/") && rel != rulesFile && rel != indexFile {
 				return fmt.Errorf("a memory file is %s, %s or notes/<topic>.md", rulesFile, indexFile)
 			}
 			cur, err := e.MemoryRead(id, rel)
@@ -476,6 +486,9 @@ func opAutomationValue(v string) (map[string]string, error) {
 	after, err := opOptions(m, []string{"name", "task", "cron", "once_at", "tz", "repos", "model", "mode", "notify", "after"}, "allow_push", "allow_pr", "enabled")
 	if err != nil {
 		return nil, err
+	}
+	if after["cron"] != "" && after["once_at"] != "" {
+		return nil, errors.New("cron or once_at, not both: an automation runs on a timetable or once")
 	}
 	if utf8.RuneCountInString(after["task"]) > opTaskMax {
 		return nil, fmt.Errorf("a task is at most %d characters", opTaskMax)
