@@ -35,7 +35,8 @@ const oneLog = async () => {
   // a job still writing the log (it holds it open): the wait runs to its timeout, or a message
   const writer = spawn("sh", ["-c", "exec 3>>" + log + "; exec sleep 30"]);
   await new Promise((r) => setTimeout(r, 300));
-  out.timeout = await waitFor({ file: log, pattern: "never-there", timeout_seconds: 5 }, no);
+  setTimeout(() => fs.appendFileSync(log, "> Task :slow\n"), 200); // (then quiet for longer than a job that ended is)
+  out.timeout = await waitFor({ file: log, pattern: "never-there", timeout_seconds: 7 }, no);
   out.mail = await waitFor({ file: log, pattern: "never-there", timeout_seconds: 60 }, async () => true);
   writer.kill();
 };
@@ -139,7 +140,7 @@ console.log(JSON.stringify(out));
 		t.Error("a line written during the wait was called old")
 	}
 	check("pid", false, "has ended")
-	check("timeout", false, "Timed out after 5s: no line matching /never-there/", "BUILD SUCCESSFUL in 3s")
+	check("timeout", false, "Timed out after 7s: no line matching /never-there/", "BUILD SUCCESSFUL in 3s")
 	check("ended", false, "hasn't changed since", "before this wait started, and nothing in this container has it open for writing", "(the pattern is case-sensitive", "if it hasn't opened its log yet, call wait_for again", "ERROR: No such file")
 	check("during", false, "nothing in this container has", "most likely ended, without a line matching /BUILD/", "ERROR: boom")
 	check("late", false, "Matched after", ": new run: BUILD SUCCESSFUL")
