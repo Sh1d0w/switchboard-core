@@ -121,7 +121,10 @@ func TestOperatorProposalKinds(t *testing.T) {
 		}},
 		{"edit_automation", auto.ID, `{"task": "check twice", "allow_pr": true}`, `{"cron": "often"}`, "Change Nightly (Harbor Lights) · Task, May open pull requests", func() bool { x, _ := s.e.st.Automation(auto.ID); return x.Task == "check twice" && x.AllowPR }},
 		{"run_automation", auto.ID, "", "", "Run Nightly (Harbor Lights)", func() bool { rs, _ := s.e.st.Runs(auto.ID, 10); return len(rs) == 1 }},
-		{"edit_memory", s.p.ID, `{"file": "MEMORY.md", "new": "- Builds run with make"}`, `{"file": "work/2026-12.md", "new": "- x"}`, "Edit the memory of Harbor Lights", func() bool { m, _ := s.e.MemoryRead(s.p.ID, indexFile); return strings.Contains(m, "- Builds run with make") }},
+		{"edit_memory", s.p.ID, `{"file": "MEMORY.md", "new": "- Builds run with make"}`, `{"file": "work/2026-12.md", "new": "- x"}`, "Edit the memory of Harbor Lights", func() bool {
+			m, _ := s.e.MemoryRead(s.p.ID, indexFile)
+			return strings.Contains(m, "- Builds run with make")
+		}},
 	}...)
 	if len(cases) != len(opKinds) {
 		t.Errorf("%d kinds tested of %d", len(cases), len(opKinds))

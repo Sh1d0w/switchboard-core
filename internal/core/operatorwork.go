@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -301,6 +302,9 @@ var opWorkKinds = map[string]*opKind{
 			rel := after["file"]
 			if strings.HasPrefix(rel, workDir) || strings.HasPrefix(rel, archiveDir) {
 				return fmt.Errorf("%s is Switchboard's own record: it can't be edited", rel)
+			}
+			if dir, _ := path.Split(rel); dir != "" && !strings.HasPrefix(dir, "notes/") {
+				return fmt.Errorf("a memory file is %s, %s or notes/<topic>.md", rulesFile, indexFile)
 			}
 			cur, err := e.MemoryRead(id, rel)
 			if err != nil && !errors.Is(err, store.ErrNotFound) {
