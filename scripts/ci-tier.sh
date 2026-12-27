@@ -4,7 +4,7 @@
 #   docs   a ready one that only changes docs/ and the top-level *.md files
 #   full   anything else: a ready request, a run by hand, a release
 #
-#   git diff --name-only BASE HEAD | scripts/ci-tier.sh EVENT DRAFT
+#   git diff --no-renames --name-only BASE HEAD | scripts/ci-tier.sh EVENT DRAFT
 set -eu
 
 event=${1:?the event: pull_request, workflow_dispatch…} draft=${2:-}

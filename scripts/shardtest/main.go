@@ -288,9 +288,10 @@ func balance(tests []string, n int, cost func(string) time.Duration) [][]string 
 
 var testName = regexp.MustCompile(`^(Test|Example|Fuzz)\S*$`)
 
-// listTests are the package's top-level tests, as go test itself names them.
+// listTests are the package's top-level tests, as go test itself names them. (-short lists the same
+// ones; without it internal/core's TestMain would build the Docker base image first)
 func listTests(pkg string) ([]string, error) {
-	out, err := exec.Command("go", "test", "-list", ".", "./"+pkg).CombinedOutput()
+	out, err := exec.Command("go", "test", "-short", "-list", ".", "./"+pkg).CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("listing %s's tests: %w\n%s", pkg, err, out)
 	}
