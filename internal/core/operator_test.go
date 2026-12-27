@@ -513,7 +513,7 @@ func TestOperatorOldProjectConversation(t *testing.T) {
 	}
 	// a card left waiting in it is answered, and what its chat comes to starts nothing
 	p := s.approve(t, old, opSendMessage, s.chat.ID, "Run the tests")
-	if p.Chat != s.chat.ID || len(s.follows(t, old.ID)) != 0 {
+	if p.Chat != s.chat.ID || len(s.follows(t, old.ID)) != 0 || slices.Contains(p.Effects, opHearsBack) {
 		t.Errorf("it follows a chat: %+v", s.follows(t, old.ID))
 	}
 	if err := s.e.st.FollowOpChat(old.ID, s.chat.ID, s.p.ID, opMaxFollows); err != nil {

@@ -1128,13 +1128,21 @@ func (e *Engine) AnswerOperatorProposal(ctx context.Context, id, answer string) 
 		state, errText, chat = e.opApply(ctx, p)
 	}
 	if chat != "" && state == store.OpApplied {
-		said, now := opNotFollowed, opHearsBack // (the card may have waited: it says how it is by now)
-		if err := e.opFollow(p.ConversationID, chat); err != nil {
+		follows, err := e.opFollow(p.ConversationID, chat)
+		if err != nil {
 			log.Printf("operator: %s: following %s: %v", p.ConversationID, chat, err)
-			said, now = opHearsBack, opNotFollowed
 		}
-		if i := slices.Index(p.Effects, said); i >= 0 {
-			p.Effects[i] = now
+		// the card may have waited: it says how it is by now
+		i := slices.IndexFunc(p.Effects, func(s string) bool { return s == opHearsBack || s == opNotFollowed })
+		if i >= 0 {
+			switch {
+			case follows:
+				p.Effects[i] = opHearsBack
+			case errors.Is(err, store.ErrOpTooManyFollows):
+				p.Effects[i] = opNotFollowed
+			default:
+				p.Effects = slices.Delete(p.Effects, i, i+1)
+			}
 			_ = e.st.SetOpEffects(p.ID, p.Effects)
 		}
 	}

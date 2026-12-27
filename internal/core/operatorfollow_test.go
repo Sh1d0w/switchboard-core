@@ -315,8 +315,8 @@ func TestOperatorFollowRunner(t *testing.T) {
 	s.settle(t, s.chat.ID, "idle")
 	s.e.Emit(s.p.ID, helper.ID, "status", map[string]string{"status": "idle"}, false)
 	told(2)
-	if err := s.e.opFollow(c.ID, s.newChat(t, "Ended before it was followed").ID); err != nil {
-		t.Fatal(err)
+	if ok, err := s.e.opFollow(c.ID, s.newChat(t, "Ended before it was followed").ID); !ok || err != nil {
+		t.Fatal(ok, err)
 	}
 	told(3)
 	if got := s.follows(t, c.ID); len(got) != 0 {

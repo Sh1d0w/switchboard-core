@@ -33,24 +33,24 @@ func (e *Engine) opFollowing(conv string) []store.OpFollow {
 }
 
 // opFollow follows a chat that a card of the conversation just gave work to. One from before
-// Operator was one chat takes no turn, so it follows nothing.
-func (e *Engine) opFollow(conv, chat string) error {
+// Operator was one chat takes no turn, so it follows nothing (false).
+func (e *Engine) opFollow(conv, chat string) (bool, error) {
 	c, err := e.st.OpConversation(conv)
 	if err != nil || c.ReadOnly {
-		return err
+		return false, err
 	}
 	t, err := e.st.Thread(chat)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if err := e.st.FollowOpChat(conv, t.ID, t.ProjectID, opMaxFollows); err != nil {
-		return err
+		return false, err
 	}
 	select { // (it may have ended before it was followed)
 	case e.op.followed <- struct{}{}:
 	default: // (a look at every follow is due already)
 	}
-	return nil
+	return true, nil
 }
 
 // OperatorUnfollow stops a conversation's following of a chat, at the user's word.

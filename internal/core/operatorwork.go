@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"path"
 	"strings"
 	"time"
@@ -108,7 +109,9 @@ var opWorkKinds = map[string]*opKind{
 				return "", err
 			}
 			if err := e.postOperatorMessage(t.ID, after["text"], opGrant(after)); err != nil {
-				_ = e.DeleteChat(t.ID) // (without its task it is an empty chat)
+				if _, _, derr := e.deleteTree(t.ID, nil); derr != nil { // (without its task it is an empty chat)
+					log.Printf("operator: deleting chat %s: %v", t.ID, derr)
+				}
 				return "", err
 			}
 			return t.ID, nil

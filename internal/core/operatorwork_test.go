@@ -166,6 +166,21 @@ func TestOperatorEditsMemory(t *testing.T) {
 	}
 }
 
+// A new chat whose first message can't be sent doesn't stay, empty.
+func TestOperatorStartChatUndone(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	before, _ := s.e.st.Threads(s.p.ID)
+	for _, kind := range []string{"chat", "orchestrator"} {
+		id, err := opWorkKinds["start_chat"].work(context.Background(), s.e, s.p.ID, map[string]string{"title": "Empty", "kind": kind, "text": " "})
+		if err == nil || id != "" {
+			t.Errorf("%s: %q %v", kind, id, err)
+		}
+	}
+	if after, _ := s.e.st.Threads(s.p.ID); len(after) != len(before) {
+		t.Errorf("%d chats, were %d", len(after), len(before))
+	}
+}
+
 // Marking done never stops a turn: not when it is proposed, nor when it began since.
 func TestOperatorMarkDoneWaits(t *testing.T) {
 	s := newOpSetup(t, KindCompatible)
