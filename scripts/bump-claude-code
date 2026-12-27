@@ -7,14 +7,16 @@ chats of a Claude subscription run (internal/core/claudesub.go).
 Reads npm's registry (registry.npmjs.org, over HTTPS) for the release's Linux platform packages
 (@anthropic-ai/claude-code-linux-x64 and -arm64), downloads each into a temporary folder,
 checks it against npm's own sha512 integrity, and writes its URL, size and SHA-256 into the
-lock: the machines then refuse any file that differs. Nothing else moves the pin. Then:
+lock: the machines then refuse any file that differs. Nothing else moves the pin, and it only
+moves forward: a release that isn't newer than the pin leaves the lock as it is (exit 0; to
+go back, revert the bump's commit). After a bump:
 
   1. SB_CLAUDE_E2E=1 go test ./internal/claudecode -run TestPinnedBinaryOffline -v
      (the new binary against a local mock: only POST /v1/messages may leave)
   2. claudeSubModels (internal/core/claudesub.go): the release's models, by full id
   3. review the diff and commit it on its own ("build: pin Claude Code <version>")
 """
-import base64, hashlib, json, os, sys, tempfile, urllib.parse, urllib.request
+import base64, hashlib, json, os, re, sys, tempfile, urllib.parse, urllib.request
 
 REGISTRY = "https://registry.npmjs.org/"
 PACKAGES = {"amd64": "@anthropic-ai/claude-code-linux-x64", "arm64": "@anthropic-ai/claude-code-linux-arm64"}
@@ -24,6 +26,12 @@ LOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "internal"
 def get_json(url):
     with urllib.request.urlopen(url, timeout=60) as r:
         return json.load(r)
+
+
+def parts(version):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        sys.exit(f"Claude Code {version}: not a.b.c, so it can't be compared with the pin")
+    return tuple(int(x) for x in version.split("."))
 
 
 def resolve(want):
@@ -57,13 +65,20 @@ def fetch(pkg, version, tmp):
 def main():
     if len(sys.argv) != 2 or sys.argv[1].startswith("-"):
         sys.exit(__doc__)
-    version = resolve(sys.argv[1])
+    want = sys.argv[1]
+    version = resolve(want)
+    with open(LOCK) as f:
+        current = json.load(f)["version"]
+    if parts(version) <= parts(current):
+        name = version if want == version else f"{want} ({version})"
+        print(f"the pin is {current}, already at or ahead of {name}: nothing to do")
+        return
     with tempfile.TemporaryDirectory() as tmp:
         archives = {arch: fetch(pkg, version, tmp) for arch, pkg in PACKAGES.items()}
     with open(LOCK, "w") as f:
         json.dump({"version": version, "archives": archives}, f, indent=2)
         f.write("\n")
-    print(f"pinned Claude Code {version} in {os.path.relpath(LOCK)}; now the steps in this script's help")
+    print(f"pinned Claude Code {version} (was {current}) in {os.path.relpath(LOCK)}; now the steps in this script's help")
 
 
 if __name__ == "__main__":
