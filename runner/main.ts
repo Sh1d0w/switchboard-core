@@ -13,6 +13,7 @@ import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDi
 import { checkConfigMounts } from "./mounts.ts";
 import { holdAfterTurn } from "./held.ts";
 import { recordOutput, shellResult } from "./toolcall.ts";
+import { turnEnd } from "./turnend.ts";
 import { mayTouchFiles, WorkTree } from "./tree.ts";
 import { flushSock, Outbox } from "./outbox.ts";
 import { syncTools, toolsSock } from "./toolsync.ts";
@@ -456,9 +457,7 @@ async function runPrompt(text: string, mailIds: number[], files: PromptFile[] = 
   let usage: unknown;
   try {
     const r = await sendPrompt({ sessionId, prompt });
-    stopReason = r?.stopReason ?? "end_turn";
-    // (the agent's plugin ended it, on a reply with no text: an ordinary end)
-    if (stopReason === "cancelled" && !cutShort) stopReason = "end_turn";
+    stopReason = turnEnd(r?.stopReason, cutShort);
     usage = r?.usage;
   } catch (e: any) {
     emit("error", { message: `agent error: ${e?.message ?? e}` });

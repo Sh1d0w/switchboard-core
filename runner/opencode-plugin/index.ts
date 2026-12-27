@@ -193,8 +193,7 @@ const SHELL_DESCRIPTION =
   "in /work/.scratch and wait for it with switchboard_wait_for.";
 const SHELL_TIMEOUT_DESCRIPTION = "Optional timeout in milliseconds (default 120000). When it expires, the command is stopped.";
 
-// OpenCode 2.6.5 answers a reply with no text and no call with this message, and fails the turn after three such
-// replies. Agents are told to end some turns that way (after a report): the turn ends there (main.ts says how it ended).
+// OpenCode (since 2.6.5) answers a reply with no text with this; agents are told to end some turns that way, so the turn ends there.
 const EMPTY_NUDGE = "Your previous response had no visible output. Continue and produce a visible response.";
 const INTERRUPT_MS = 5000; // how long the interrupt gets to land before the model is asked after all
 

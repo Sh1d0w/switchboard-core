@@ -137,10 +137,7 @@ func startShellAgent(t *testing.T, bin string, stub *shellCallStub, env []string
 	}, home
 }
 
-// A turn that ends with no text (as agents are told to end one after their report) ends there:
-// OpenCode since 2.6.5 asks the model again, and fails the turn after three such replies. The
-// plugin interrupts it ("cancelled", which the runner takes for the turn's end), and the next
-// turn's request doesn't carry OpenCode's message.
+// A reply with no text ends the turn ("cancelled": the plugin's interrupt), though OpenCode since 2.6.5 asks the model again.
 func TestTurnEndsOnAReplyWithNoText(t *testing.T) {
 	if testing.Short() {
 		t.Skip("drives the agent: slow")
@@ -163,8 +160,7 @@ func TestTurnEndsOnAReplyWithNoText(t *testing.T) {
 		}
 	}
 
-	// A compaction copies OpenCode's message into its checkpoint: no later request carries it, and
-	// one that comes on the silent reply (the window full) ends the turn too.
+	// A compaction copies OpenCode's message into its checkpoint, and can come on the silent reply itself (full).
 	prompt("/compact")
 	for _, full := range []bool{false, true} {
 		stub.mu.Lock()
