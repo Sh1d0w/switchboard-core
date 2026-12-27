@@ -41,6 +41,9 @@ const (
 // placement skips it). Tunable: tests shorten it.
 var machineOffline = newTunable(45 * time.Second)
 
+// commandLook is how often a waiting command looks whether its machine is still there.
+var commandLook = newTunable(5 * time.Second)
+
 // machineGrace: how long a machine that has stopped polling keeps its chats' runtimes,
 // statuses and mail untouched. The apps see the machine offline after machineOffline either
 // way; this only delays taking its chats' containers as gone, because a machine on a flaky
@@ -457,7 +460,7 @@ func (e *Engine) commandData(ctx context.Context, machineID, typ string, payload
 		c.queue = slices.DeleteFunc(c.queue, func(q MachineCommand) bool { return q.ID == cmd.ID })
 		c.mu.Unlock()
 	}()
-	tick := time.NewTicker(5 * time.Second)
+	tick := time.NewTicker(commandLook.get())
 	defer tick.Stop()
 	for {
 		select {

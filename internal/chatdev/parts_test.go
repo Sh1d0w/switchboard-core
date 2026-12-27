@@ -157,6 +157,7 @@ func TestScreenHub(t *testing.T) {
 		return f, nil
 	}
 	h := newScreenHub(shot, 72, 160)
+	h.fast, h.slow, h.still = 50*time.Millisecond, 250*time.Millisecond, 300*time.Millisecond
 	if calls.Load() != 0 {
 		t.Fatal("captured without a viewer")
 	}
@@ -164,28 +165,34 @@ func TestScreenHub(t *testing.T) {
 	var out syncBuf
 	done := make(chan error, 1)
 	go func() { done <- h.watch(ctx, &out, nil) }()
-	time.Sleep(700 * time.Millisecond)
-	types := out.records()
-	if len(types) < 3 || types[0] != recMeta || !bytes.Contains(types, []byte{recFrame}) {
+	for end := time.Now().Add(10 * time.Second); bytes.Count(out.records(), []byte{recFrame}) < 3; time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("records %q", out.records())
+		}
+	}
+	if types := out.records(); types[0] != recMeta {
 		t.Fatalf("records %q", types)
 	}
 	// a second viewer shares the capture
 	ctx2, cancel2 := context.WithCancel(context.Background())
 	var out2 syncBuf
 	go h.watch(ctx2, &out2, nil)
-	before := calls.Load()
-	time.Sleep(450 * time.Millisecond)
-	if n := calls.Load() - before; n > 4 {
-		t.Fatalf("%d captures in 450 ms with two viewers: the capture isn't shared", n)
+	// captures in d at one each every, and two for the edges (by the time passed: a busy computer's sleep is longer)
+	most := func(d, every time.Duration) int32 { return int32(d/every) + 2 }
+	before, t0 := calls.Load(), time.Now()
+	time.Sleep(400 * time.Millisecond)
+	if n, d := calls.Load()-before, time.Since(t0); n > most(d, h.fast) {
+		t.Fatalf("%d captures in %v with two viewers: the capture isn't shared", n, d)
 	}
 	cancel2()
-	// a still screen: nothing more is sent, and the capture slows to once a second
+	// a still screen: nothing more is sent, and the capture slows
 	still.Store(true)
-	time.Sleep(stillAfter + 600*time.Millisecond)
+	time.Sleep(h.still + 300*time.Millisecond)
+	t0 = time.Now()
 	n0, f0 := calls.Load(), bytes.Count(out.records(), []byte{recFrame})
-	time.Sleep(2100 * time.Millisecond)
-	if n := calls.Load() - n0; n > 3 {
-		t.Fatalf("%d captures in 2 s of a still screen", n)
+	time.Sleep(time.Second)
+	if n, d := calls.Load()-n0, time.Since(t0); n > most(d, h.slow) {
+		t.Fatalf("%d captures in %v of a still screen", n, d)
 	}
 	if f := bytes.Count(out.records(), []byte{recFrame}); f != f0 {
 		t.Fatalf("a still screen sent %d frames", f-f0)
@@ -205,7 +212,7 @@ func TestScreenHub(t *testing.T) {
 	<-done
 	time.Sleep(300 * time.Millisecond)
 	n1 := calls.Load()
-	time.Sleep(1200 * time.Millisecond)
+	time.Sleep(3 * h.slow)
 	if calls.Load() != n1 {
 		t.Fatal("captured after the last viewer left")
 	}

@@ -386,6 +386,9 @@ func (f *fakeUpdatable) handler(w http.ResponseWriter, r *http.Request) {
 }
 
 func TestServerUpdateCommand(t *testing.T) {
+	was := versionPoll
+	versionPoll = 20 * time.Millisecond
+	defer func() { versionPoll = was }()
 	priv := throwawayKey(t)
 	dir := makeReleaseDir(t, priv, "0.2.0")
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())

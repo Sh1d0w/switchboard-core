@@ -3,8 +3,13 @@ name: CI
 # On every pull request, by hand (Actions → CI → Run workflow), and as the test stage of a release
 # (release.yml calls this file with the commit it is about to release). No push trigger: changes
 # land through pull requests, which already ran this.
+#
+# A draft gets the fast tests; everything runs once it is ready for review, by hand and in a
+# release (scripts/ci-tier.sh). "Full suite" is the check to have before merging: a draft has none,
+# as GitHub counts a skipped check as passed.
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review] # (the last isn't in the default)
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -17,11 +22,12 @@ permissions:
   contents: read
 
 # A new push to a pull request cancels its superseded run; runs by hand queue rather than cancel.
+# (Marking a draft ready starts the full run beside its fast one: a cancelled check reads as failed.)
 # When release.yml calls this file, github.workflow is the caller's name ("Release") and the event
 # is its workflow_dispatch, so the release's tests are never cancelled, never wait on a CI run of
 # the branch, nor deadlock on the caller's own group.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event.pull_request.draft }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 defaults:
@@ -29,8 +35,33 @@ defaults:
     shell: bash # = bash -eo pipefail: a failing command anywhere in a pipe fails the step
 
 jobs:
+  tier:
+    name: Which tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tier: ${{ steps.tier.outputs.tier }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 2 # a pull request's merge commit and its first parent, the base
+          persist-credentials: false
+
+      - id: tier
+        env:
+          EVENT: ${{ github.event_name }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: |
+          changed=
+          [ "$EVENT" != pull_request ] || changed=$(git diff --no-renames --name-only HEAD^1 HEAD)
+          tier=$(sh scripts/ci-tier.sh "$EVENT" "$DRAFT" <<< "$changed")
+          echo "tier=$tier" >> "$GITHUB_OUTPUT"
+          echo "Tests: $tier" >> "$GITHUB_STEP_SUMMARY"
+
   test:
-    name: Vet, tests, shell tests, cross-build
+    name: Go tests
+    needs: tier
     runs-on: ubuntu-latest
     timeout-minutes: 45 # (above go test's 30: a hang ends in its stack dump, not a cancelled job)
     steps:
@@ -65,6 +96,39 @@ jobs:
       # chromium, Xvfb, xdotool) and run inside that image (or with SB_TEST_RECORD=1 on a machine
       # that has them all). Here they skip, so installing ffmpeg alone would buy nothing.
 
+      # Several processes at once, balanced by scripts/shardtest/timings.txt. Tests that need Docker
+      # skip themselves without it, and in the fast run; see docs/TESTING.md.
+      - name: Every Go test
+        if: needs.tier.outputs.tier == 'full'
+        run: go run ./scripts/shardtest
+
+      - name: The Go tests under a second
+        if: needs.tier.outputs.tier != 'full'
+        run: go run ./scripts/shardtest -fast
+
+      # internal/api reads the contract pages and compat.json, Operator's tools the user guide
+      - name: The tests that read docs/
+        if: needs.tier.outputs.tier == 'docs'
+        run: |
+          go test ./internal/api ./internal/ui
+          go test -run '^TestOperator' ./internal/core
+
+  checks:
+    name: Vet, vulnerabilities, scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0 # scripts/version.sh counts the commits since the last tag
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # (the tests job keeps the one cache: the first job to end would save its own)
+
       - name: go vet
         run: go vet ./...
 
@@ -80,15 +144,36 @@ jobs:
           go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags notui ./...
 
       # Only internal/ui/tui may import Charm (bubbletea, lipgloss, huh, bubbles): the engine, the
-      # daemon and the server paths never load it (docs/site/contributing/dependencies.md). go test runs it again below;
-      # this step names the rule when it breaks.
+      # daemon and the server paths never load it (docs/site/contributing/dependencies.md). The tests job
+      # runs it again; this step names the rule when it breaks.
       - name: Charm stays in internal/ui/tui
         run: go test -count=1 -run '^TestOnlyTUIImportsCharm$' ./internal/ui
 
-      # Tests that need Docker skip themselves; see docs/TESTING.md. (internal/core's ~1,300 tests
-      # take 8-10 minutes on a loaded runner: Go's default 10-minute limit would kill the package)
-      - name: go test
-        run: go test -timeout 30m ./...
+      - name: Shell tests
+        run: for t in scripts/*_test.sh; do sh "$t"; done
+
+      - name: shellcheck
+        run: |
+          # preinstalled on GitHub's Ubuntu images. setup-host.sh is embedded in the setup engine.
+          shellcheck scripts/*.sh internal/setup/setup-host.sh internal/api/assets/install-machine.sh
+
+  setup-shells:
+    name: Setup tests under three shells
+    needs: tier
+    if: needs.tier.outputs.tier == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0 # scripts/version.sh counts the commits since the last tag
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # (the tests job keeps the one cache: the first job to end would save its own)
 
       # setup-host.sh and the commands swbctl sends over SSH (start, stop) run under whatever sh
       # the server has: dash on Debian and Ubuntu, busybox ash on Alpine, bash elsewhere. Their
@@ -109,13 +194,23 @@ jobs:
           done
           if pgrep -af 'setup-host\.sh'; then echo "::error::a setup script outlived the tests"; exit 1; fi
 
-      - name: Shell tests
-        run: for t in scripts/*_test.sh; do sh "$t"; done
+  cross-build:
+    name: Cross-build
+    needs: tier
+    if: needs.tier.outputs.tier == 'full'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0 # scripts/version.sh counts the commits since the last tag
+          persist-credentials: false
 
-      - name: shellcheck
-        run: |
-          # preinstalled on GitHub's Ubuntu images. setup-host.sh is embedded in the setup engine.
-          shellcheck scripts/*.sh internal/setup/setup-host.sh internal/api/assets/install-machine.sh
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false # (the tests job keeps the one cache: the first job to end would save its own)
 
       - name: Cross-build linux amd64 and arm64
         run: |
@@ -160,3 +255,25 @@ jobs:
           # --redact: a finding is reported by file, line and rule, never with the secret itself.
           # .gitleaksignore (read from the scanned repo) lists the tests' known fake secrets.
           docker run --rm --network none -v "$PWD:/repo:ro" "$IMAGE" git --redact --no-banner --verbose /repo
+
+  # One check that says everything passed: the one to require before merging.
+  full:
+    name: ${{ github.event.pull_request.draft && 'Fast tests' || 'Full suite' }}
+    needs: [tier, test, checks, setup-shells, cross-build, secrets]
+    if: ${{ always() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          TIER: ${{ needs.tier.outputs.tier }}
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "tests: $TIER; jobs: $RESULTS"
+          for r in $RESULTS; do
+            case $r in
+              success) ;;
+              skipped) [ "$TIER" != full ] ;; # (only a draft and a docs change leave jobs out)
+              *) exit 1 ;;
+            esac
+          done

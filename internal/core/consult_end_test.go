@@ -681,8 +681,8 @@ func TestConsultAckRemindersAndHandover(t *testing.T) {
 	// no handover in time: on the record, and both chats say so
 	consultHandoverWait.setFor(t, 50*time.Millisecond)
 	c2, _ := askAt(t, e, agent, opus)
-	waitUntil(t, "the launch", func() bool { x, _ := e.st.Thread(c2.ID); return x.Consult == consultWorking })
-	ms, _ := e.st.TakeMail(c2.ID, 5, false)
+	var ms []store.Mail
+	waitUntil(t, "its task", func() bool { ms, _ = e.st.TakeMail(c2.ID, 5, false); return len(ms) > 0 }) // (put after its state)
 	if len(ms) != 1 || !strings.Contains(ms[0].Body, "didn't hand over (it didn't hand over within") {
 		t.Errorf("its task: %+v", ms)
 	}

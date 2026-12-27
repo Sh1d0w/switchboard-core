@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,9 +21,38 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
+// newDB is the file of a new database, its schema made and every migration run: once for all the
+// engines the tests start.
+var newDB = sync.OnceValues(func() ([]byte, error) {
+	dir, err := os.MkdirTemp("", "sb-new-db-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	path := filepath.Join(dir, "db")
+	st, err := store.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := st.Close(); err != nil {
+		return nil, err
+	}
+	if _, err := os.Stat(path + "-wal"); err == nil {
+		return nil, errors.New("the new database's WAL outlived it: the file alone isn't all of it")
+	}
+	return os.ReadFile(path)
+})
+
 func newTestEngine(t *testing.T) *Engine {
 	t.Helper()
 	dir := t.TempDir()
+	db, err := newDB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "db"), db, 0o600); err != nil {
+		t.Fatal(err)
+	}
 	st, err := store.Open(filepath.Join(dir, "db"))
 	if err != nil {
 		t.Fatal(err)

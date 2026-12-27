@@ -136,6 +136,9 @@ func watchView(t *testing.T, v *browserView) context.CancelFunc {
 // the cast's stop is sent whatever start said, so a Chrome that started late doesn't send
 // frames to nobody.
 func TestCastStopsWhatItStarted(t *testing.T) {
+	was := callWait
+	callWait = time.Second
+	t.Cleanup(func() { callWait = was })
 	f := newCastChrome(t, func(m string) bool { return m == "Page.startScreencast" })
 	v := newBrowserView("159.0.8154.59", 1280, 800)
 	ctx, cancel := context.WithCancel(context.Background())

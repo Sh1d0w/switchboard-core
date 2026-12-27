@@ -437,6 +437,9 @@ func (l *launcher) relayAgent(c, up net.Conn) {
 	<-done
 }
 
+// ctlHeaderWait is how long ctl.sock waits for a request's headers (tests shrink it).
+var ctlHeaderWait = 10 * time.Second
+
 // ctl.sock: the machine agent's line to the launcher (HTTP over the unix socket, 0600 in the
 // browser's run folder). GET /status; POST /stop?by=&reason=; GET /screen, the live view's
 // records (view.go); POST /blocked?host=&reason=&more=, a refused host for the action log;
@@ -527,7 +530,7 @@ func (l *launcher) serveCtl(ln net.Listener) {
 			l.lastAgt.Store(time.Now().UnixMilli())
 			mux.ServeHTTP(w, r)
 		}),
-		ReadHeaderTimeout: 10 * time.Second,
+		ReadHeaderTimeout: ctlHeaderWait,
 		BaseContext:       func(net.Listener) context.Context { return context.Background() },
 	}
 	_ = srv.Serve(ln)
