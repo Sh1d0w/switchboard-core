@@ -335,7 +335,7 @@ make dist ARCH=arm64                                       # dist/swbctl-linux-a
 swbctl setup server box --binary dist/swbctl-linux-arm64   # a development build sets up another CPU with it
 ```
 
-`make help` lists everything. CI runs the same checks as `make test`, plus shellcheck and the setup tests under dash, busybox ash and bash. `scripts/smoke.sh [endpoint]` checks a whole install end to end against a real model, and [docs/TESTING.md](docs/TESTING.md) walks through it by hand. To reach a development server from your other devices: `tailscale serve --bg 7777`, then `make restart PUBLIC_URL=https://<machine>.<tailnet>.ts.net`.
+`make help` lists everything. CI runs the fast tests on a draft pull request; once it is ready for review, the same checks as `make test`, plus shellcheck and the setup tests under dash, busybox ash and bash. `scripts/smoke.sh [endpoint]` checks a whole install end to end against a real model, and [docs/TESTING.md](docs/TESTING.md) walks through it by hand. To reach a development server from your other devices: `tailscale serve --bg 7777`, then `make restart PUBLIC_URL=https://<machine>.<tailnet>.ts.net`.
 
 ## Releases
 
