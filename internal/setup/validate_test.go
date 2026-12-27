@@ -5,8 +5,8 @@ import (
 	"testing"
 )
 
-// Ported from the desktop app's Sh1d0w/switchboard:tests/setup_tests.cpp: hostSetupParsesProgress,
-// hostSetupParsesSign and hostSetupNetworks, table for table.
+// Ported from the desktop app, table for table. Its hostSetupNetworks is still there
+// (Sh1d0w/switchboard:tests/setup_tests.cpp); the parsing ones are only here now.
 
 func TestParsesProgress(t *testing.T) {
 	s := ParseLine("@step docker ok Installed Docker", "")
