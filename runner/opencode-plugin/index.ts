@@ -193,6 +193,15 @@ const SHELL_DESCRIPTION =
   "in /work/.scratch and wait for it with switchboard_wait_for.";
 const SHELL_TIMEOUT_DESCRIPTION = "Optional timeout in milliseconds (default 120000). When it expires, the command is stopped.";
 
+// OpenCode 2.6.5 answers a reply with no text and no call with this message, and fails the turn after three such
+// replies. Agents are told to end some turns that way (after a report): the turn ends there (main.ts says how it ended).
+const EMPTY_NUDGE = "Your previous response had no visible output. Continue and produce a visible response.";
+const INTERRUPT_MS = 5000; // how long the interrupt gets to land before the model is asked after all
+
+function isEmptyNudge(m: any): boolean {
+  return m?.role === "user" && resultText(m.content) === EMPTY_NUDGE;
+}
+
 function shQuote(s: string): string {
   return "'" + s.replace(/'/g, "'\\''") + "'";
 }
@@ -248,6 +257,16 @@ export default {
           }));
         } catch {}
       });
+    });
+    await ctx.session.hook("context", async (event: any) => {
+      const nudged = isEmptyNudge(event.messages.at(-1));
+      event.messages = event.messages.filter((m: any) => !isEmptyNudge(m));
+      if (!nudged) return;
+      const r = await ctx.session.interrupt({ sessionID: event.sessionID });
+      if (r?.interrupted) await new Promise((resolve) => setTimeout(resolve, INTERRUPT_MS).unref());
+    });
+    await ctx.session.hook("compaction", (event: any) => {
+      event.messages = event.messages.filter((m: any) => !isEmptyNudge(m));
     });
     await ctx.tool.hook("execute.before", async (event: any) => {
       if (event.tool !== "shell" || typeof event.input?.command !== "string") return;

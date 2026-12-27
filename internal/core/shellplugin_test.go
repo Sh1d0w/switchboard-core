@@ -65,6 +65,14 @@ func TestShellCommandsRunFromAFile(t *testing.T) {
 func runShellCall(t *testing.T, bin, command string, env []string) (stub *shellCallStub, home string) {
 	t.Helper()
 	stub = &shellCallStub{command: command}
+	prompt, home := startShellAgent(t, bin, stub, env)
+	prompt("run the check")
+	return stub, home
+}
+
+// startShellAgent starts OpenCode as runShellCall does, on stub; prompt runs a turn and gives its stop reason.
+func startShellAgent(t *testing.T, bin string, stub *shellCallStub, env []string) (prompt func(text string) string, home string) {
+	t.Helper()
 	srv := httptest.NewServer(stub)
 	t.Cleanup(srv.Close)
 	e := newTestEngine(t)
@@ -114,11 +122,46 @@ func runShellCall(t *testing.T, bin, command string, env []string) (stub *shellC
 		SessionID string `json:"sessionId"`
 	}
 	_ = json.Unmarshal(raw, &s)
-	if _, err := c.request("session/prompt", map[string]any{"sessionId": s.SessionID,
-		"prompt": []map[string]string{{"type": "text", "text": "run the check"}}}); err != nil {
-		t.Fatal(err)
+	return func(text string) string {
+		t.Helper()
+		raw, err := c.request("session/prompt", map[string]any{"sessionId": s.SessionID,
+			"prompt": []map[string]string{{"type": "text", "text": text}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var r struct {
+			StopReason string `json:"stopReason"`
+		}
+		_ = json.Unmarshal(raw, &r)
+		return r.StopReason
+	}, home
+}
+
+// A turn that ends with no text (as agents are told to end one after their report) ends there:
+// OpenCode since 2.6.5 asks the model again, and fails the turn after three such replies. The
+// plugin interrupts it ("cancelled", which the runner takes for the turn's end), and the next
+// turn's request doesn't carry OpenCode's message.
+func TestTurnEndsOnAReplyWithNoText(t *testing.T) {
+	if testing.Short() {
+		t.Skip("drives the agent: slow")
 	}
-	return stub, home
+	bin := needOpenCode(t)
+	stub := &shellCallStub{command: "echo hi", silent: true}
+	prompt, _ := startShellAgent(t, bin, stub, os.Environ())
+	for i, text := range []string{"run the check", "and again"} {
+		if got := prompt(text); got != "cancelled" {
+			t.Errorf("turn %d ended with %q, want the plugin's interrupt", i+1, got)
+		}
+		stub.mu.Lock()
+		steps, last := stub.steps, stub.last
+		stub.mu.Unlock()
+		if steps != i+2 { // (the shell call and its silent end, then one more silent end)
+			t.Errorf("after turn %d: %d model calls, want %d", i+1, steps, i+2)
+		}
+		if strings.Contains(last, "no visible output") {
+			t.Errorf("turn %d's request carries OpenCode's message: %s", i+1, last)
+		}
+	}
 }
 
 // A shell command gets the project's variables as they are, whatever OpenCode sets for shell
@@ -158,7 +201,10 @@ func TestShellCommandsKeepTheProjectsVariables(t *testing.T) {
 // and the next with a text, keeping the call's result.
 type shellCallStub struct {
 	command string
+	silent  bool // its answer after the call has no text
 	mu      sync.Mutex
+	steps   int    // the agent's model calls (a title's has no tools)
+	last    string // the last one's messages
 	tool    string
 	out     string
 }
@@ -211,8 +257,16 @@ func (s *shellCallStub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.tool = tool
+	if tool != "" {
+		s.steps++
+		b, _ := json.Marshal(req.Messages)
+		s.last = string(b)
+	}
 	s.mu.Unlock()
-	if tool == "" || answered {
+	if tool != "" && answered && s.silent {
+		send(chunk(map[string]any{"role": "assistant", "content": ""}, nil))
+		send(chunk(map[string]any{}, "stop"))
+	} else if tool == "" || answered {
 		send(chunk(map[string]any{"role": "assistant", "content": "Done."}, nil))
 		send(chunk(map[string]any{}, "stop"))
 	} else {

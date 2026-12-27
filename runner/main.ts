@@ -161,6 +161,7 @@ class Acp {
           await sleep(2000);
         }
       }
+      if (!allow) cutShort = true;
       const opts: any[] = m.params?.options ?? [];
       const pick =
         opts.find((o) => o.kind === (allow ? "allow_once" : "reject_once")) ??
@@ -200,6 +201,7 @@ let replaying = false; // ignore history replayed by session/load
 // they are its own.
 let prompting = 0;
 let promptEnded = 0; // ms
+let cutShort = false; // this turn was cancelled from here, or a call of it refused
 let strayTold = false;
 let strayCancelled = 0; // ms
 const TRAILING_MS = 3000;
@@ -208,9 +210,12 @@ const STRAY_UPDATES = new Set(["agent_message_chunk", "agent_thought_chunk", "to
 async function sendPrompt(params: any): Promise<any> {
   prompting++;
   strayTold = false;
+  cutShort = false;
   try {
     await syncTools(TOOLS_SOCK); // (a tool a /name skill brought, or one a clear took: there from the turn's first step)
-    return await acp.request("session/prompt", params);
+    const r = await acp.request("session/prompt", params);
+    // (the agent's plugin ended it, on a reply with no text: an ordinary end)
+    return r?.stopReason === "cancelled" && !cutShort ? { ...r, stopReason: "end_turn" } : r;
   } finally {
     prompting--;
     promptEnded = Date.now();
@@ -493,7 +498,10 @@ function watchControl(whole = false, abandon?: () => void) {
         }
         const cmd = r.json;
         if (cmd.type === "cancel" || cmd.type === "restart") {
-          if (!whole) acp.notify("session/cancel", { sessionId });
+          if (!whole) {
+            cutShort = true;
+            acp.notify("session/cancel", { sessionId });
+          }
           else if (cmd.type === "cancel" && ++stops >= 2) abandon?.();
           if (cmd.type === "restart") restartWith = cmd.preface ?? "";
         } else if (cmd.type === "reload") reload = true;
