@@ -16,7 +16,7 @@ make one, check its runs and let agents manage them for you. For how runs work, 
 
 1. Open **Automations**: the row under the Switchboard name in the sidebar, or
    `Ctrl+A` from anywhere outside a text field. (From a project's settings: **Automations → Open
-   Automations**.)
+   Automations**.) It opens as a page over the view you were in; `Esc` goes back.
 2. Press **New** (`Ctrl+N`).
 3. **What runs**
    - **Name**, such as *Nightly dependency check*.
@@ -41,6 +41,8 @@ make one, check its runs and let agents manage them for you. For how runs work, 
 
 ![The Automations screen: the list on the left, the editor on the right](../../screenshots/automations-list-editor.png)
 
+<!-- screenshot needed: Automations as a main-area page (list on the left, editor beside it); automations-list-editor.png shows the old dialog -->
+
 To try it at once, press **Run now** (`Ctrl+Enter`). The **Runs** tab lists every run with
 its outcome and a link to its chat.
 
@@ -56,7 +58,7 @@ its outcome and a link to its chat.
 | `Up` / `Down` | Move through the list (from the search box, into the list) |
 | `Space` | Switch the focused automation on or off |
 | `Delete` | Arm delete; `Delete` again confirms |
-| `Esc` | Close the ⋯ menu, else close (with unsaved changes, the first `Esc` asks to discard) |
+| `Esc` | Close the ⋯ menu, else go back to the view underneath (with unsaved changes, the first `Esc` asks to discard) |
 
 In the time field, `Up` / `Down` change the minutes by 1 and the mouse wheel by 5 (and
 AM/PM on a 12-hour locale). The date picker takes the arrow keys, `PgUp` / `PgDn` and

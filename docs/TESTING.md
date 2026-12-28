@@ -5,7 +5,7 @@ should see. It drives the server in this repo through the desktop app, which liv
 repo, [Sh1d0w/switchboard](https://github.com/Sh1d0w/switchboard). Automated coverage here:
 [the Go tests](#the-automated-tests) and `scripts/smoke.sh` (32 checks against a real model, including real pushes;
 36 with `SMOKE_MACHINE=1`, which adds a second machine). The app's own tests (`bin/test`, the
-transcript benchmark, [pictures of the settings panels](#pictures-of-the-settings-panels)) run
+transcript benchmark, [pictures of the settings](#pictures-of-the-settings)) run
 from its checkout.
 
 Transcript performance, in the app's checkout: save a long chat's history
@@ -403,7 +403,7 @@ Use any S3-compatible storage: a bucket on R2 or B2, or MinIO on another machine
 `skills <project> [name]`, `skill save <project> <name> <file.md>`, `skill rm <project> <name>`
 (`send <chat> "/bootstrap"` runs a skill from the terminal too).
 
-## Pictures of the settings panels
+## Pictures of the settings
 
 The desktop app's opt-in tests save PNGs of Settings and Project settings, to look at a change in both
 themes and at several sizes. They only read from the server (no save, build or delete). They are in the app's repo,
@@ -418,8 +418,7 @@ SB_SETTINGS_SERVER=https://<server> SB_SHOTS=/tmp/shots SB_SHOT_PROJECT=<name or
 SB_SHOTS=/tmp/shots SB_STATE_SHOTS=1 ./switchboard_tests settingsStateShots projectStateShots
 ```
 
-`SB_SHOT_W` / `SB_SHOT_H` set the window (default 1280×860; below about 860 wide the
-section list becomes a rail of icons), `SB_SHOT_THEME` a folder with `theme/colors.toml` for
+`SB_SHOT_W` / `SB_SHOT_H` set the window (default 1280×860), `SB_SHOT_THEME` a folder with `theme/colors.toml` for
 another theme (a light one, say), and `SB_SHOT_WAIT` how long to wait for the server's answers.
 Run them with `QT_QPA_PLATFORM=offscreen` on a machine without a display.
 
