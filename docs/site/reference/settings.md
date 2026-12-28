@@ -30,7 +30,7 @@ These apply to every project on the server. They are stored in the server's data
 | Browser: stop an idle browser after (while its chat isn't working) | 5 minutes (0: only the 20-minute rule) | Settings → Docker & devices → Browser | `PUT /api/v1/settings/resources` with `browser_idle_quiet_min` (0 to 20) |
 | A machine's browsers at once | 0 (no limit) | Settings → Machines → edit | `PUT /api/v1/machines/{id}/resources/browser-limit` |
 | Memory search embedding model | none (keyword search only) | Settings → Models → Memory search | `PUT /api/v1/memory-search` with `embedding_model` |
-| Delete archived chats after (retention) | `0` (never) | Settings → Chat → Delete archived chats after | `PUT /api/v1/settings/retention` with `days` |
+| Delete archived chats after (retention) | `0` (never) | Settings → Archived chats → Delete archived chats after | `PUT /api/v1/settings/retention` with `days` |
 | Git connections (GitHub, GitLab) | none | Settings → Connections | `POST /api/v1/connections/github`, `POST /api/v1/connections/gitlab` |
 | Local repository folders | none (your home folder if existing projects used local repositories there) | Settings → Connections → Repositories | `PUT /api/v1/settings/repositories` with `local_folders` |
 | Private git hosts | none | Settings → Connections → Repositories | `PUT /api/v1/settings/repositories` with `private_hosts` |

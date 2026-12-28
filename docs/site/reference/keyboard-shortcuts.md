@@ -49,11 +49,11 @@ and closing a dialog gives the keyboard back to what opened it.
 | **PgUp** / **PgDn**, **Home** / **End** | Scroll the content |
 | **Esc** | Close the dialog on top. On a question it is **Cancel**, and on an approval request **Later**: it never confirms or approves. While an artifact, a memory file or a skill is being edited it does nothing: save or cancel first |
 
-A dialog that deletes something (**Delete project…**, **Delete archived chats…**) starts on
+A dialog that deletes something (**Delete project…**, **Delete** on the Archived chats page) starts on
 **Cancel**, so a stray Enter deletes nothing. An approval request starts on **Later**, and
 ignores Enter and Space for its first moment.
 
-<!-- source: Sh1d0w/switchboard:src/ModalFrame.qml; Sh1d0w/switchboard:src/KeyPress.qml; Sh1d0w/switchboard:src/Ui.qml (tabOn); Sh1d0w/switchboard:src/ProjectDialog.qml (projectDeleteAsk); Sh1d0w/switchboard:src/Sidebar.qml (archiveDelete); Sh1d0w/switchboard:src/ApprovalRequest.qml (armed) -->
+<!-- source: Sh1d0w/switchboard:src/ModalFrame.qml; Sh1d0w/switchboard:src/KeyPress.qml; Sh1d0w/switchboard:src/Ui.qml (tabOn); Sh1d0w/switchboard:src/ProjectDialog.qml (projectDeleteAsk); Sh1d0w/switchboard:src/ArchivedPane.qml (archiveConfirm); Sh1d0w/switchboard:src/ApprovalRequest.qml (armed) -->
 
 ## In a diff
 

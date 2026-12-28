@@ -1250,8 +1250,8 @@ A page in Settings (`GET /archived`, when `/whoami` says `"archived": true`), ev
 - Each row says where the chat is from, when it was archived and whether deleting it loses anything: nothing, unsaved files, or work that isn't merged. While a branch is being compared it says so, and `archived_holds` fills it in.
 - Opening a row opens the chat; **Restore** sends `PATCH /threads/{id}` `{"archived": false}`.
 - **Select all** takes the chats that lose nothing and no others. One that holds work, or can't be checked, is picked by itself.
-- **Delete** asks first, with Cancel focused, and says which chats' work is lost. It sends one `POST /projects/{id}/archive/delete` `{"ids": […]}` a project, with `discard_work` only for the chosen chats that aren't clear. The toast counts the deleted and the kept, by the codes in `skipped`; those not deleted after all arrive in `archive_deleted` (see the event table).
-- A server without `GET /archived`: the list is made from each project's chats, and what they hold reads as unknown.
+- **Delete** asks first, with Cancel focused, and says which chats' work is lost. It sends one `POST /projects/{id}/archive/delete` `{"ids": […]}` a project, with `discard_work` only for the chosen chats that hold work or can't be checked; one still being checked goes without it, so the server keeps it if it holds work. The toast counts the deleted and the kept, by the codes in `skipped`; those not deleted after all arrive in `archive_deleted` (see the event table).
+- A server without `GET /archived`: the list is made from each project's chats, and what they hold reads as unknown. **Select all** then takes all but those with unsaved files, and the dialog warns for each.
 
 **Automatic clean-up**, at the top of the same page (**Delete archived chats after**): Never, 7, 14, 30, 90 days, or Custom (a field for 1 to 365 days, saved with Enter or **Set**) → `PUT /settings/retention` `{days}` (0 is never). After saving: a toast "Archived chats stay until you delete them" or "Archived chats are deleted after N days"; on an error the selector goes back to what's saved. A chat holding unsaved work, or work that isn't in the project base or upstream yet, is never deleted.
 
@@ -1785,7 +1785,7 @@ Both are additive, with no level. The Dashboard uses the first; no released app 
 - **Without `work_all`** put the same rows together from the chats, the inbox, the automations and the requests. The needs-you counts come from the inbox either way.
 - **Machine notices** (`resource_notice` with a `cause` other than `token`) are shown with their machine, not on the Dashboard, in Needs you or in the counts.
 - **What isn't in it:** machines that are offline, backups and updates keep their own routes. Show the server's card only while `server` has something.
-- **Archived chats:** only when `/whoami` says `"archived": true`, `GET /archived`, patched by id from `archived_holds`. Preselect only `clear` chats. Delete with one `archive/delete` per project; send `discard_work` only after the user confirmed losing what the chosen chats hold.
+- **Archived chats:** only when `/whoami` says `"archived": true`, `GET /archived`, patched by id from `archived_holds`. Select all takes only `clear` chats. Delete with one `archive/delete` per project; send `discard_work` only after the user confirmed losing what the chosen chats hold.
 - **Telling what stayed:** by `code`, not by the words of `reason`.
 
 <!-- source: internal/core/worksummary.go, internal/core/archived.go, internal/api/work.go, internal/api/archived.go -->
