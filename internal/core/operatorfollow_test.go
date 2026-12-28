@@ -222,7 +222,7 @@ func TestOperatorHeldNews(t *testing.T) {
 	release := make(chan struct{})
 	defer close(release)
 	s.fake.script(opStep{release: release})
-	if err := s.e.PostOperatorMessage(c.ID, "hang"); err != nil {
+	if err := s.e.PostOperatorMessage(c.ID, "hang", nil); err != nil {
 		t.Fatal(err)
 	}
 	s.running(t, c.ID)

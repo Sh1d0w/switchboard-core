@@ -258,7 +258,9 @@ type Engine struct {
 	previews previewQueue // documents' previews the control plane is making (previews.go)
 	// previewRender makes an Office file's PDF (tests: a fake); nil: renderPreview, in a container
 	previewRender func(ctx context.Context, ext string, data []byte) (previewMade, error)
-	mediaRT       http.RoundTripper // a request's media fetches (tests: a fake host); nil: the default
+	// docText reads a document's text (tests: a fake); nil: documentText, in a container
+	docText func(ctx context.Context, ext string, data []byte, limit int) (string, error)
+	mediaRT http.RoundTripper // a request's media fetches (tests: a fake host); nil: the default
 
 	// Background work (chat starts, sweeps, titles, tidies…) runs through goBG, so Close can
 	// stop it (bgCtx ends) and wait for it; srvWG: the chats' socket servers.

@@ -124,21 +124,26 @@ func offsetErr(status int, msg string, offset int64) error {
 
 // StartUpload begins a chunked upload of a file of size bytes to a chat.
 func (e *Engine) StartUpload(threadID, name string, size int64) (*store.PendingUpload, error) {
+	if _, err := e.st.Thread(threadID); err != nil {
+		return nil, err
+	}
+	return e.startUpload(threadID, name, size)
+}
+
+// startUpload begins a chunked upload to holder (storeUpload's).
+func (e *Engine) startUpload(holder, name string, size int64) (*store.PendingUpload, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, uploadErr(http.StatusBadRequest, "name is required")
 	}
 	if size < 1 {
 		return nil, uploadErr(http.StatusBadRequest, "size must be at least 1 byte")
 	}
-	if _, err := e.st.Thread(threadID); err != nil {
-		return nil, err
-	}
 	if lim := e.UploadLimits(); size > lim.MaxFile {
 		return nil, uploadErr(http.StatusRequestEntityTooLarge, "file too large (max %s)", sizeLimit(lim.MaxFile))
 	}
 	// the blob, the copy in the chat's workspace, and the floor the volume keeps: checked and
 	// recorded as one step, so uploads begun together can't each count the same free space
-	u := &store.PendingUpload{ID: store.NewUploadID(), ThreadID: threadID, Name: CleanAttachmentName(name), Size: size}
+	u := &store.PendingUpload{ID: store.NewUploadID(), ThreadID: holder, Name: CleanAttachmentName(name), Size: size}
 	if err := e.claimRoom(2*size, func() error { return e.st.CreatePendingUpload(u, maxOpenUploads) }); errors.Is(err, store.ErrTooManyUploads) {
 		return nil, uploadErr(http.StatusTooManyRequests, "too many uploads in progress")
 	} else if err != nil {
@@ -267,12 +272,12 @@ func (e *Engine) CompleteUpload(id string) (*store.Attachment, error) {
 		return nil, err
 	}
 	if u.SHA != "" {
-		return e.uploadedRef(u.SHA, u.Name)
+		return e.uploadedRef(u.ThreadID, u.SHA, u.Name)
 	}
 	if u.Offset != u.Size {
 		return nil, offsetErr(http.StatusConflict, "upload incomplete", u.Offset)
 	}
-	t, err := e.st.Thread(u.ThreadID)
+	project, err := e.st.UploadProject(u.ThreadID)
 	if err != nil {
 		return nil, err
 	}
@@ -292,21 +297,25 @@ func (e *Engine) CompleteUpload(id string) (*store.Attachment, error) {
 	if err := os.Truncate(part, u.Size); err != nil { // (never more than its size, but a blob is exactly it)
 		return nil, err
 	}
-	b := &store.Blob{SHA: sha, Mime: blobMime(u.Name, head), Size: u.Size, Name: u.Name, ProjectID: t.ProjectID}
+	b := &store.Blob{SHA: sha, Mime: blobMime(u.Name, head), Size: u.Size, Name: u.Name, ProjectID: project}
 	if err := e.keepSpool(part, sha, func() error { return e.st.FinishUpload(id, b) }); err != nil {
 		return nil, err
 	}
-	return e.uploadedRef(sha, u.Name)
+	return e.uploadedRef(u.ThreadID, sha, u.Name)
 }
 
 // uploadedRef is the ref an upload's answer gives (as UploadAttachment's).
-func (e *Engine) uploadedRef(sha, name string) (*store.Attachment, error) {
+func (e *Engine) uploadedRef(holder, sha, name string) (*store.Attachment, error) {
 	b, err := e.st.Blob(sha)
 	if err != nil {
 		return nil, err
 	}
 	w, h := e.imageSize(sha)
-	return &store.Attachment{SHA: sha, Name: name, Mime: b.Mime, Size: b.Size, W: w, H: h, Preview: e.previewOf(sha, name, true)}, nil
+	a := &store.Attachment{SHA: sha, Name: name, Mime: b.Mime, Size: b.Size, W: w, H: h, Preview: e.previewOf(sha, name, true)}
+	if strings.HasPrefix(holder, "op_") {
+		a.Note = e.opFileNote(*a)
+	}
+	return a, nil
 }
 
 // CancelUpload forgets an upload and its part file (nothing, for one that isn't there).

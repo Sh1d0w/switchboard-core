@@ -15,6 +15,7 @@ package llm
 import (
 	"context"
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -74,6 +75,31 @@ type Message struct {
 	// CallID is the call a tool result answers; IsError, that the call failed.
 	CallID  string `json:"call_id,omitempty"`
 	IsError bool   `json:"is_error,omitempty"`
+	// Images go with a user's message, after its text: those with their Data, to a model that
+	// can see (the caller's to know).
+	Images []Image `json:"images,omitempty"`
+}
+
+// Image is an image the user shows the model: PNG, JPEG, GIF or WebP. Its bytes aren't stored
+// with the message: the caller fills them in, by ID, for each request.
+type Image struct {
+	ID   string `json:"id"`
+	Mime string `json:"mime,omitempty"`
+	Data []byte `json:"-"`
+}
+
+func (i Image) base64() string  { return base64.StdEncoding.EncodeToString(i.Data) }
+func (i Image) dataURL() string { return "data:" + i.Mime + ";base64," + i.base64() }
+
+// shown are the message's images that can be sent.
+func (m Message) shown() []Image {
+	var out []Image
+	for _, i := range m.Images {
+		if len(i.Data) > 0 && i.Mime != "" {
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 // ToolCall is one tool call the model made.

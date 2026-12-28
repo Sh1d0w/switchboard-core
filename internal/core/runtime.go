@@ -2066,8 +2066,8 @@ const fromOperator = "operator"
 // postOperatorMessage sends a chat a message Operator wrote and the user approved on its card.
 // The apps show it as a user_message event marked `via`; the agent reads it as Operator's
 // (operatorMessage), so its turn is never the user's own. grant: the push or pull request
-// permission the card showed.
-func (e *Engine) postOperatorMessage(threadID, text string, grant store.Grant) error {
+// permission the card showed; files: those of the conversation it passes on.
+func (e *Engine) postOperatorMessage(threadID, text string, grant store.Grant, files []opCardFile) error {
 	t, err := e.st.Thread(threadID)
 	if err != nil {
 		return err
@@ -2079,10 +2079,19 @@ func (e *Engine) postOperatorMessage(threadID, text string, grant store.Grant) e
 		return fmt.Errorf("empty message")
 	}
 	grant = store.Grant{Push: grant.Push || grant.PR, PR: grant.PR}
-	m := &store.Mail{ThreadID: t.ID, FromThread: fromOperator, Kind: store.OperatorMail, Body: e.withArtifactRefs(t.ProjectID, text, text), Grant: grant}
-	if err := e.putUserMail(t, map[string]any{"text": text, "grant": grant, "via": fromOperator}, m); err != nil {
+	atts, err := e.opGrantFiles(t.ID, files)
+	if err != nil {
 		return err
 	}
+	m := &store.Mail{ThreadID: t.ID, FromThread: fromOperator, Kind: store.OperatorMail, Body: e.withArtifactRefs(t.ProjectID, text, text), Grant: grant, Attachments: atts}
+	payload := map[string]any{"text": text, "grant": grant, "via": fromOperator}
+	if len(atts) > 0 {
+		payload["attachments"] = atts
+	}
+	if err := e.putUserMail(t, payload, m); err != nil {
+		return err
+	}
+	e.recheckPreviews(sentPreviews(atts))
 	e.wakeForUser(t)
 	said := text
 	if len(said) > maxRelay {

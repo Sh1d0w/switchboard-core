@@ -81,6 +81,11 @@ func (e *Engine) UploadAttachment(threadID, name string, data []byte) (*store.At
 	if err != nil {
 		return nil, err
 	}
+	return e.storeUpload(t.ID, t.ProjectID, name, data)
+}
+
+// storeUpload stores a file uploaded to holder: a chat, or a conversation of Operator's.
+func (e *Engine) storeUpload(holder, projectID, name string, data []byte) (*store.Attachment, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("the file is empty")
 	}
@@ -92,10 +97,10 @@ func (e *Engine) UploadAttachment(threadID, name string, data []byte) (*store.At
 	if err != nil {
 		return nil, err
 	}
-	b := &store.Blob{SHA: sp.sha, Mime: blobMime(name, sp.head), Size: sp.size, Name: name, ProjectID: t.ProjectID}
+	b := &store.Blob{SHA: sp.sha, Mime: blobMime(name, sp.head), Size: sp.size, Name: name, ProjectID: projectID}
 	// The file and both rows settle together: removeBlobs (a delete of the same bytes
 	// elsewhere) waits for blobMu, and finds the blob kept by this upload.
-	if err := e.keepSpool(sp.path, sp.sha, func() error { return e.st.PutBlobUpload(b, t.ID, name) }); err != nil {
+	if err := e.keepSpool(sp.path, sp.sha, func() error { return e.st.PutBlobUpload(b, holder, name) }); err != nil {
 		os.Remove(sp.path)
 		return nil, err
 	}

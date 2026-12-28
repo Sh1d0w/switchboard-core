@@ -67,6 +67,24 @@ One answer runs at a time. A message you send while Operator is working waits an
 next answer (up to 8 wait). **Stop** ends the answer at once and drops messages it hadn't read yet. If the
 server restarts in the middle of an answer, the conversation says so: ask again to carry on.
 
+### Files and images
+
+Attach files to a message as in any chat: the paperclip, drag and drop or paste on the desktop, the
+attach button on Android. Operator reads text files (logs, code, CSV, Markdown…) and the text of PDF,
+Word and PowerPoint documents, and looks at images when its model can see them. When it can't open a
+file, the file's card says so.
+
+To hand files to agents, attach them and say who they're for: "send these to the Portal orchestrator
+and ask it to fix the layout". The card Operator proposes lists the files, and once you approve it they
+are in that chat's workspace, as if you had attached them there.
+
+What Operator reads of a file goes to its model's provider: text with secrets masked, **images as they
+are**. The message box says where while files wait, unless the model runs on your own network.
+
+A file you remove before sending is deleted from the server at once, and one never sent after a day.
+Sent files stay with the conversation, also once its older part is summarised, and are deleted with it
+(a chat you passed one to keeps its own).
+
 Each answer can take up to 10 minutes. Its tool calls and tokens have no limit of their own, but
 every step resends the conversation, and each counts toward the daily cap, so one long answer can
 use a large part of it; with the cap at 0, only the time, a full context and **Stop** bound what an
@@ -81,7 +99,7 @@ Operator repeated a fact of it later in other words, those words stay.)
 
 ## What it can do
 
-Operator reads; it never runs commands, opens files or browses the web.
+Operator reads; it never runs commands or browses the web, and opens no files but those you attach.
 
 | It can | With |
 |---|---|
@@ -96,6 +114,7 @@ Operator reads; it never runs commands, opens files or browses the web.
 | List what waits for you: agents' questions and approvals, and its own proposals | |
 | Answer from the user guide | |
 | Read backups' state and the server's network | |
+| Read the files you attach | masked, a page at a time |
 | Read a project's feed, post a short note to it (at most 3 an answer), dismiss its own notes | |
 
 Operator's feed notes are ordinary feed items marked **Operator**. They're plain text: no links
@@ -123,7 +142,7 @@ Operator can propose:
 | A machine's capacity or image cache | Settings → Machines |
 | Turning an automation off | Automations |
 | Stopping a chat (and its agents), restarting it, or retrying a start that failed | The chat's own Stop, and a fresh start |
-| Sending a message to an agent (a project's orchestrator, or any chat) | A message in that chat, marked as Operator's |
+| Sending a message to an agent (a project's orchestrator, or any chat), with files you attached | A message in that chat, marked as Operator's |
 | Starting a chat, or a project's orchestrator, with its first message | A new chat in that project |
 | Answering an agent's question, with what you told it | The answer in that chat |
 | Marking a chat done | The chat's own Mark done (never discarding work) |

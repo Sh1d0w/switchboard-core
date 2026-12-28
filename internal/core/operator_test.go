@@ -221,14 +221,14 @@ func TestOperatorCaps(t *testing.T) {
 		}
 		c := s.conv(t, "")
 		s.ask(t, c.ID, "hello") // (its request reports about a quarter of its bytes: over 1000)
-		if err := s.e.PostOperatorMessage(c.ID, "again"); !errors.Is(err, ErrOperatorCap) {
+		if err := s.e.PostOperatorMessage(c.ID, "again", nil); !errors.Is(err, ErrOperatorCap) {
 			t.Errorf("over the cap: %v", err)
 		}
 		none := int64(0)
 		if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{DailyCap: &none}); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.e.PostOperatorMessage(c.ID, "again"); err != nil {
+		if err := s.e.PostOperatorMessage(c.ID, "again", nil); err != nil {
 			t.Errorf("no cap: %v", err)
 		}
 		s.idle(t, c.ID)
@@ -261,14 +261,14 @@ func TestOperatorReady(t *testing.T) {
 	if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{Enabled: &off}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.e.PostOperatorMessage(c.ID, "hi"); err == nil || !strings.Contains(err.Error(), "off") {
+	if err := s.e.PostOperatorMessage(c.ID, "hi", nil); err == nil || !strings.Contains(err.Error(), "off") {
 		t.Errorf("off: %v", err)
 	}
 	on, none := true, ""
 	if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{Enabled: &on, ModelID: &none}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.e.PostOperatorMessage(c.ID, "hi"); err == nil || !strings.Contains(err.Error(), "no model") {
+	if err := s.e.PostOperatorMessage(c.ID, "hi", nil); err == nil || !strings.Contains(err.Error(), "no model") {
 		t.Errorf("no model: %v", err)
 	}
 	no := false
@@ -278,10 +278,10 @@ func TestOperatorReady(t *testing.T) {
 	if _, err := s.e.SetOperatorSettings(OperatorSettingsPatch{ModelID: &s.model}); err == nil {
 		t.Error("a model without tools was taken")
 	}
-	if err := s.e.PostOperatorMessage(c.ID, strings.Repeat("x", opMaxMessage+1)); err == nil {
+	if err := s.e.PostOperatorMessage(c.ID, strings.Repeat("x", opMaxMessage+1), nil); err == nil {
 		t.Error("an over-long message was taken")
 	}
-	if err := s.e.PostOperatorMessage("op_missing", "hi"); !errors.Is(err, store.ErrNotFound) {
+	if err := s.e.PostOperatorMessage("op_missing", "hi", nil); !errors.Is(err, store.ErrNotFound) {
 		t.Errorf("a missing conversation: %v", err)
 	}
 }
@@ -292,11 +292,11 @@ func TestOperatorQueueStopRestart(t *testing.T) {
 	release := make(chan struct{})
 	s := newOpSetup(t, KindCompatible, opStep{release: release}, opStep{text: "Second answer."})
 	c := s.conv(t, "")
-	if err := s.e.PostOperatorMessage(c.ID, "message-alpha"); err != nil {
+	if err := s.e.PostOperatorMessage(c.ID, "message-alpha", nil); err != nil {
 		t.Fatal(err)
 	}
 	s.running(t, c.ID)
-	if err := s.e.PostOperatorMessage(c.ID, "message-bravo"); err != nil {
+	if err := s.e.PostOperatorMessage(c.ID, "message-bravo", nil); err != nil {
 		t.Fatal(err)
 	}
 	close(release)
@@ -311,11 +311,11 @@ func TestOperatorQueueStopRestart(t *testing.T) {
 
 	// Stop: the turn ends now, the waiting message is dropped and said so
 	s.fake.script(opStep{release: make(chan struct{})})
-	if err := s.e.PostOperatorMessage(c.ID, "third"); err != nil {
+	if err := s.e.PostOperatorMessage(c.ID, "third", nil); err != nil {
 		t.Fatal(err)
 	}
 	s.running(t, c.ID)
-	if err := s.e.PostOperatorMessage(c.ID, "fourth"); err != nil {
+	if err := s.e.PostOperatorMessage(c.ID, "fourth", nil); err != nil {
 		t.Fatal(err)
 	}
 	began := time.Now()
@@ -508,7 +508,7 @@ func TestOperatorOldProjectConversation(t *testing.T) {
 	if err != nil || !got.ReadOnly || got.ScopeName != "Harbor Lights" {
 		t.Fatalf("%v %+v", err, got)
 	}
-	if err := s.e.PostOperatorMessage(old.ID, "hello"); !errors.Is(err, store.ErrConflict) {
+	if err := s.e.PostOperatorMessage(old.ID, "hello", nil); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("a message to it: %v", err)
 	}
 	// a card left waiting in it is answered, and what its chat comes to starts nothing
@@ -692,7 +692,7 @@ func TestOperatorDeletes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.e.PostOperatorMessage(c.ID, "hang"); err != nil {
+	if err := s.e.PostOperatorMessage(c.ID, "hang", nil); err != nil {
 		t.Fatal(err)
 	}
 	s.running(t, c.ID)
@@ -850,16 +850,16 @@ func TestOperatorQueueAndAccounting(t *testing.T) {
 	s := newOpSetup(t, KindCompatible, opStep{release: release})
 	s.fake.noUsage = true
 	c := s.conv(t, "")
-	if err := s.e.PostOperatorMessage(c.ID, "first"); err != nil {
+	if err := s.e.PostOperatorMessage(c.ID, "first", nil); err != nil {
 		t.Fatal(err)
 	}
 	s.running(t, c.ID)
 	for i := range opMaxQueued {
-		if err := s.e.PostOperatorMessage(c.ID, fmt.Sprintf("waiting %d", i)); err != nil {
+		if err := s.e.PostOperatorMessage(c.ID, fmt.Sprintf("waiting %d", i), nil); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.e.PostOperatorMessage(c.ID, "one too many"); !errors.Is(err, store.ErrConflict) {
+	if err := s.e.PostOperatorMessage(c.ID, "one too many", nil); !errors.Is(err, store.ErrConflict) {
 		t.Errorf("a message past the queue's limit: %v", err)
 	}
 	close(release)

@@ -238,7 +238,7 @@ func (s *opSetup) conv(t *testing.T, scope string) *store.OpConversation {
 // ask sends a message and waits for the turns it starts to end.
 func (s *opSetup) ask(t *testing.T, conv, text string) {
 	t.Helper()
-	if err := s.e.PostOperatorMessage(conv, text); err != nil {
+	if err := s.e.PostOperatorMessage(conv, text, nil); err != nil {
 		t.Fatal(err)
 	}
 	s.idle(t, conv)

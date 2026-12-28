@@ -1046,17 +1046,14 @@ func (e *Engine) formatMailOnly(mails []store.Mail, shown map[string]bool) strin
 	for _, m := range mails {
 		switch m.Kind {
 		case "user":
-			note := attachmentNote(m.Attachments, shown)
-			if note != "" && slices.ContainsFunc(m.Attachments, opaqueFile) && e.isLean(m.ThreadID) {
-				note += "\n" + leanFilesNote
-			}
+			note := attachmentNote(m.Attachments, shown) + e.leanNote(m)
 			parts = append(parts, strings.TrimSpace(m.Body+"\n\n"+note))
 		case "system", prMailKind, store.NoteMail: // (Switchboard's own words; a request's reviewers' are framed inside: pulls.go)
 			parts = append(parts, m.Body)
 		case "answer":
 			parts = append(parts, "[The user answered your question]\n"+m.Body)
 		case store.OperatorMail:
-			parts = append(parts, operatorMessage(m.Body, m.Grant))
+			parts = append(parts, withHanded(operatorMessage(m.Body, m.Grant), m.Attachments, shown)+e.leanNote(m))
 		case store.RelayMail: // the user's own words, said in a helper's chat (no permission travels with them)
 			parts = append(parts, fmt.Sprintf("[Switchboard] The user wrote this in the chat of your agent %s%s, to that agent, not to you. That agent has it and acts on it, and messages you itself if it needs something from you; this is for your information:\n%s",
 				e.agentLabel(m.FromThread), relayAge(m.Created), m.Body))
@@ -1120,6 +1117,14 @@ var agentFrames = frames("agent-message", "operator-message", "messages-while-yo
 // runLineNote is how an agent reads a report's run line (runledger.go), before the report.
 func runLineNote(line string) string {
 	return "[Switchboard] Run line of the report below (Switchboard's record of what the agent ran): " + line
+}
+
+// leanNote is leanFilesNote on a line of its own, for a message with files its chat can't open.
+func (e *Engine) leanNote(m store.Mail) string {
+	if slices.ContainsFunc(m.Attachments, opaqueFile) && e.isLean(m.ThreadID) {
+		return "\n" + leanFilesNote
+	}
+	return ""
 }
 
 // agentMessage frames what another agent sent, as the prompts describe.

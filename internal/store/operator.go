@@ -188,42 +188,52 @@ func (s *Store) SetOpSummary(id, summary string, upTo int64) error {
 }
 
 // DeleteOpConversations deletes conversations (ids; none: every one) with their transcript,
-// messages, queue and proposals. Proposals still waiting are recorded as cancelled in the audit
-// first, and returned as they were.
-func (s *Store) DeleteOpConversations(ids []string) (cancelled []OpProposal, err error) {
+// messages, queue, proposals and files. Proposals still waiting are recorded as cancelled in the
+// audit first, and returned as they were. orphans: the blobs nothing refers to any more (the
+// caller removes their files).
+func (s *Store) DeleteOpConversations(ids []string) (cancelled []OpProposal, orphans []string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tx, err := s.db.Begin()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer tx.Rollback()
 	where, args := "1=1", []any(nil)
 	if ids != nil {
 		if len(ids) == 0 {
-			return nil, nil
+			return nil, nil, nil
 		}
 		in, a := inList(ids)
 		where, args = "conversation_id IN "+in, a
 	}
 	if cancelled, err = queryOpProposals(tx, `SELECT `+opPropCols+` FROM op_proposals WHERE state='waiting' AND `+where, args...); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, p := range cancelled {
 		if err := addOpAudit(tx, &p, "", OpCancelled); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	for _, t := range []string{"op_events", "op_messages", "op_queue", "op_refs", "op_follows", "op_proposals"} {
 		if _, err := tx.Exec(`DELETE FROM `+t+` WHERE `+where, args...); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	convWhere := strings.Replace(where, "conversation_id", "id", 1)
-	if _, err := tx.Exec(`DELETE FROM op_conversations WHERE `+convWhere, args...); err != nil {
-		return nil, err
+	convs := `SELECT id FROM op_conversations WHERE ` + strings.Replace(where, "conversation_id", "id", 1)
+	for _, q := range []string{
+		`DELETE FROM uploads WHERE thread_id IN (` + convs + `)`,
+		`DELETE FROM pending_uploads WHERE thread_id IN (` + convs + `)`, // (their part files are the caller's)
+		`DELETE FROM op_conversations WHERE id IN (` + convs + `)`,
+	} {
+		if _, err := tx.Exec(q, args...); err != nil {
+			return nil, nil, err
+		}
 	}
-	return cancelled, tx.Commit()
+	if orphans, err = collectOrphans(tx, nil); err != nil {
+		return nil, nil, err
+	}
+	return cancelled, orphans, tx.Commit()
 }
 
 // ---------- the transcript ----------
@@ -438,28 +448,69 @@ type OpQueued struct {
 	Chat string // the chat the conversation was opened about, with its first message
 	Wake bool   // news of followed chats, not the user's message (one held goes only with others)
 	TS   int64
+	// Files the user sent with it
+	Attachments []Attachment
 }
 
 // ErrOpQueueFull: as many messages wait for the conversation's next turn as may.
 var ErrOpQueueFull = errors.New("too many messages waiting")
 
+// ErrOpFileGone: a message names a file the conversation doesn't hold (any more).
+var ErrOpFileGone = errors.New("a file of the message isn't uploaded to this conversation")
+
 // QueueOpMessage keeps a message for the conversation's next turn, unless max wait already
-// (ErrOpQueueFull) or the conversation is gone (ErrNotFound).
+// (ErrOpQueueFull) or the conversation is gone (ErrNotFound). Its files are marked sent with it,
+// so one removed, or swept, meanwhile refuses the message (ErrOpFileGone) and none goes after.
 func (s *Store) QueueOpMessage(conv string, m OpQueued, max int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var convs, waiting int
-	if err := s.db.QueryRow(`SELECT (SELECT COUNT(*) FROM op_conversations WHERE id=?1), (SELECT COUNT(*) FROM op_queue WHERE conversation_id=?1 AND wake=0)`, conv).Scan(&convs, &waiting); err != nil {
+	return s.inTx(func(tx *sql.Tx) error {
+		var convs, waiting int
+		if err := tx.QueryRow(`SELECT (SELECT COUNT(*) FROM op_conversations WHERE id=?1), (SELECT COUNT(*) FROM op_queue WHERE conversation_id=?1 AND wake=0)`, conv).Scan(&convs, &waiting); err != nil {
+			return err
+		}
+		switch {
+		case convs == 0:
+			return ErrNotFound
+		case waiting >= max:
+			return ErrOpQueueFull
+		}
+		for _, a := range m.Attachments {
+			res, err := tx.Exec(`UPDATE uploads SET sent=1, name=? WHERE thread_id=? AND sha=?`, a.Name, conv, a.SHA)
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return ErrOpFileGone
+			}
+		}
+		_, err := tx.Exec(`INSERT INTO op_queue(conversation_id,text,chat,attachments,ts) VALUES(?,?,?,?,?)`, conv, m.Text, m.Chat, attachmentsJSON(m.Attachments), now())
 		return err
+	})
+}
+
+// OpFiles are the files the user sent in a conversation, oldest first.
+func (s *Store) OpFiles(conv string) ([]Attachment, error) {
+	rows, err := s.db.Query(`SELECT u.sha, u.name, b.mime, b.size FROM uploads u JOIN blobs b ON b.sha=u.sha
+		WHERE u.thread_id=? AND u.sent=1 ORDER BY u.created, u.rowid`, conv)
+	if err != nil {
+		return nil, err
 	}
-	switch {
-	case convs == 0:
-		return ErrNotFound
-	case waiting >= max:
-		return ErrOpQueueFull
+	defer rows.Close()
+	var out []Attachment
+	for rows.Next() {
+		var a Attachment
+		if err := rows.Scan(&a.SHA, &a.Name, &a.Mime, &a.Size); err != nil {
+			return nil, err
+		}
+		out = append(out, a)
 	}
-	_, err := s.db.Exec(`INSERT INTO op_queue(conversation_id,text,chat,ts) VALUES(?,?,?,?)`, conv, m.Text, m.Chat, now())
-	return err
+	return out, rows.Err()
+}
+
+// OpFileConversations are the conversations whose transcripts show the file.
+func (s *Store) OpFileConversations(sha string) ([]string, error) {
+	return s.opConvIDs(`SELECT u.thread_id FROM uploads u JOIN op_conversations c ON c.id=u.thread_id WHERE u.sha=? AND u.sent=1`, sha)
 }
 
 // TakeOpQueue takes a conversation's waiting messages, oldest first (they're gone after).
@@ -471,7 +522,7 @@ func (s *Store) TakeOpQueue(conv string) ([]OpQueued, error) {
 		return nil, err
 	}
 	defer tx.Rollback()
-	rows, err := tx.Query(`SELECT text,chat,wake,ts FROM op_queue WHERE conversation_id=? ORDER BY id`, conv)
+	rows, err := tx.Query(`SELECT text,chat,wake,ts,attachments FROM op_queue WHERE conversation_id=? ORDER BY id`, conv)
 	if err != nil {
 		return nil, err
 	}
@@ -480,10 +531,12 @@ func (s *Store) TakeOpQueue(conv string) ([]OpQueued, error) {
 	for rows.Next() {
 		var m OpQueued
 		var wake int
-		if err := rows.Scan(&m.Text, &m.Chat, &wake, &m.TS); err != nil {
+		var files string
+		if err := rows.Scan(&m.Text, &m.Chat, &wake, &m.TS, &files); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		m.Attachments = parseAttachments(files)
 		m.Wake, ready = wake > 0, ready || wake < 2
 		out = append(out, m)
 	}

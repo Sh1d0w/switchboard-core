@@ -79,7 +79,7 @@ func TestOperatorRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, r := do(t, h, "GET", "/api/v1/whoami", "", ""); r["operator"] != true || r["operator_global"] != true {
+	if _, r := do(t, h, "GET", "/api/v1/whoami", "", ""); r["operator"] != true || r["operator_global"] != true || r["operator_files"] != true {
 		t.Errorf("whoami: %v", r)
 	}
 	code, snap := do(t, h, "GET", "/api/v1/operator", "", "")
@@ -279,6 +279,9 @@ func TestOperatorWritesRefuseWebPages(t *testing.T) {
 		{"PUT", "/api/v1/operator/settings", `{"enabled": false, "daily_cap": 7}`},
 		{"POST", "/api/v1/operator/conversations", `{"scope": ""}`},
 		{"POST", "/api/v1/operator/conversations/" + conv.ID + "/messages", `{"text": "hello"}`},
+		{"POST", "/api/v1/operator/conversations/" + conv.ID + "/attachments?name=a.txt", `hello`},
+		{"POST", "/api/v1/operator/conversations/" + conv.ID + "/uploads", `{"name": "a.txt", "size": 5}`},
+		{"DELETE", "/api/v1/operator/conversations/" + conv.ID + "/attachments/" + strings.Repeat("a", 64), ``},
 		{"POST", "/api/v1/operator/conversations/" + conv.ID + "/stop", ``},
 		{"POST", "/api/v1/operator/proposals/" + p.ID + "/answer", `{"answer": "deny"}`},
 		{"DELETE", "/api/v1/operator/conversations/" + conv.ID + "/following/t1", ``},
@@ -405,5 +408,43 @@ func TestOperatorAnswerConfirmed(t *testing.T) {
 	_, list := doReq(t, h, "GET", "/api/v1/operator", owner, "", nil)
 	if list["conversations"] == nil {
 		t.Errorf("snapshot: %v", list)
+	}
+}
+
+// A conversation's files go through its own routes, whole or in chunks, and leave on a remove.
+func TestOperatorFileRoutes(t *testing.T) {
+	_, st, h := newStreamTestAPI(t)
+	conv := &store.OpConversation{}
+	if err := st.CreateOpConversation(conv); err != nil {
+		t.Fatal(err)
+	}
+	base := "/api/v1/operator/conversations/" + conv.ID
+	code, a := do(t, h, "POST", base+"/attachments?name=..%2Fnotes.txt", "", "hello")
+	if code != 201 || a["name"] != "notes.txt" || a["size"] != 5.0 || a["note"] != nil {
+		t.Fatalf("upload: %d %v", code, a)
+	}
+	code, u := do(t, h, "POST", base+"/uploads", "", `{"name": "a.bin", "size": 4}`)
+	if code != 201 {
+		t.Fatalf("start: %d %v", code, u)
+	}
+	up := "/api/v1/uploads/" + u["id"].(string)
+	if code, r := do(t, h, "PATCH", up+"?offset=0", "", "\x00\x01\x02\x03"); code != 200 {
+		t.Fatalf("chunk: %d %v", code, r)
+	}
+	code, b := do(t, h, "POST", up+"/complete", "", "")
+	if note, _ := b["note"].(string); code != 201 || !strings.Contains(note, "can't open") {
+		t.Fatalf("complete: %d %v", code, b)
+	}
+	for _, f := range []map[string]any{a, b} {
+		sha := f["sha"].(string)
+		if code, _ := do(t, h, "DELETE", base+"/attachments/"+sha, "", ""); code != 200 {
+			t.Errorf("remove: %d", code)
+		}
+		if _, err := st.Blob(sha); err == nil {
+			t.Error("a removed file stays")
+		}
+	}
+	if code, _ := do(t, h, "POST", "/api/v1/operator/conversations/op_none/attachments?name=x", "", "x"); code != 404 {
+		t.Errorf("no conversation: %d", code)
 	}
 }
