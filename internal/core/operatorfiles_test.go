@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -189,6 +190,28 @@ func TestOperatorReadsDocument(t *testing.T) {
 	s.sendFiles(t, c.ID, "and this?", b)
 	if r := s.lastRequest(t); !strings.Contains(r, "couldn't be read: the server can't run Docker") {
 		t.Error("the model isn't told why")
+	}
+}
+
+// Every file read in one step reaches the model, however many; once answered, only the newest.
+func TestOperatorReadsManyFilesAtOnce(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	c := s.conv(t, "")
+	var files []store.Attachment
+	var reads []opFakeCall
+	for i := range MaxAttachments {
+		name := fmt.Sprintf("berth%d.txt", i)
+		files = append(files, s.attach(t, c.ID, name, fmt.Appendf(nil, "pier code N%d.", i)))
+		reads = append(reads, opCallOf("read_file", map[string]any{"file": name}))
+	}
+	s.fake.script(opStep{calls: reads}, opStep{text: "Read."}, opStep{text: "Again."})
+	s.sendFiles(t, c.ID, "the codes?", files...)
+	if n := strings.Count(s.lastRequest(t), "pier code N"); n != MaxAttachments {
+		t.Errorf("%d of %d files reached the model", n, MaxAttachments)
+	}
+	s.sendFiles(t, c.ID, "and now?")
+	if n := strings.Count(s.lastRequest(t), "pier code N"); n != opKeepResults {
+		t.Errorf("%d results whole once answered, want %d", n, opKeepResults)
 	}
 }
 

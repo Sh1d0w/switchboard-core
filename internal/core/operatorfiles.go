@@ -74,7 +74,7 @@ func (e *Engine) DropOperatorAttachment(id, sha string) error {
 	if _, err := e.st.OpConversation(id); err != nil {
 		return err
 	}
-	return e.DropAttachment(id, sha)
+	return e.dropUpload(id, sha)
 }
 
 // What Operator can do with a file.

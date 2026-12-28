@@ -437,6 +437,12 @@ func TestOperatorFileRoutes(t *testing.T) {
 	}
 	for _, f := range []map[string]any{a, b} {
 		sha := f["sha"].(string)
+		if code, _ := do(t, h, "DELETE", "/api/v1/threads/"+conv.ID+"/attachments/"+sha, "", ""); code != 404 {
+			t.Errorf("removed as a chat's: %d", code)
+		}
+		if _, err := st.Blob(sha); err != nil {
+			t.Error("the chats' route removed a conversation's file")
+		}
 		if code, _ := do(t, h, "DELETE", base+"/attachments/"+sha, "", ""); code != 200 {
 			t.Errorf("remove: %d", code)
 		}
@@ -446,5 +452,14 @@ func TestOperatorFileRoutes(t *testing.T) {
 	}
 	if code, _ := do(t, h, "POST", "/api/v1/operator/conversations/op_none/attachments?name=x", "", "x"); code != 404 {
 		t.Errorf("no conversation: %d", code)
+	}
+	old := &store.OpConversation{Scope: "pj_old"}
+	if err := st.CreateOpConversation(old); err != nil {
+		t.Fatal(err)
+	}
+	for path, body := range map[string]string{"attachments?name=x": "x", "uploads": `{"name": "x", "size": 1}`} {
+		if code, _ := do(t, h, "POST", "/api/v1/operator/conversations/"+old.ID+"/"+path, "", body); code != 409 {
+			t.Errorf("a read-only conversation, %s: %d", path, code)
+		}
 	}
 }

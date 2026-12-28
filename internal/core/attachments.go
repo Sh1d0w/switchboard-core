@@ -115,10 +115,18 @@ func (e *Engine) storeUpload(holder, projectID, name string, data []byte) (*stor
 // DropAttachment forgets a file uploaded to a chat and not sent (removed in the composer):
 // it's gone from the server at once, unless something else has the same bytes.
 func (e *Engine) DropAttachment(threadID, sha string) error {
+	if _, err := e.st.Thread(threadID); err != nil {
+		return err
+	}
+	return e.dropUpload(threadID, sha)
+}
+
+// dropUpload forgets an unsent file of holder's (storeUpload's).
+func (e *Engine) dropUpload(holder, sha string) error {
 	if !store.ValidBlobSHA(sha) {
 		return fmt.Errorf("bad attachment %q", sha)
 	}
-	orphans, err := e.st.DropUpload(threadID, sha)
+	orphans, err := e.st.DropUpload(holder, sha)
 	e.removeBlobs(orphans)
 	return err
 }

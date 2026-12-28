@@ -26,13 +26,13 @@ import (
 // (each step resends the context, and each counts), a context its own calls fill, or a model
 // that sends nothing for 2 minutes. Stop cancels the turn at once, the model's request with it.
 //
-// The context stays small: tool results older than the newest opKeepResults are sent as
-// one-line stubs (the model calls a tool again when it needs one), and near the model's context
+// The context stays small: tool results the model has answered to, older than the newest
+// opKeepResults, are sent as one-line stubs (it calls a tool again when it needs one), and near the model's context
 // limit every older result goes, then the older turns are summarised: what the user and
 // Operator wrote, never tool output, so nothing a tool read becomes trusted context.
 
 const (
-	opKeepResults  = 6     // tool results sent whole; older ones are stubs
+	opKeepResults  = 6     // tool results sent whole; older ones are stubs, once answered to
 	opResultMax    = 16000 // a tool result's characters, after masking
 	opEventOutput  = 4000  // a tool_call event's output, in characters
 	opEventInput   = 2000  // a tool_call event's input, in characters
@@ -466,9 +466,11 @@ func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 		}
 		msgs, ids = opPaired(msgs, ids)
 		msgs, ids = t.showImages(msgs, ids)
-		opStubResults(msgs, opKeepResults)
-		if estimateTokens(msgs)+estimateTokensText(lead) > budget {
-			opStubResults(msgs, 1) // (near the limit: every older result goes first)
+		unread := opUnread(msgs)
+		opStubResults(msgs, max(opKeepResults, unread))
+		// (near the limit: every older result goes first, then the first of the unread ones)
+		for keep := max(1, unread); keep > 0 && estimateTokens(msgs)+estimateTokensText(lead) > budget; keep-- {
+			opStubResults(msgs, keep)
 		}
 		if estimateTokens(msgs)+estimateTokensText(lead) <= budget {
 			return opWithSummary(lead, msgs), nil
@@ -667,6 +669,16 @@ func opCleanDetails(raw json.RawMessage, clean func(string) string) (out json.Ra
 		return nil, false
 	}
 	return b, true
+}
+
+// opUnread counts the newest tool results the model hasn't answered to yet.
+func opUnread(msgs []llm.Message) (n int) {
+	for i := len(msgs) - 1; i >= 0 && msgs[i].Role != llm.RoleAssistant; i-- {
+		if msgs[i].Role == llm.RoleTool && !msgs[i].IsError {
+			n++
+		}
+	}
+	return n
 }
 
 // opStubResults makes every tool result but the newest keep a one-line stub.
