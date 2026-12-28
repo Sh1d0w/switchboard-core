@@ -1140,7 +1140,7 @@ func (e *Engine) MarkWorkSeen(projectID, chatID string, through map[string]int64
 var workChanges = map[string]bool{"status": true, "thread": true, "thread_deleted": true, "todo_update": true, "question": true, "answer": true,
 	"approval": true, "approval_resolved": true, "agent_message": true, "media": true, "artifact": true, "artifacts_deleted": true, "pull_request": true,
 	"pr_status": true, "consult": true, "consult_ack": true, "error": true, "subagent_started": true, "timer": true,
-	"feed": true, "automation": true} // (these two: the Dashboard's rows, worksummary.go)
+	"feed": true, "automation": true, "user_message": true, "run_started": true} // (these four: the Dashboard's rows and their order, worksummary.go)
 
 // workNotifier gathers a burst of changes into one `work` event per project.
 type workNotifier struct {
