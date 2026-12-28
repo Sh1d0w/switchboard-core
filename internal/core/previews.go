@@ -312,6 +312,13 @@ func (e *Engine) announcePreview(sha string, p *store.Preview) {
 	for _, c := range chats {
 		e.Emit(c.ProjectID, c.ThreadID, "attachment_preview", map[string]any{"sha": sha, "preview": p}, false)
 	}
+	convs, err := e.st.OpFileConversations(sha)
+	if err != nil {
+		log.Printf("previews: %s: %v", sha[:12], err)
+	}
+	for _, id := range convs {
+		e.opEmit(id, "", "attachment_preview", map[string]any{"sha": sha, "preview": p}, false)
+	}
 }
 
 // recheckPreviews: a preview that settled while the event carrying its earlier state was being
@@ -398,25 +405,25 @@ cat /tmp/out.pdf
 // (checkContainer puts the exit status before stderr's first line: "exit status 1: sbdoc: …")
 var sbdocSaid = regexp.MustCompile(`(?m)(?:^|^exit status \d+: )sbdoc: (.+)$`)
 
+// textScript is previewScript for a document's text (operatorfiles.go).
+const textScript = `set -eu
+mkdir -p /tmp/in /tmp/work
+f="/tmp/in/document.$1"
+cat > "$f"
+python3 -I /opt/sbdoc text "$f" > /tmp/out.txt
+head -c "$2" /tmp/out.txt
+`
+
+// documentText is a document's text (at most limit bytes), read in the previews' container.
+func (e *Engine) documentText(ctx context.Context, ext string, data []byte, limit int) (string, error) {
+	return e.runSbdoc(ctx, ext, data, limit, textScript, strconv.Itoa(limit))
+}
+
 // renderPreview makes an Office file's PDF in a throwaway container from the chat image.
 func (e *Engine) renderPreview(ctx context.Context, ext string, data []byte) (previewMade, error) {
-	sbdoc := filepath.Join(e.cfg.RunnerDir, "bin", "sbdoc")
-	if fi, err := os.Stat(sbdoc); e.cfg.RunnerDir == "" || err != nil || !fi.Mode().IsRegular() {
-		return previewMade{}, previewFailure{"the server has no document tools (sbdoc)"}
-	}
-	bctx, cancel := context.WithTimeout(ctx, 30*time.Minute) // (a first build of the chat image)
-	tag, _, err := e.images.Base(bctx, func(string) {})
-	cancel()
+	out, err := e.runSbdoc(ctx, ext, data, maxPreviewSize+64, previewScript)
 	if err != nil {
-		return previewMade{}, previewFailure{"the chat image isn't available on the server"}
-	}
-	b := make([]byte, 8)
-	_, _ = rand.Read(b)
-	start := time.Now()
-	out, err := checkContainer(ctx, previewTimeout, "sb-preview-"+hex.EncodeToString(b), string(data), maxPreviewSize+64,
-		append(e.previewFlags(sbdoc), tag, "sh", "-c", previewScript, "sh", strings.TrimPrefix(ext, "."))...)
-	if err != nil {
-		return previewMade{}, renderFailure(err, time.Since(start), ext)
+		return previewMade{}, err
 	}
 	head, pdf, ok := strings.Cut(out, "\n")
 	pages, perr := strconv.Atoi(strings.TrimPrefix(head, "SBPREVIEW "))
@@ -424,6 +431,30 @@ func (e *Engine) renderPreview(ctx context.Context, ext string, data []byte) (pr
 		return previewMade{}, previewFailure{"LibreOffice gave no PDF"}
 	}
 	return previewMade{PDF: []byte(pdf), Pages: pages}, nil
+}
+
+// runSbdoc runs a script of ours on a document in the throwaway container: its output, at most
+// limit bytes.
+func (e *Engine) runSbdoc(ctx context.Context, ext string, data []byte, limit int, script string, args ...string) (string, error) {
+	sbdoc := filepath.Join(e.cfg.RunnerDir, "bin", "sbdoc")
+	if fi, err := os.Stat(sbdoc); e.cfg.RunnerDir == "" || err != nil || !fi.Mode().IsRegular() {
+		return "", previewFailure{"the server has no document tools (sbdoc)"}
+	}
+	bctx, cancel := context.WithTimeout(ctx, 30*time.Minute) // (a first build of the chat image)
+	tag, _, err := e.images.Base(bctx, func(string) {})
+	cancel()
+	if err != nil {
+		return "", previewFailure{"the chat image isn't available on the server"}
+	}
+	b := make([]byte, 8)
+	_, _ = rand.Read(b)
+	start := time.Now()
+	out, err := checkContainer(ctx, previewTimeout, "sb-preview-"+hex.EncodeToString(b), string(data), limit,
+		append(append(e.previewFlags(sbdoc), tag, "sh", "-c", script, "sh", strings.TrimPrefix(ext, ".")), args...)...)
+	if err != nil {
+		return "", renderFailure(err, time.Since(start), ext)
+	}
+	return out, nil
 }
 
 // previewFlags: the render container's limits, on top of checkContainer's (no network, no

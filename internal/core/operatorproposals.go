@@ -72,6 +72,7 @@ type opField struct {
 // opNow is a target as it is now.
 type opNow struct {
 	name, project string
+	conv          string // the conversation that proposes (for the files it may pass on)
 	values        map[string]string
 }
 
@@ -1002,6 +1003,7 @@ func (e *Engine) opProposal(ctx context.Context, c *store.OpConversation, kind, 
 	if err != nil {
 		return nil, err
 	}
+	now.conv = c.ID
 	after, err := k.value(e, now, value)
 	if err != nil {
 		return nil, err

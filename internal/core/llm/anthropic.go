@@ -156,6 +156,9 @@ func anthropicMessages(ms []Message) []anthropic.MessageParam {
 			if strings.TrimSpace(m.Text) != "" {
 				add(false, anthropic.NewTextBlock(m.Text))
 			}
+			for _, i := range m.shown() {
+				add(false, anthropic.NewImageBlockBase64(i.Mime, i.base64()))
+			}
 		case RoleTool:
 			res := anthropic.ToolResultBlockParam{ToolUseID: SafeCallID(m.CallID)}
 			if strings.TrimSpace(m.Text) != "" { // (an empty text block is refused)

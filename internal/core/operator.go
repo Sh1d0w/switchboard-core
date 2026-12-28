@@ -1,6 +1,7 @@
 package core
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -91,6 +92,7 @@ type opState struct {
 	followed chan struct{}
 	// network: how the server is reached, from the API (network_mode; nil until it's set)
 	network func() map[string]any
+	docs    opDocCache // attached documents' text (operatorfiles.go)
 }
 
 // opRun is a conversation's runner: it takes the conversation's queued messages, a turn at a
@@ -460,8 +462,14 @@ func (e *Engine) DeleteOperatorConversations() error {
 func (e *Engine) opDeleteConversations(ids []string) error {
 	e.op.applyMu.Lock()
 	defer e.op.applyMu.Unlock()
-	_, err := e.st.DeleteOpConversations(ids)
-	return err
+	_, orphans, err := e.st.DeleteOpConversations(ids)
+	if err != nil {
+		return err
+	}
+	e.op.docs.clear()
+	e.removeBlobs(orphans)
+	e.sweepParts(false) // (their unfinished uploads' files)
+	return nil
 }
 
 // opProjectDeleting ends the turns of a project's old conversations before the project goes (its
@@ -499,12 +507,18 @@ func (e *Engine) OperatorEvents(id string, q store.EventsQuery) ([]store.Event, 
 	return e.st.OpEvents(id, q)
 }
 
-// PostOperatorMessage takes the user's message to a conversation: shown at once, and the
-// conversation's next turn (now, or once the one under way ends) answers it.
-func (e *Engine) PostOperatorMessage(id, text string) error {
+// errOpReadOnly: a conversation that takes nothing more.
+func errOpReadOnly() error {
+	return fmt.Errorf("%w: this conversation is from before Operator was one chat for every project, so it can only be read: start a new one", store.ErrConflict)
+}
+
+// PostOperatorMessage takes the user's message to a conversation, with the files uploaded to it
+// that it names (text may be empty then): shown at once, and the conversation's next turn (now,
+// or once the one under way ends) answers it.
+func (e *Engine) PostOperatorMessage(id, text string, files []store.Attachment) error {
 	text = strings.TrimSpace(text)
 	switch {
-	case text == "":
+	case text == "" && len(files) == 0:
 		return errors.New("empty message")
 	case len(text) > opMaxMessage:
 		return fmt.Errorf("a message to Operator is at most %d KB", opMaxMessage>>10)
@@ -516,14 +530,22 @@ func (e *Engine) PostOperatorMessage(id, text string) error {
 		return err
 	}
 	if c.ReadOnly {
-		return fmt.Errorf("%w: this conversation is from before Operator was one chat for every project, so it can only be read: start a new one", store.ErrConflict)
+		return errOpReadOnly()
 	}
 	if err := e.opReady(); err != nil {
 		return err
 	}
 	// A secret the user pasted goes no further than here: not to the model, not into the record.
-	text = ScrubSecrets(e.ServerMask(opMaskScope(c.Scope))(text))
-	q := store.OpQueued{Text: text}
+	mask := e.ServerMask(opMaskScope(c.Scope))
+	text = ScrubSecrets(mask(text))
+	atts, err := e.resolveAttachments(id, files)
+	if err != nil {
+		return err
+	}
+	for i := range atts {
+		atts[i].Name = CleanAttachmentName(ScrubSecrets(mask(atts[i].Name)))
+	}
+	q := store.OpQueued{Text: text, Attachments: atts}
 	if c.Title == "" { // (its first message carries the chat it's about)
 		q.Chat = c.Chat
 	}
@@ -535,11 +557,17 @@ func (e *Engine) PostOperatorMessage(id, text string) error {
 	}
 	_ = e.st.ResetOpWakes(id)
 	msg := map[string]any{"text": text}
+	title := text
+	if len(atts) > 0 {
+		msg["attachments"] = atts
+		title = cmp.Or(text, atts[0].Name)
+	}
 	if q.Chat != "" {
 		msg["chat"] = q.Chat
 	}
 	e.opEmit(c.ID, c.Scope, "user_message", msg, false)
-	if err := e.st.TouchOpConversation(id, clip(oneLine(text, 4*opTitleMax), opTitleMax)); err != nil {
+	e.recheckPreviews(sentPreviews(atts))
+	if err := e.st.TouchOpConversation(id, clip(oneLine(title, 4*opTitleMax), opTitleMax)); err != nil {
 		return err
 	}
 	e.opChanged(id)

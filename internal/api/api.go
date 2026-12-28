@@ -92,6 +92,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		}
 		out["operator"] = true        // Operator's routes and stream are served (operator.go)
 		out["operator_global"] = true // its conversations are over every project: no scope to pick
+		out["operator_files"] = true  // its messages take files (operator.md, "Files")
 		out["security"] = a.securityInfo(r)
 		writeJSON(w, 200, out)
 		return nil
@@ -801,21 +802,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	})
 	// A file to send with a message: the raw bytes, ?name= the file's name. The answer is
 	// the ref to send ({sha, name, mime, size}); the type is sniffed from the bytes.
-	h("POST /api/v1/threads/{id}/attachments", func(w http.ResponseWriter, r *http.Request) error {
-		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, core.MaxAttachmentSize))
-		if tooBig := (*http.MaxBytesError)(nil); errors.As(err, &tooBig) {
-			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": fmt.Sprintf("file too large (max %d MB)", core.MaxAttachmentSize>>20)})
-			return nil
-		} else if err != nil {
-			return err
-		}
-		att, err := a.e.UploadAttachment(r.PathValue("id"), r.URL.Query().Get("name"), data)
-		if err != nil {
-			return err
-		}
-		writeJSON(w, 201, att)
-		return nil
-	})
+	h("POST /api/v1/threads/{id}/attachments", uploadHandler(a.e.UploadAttachment))
 	h("POST /api/v1/threads/{id}/stop", func(w http.ResponseWriter, r *http.Request) error {
 		return ok(w, a.e.UserStop(r.PathValue("id"), r.URL.Query().Get("tree") == "1"))
 	})

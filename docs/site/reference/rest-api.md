@@ -126,7 +126,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 5, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "work": true, "log": true, "operator": true, "operator_global": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 5, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "work": true, "log": true, "operator": true, "operator_global": true, "operator_files": true, "url": "http://127.0.0.1:7777",
  "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}

@@ -30,7 +30,11 @@ func TestGitReadsTheUpstreamCopyOfAnotherUser(t *testing.T) {
 	// chats run as that user
 	const other = 54321
 	repos, up := e.reposDir(p.ID), e.upstreamPath(p.ID, "app")
-	t.Cleanup(func() { _ = RemoveTree(repos, image) })
+	t.Cleanup(func() {
+		if err := RemoveTree(repos, image); err != nil {
+			t.Errorf("removing the other user's copies: %v", err)
+		}
+	})
 	if out, err := testDocker(t, "run", "--rm", "--pull=never", "--network", "none", "--user", "0:0", "-v", repos+":/x", image,
 		"chown", "-R", "54321:54321", "/x"); err != nil {
 		t.Fatalf("%v: %s", err, out)

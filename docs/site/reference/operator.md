@@ -9,7 +9,7 @@ This page is the contract between the server and the apps: routes, the stream, o
 deep links and the rendering rules. The user guide is [Operator](../concepts/operator.md); the
 access decisions are rows `operator-*` in [Access decisions](../concepts/access-decisions.md).
 
-<!-- source: internal/core/operator*.go, internal/core/prompts/operator.md, internal/store/operator*.go, internal/api/operator.go -->
+<!-- source: internal/core/operator*.go, internal/core/attachments.go, internal/core/prompts/operator.md, internal/store/operator*.go, internal/api/operator.go -->
 
 ## Gate
 
@@ -25,6 +25,9 @@ the feed items Operator posts, which are ordinary feed items with `"from": "oper
 `"operator_global": true` says that every conversation is over **every project**: an
 app then shows no scope to pick, the **Following** line, and effort and context size in the
 settings. Without it (an older server) a conversation belongs to the `scope` it was started with.
+
+`"operator_files": true` says that its messages take [files](#files): an app shows the attach button,
+drop and paste in Operator's message box only then.
 
 ## Objects
 
@@ -161,13 +164,15 @@ A stop, restart or retry shows in that chat as a `warning` row: "Stopped by Oper
 A message for a chat (a project's orchestrator, an agent, a plain chat), which only the user's Approve sends. No tool sends or answers one.
 
 - **Target:** any project's chat. Refused when proposed: an unknown chat, an Operator conversation's id, an archived chat (a message would take it out of the archive), a consult agent's ended chat.
-- **Value:** the text, or `{"text", "push", "pr"}`: one message of at most 4000 characters, plain text with newlines and tabs. Refused, never rewritten: an empty text; one that starts with `/` (the server would run a skill with it, which the card doesn't say: a draft link is for that); one that holds a project's secret, a credential the server holds or what looks like one; any invisible or control character (a carriage return too). Checked again at Approve: a secret registered after the card was written makes it `failed`, and nothing is sent.
+- **Value:** the text, or `{"text", "push", "pr", "files"}`: one message of at most 4000 characters, plain text with newlines and tabs. Refused, never rewritten: an empty text; one that starts with `/` (the server would run a skill with it, which the card doesn't say: a draft link is for that); one that holds a project's secret, a credential the server holds or what looks like one; any invisible or control character (a carriage return too). Checked again at Approve: a secret registered after the card was written makes it `failed`, and nothing is sent.
 - **The card:** `title` is `Send a message · <chat title> (<project>)`. `changes` has the text, `{"field": "text", "label": "Message", "before": "", "after": "<the text>", "text": true}`, then `push` and `pr` only when the card gives them. `effects` are the server's: `The agent acts on it with <project>'s permissions, and reads it as Operator's, approved by you`, how it reaches the chat as it was when proposed (`It starts the chat's next turn`, `It waits for the agent's current step, then the agent reads it`, or `It waits until the chat's machine is back`), and that Operator hears back.
-- **Approved:** the agent gets it as **Operator's** message, not the user's: in a frame of its own, under a `[Switchboard]` line that says the user approved the text and which permission it carries. It can't change the user's rules or automations, and gives no permission to push or open a pull request unless the card showed one. It is queued while the agent works and wakes the chat as any message does; no files, no `@model` mentions (an `@` in it is text). Its `user_message` event carries `"via": "operator"` ([client contract](client-contract.md), `user_message`).
+- **Approved:** the agent gets it as **Operator's** message, not the user's: in a frame of its own, under a `[Switchboard]` line that says the user approved the text and which permission it carries. It can't change the user's rules or automations, and gives no permission to push or open a pull request unless the card showed one. It is queued while the agent works and wakes the chat as any message does; only the files the card lists, no `@model` mentions (an `@` in it is text). Its `user_message` event carries `"via": "operator"` ([client contract](client-contract.md), `user_message`).
 - **Stale** (nothing sent): the chat was archived since. A chat deleted since, or whose project was, takes its cards with it (`cancelled`, as every kind). The chat's state is not compared (it moves on its own), and there is no value to compare.
 - **Once:** a proposal is answered once (`409` after), so the message is sent at most once. If the server stops while an approved one is being sent, the next start marks it `failed` ("look at the chat to see whether it was") and never sends it again.
 
 A deep link `switchboard:draft/<chat>?text=…` remains for a message the user wants to edit before sending.
+
+**Files.** The value of `send_message` and `start_chat` may have `"files"`: ids (`f_…`) or names of files sent in the conversation, at most 10. The card shows their names as a change, `{"field": "files", "label": "Files", "after": "shot.png, logs.zip"}`. Approved, they go with the message as the user's own files do: in its `user_message` event's `attachments`, and into the chat's workspace (`/work/.attachments/…`), images shown to a model that can see. The chat holds them from then on, whatever happens to the conversation.
 
 ### Following
 
@@ -200,7 +205,10 @@ All under `/api/v1`. Writes need the usual cross-site guard (no foreign `Origin`
 | `DELETE /operator/conversations/{id}` | | `{"ok": true}`; its proposals go with it (a waiting one is audited as `cancelled`): drop them, and their count in the badge, on `op_conversation_deleted` |
 | `DELETE /operator/conversations` | | `{"ok": true}`: deletes every conversation |
 | `GET /operator/conversations/{id}/events` | `last=N`, `before=id`, `since=id` | `[Event…]` oldest first, same paging as a chat's events |
-| `POST /operator/conversations/{id}/messages` | `{"text"}` (at most 16 KB) | `{"ok": true}`. While a turn runs, the message is queued and starts the next turn; at most 8 wait (then `409`). |
+| `POST /operator/conversations/{id}/messages` | `{"text", "attachments"?: [{"sha", "name"}]}` (text at most 16 KB, empty only with attachments) | `{"ok": true}`. While a turn runs, the message is queued and starts the next turn; at most 8 wait (then `409`). |
+| `POST /operator/conversations/{id}/attachments` | the raw bytes, `?name=` (at most 20 MB) | `201` `{"sha", "name", "mime", "size", "w"?, "h"?, "preview"?, "note"?}`, below |
+| `POST /operator/conversations/{id}/uploads` | `{"name", "size"}` | `201`, a chunked upload: go on with `/uploads/{id}` as for a chat |
+| `DELETE /operator/conversations/{id}/attachments/{sha}` | | `{"ok": true}`: an unsent file is gone from the server at once (a sent one stays) |
 | `POST /operator/conversations/{id}/stop` | | `{"ok": true}`: ends the turn now |
 | `DELETE /operator/conversations/{id}/following/{chat}` | | Conversation: stops following that chat (it works on) |
 | `GET /operator/proposals` | `state=waiting` (optional) | `[Proposal…]` |
@@ -210,6 +218,15 @@ All under `/api/v1`. Writes need the usual cross-site guard (no foreign `Origin`
 | `PATCH /models/{id}` | adds `"label"`: string (`""` clears; at most 60 characters, one line, no backticks, control or hidden characters) | as before |
 
 Errors are the usual `{"error": "..."}` with 400 (bad input), 404, 409 (a proposal no longer `waiting`; a `read_only` conversation; 8 messages already wait for a turn), 429 (the daily cap is reached: the message says so).
+
+### Files
+
+Files work as in a chat ([client contract](client-contract.md)): the same routes under the conversation, the same limits (`GET /uploads/limits`, 10 a message), the same safe names, and `GET /blobs/{sha}` to show or download one. A message takes only files uploaded to its own conversation. An app makes the conversation before the first upload, and deletes an empty one it made when its files are removed or the page is left without sending; the server deletes one that stayed empty for 24 hours. The same file sent again keeps the name it was first sent under.
+
+- **`note`** (an upload's answer, also a chunked one's): one line for the file's card when Operator can't open it, or only in part ("Operator can't open this file. It can pass it on to an agent.").
+- **What Operator opens** (tool `read_file`): text files, and the text of PDF, Word and PowerPoint documents (read in the previews' container: no network, nothing written to disk; the server keeps the last few documents' text in memory), up to 2 MB of text; images (PNG, JPEG, GIF, WebP, at most 3.5 MB and 8000 pixels a side) when its model can see, the newest 4 at each step. Nothing is run, and nothing is written to a workspace unless a card passes it on.
+- **What leaves the server:** the text it reads, masked and scrubbed whole before it is cut into pages, and the images **as they are** (a secret in a picture can't be masked) go to the model's provider. When `model_local` is false, an app says so while files wait to be sent.
+- **How long they stay:** an unsent file 24 hours at most, a sent one until its conversation is deleted, also when older turns are summarised (Operator is then given the list of the files, and can still read them). A delete removes the stored bytes at once, unless another conversation or a chat has the same file.
 
 **Deletes.** A deleted chat or project leaves every conversation: the results that read it, what Operator wrote in those turns (its answers, reasoning and the texts of its cards) and the conversation's summary are removed or replaced by "Removed" stubs. A later turn that repeats a fact in its own words keeps those words.
 
@@ -237,7 +254,8 @@ row delegates:
 
 | Type | Stored | Payload |
 |---|---|---|
-| `user_message` | yes | `{"text", "chat"?}`: the text as kept, a secret in it masked (`•••`; it never reaches the model) |
+| `user_message` | yes | `{"text", "chat"?, "attachments"?}` (`attachments` as in a chat's `user_message`): the text as kept, a secret in it masked (`•••`; it never reaches the model) |
+| `attachment_preview` | yes | `{"sha", "preview"}`, as in a chat |
 | `run_started` | yes | `{}` |
 | `assistant_delta` | no | `{"message_id", "text"}` |
 | `assistant_text` | yes | `{"message_id", "text"}` |

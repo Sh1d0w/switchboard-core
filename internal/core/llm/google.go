@@ -61,6 +61,9 @@ func googleContents(ms []Message) ([]map[string]any, error) {
 			if m.Text != "" {
 				add("user", map[string]any{"text": m.Text})
 			}
+			for _, i := range m.shown() {
+				add("user", map[string]any{"inlineData": map[string]any{"mimeType": i.Mime, "data": i.base64()}})
+			}
 		case RoleTool:
 			name, ok := names[m.CallID]
 			if !ok {

@@ -81,6 +81,11 @@ func (e *Engine) UploadAttachment(threadID, name string, data []byte) (*store.At
 	if err != nil {
 		return nil, err
 	}
+	return e.storeUpload(t.ID, t.ProjectID, name, data)
+}
+
+// storeUpload stores a file uploaded to holder: a chat, or a conversation of Operator's.
+func (e *Engine) storeUpload(holder, projectID, name string, data []byte) (*store.Attachment, error) {
 	if len(data) == 0 {
 		return nil, fmt.Errorf("the file is empty")
 	}
@@ -92,10 +97,10 @@ func (e *Engine) UploadAttachment(threadID, name string, data []byte) (*store.At
 	if err != nil {
 		return nil, err
 	}
-	b := &store.Blob{SHA: sp.sha, Mime: blobMime(name, sp.head), Size: sp.size, Name: name, ProjectID: t.ProjectID}
+	b := &store.Blob{SHA: sp.sha, Mime: blobMime(name, sp.head), Size: sp.size, Name: name, ProjectID: projectID}
 	// The file and both rows settle together: removeBlobs (a delete of the same bytes
 	// elsewhere) waits for blobMu, and finds the blob kept by this upload.
-	if err := e.keepSpool(sp.path, sp.sha, func() error { return e.st.PutBlobUpload(b, t.ID, name) }); err != nil {
+	if err := e.keepSpool(sp.path, sp.sha, func() error { return e.st.PutBlobUpload(b, holder, name) }); err != nil {
 		os.Remove(sp.path)
 		return nil, err
 	}
@@ -110,10 +115,18 @@ func (e *Engine) UploadAttachment(threadID, name string, data []byte) (*store.At
 // DropAttachment forgets a file uploaded to a chat and not sent (removed in the composer):
 // it's gone from the server at once, unless something else has the same bytes.
 func (e *Engine) DropAttachment(threadID, sha string) error {
+	if _, err := e.st.Thread(threadID); err != nil {
+		return err
+	}
+	return e.dropUpload(threadID, sha)
+}
+
+// dropUpload forgets an unsent file of holder's (storeUpload's).
+func (e *Engine) dropUpload(holder, sha string) error {
 	if !store.ValidBlobSHA(sha) {
 		return fmt.Errorf("bad attachment %q", sha)
 	}
-	orphans, err := e.st.DropUpload(threadID, sha)
+	orphans, err := e.st.DropUpload(holder, sha)
 	e.removeBlobs(orphans)
 	return err
 }
@@ -127,6 +140,7 @@ func (e *Engine) sweepUploads() {
 	}
 	e.removeBlobs(orphans)
 	e.sweepPendingUploads()
+	e.sweepOperatorDrafts()
 	e.sweepHeldBlobs()
 	e.sweepStrayBlobs()
 }
@@ -369,7 +383,7 @@ func (e *Engine) handFiles(from, to *store.Thread, text string, userFiles bool) 
 	}
 	var granted []store.Attachment
 	for _, a := range out {
-		if err := e.st.GrantUpload(to.ID, a.SHA, CleanAttachmentName(a.Name)); err != nil {
+		if err := e.st.GrantUpload(to.ID, store.Attachment{SHA: a.SHA, Name: CleanAttachmentName(a.Name)}); err != nil {
 			log.Printf("handing %s to %s: %v", a.SHA[:12], to.ID, err)
 			continue
 		}
