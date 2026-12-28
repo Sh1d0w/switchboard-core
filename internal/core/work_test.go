@@ -819,7 +819,7 @@ func TestWorkStandaloneChat(t *testing.T) {
 	b.see(chat.ID)
 	is("seen", workEarlier, false, "The settings page has tabs now")
 
-	note := &store.Mail{ThreadID: chat.ID, FromThread: "system", Kind: "system", Body: todoNote + `"Ship it".`}
+	note := &store.Mail{ThreadID: chat.ID, FromThread: "system", Kind: "system", Body: "[Switchboard] " + todoNote + `"Ship it".`}
 	if err := b.e.st.PutMail(note); err != nil {
 		t.Fatal(err)
 	}
@@ -830,6 +830,7 @@ func TestWorkStandaloneChat(t *testing.T) {
 	b.turn(chat, note.ID, "Updated the list.", "end_turn")
 	b.turn(chat, 0, "", "end_turn")
 	b.turn(chat, 0, "Half a thought", "cancelled")
+	b.turn(chat, 0, "I can't help with that", "refusal")
 	b.e.Emit(b.p.ID, chat.ID, "run_finished", map[string]any{"stop_reason": "end_turn", "compact": true}, false)
 	for range 12 {
 		b.turn(chat, 0, "", "error")
@@ -922,6 +923,26 @@ func TestWorkReviewNamesAnArchivedChat(t *testing.T) {
 		b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
 		if c, pv := b.card(next.ID), b.preview(pr); c.Pulls[0].Ready || pv.Mergeable {
 			t.Errorf("%s: the card's ready %v, the preview's %v, want neither", kind, c.Pulls[0].Ready, pv.Mergeable)
+		}
+	}
+}
+
+// Nor does a plain chat that isn't archived, named by its request or by itself, take the review.
+func TestWorkReviewNamesALiveChat(t *testing.T) {
+	for _, by := range []string{"request", "chat"} {
+		b := newWorkBench(t)
+		first := b.thread("", "chat", "", "First")
+		old := b.pull(first, 8, func(p *store.PullRequest) { p.State = "merged" })
+		next := b.agent("", "Follow-up", "Keep each tab's place")
+		pr := b.pull(next, 9, nil)
+		task := "Review " + pr.URL + ", the follow-up of " + old.URL
+		if by == "chat" {
+			task = "Review sb/" + next.ID + ", which builds on sb/" + first.ID
+		}
+		rev := b.agent("reviewer", "Review", task)
+		b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
+		if c, pv := b.card(next.ID), b.preview(pr); c.Pulls[0].Ready || pv.Mergeable {
+			t.Errorf("by its %s: the card's ready %v, the preview's %v, want neither", by, c.Pulls[0].Ready, pv.Mergeable)
 		}
 	}
 }

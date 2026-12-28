@@ -1,6 +1,7 @@
 package store
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -105,5 +106,34 @@ func TestDurable(t *testing.T) {
 	}
 	if err := s.Durable(); err != nil {
 		t.Errorf("without a WAL: %v", err)
+	}
+}
+
+// A chat's nearest event of a type on either side of another, never the event itself.
+func TestEventBeforeAndAfter(t *testing.T) {
+	s := openTest(t)
+	add := func(thread, typ string) int64 {
+		e := &Event{ProjectID: "p", ThreadID: thread, Type: typ}
+		if err := s.AppendEvent(e); err != nil {
+			t.Fatal(err)
+		}
+		return e.ID
+	}
+	first, second := add("t1", "run_started"), add("t1", "run_started")
+	add("t2", "run_started")
+	at := add("t1", "status")
+	third := add("t1", "run_started")
+	add("t1", "run_started")
+	if e, err := s.EventBefore("t1", "run_started", at); err != nil || e.ID != second {
+		t.Errorf("before: %+v %v, want %d", e, err, second)
+	}
+	if e, err := s.EventAfter("t1", "run_started", at); err != nil || e.ID != third {
+		t.Errorf("after: %+v %v, want %d", e, err, third)
+	}
+	if _, err := s.EventBefore("t1", "run_started", first); !errors.Is(err, ErrNotFound) {
+		t.Errorf("before the first: %v", err)
+	}
+	if _, err := s.EventAfter("t1", "status", at); !errors.Is(err, ErrNotFound) {
+		t.Errorf("after the last: %v", err)
 	}
 }

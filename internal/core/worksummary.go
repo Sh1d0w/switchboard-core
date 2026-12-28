@@ -229,8 +229,7 @@ func (r *SummaryRow) setAsks(asks []store.InboxItem) {
 	r.Asks = append([]store.InboxItem{}, asks[:min(len(asks), summaryAsks)]...)
 }
 
-// extraRows is what needs the user, or goes on, in a project and is on none of its cards
-// (shown: the chats that have one; carried: the requests).
+// extraRows is what needs the user, or goes on, and is on no card (carried, shown: requests and chats on one).
 func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store.PullRequest, carried, shown map[string]bool, active map[string]int64) ([]SummaryRow, error) {
 	var out []SummaryRow
 	row := func(r SummaryRow, asks ...store.InboxItem) {

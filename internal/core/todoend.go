@@ -29,7 +29,7 @@ import (
 var todoEndSettle = time.Second
 
 // todoNote opens the note that asks for nothing but the list.
-const todoNote = "[Switchboard] Your turn ended with your todo list still showing open items: "
+const todoNote = "Your turn ended with your todo list still showing open items: "
 
 // todoNoteTurn: only that note began this turn (its run_started): its words aren't the work's result.
 func (e *Engine) todoNoteTurn(start *store.Event) bool {
@@ -40,7 +40,7 @@ func (e *Engine) todoNoteTurn(start *store.Event) bool {
 		return false
 	}
 	m, err := e.st.MailByID(p.MailIDs[0])
-	return err == nil && m.FromThread == "system" && strings.HasPrefix(m.Body, todoNote)
+	return err == nil && m.FromThread == "system" && strings.HasPrefix(m.Body, "[Switchboard] "+todoNote)
 }
 
 func (e *Engine) todosLeftOpen(t *store.Thread, stopReason string) {
@@ -112,7 +112,7 @@ func (e *Engine) todosLeftOpen(t *store.Thread, stopReason string) {
 	if len(open) > 0 {
 		todo := fmt.Sprintf("%s%s. "+
 			"The user sees that list as your progress. Update it now with your todo tool: mark what you finished completed and "+
-			"what you dropped cancelled, and leave open only what's really still to do.", strings.TrimPrefix(todoNote, "[Switchboard] "), strings.Join(open, "; "))
+			"what you dropped cancelled, and leave open only what's really still to do.", todoNote, strings.Join(open, "; "))
 		if verify == "" {
 			todo += " Don't redo any work or repeat your answer: just update the list (one short line to the user if something is really left)."
 		} else {

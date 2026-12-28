@@ -301,9 +301,8 @@ func mainChatOf(threads []store.Thread) *store.Thread {
 // standalone: a chat with no coordinator over it, such as one Operator started.
 func standalone(t *store.Thread) bool { return t.Kind == "chat" && t.ParentID == "" }
 
-// workPieces: the coordinator's agents, and the main one's standalone chats, each with the chats
-// whose work is part of its own. gone: with the archived standalone chats, which have no card, but
-// whose checks still hold their requests.
+// workPieces: the coordinator's agents and the main one's standalone chats, each with the chats
+// that are part of its work. gone: archived standalone chats too (no card, but checks still hold).
 func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest, now time.Time, gone bool) ([]*workPiece, error) {
 	kids := map[string][]*store.Thread{}
 	for i := range threads {
@@ -419,8 +418,8 @@ func checkerStage(role string) string {
 // checkersOf: the coordinator's reviewers, testers and planners whose task names exactly one
 // other agent of its (its chat, its branch or its request's address), and that agent. One that
 // names none or several has a card of its own, as does one that names a bare #12: that could
-// be another repository's. Work archived before old, or an archived standalone chat, counts only
-// when it's all a task names.
+// be another repository's. A standalone chat named beside an agent is background, as is work
+// archived before old.
 func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[string][]*store.Thread, pulls []store.PullRequest, old int64) (map[string]string, error) {
 	into := map[string]string{}
 	checkers := map[string]bool{}
@@ -434,14 +433,15 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 	}
 	names := map[string]string{} // what names another agent in a task → the agent
 	of := map[string]string{}    // a chat → the agent whose tree it's in
-	past := map[string]bool{}    // agents archived long ago
-	gone := map[string]bool{}    // archived standalone chats: no card has them, so they go first
+	// What gives way when a task names several: archived standalone chats (no card shows them), the
+	// other ones (they never take a check from an agent), then agents archived long ago.
+	gone, plain, past := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, t := range roots {
 		if checkers[t.ID] {
 			continue
 		}
 		names[t.ID] = t.ID
-		past[t.ID], gone[t.ID] = t.Archived && t.Updated < old, t.Archived && standalone(t)
+		gone[t.ID], plain[t.ID], past[t.ID] = t.Archived && standalone(t), standalone(t), t.Archived && t.Updated < old
 		tree := map[string]*store.Thread{}
 		addTree(tree, t, kids)
 		for id := range tree {
@@ -463,7 +463,7 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 			continue
 		}
 		hit := namedIn(p.Task, names)
-		for _, background := range []map[string]bool{gone, past} { // ("the follow-up of …")
+		for _, background := range []map[string]bool{gone, plain, past} { // ("the follow-up of …")
 			if len(hit) > 1 {
 				hit = slices.DeleteFunc(hit, func(id string) bool { return background[id] })
 			}
@@ -813,11 +813,10 @@ func (e *Engine) lateReport(c *WorkCard, p *workPiece, coordinator string) {
 	c.Through = max(c.Through, ev.ID)
 }
 
-// lastAnswer: a standalone chat has nobody to report to, so what its last finished turn said is
-// its result.
+// lastAnswer: a standalone chat reports to nobody: its last finished turn's words are its result.
 func (e *Engine) lastAnswer(c *WorkCard, id string) {
 	before := int64(math.MaxInt64)
-	for range workTurnsBack { // (from its words back: a turn that said nothing isn't read)
+	for range workTurnsBack { // (from its words back: silent turns cost nothing)
 		said, err := e.st.EventBefore(id, "assistant_text", before)
 		if err != nil {
 			return
@@ -840,7 +839,7 @@ func (e *Engine) lastAnswer(c *WorkCard, id string) {
 		}
 		_ = json.Unmarshal(end.Payload, &fin)
 		var m struct{ Text string }
-		if fin.Compact || fin.StopReason == "error" || fin.StopReason == "cancelled" ||
+		if fin.Compact || slices.Contains([]string{"error", "cancelled", "refusal"}, fin.StopReason) ||
 			json.Unmarshal(said.Payload, &m) != nil || strings.TrimSpace(m.Text) == "" || e.todoNoteTurn(start) {
 			continue
 		}
