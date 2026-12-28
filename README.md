@@ -40,7 +40,7 @@ open draft pull requests for you to review.
 The documentation for every part of Switchboard lives here too, in [docs/site](docs/site/index.md).
 The desktop app has [its own repository](#clients).
 
-<img src="docs/images/chat.webp" width="100%" alt="The current app: a coordinator delegating three agents in parallel, two draft pull requests opened, a reviewer checking one, with the needs-you inbox and artifacts beside the chat.">
+<img src="docs/images/chat.webp" width="100%" alt="A Storefront project's chat: the coordinator started three agents in parallel, one reported and opened a pull request, one needs a decision and one is working; beside it the project's work, with an approval and a question to answer, a pull request ready to merge and what is being worked on.">
 
 ## How it fits together
 
@@ -73,9 +73,10 @@ More: [Projects, the coordinator and agents](docs/site/concepts/projects-and-age
 ## Operator, the server's own assistant
 
 [Operator](docs/site/concepts/operator.md) isn't an agent: it doesn't work on your code, it helps
-you run Switchboard itself. Ask it why an agent is stuck, what the week cost, which models are
-slow; it reads the server's records and log, your models, machines, automations, usage and
-backups, and Switchboard's own user guide, and proposes changes as cards you approve.
+you run Switchboard itself. It is one chat for every project. Ask it why an agent is stuck, what
+the week cost, which models are slow; it reads the server's records and log, your models,
+machines, automations, usage and backups, and Switchboard's own user guide, and proposes changes,
+or a message to an agent, as cards you approve.
 
 It can also fix the project's build: [bootstrap tools](docs/site/reference/agent-tools.md) let a
 chat or Operator read the project's bootstrap script and its build log
@@ -97,7 +98,8 @@ command.
 [Automations](docs/site/concepts/automations.md) run on their own model and schedule: "every night
 at 2, update the dependencies and open a draft PR if the tests pass". What your agents and
 automations post — an alert, a pinned checklist, a digest — lands in the
-[Dashboard feed](docs/site/concepts/dashboard.md), pinned items first, alerts marked.
+[feed](docs/site/concepts/dashboard.md#the-feed) beside the Dashboard's project cards; an urgent
+alert is a row on its project's card.
 
 ## What's in this repository
 
@@ -295,8 +297,8 @@ Every client uses the same API: REST under `/api/v1`, plus one live event stream
 
 ## Clients
 
-- **[The desktop app](https://github.com/Sh1d0w/switchboard)**, Qt 6, for Arch Linux and [Omarchy](https://omarchy.org): chats, the Dashboard, reviews, canvases, memory, skills and settings. On first launch it sets the server up for you, with the `swbctl` release it pins.
-- **The Android app**, [on Google Play](https://play.google.com/store/apps/details?id=com.beyondrealitystudio.switchboard), with the same chats, Dashboard, inbox and settings, and a notification when an agent needs you. On a phone on your tailnet or mesh, enter the server's address.
+- **[The desktop app](https://github.com/Sh1d0w/switchboard)**, Qt 6, for Arch Linux and [Omarchy](https://omarchy.org): the Dashboard with what needs you first, each project's work and chat, reviews, canvases, memory, skills and settings. On first launch it sets the server up for you, with the `swbctl` release it pins.
+- **The Android app**, [on Google Play](https://play.google.com/store/apps/details?id=com.beyondrealitystudio.switchboard), with the same Dashboard, projects, chats and settings, and a notification when an agent needs you. On a phone on your tailnet or mesh, enter the server's address.
 - **`swbctl`**, from this repository.
 
 The apps pair with a server by its client API level, not by its version.

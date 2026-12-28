@@ -320,6 +320,7 @@ func (e *Engine) untrackPull(t *store.Thread, pr *store.PullRequest, why string)
 	}
 }
 
+// changed compares what store.UpdatePullRequest does.
 func changed(a, b *store.PullRequest) bool {
 	return a.State != b.State || a.Draft != b.Draft || a.Conflict != b.Conflict || a.Checks != b.Checks ||
 		a.Reviews != b.Reviews || a.ChangesRequested != b.ChangesRequested || a.HeadSHA != b.HeadSHA || a.Title != b.Title
