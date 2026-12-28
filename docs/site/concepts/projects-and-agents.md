@@ -68,7 +68,8 @@ The coordinator follows a strict role:
    the sibling requests in the task text — what the user wants — so an agent doesn't
    duplicate work already in flight. The note itself shows the same at a glance: the project's other open requests, those not on an agent's line, one line per repository (sibling work the coordinator shouldn't have to go looking for).
 3. **Delegate planning too.** For non-obvious work the first agent is a *planner* that
-   writes a plan artifact (kind `plan`) with parallel parts. If you asked to review the
+   writes a short plan artifact (kind `plan`), and for larger work implementation notes with the
+   parallel parts. If you asked to review the
    plan, the coordinator waits for your go.
 4. **Track with todos** (recommended, not enforced): one item per agent, plus integrate and
    report. Without a list, the plan ribbon shows its agents.

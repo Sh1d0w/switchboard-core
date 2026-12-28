@@ -1,117 +1,106 @@
 ---
 name: plan-format
-description: Write a plan, spec, proposal, review or report as a plan artifact the app shows as a structured visual page (summary, tables with size and risk, flows, timeline, callouts, decisions)
+description: Write a plan the user decides from, as a plan artifact of at most 300 words (in short, answers as buttons, one picture, changes with sizes, risks, proof)
 arguments: optional notes on the plan
 ---
 
 # The plan format
 
-A plan is an artifact of kind `plan`: you write its text in the format below and Switchboard builds
-the page the user sees: the title and the lines under it become a header, every `##` section
-becomes a numbered card in a contents list, and the blocks below become visuals. The same format
-suits a spec, a proposal, a review or a report. People scan a plan: write it to be scanned.
+A plan is what the user decides from: a screen and a half on a desktop. It is an artifact of kind
+`plan`: you write its text in the format below, the server checks it and builds the page. Send it
+with `switchboard_artifact_create`, and every later change with `switchboard_artifact_update` on
+that artifact. It is the only copy: no `PLAN.md` beside it.
 
-Send it with `switchboard_artifact_create` (kind `plan`), and every later change with
-`switchboard_artifact_update` on that artifact. It is the only copy: no `PLAN.md` beside it.
-
-Shape it like this (keep the order; leave out what doesn't apply):
+A report, spec, review or research isn't a plan: those are kind `markdown`.
 
 ````markdown
-# Quick scan: first scan without a card
-Status: Draft
-Effort: 18–26 days
-Owner: planner
+# File attachments in Operator chats
+Status: Ready to build
+Effort: 9–14 days · PRs: 3, core first · Risk: medium
 
-New users scan their site straight after sign-up, on a 14-day trial with no card.
+## In short
+What: Attach files to an Operator chat; it reads documents and sees images.
+Why: Operator chats take text only, so logs and screenshots get pasted.
+How: Reuse chat uploads and their limits; the server ships first.
 
-## Summary
-```stats
-14 days | Free trial | was 7
-0 | Card details to start | was required
-2 clicks | Sign-up to first scan | was 6
-```
-- The trial becomes the only trial; paid plans lose theirs.
-- Quick start replaces the empty dashboard after sign-up.
+## Decide
+? Should files also travel on the cards that start an agent?
+- Leave out (recommended) :: It would write into an agent's workspace, which this rules out.
+- Build as a follow-up :: Its own card field and approval text, once this has shipped.
 
-## Current vs proposed
-```flow
-Current: Sign up -> Choose plan -> Card details -> Empty dashboard -> New scan form -> Add URLs
-Proposed: Sign up -> Quick start (new) -> First results (changed)
-```
+## Picture
+diagram: How a file travels
+Both apps :: Pick, paste or drop a file
+Server (new) :: Holds the file for the conversation
+File store :: Kept until the conversation is deleted
+Model provider (new) :: Gets the text and the newest images
+Both apps -> Server -> File store, Model provider
 
 ## Changes
-| Area | Change | Size | Risk |
-|---|---|---|---|
-| Sign-up | Email + password, Google, Microsoft | M · 3–5 d | medium |
-| Quick start | New screen: URL field, Start a scan | L · 5–8 d | low |
-
-## Milestones
-```timeline
-Week 1 | Trial without a card | Backend, billing
-Week 2 | Quick start screen | Frontend
-```
+Core | Operator conversations hold uploads, as chats do | M · 2–3 d
+Desktop | Attach, paste and file strip in the composer | M · 1–2 d
+Android | The same composer, the same rules | M · 1–2 d
+out: Files on agent cards, Late document previews
 
 ## Risks
-> [!RISK] Billing provider
-> The trial without a card needs Recurly's free-trial plans: check before week 1.
+medium | Images are resent on every step | Capped at 4 and counted in the estimate.
+low | Documents need Docker on the server | Without it, Operator says why.
 
-## Decisions needed
-> [!QUESTION] Keep the 7-day trial for existing users?
+## Proof
+Upload, send, read and delete over the API | transcript
+Desktop: attach an image and a PDF, ask about each | recording
 
-- [ ] Confirm the 50-page trial limit with sales
-- [ ] Pick the quick start's empty state
+Notes: [Implementation notes](artifact:ar_5d02c7e1a4) :: Steps, files and tests
 ````
 
-Blocks (fenced, one item a line, fields split by `|`) are drawn as diagrams with icons and
-colours: use one wherever a process, a sequence, numbers, a choice or a structure would otherwise be
-prose. A long plan without any is sent back.
-- ```` ```stats ````: `value | label | change` — the numbers that matter, 2–6 of them. `45%` or
-  `3 of 5` as a value also draws a bar.
-- ```` ```flow ````: `Lane: step -> step -> step`, at least two steps a line; `a | b` between arrows
-  are two steps side by side. Mark a step `(new)`, `(changed)`, `(removed)`, `(done)`, `(now)`,
-  `(blocked)` or `(optional)`; `step :: detail` adds a small line under it. Lanes named
-  `Today:`/`Current:` and `Proposed:` are drawn as before and after.
-- ```` ```steps ````: `title | detail | who or state` — numbered steps for the reader to follow.
-- ```` ```timeline ````: `when | what | who` — six or fewer run across the page; end `what` with
-  `(done)` or `(now)`.
-- ```` ```compare ````: first line `| Today | Proposed`, then `aspect | one | other`.
-- ```` ```bars ````: `label | value | note` — a bar chart (`45%` and `3/7` fill to their whole).
-- ```` ```layers ````: `layer | part, part, part` — an architecture, top to bottom.
-- ```` ```cards ````: `title | one sentence | state` — options, components, screens.
-- ```` ```diagram ````: a system: things as `kind: Name :: detail` (kind is `user`, `users`,
-  `browser`, `phone`, `laptop`, `server`, `database`, `cloud` or `agent`; anything else is a box
-  with an icon), then arrows `A -> B : label` (`-->` dashed, `<->` both ways), all inside the
-  fence; an arrow names things as written after their kind. 3–8 things.
-- ```` ```swatches ````: `#hex | name | where it's used` — colours.
-- An icon is picked from the words; `:name:` first names one (`:rocket: Launch`): rocket, users,
-  server, database, smartphone, globe, shield-check, credit-card, bug, flask-conical, workflow,
-  chart-column, clock, calendar, flag, target, mail, bell, lightbulb, palette, package, code.
-- No mermaid or other diagram code: it shows as code.
-- Callouts: `> [!NOTE]`, `> [!TIP]`, `> [!DECISION]`, `> [!RISK]`, `> [!QUESTION]`, `> [!WARNING]`,
-  text on the lines after; one point each.
-- Task lists `- [ ]` become checkboxes with a progress bar.
+## The budget
 
-The page opens on its lead: the title with its Status as a chip, the other `Key: value` lines
-as up to 4 fact tiles (or the summary's `stats`; tiles need 2 or more values of 22 characters or
-fewer), then the first `[!DECISION]` callout ("Decision for you") and the first `flow`, both moved
-up out of their sections. Put the one decision you need from the reader in that callout. A table
-of up to 15 rows and 6 columns, with a Size column after the first and no cell over 140
-characters, reads as numbered step rows; a table of more than 8 rows without sizes or states
-starts folded, and so does a section named Reference, Appendix, Glossary, Fields, Schema or Raw
-data.
+The server refuses a plan over any of these, with the counts:
 
-Tables: a column named Size, Effort or Estimate shows `S`/`M`/`L`/`XL` as badges and totals
-the days ("M · 3–5 d"); Status, Risk, Priority or Confidence columns show `done`,
-`in progress`, `blocked`, `high`, `medium`, `low`, `new` as coloured pills.
+- **300 words in all**, the picture's included. Labels don't count, and hold 5 words at most: the
+  facts under the title, an area, a size, an item
+  left out, a risk's level, what shows a check. Nor do keys (`What:`),
+  arrow lines, image ids and the `Notes:` line (10 words).
+- **In short**: `What:`, `Why:`, `How:`, 40 words together.
+- **Decide**: at most 2 questions, 2 or 3 answers each, one `(recommended)`, each with its own label and
+  its why.
+- **Picture**: one at most, its title in 10 words.
+- **Changes**: at most 7 rows, `area | what changes in 10 words | size · days` (S, M, L or XL), and
+  at most 4 items left out (`out:`).
+- **Risks**: at most 4 rows, `low, medium or high | risk | guard`.
+- **Proof**: at most 5 rows, `check | what shows it`.
+- No other section. The header, In short, Changes and Proof are always there; leave out Decide,
+  Picture and Risks when there is nothing to put in them.
+- Plain text: no code marks, bold, links, tables or fences; no file paths or function names.
 
-Rules:
-- Lists, tables and blocks, not prose: at most 3 sentences in a paragraph, at most 25 words in a
-  table cell, one idea per bullet.
-- The first section is the summary: stats and at most 5 bullets. Someone who reads only that
-  knows what, why, how big and what's needed from them.
-- Every estimate has a size and a range in days; every risk has a level.
-- Put long evidence (endpoints, file lists, verbatim quotes) in a separate artifact of its own
-  (kind `plan` too, titled `Research notes: …`: a short summary, then tables, lists and `>` quotes) and link it
-  (`[Research notes](artifact:<id>)`), not in the plan. It holds the evidence, never a second copy
-  of the plan.
-- No HTML: it shows as text. Code in backticks or a fenced block is fine.
+The keywords stay English; write the rest in the user's language.
+
+## The picture
+
+Only when the plan changes how parts connect, what a screen looks like, or a number. Steps in a
+straight line are rows in Changes. Mermaid isn't drawn.
+
+- `diagram: title`, then up to 6 boxes `Name (new) :: detail` of 10 words each, then one arrow
+  line through all of them; a comma puts boxes side by side: `A -> B, C -> D`.
+- `chart: title`, then 2 to 6 rows `label | value`, drawn as bars by the number in the value: one unit
+  for all, no thousands separator (`1200 ms`, `2.5 s`, `7–10 d`).
+- `screen: title`, a mockup or screenshot: show it with `switchboard_attach` first, then write
+  `image: <the image id attach answered>` and `caption: …` (10 words). PNG, JPEG, GIF or WebP, up
+  to 1.5 MB.
+
+## Writing it
+
+- Open with the proposal, then ask what you need. In short never asks the question, and no row repeats it.
+- One line per item, an outcome ("Operator opens PDF files"), not the function that does it.
+- Over the budget? Cut, or move it to the notes. Never shorten words into fragments to fit.
+- **Implementation notes, for larger work only** (several agents or repositories, or steps a builder
+  couldn't find alone): a second artifact, kind `markdown`, titled `Implementation notes: …`, with
+  the steps and files, findings, assumptions, tests and what can run in parallel. Create it first
+  and link it on the `Notes:` line. A small plan has none.
+
+## The answers
+
+Each answer in Decide is a button. The user's pick arrives as their message, `Decision on
+[Title](artifact:<id>) vN: question`, then the answer; act on it. The server also writes the pick
+under its question as `= <answer>` in a new version: read the plan again before you change it, and
+keep that question as it is. Never write one yourself.

@@ -59,7 +59,7 @@ func tool(t *testing.T, e *Engine, th *store.Thread, name string, args map[strin
 
 func TestArtifactToolsSearchListAndDelete(t *testing.T) {
 	e, mine, _ := artifactFixture(t)
-	if _, err := tool(t, e, mine, "artifact_create", map[string]any{"title": "Auth plan", "kind": "plan", "content": "# Steps\nAdd rate limiting."}); err != nil {
+	if _, err := tool(t, e, mine, "artifact_create", map[string]any{"title": "Auth plan", "kind": "plan", "content": strings.Replace(planExample(t), "Attach files to an Operator chat;", "Add rate limiting.", 1)}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tool(t, e, mine, "artifact_create", map[string]any{"title": "Old notes", "kind": "markdown", "content": "scratch"}); err != nil {
@@ -129,10 +129,10 @@ func TestArtifactToolsSearchListAndDelete(t *testing.T) {
 // An agent can never read, change, find or delete another project's artifacts.
 func TestArtifactToolsStayInTheirProject(t *testing.T) {
 	e, mine, theirs := artifactFixture(t)
-	if _, err := tool(t, e, theirs, "artifact_create", map[string]any{"title": "Secret plan", "kind": "plan", "content": "theirs"}); err != nil {
+	if _, err := tool(t, e, theirs, "artifact_create", map[string]any{"title": "Secret plan", "kind": "plan", "content": planExample(t)}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := tool(t, e, mine, "artifact_create", map[string]any{"title": "My plan", "kind": "plan", "content": "mine"}); err != nil {
+	if _, err := tool(t, e, mine, "artifact_create", map[string]any{"title": "My plan", "kind": "plan", "content": planExample(t)}); err != nil {
 		t.Fatal(err)
 	}
 	turn(t, e, mine, "user", "user") // even when the user asked
@@ -264,11 +264,11 @@ func TestArtifactDeleteNeedsTheUsersRequest(t *testing.T) {
 	}
 }
 
-// A stale base_version is a conflict before the plan is checked: it doesn't use up the plan's
-// one refusal, and the agent reads the conflict, not a format complaint.
+// A stale base_version is a conflict before the plan is checked: the agent reads the
+// conflict, not a format complaint.
 func TestArtifactUpdateConflictBeforeShaping(t *testing.T) {
 	e, mine, _ := artifactFixture(t)
-	out, err := tool(t, e, mine, "artifact_create", map[string]any{"title": "Plan", "kind": "plan", "content": "# Steps\nOne."})
+	out, err := tool(t, e, mine, "artifact_create", map[string]any{"title": "Plan", "kind": "plan", "content": planExample(t)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -278,7 +278,7 @@ func TestArtifactUpdateConflictBeforeShaping(t *testing.T) {
 		t.Fatalf("stale: %v", err)
 	}
 	if _, err := tool(t, e, mine, "artifact_update", map[string]any{"id": id, "base_version": 1, "content": wall}); err == nil || !strings.Contains(err.Error(), "plan not saved") {
-		t.Fatalf("the refusal was used up by the conflict: %v", err)
+		t.Fatalf("a wall of text: %v", err)
 	}
 }
 

@@ -65,10 +65,14 @@ func (e *Engine) showMedia(t *store.Thread, blob *store.Blob, caption, attached 
 	if preview != nil {
 		e.recheckPreviews(map[string]*store.Preview{blob.SHA: preview})
 	}
-	if top.ID == t.ID {
-		return "Shown to the user: " + blob.Name
+	said := "Shown to the user: " + blob.Name
+	if mime, _, _ := e.blobImage(blob.SHA); mime != "" {
+		said += " (image id, for a plan's `screen:` picture: " + blob.SHA + ")"
 	}
-	return "Shown to the user: " + blob.Name + ". The user can see this in the main chat too, under your name; mention it in your report."
+	if top.ID == t.ID {
+		return said
+	}
+	return said + ". The user can see this in the main chat too, under your name; mention it in your report."
 }
 
 // unfinishedTodos is what a chat's todo list still has open: items pending or in progress.

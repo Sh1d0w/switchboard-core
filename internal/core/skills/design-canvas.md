@@ -151,7 +151,7 @@ also the `<head>` lines).
    write your own rules in `<style id="design">` again.
 3. Iterate until the user approves a direction. **Record the approval** where it outlives the
    chat: the version and the chosen artboard in the artifact title (e.g. `Pricing · approved v3 ·
-   B`) or a note in the plan artifact. Then ask what next: implement it in the repository (its own
+   B`) or a line in the implementation notes. Then ask what next: implement it in the repository (its own
    change and pull request, per the repository's rules) or keep polishing. The artifact stays the
    **living spec**.
 

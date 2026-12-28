@@ -209,6 +209,7 @@ var goldenRouteScopes = map[string]string{
 	"PATCH /api/v1/threads/{id}":                                    "owner",
 	"PATCH /api/v1/threads/{id}/review/comments/{cid}":              "owner",
 	"PATCH /api/v1/uploads/{id}":                                    "device",
+	"POST /api/v1/artifacts/{id}/answer":                            "device",
 	"POST /api/v1/auth/claim":                                       "public",
 	"POST /api/v1/auth/confirm":                                     "public",
 	"POST /api/v1/auth/confirmations":                               "owner",

@@ -95,8 +95,8 @@ type Engine struct {
 	// uploadRefused: GitHub repositories ("owner/repo") whose image upload was refused for
 	// good, with when (prtools.go)
 	uploadRefused sync.Map
-	// planRefused: chat id -> time.Time its plan was last sent back for the format (planpage.go)
-	planRefused sync.Map
+	// planAnswerMu: one pick on a plan at a time (plananswer.go)
+	planAnswerMu sync.Mutex
 	// netBlocks: each chat's recent record of its proxy refusing a host it could ask about
 	// (thread id + "\x00" + host → time.Time; netask.go)
 	netBlocks sync.Map
