@@ -1,7 +1,8 @@
 package core
 
 // Work cards: a coordinator's work, one card for each agent it started, with everything done
-// for that agent's task folded in (its tester, reviewer, planner and own agents). A card is
+// for that agent's task folded in (its tester, reviewer, planner and own agents). A project's
+// main one has the standalone chats too: nobody else lists what Operator started. A card is
 // put together on every read from what's stored already (chats, events, inbox, requests,
 // artifacts); only the read mark is its own (store/work.go). Nothing here merges or asks the
 // host: a request's preview decides whether it can be merged (prpreview.go).
@@ -284,7 +285,22 @@ func (e *Engine) workChat(projectID, chatID string) (*store.Thread, error) {
 	return t, nil
 }
 
-// workPieces: the coordinator's agents, each with the chats whose work is part of its own.
+// mainChatOf: the project's coordinator, the oldest when it has several (nil: none).
+func mainChatOf(threads []store.Thread) *store.Thread {
+	var main *store.Thread
+	for i := range threads {
+		if t := &threads[i]; isMainChat(t) && (main == nil || t.Created < main.Created) {
+			main = t
+		}
+	}
+	return main
+}
+
+// standalone: a chat with no coordinator over it, such as one Operator started.
+func standalone(t *store.Thread) bool { return t.Kind == "chat" && t.ParentID == "" }
+
+// workPieces: the coordinator's agents, and the main one's standalone chats, each with the chats
+// whose work is part of its own.
 func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest, now time.Time) ([]*workPiece, error) {
 	kids := map[string][]*store.Thread{}
 	for i := range threads {
@@ -302,6 +318,13 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 			continue
 		}
 		roots = append(roots, t)
+	}
+	if main := mainChatOf(threads); main != nil && main.ID == chat.ID {
+		for i := range threads {
+			if t := &threads[i]; standalone(t) && !t.Archived {
+				roots = append(roots, t)
+			}
+		}
 	}
 	slices.SortFunc(roots, func(a, b *store.Thread) int { // (a card names its checks in this order)
 		return cmp.Or(b2n(a.Archived)-b2n(b.Archived), cmp.Compare(b.Updated, a.Updated), strings.Compare(a.ID, b.ID))
@@ -693,7 +716,9 @@ func (e *Engine) fillCard(c *WorkCard, p *workPiece, coordinator string, busy, c
 			}
 		}
 	}
-	if cut && c.ReportAt == 0 {
+	if standalone(&p.root) {
+		e.lastAnswer(c, p.root.ID)
+	} else if cut && c.ReportAt == 0 {
 		e.lateReport(c, p, coordinator)
 	}
 	if c.Status == "error" && e.ModelWaitOf(p.root.ID) == nil {
@@ -779,6 +804,41 @@ func (e *Engine) lateReport(c *WorkCard, p *workPiece, coordinator string) {
 	c.setReport(*ev, m.Text, m.Outcome)
 	c.add(*ev, "report", "Reported its result", true)
 	c.Through = max(c.Through, ev.ID)
+}
+
+// lastAnswer: a standalone chat has nobody to report to, so what its last finished turn said is
+// its result.
+func (e *Engine) lastAnswer(c *WorkCard, id string) {
+	ends, err := e.st.RecentEvents(id, []string{"run_finished"}, 10)
+	if err != nil {
+		return
+	}
+	for _, end := range slices.Backward(ends) {
+		var fin struct {
+			StopReason string `json:"stop_reason"`
+			Compact    bool
+		}
+		_ = json.Unmarshal(end.Payload, &fin)
+		if fin.Compact || fin.StopReason == "error" || fin.StopReason == "cancelled" {
+			continue
+		}
+		start, err := e.st.EventBefore(id, "run_started", end.ID)
+		if err != nil || e.todoNoteTurn(start) {
+			continue
+		}
+		said, err := e.st.EventBefore(id, "assistant_text", end.ID)
+		if err != nil || said.ID < start.ID {
+			continue
+		}
+		var m struct{ Text string }
+		if json.Unmarshal(said.Payload, &m) != nil || strings.TrimSpace(m.Text) == "" {
+			continue
+		}
+		c.setReport(end, m.Text, "")
+		c.add(end, "report", "Finished its turn", true)
+		c.Through = max(c.Through, end.ID)
+		return
+	}
 }
 
 // pullReady: what the stored request itself says for a merge; the gates in prGates that need no
@@ -893,12 +953,12 @@ func (e *Engine) startedChecks(t *store.Thread) ([]stageState, error) {
 		}
 		chat = up
 	}
-	if chat.ID == t.ID || chat.Kind != "orchestrator" {
-		return nil, nil
-	}
 	threads, err := e.st.Threads(t.ProjectID)
 	if err != nil {
 		return nil, err
+	}
+	if chat = cardsOf(chat, threads); chat == nil || chat.ID == t.ID {
+		return nil, nil
 	}
 	pulls, err := e.st.PullRequests(t.ProjectID, "")
 	if err != nil {
@@ -909,6 +969,17 @@ func (e *Engine) startedChecks(t *store.Thread) ([]stageState, error) {
 		return nil, err
 	}
 	return e.checksIn(pieces, t, chat.ID), nil
+}
+
+// cardsOf: the coordinator whose cards hold the work under root, a top chat (nil: none).
+func cardsOf(root *store.Thread, threads []store.Thread) *store.Thread {
+	switch {
+	case isMainChat(root):
+		return root
+	case standalone(root):
+		return mainChatOf(threads)
+	}
+	return nil
 }
 
 // checksIn: the checks started for the piece of a coordinator's work that t is part of.
@@ -1125,7 +1196,7 @@ func (e *Engine) MarkWorkSeen(projectID, chatID string, through map[string]int64
 		if err != nil {
 			return 0, err
 		}
-		if t.ParentID != chatID {
+		if t.ParentID != chatID && !(standalone(t) && t.ProjectID == projectID) {
 			return 0, fmt.Errorf("%q isn't a card of this chat", clip(id, 40))
 		}
 	}

@@ -389,6 +389,7 @@ func TestOperatorCompaction(t *testing.T) {
 	for _, r := range s.fake.requests() {
 		if !strings.Contains(r, `"tools"`) {
 			summaryReq = r
+			break // (the first: a later one starts from its summary)
 		}
 	}
 	if summaryReq == "" || strings.Contains(summaryReq, "untrusted-result-") || strings.Contains(summaryReq, "The advisor") || !strings.Contains(summaryReq, "Operator: Noted, turn A") {

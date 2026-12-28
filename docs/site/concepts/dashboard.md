@@ -24,12 +24,12 @@ moved. In this order:
 
 - **What needs you.** A question is answered right there. An approval opens first, so you see the
   exact commit or change. An alert marked urgent is a row too, and not a second time in the feed.
-- **What is being worked on**, the latest activity first: agents, and chats without a coordinator.
+- **What is being worked on**, the latest activity first: agents, and plain chats.
   A coordinator at work alone has no row, and its project isn't placed among those being worked on.
 - **What is ready to merge and new results**, the latest first. **Review and merge** opens the
   request with its checks. Nothing merges from the Dashboard.
 
-An automation whose last run failed, a request no agent has and a chat without a coordinator have
+An automation whose last run failed, a request no agent has and a plain chat have
 rows as well. The order stays the same until something happens: reading the page again, opening
 the app or a routine check of a request that finds nothing new moves nothing.
 

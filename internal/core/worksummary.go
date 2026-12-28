@@ -139,12 +139,7 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 		return nil, err
 	}
 	p := &ProjectSummary{ProjectID: projectID}
-	var coord *store.Thread
-	for i := range threads {
-		if t := &threads[i]; isMainChat(t) && (coord == nil || t.Created < coord.Created) {
-			coord = t
-		}
-	}
+	coord := mainChatOf(threads)
 	active, err := e.st.LastActivity(projectID)
 	if err != nil {
 		return nil, err
@@ -154,7 +149,7 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 			p.Updated = max(p.Updated, active[t.ID])
 		}
 	}
-	rows, carried := []SummaryRow{}, map[string]bool{}
+	rows, carried, shown := []SummaryRow{}, map[string]bool{}, map[string]bool{}
 	if coord != nil {
 		p.Chat = coord.ID
 		w, taken, err := e.work(coord, threads, all)
@@ -165,6 +160,7 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 		p.Counts = w.Counts
 		for i := range w.Cards {
 			c := &w.Cards[i]
+			shown[c.ID] = true
 			p.Updated = max(p.Updated, c.Updated)
 			if c.Group == workEarlier {
 				continue
@@ -178,7 +174,7 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 			rows = append(rows, r)
 		}
 	}
-	extra, err := e.extraRows(projectID, threads, all, carried, active)
+	extra, err := e.extraRows(projectID, threads, all, carried, shown, active)
 	if err != nil {
 		return nil, err
 	}
@@ -233,8 +229,9 @@ func (r *SummaryRow) setAsks(asks []store.InboxItem) {
 	r.Asks = append([]store.InboxItem{}, asks[:min(len(asks), summaryAsks)]...)
 }
 
-// extraRows is what needs the user, or goes on, in a project and is on none of its cards.
-func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store.PullRequest, carried map[string]bool, active map[string]int64) ([]SummaryRow, error) {
+// extraRows is what needs the user, or goes on, in a project and is on none of its cards
+// (shown: the chats that have one; carried: the requests).
+func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store.PullRequest, carried, shown map[string]bool, active map[string]int64) ([]SummaryRow, error) {
 	var out []SummaryRow
 	row := func(r SummaryRow, asks ...store.InboxItem) {
 		r.Pulls = nonNilSlice(r.Pulls)
@@ -251,7 +248,7 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store
 		}
 		return t
 	}
-	// (chats without a coordinator, their agents included)
+	// (chats no card shows: a project without a coordinator has none; their agents included)
 	var ids []string
 	busy, latest := map[string]bool{}, map[string]int64{}
 	for i := range threads {
@@ -272,7 +269,7 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store
 	}
 	for i := range threads {
 		t := &threads[i]
-		if t.Kind != "chat" || t.ParentID != "" || t.Archived {
+		if !standalone(t) || t.Archived || shown[t.ID] {
 			continue
 		}
 		r := SummaryRow{Kind: "chat", ID: t.ID, Title: t.Title, Status: t.Status, Updated: latest[t.ID]}
@@ -300,7 +297,7 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store
 		if chat.ParentID != "" {
 			return false, store.ErrNotFound
 		}
-		if chat.ID == t.ID || chat.Kind != "orchestrator" {
+		if chat = cardsOf(chat, threads); chat == nil || chat.ID == t.ID {
 			return e.checksPassed(t, nil)
 		}
 		if _, ok := pieces[chat.ID]; !ok {

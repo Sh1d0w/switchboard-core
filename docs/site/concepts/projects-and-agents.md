@@ -29,9 +29,10 @@ Every conversation is a **chat** (a "thread" in the API). There are three kinds:
 A **consult agent** is an agent of a particular sort (`sub`, role `consult`, prompt `consult.md`): a model you ask with `@` in a plain chat or an agent's chat, or one an agent or plain chat asks for itself with `request_consult`. It works in that chat's container and workspace instead of its own, reports back to it and ends. See [Consult agents](consult-agents.md).
 
 You start a plain chat (or a second coordinator) through the API, for example with
-`swbctl chat new`; the desktop app doesn't create them. It lists them under their project
-after the main chat's agents, with a muted title, since they're outside the coordinator's
-team.
+`swbctl chat new`, or by asking [Operator](operator.md) for a separate chat; the apps have no
+button for it. The desktop app lists them under their project after the main chat's agents, with a
+muted title, since they're outside the coordinator's team, and both apps show them in the project's
+[Work](#work).
 
 <!-- source: internal/core/tools.go:446 (leanChat); internal/api/api.go:965-995; internal/core/prompts/*.md; Sh1d0w/switchboard:src/backend.cpp (rebuildTree) -->
 
@@ -89,7 +90,9 @@ with no work yet starts on Chat. A blue dot on **Work** says something there is 
 
 **Work** shows what the coordinator's agents did, a row for each piece of work. An agent's own
 tester, reviewer, planner and agents are part of its row, and so is a reviewer the coordinator started
-for exactly that work. The groups:
+for exactly that work. A [plain chat](#three-kinds-of-chat) of the project, such as one
+[Operator](operator.md) started, has its row too, until it's archived: its result is what it said last
+in its latest finished turn. The groups:
 
 - **Needs you:** a question or an approval waits.
 - **Ready to merge:** nothing Switchboard knows of stands in the way of merging a request.
@@ -103,7 +106,7 @@ changed since you last looked. **Review and merge** opens the request, which is 
 and has the last word; nothing merges from here. **Open chat** is the agent's own chat. In a narrow
 window and on a phone, the list and the open work take turns.
 
-A piece is **new** after a report, a question, proof added once the agent had finished, checks that
+A piece is **new** after a report (a plain chat: a finished turn), a question, proof added once the agent had finished, checks that
 turned failing, a request that became ready or was merged, or an agent that stopped on an error.
 Opening it clears that on all your devices, and so does **Mark all seen** in the **•••** menu;
 showing the list doesn't.
