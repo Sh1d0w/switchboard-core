@@ -334,11 +334,15 @@ func planNumber(s string) (n float64, unit string, ok bool) {
 		}
 		n = max(n, v)
 	}
-	unit = strings.ToLower(strings.TrimSpace(m[1]) + strings.TrimSpace(m[4]))
-	if len(unit) > 3 { // (1 day, 2 days)
-		unit = strings.TrimSuffix(unit, "s")
+	return n, strings.TrimSpace(m[1]) + strings.TrimSpace(m[4]), true
+}
+
+// sameUnit: the same word, or one with a plural's ending (day and days, Tag and Tage).
+func sameUnit(a, b string) bool {
+	if len(a) > len(b) {
+		a, b = b, a
 	}
-	return n, unit, true
+	return a == b || len(a) >= 3 && len(b)-len(a) <= 2 && strings.HasPrefix(b, a)
 }
 
 // shapeArtifact is what an artifact's content is stored as, or why it isn't: a plan over

@@ -88,13 +88,16 @@ var (
 	planNotesRe  = lazyRegexp(`^\[([^\]]+)\]\(artifact:([\w-]+)\)(?:\s*::\s*(.+))?$`)
 	planMarkupRe = lazyRegexp("`|\\*\\*|\\]\\(")
 	planPathRe   = lazyRegexp(`[\w.@-]*(?:/[\w.@-]+)*\.[A-Za-z]{1,5}(?::\d+)?\b`)
-	planFolderRe = lazyRegexp(`^\.?[^./]*/(?:.*/)?[^/]*\.[A-Za-z]+$`) // (not "Next.js/Node.js" or "a.m./p.m.")
 	planCallRe   = lazyRegexp(`\w\(\)`)
 )
 
 // source-code extensions: a bare "store.go" is a file path in a plan, "README.md" is a name
 var planCodeExt = map[string]bool{".go": true, ".ts": true, ".tsx": true, ".jsx": true, ".py": true, ".qml": true, ".kt": true, ".java": true,
 	".cpp": true, ".cc": true, ".h": true, ".rs": true, ".rb": true, ".swift": true, ".sql": true, ".css": true, ".sh": true}
+
+// behind a folder these are paths too ("docs/plan.md"); "React/Next.js" and "a.m./p.m." aren't
+var planFileExt = map[string]bool{".js": true, ".mjs": true, ".md": true, ".txt": true, ".json": true, ".yml": true, ".yaml": true, ".toml": true, ".xml": true,
+	".html": true, ".svg": true, ".png": true, ".gradle": true, ".kts": true, ".conf": true, ".mod": true, ".proto": true, ".service": true}
 
 // planWords counts the words of a text: runs between spaces, dashes and slashes that hold a letter
 // or a digit, and scripts written without spaces at two characters a word.
@@ -155,7 +158,7 @@ func planPaths(s string) (n int) {
 		}
 		for _, m := range planPathRe.FindAllString(w, -1) {
 			file, line, _ := strings.Cut(m, ":")
-			if ext := path.Ext(file); file != ext && (planCodeExt[ext] || line != "" && ext != "" || planFolderRe.MatchString(file)) {
+			if ext := path.Ext(file); file != ext && (planCodeExt[ext] || line != "" && ext != "" || strings.Contains(file, "/") && planFileExt[ext] && (ext != ".js" || file == strings.ToLower(file))) {
 				n++
 			}
 		}
@@ -276,18 +279,20 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 			if q, ok := strings.CutPrefix(l, "? "); ok {
 				if slices.ContainsFunc(d.Asks, func(x planAsk) bool { return strings.EqualFold(x.Q, strings.TrimSpace(q)) }) {
 					stray(i, "another question: it's asked twice")
+				} else {
+					say(q)
 				}
 				d.Asks = append(d.Asks, planAsk{Q: strings.TrimSpace(q), Answer: -1})
-				say(q)
 			} else if o, ok := strings.CutPrefix(l, "- "); ok && ask != nil {
 				label, why, _ := strings.Cut(o, "::")
 				label, rec := planSuffix(strings.TrimSpace(label), "recommended")
 				if label == "" || slices.ContainsFunc(ask.Opts, func(x planOpt) bool { return strings.EqualFold(x.Label, label) }) {
 					stray(i, "an answer of its own: each needs a different label")
+				} else {
+					say(label, why)
 				}
 				ask.Opts = append(ask.Opts, planOpt{label, strings.TrimSpace(why), rec})
 				ask.line = i + 1
-				say(label, why)
 			} else if a, ok := strings.CutPrefix(l, "= "); ok && ask != nil && ask.Answer < 0 {
 				ask.Answer = slices.IndexFunc(ask.Opts, func(o planOpt) bool { return o.Label == strings.TrimSpace(a) })
 				if ask.Answer < 0 {
@@ -505,7 +510,7 @@ func (d *planDoc) parsePicture(lines []string, at []int, stray func(int, string)
 				continue
 			}
 			if len(p.Bars) > 0 {
-				if _, first, _ := planNumber(p.Bars[0].B); unit != first {
+				if _, first, _ := planNumber(p.Bars[0].B); !sameUnit(unit, first) {
 					stray(i, fmt.Sprintf("in the unit of the first bar (%q): bars compare one unit", first))
 					continue
 				}

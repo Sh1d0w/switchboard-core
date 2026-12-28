@@ -69,6 +69,7 @@ func TestPlanBudget(t *testing.T) {
 		{"a long label", "M · 1–2 d\nAndroid", "M · 1–2 d if the server part lands first\nAndroid", "a size has 8 words (5)"},
 		{"a path", "Reuse chat uploads", "Reuse internal/core/uploads.go", "1 file paths (0)"},
 		{"a file and line", "Reuse chat uploads", "Reuse Makefile.am:12", "1 file paths (0)"},
+		{"a path with a dotted folder", "Reuse chat uploads", "Reuse ../foo/bar.yml and my.app/config.yaml", "2 file paths (0)"},
 		{"a function", "Reuse chat uploads", "Reuse PutBlob()", "1 function names (0)"},
 		{"code marks", "Reuse chat uploads", "Reuse `chat` uploads", "2 code, bold or link marks"},
 		{"a fence", "## Changes\n", "## Changes\n```mermaid\ngraph TD\n```\n", "no code blocks"},
@@ -92,7 +93,7 @@ func TestPlanBudget(t *testing.T) {
 			t.Errorf("%s: %v, want %q", c.name, p, c.want)
 		}
 	}
-	for _, ok := range []string{"Reuse Node.js and README.md, 24/7, and/or v1.2.3", "Reuse https://example.com/docs/index.html", "Next.js/Node.js at 9 a.m./p.m., e.g./i.e. any"} {
+	for _, ok := range []string{"Reuse Node.js and README.md, 24/7, and/or v1.2.3", "Reuse https://example.com/docs/index.html", "Next.js/Node.js at 9 a.m./p.m., e.g./i.e. any", "React/Next.js"} {
 		if _, p, _ := parsePlan(strings.Replace(ex, "Reuse chat uploads", ok, 1)); len(p) != 0 {
 			t.Errorf("%q: %v", ok, p)
 		}
@@ -161,7 +162,7 @@ func TestPlanNumber(t *testing.T) {
 		n    float64
 		unit string
 	}{"2,5 s": {2.5, "s"}, "0,75 s": {.75, "s"}, "0.125 s": {.125, "s"}, "1200 €": {1200, "€"}, "$12": {12, "$"}, "7–10 d": {10, "d"},
-		"~3 days": {3, "day"}, "1 day": {1, "day"}, "240 ms": {240, "ms"}, "1.5k": {1.5, "k"}, "40": {40, ""}} {
+		"~3 days": {3, "days"}, "1 day": {1, "day"}, "240 ms": {240, "ms"}, "1.5k": {1.5, "k"}, "40": {40, ""}} {
 		if n, unit, ok := planNumber(s); !ok || n != want.n || unit != want.unit {
 			t.Errorf("%q: %v %q %v", s, n, unit, ok)
 		}
@@ -175,6 +176,14 @@ func TestPlanNumber(t *testing.T) {
 	diagram := regexp.MustCompile(`(?s)diagram:.*?\n\n`).FindString(ex)
 	if _, p, _ := parsePlan(strings.Replace(ex, diagram, "chart: Start\nNow | 1.8 s\nNew | 240 ms\n\n", 1)); !strings.Contains(strings.Join(p, " · "), "bars compare one unit") {
 		t.Errorf("two units in one chart: %v", p)
+	}
+	for _, c := range []struct {
+		a, b string
+		same bool
+	}{{"day", "days", true}, {"Tage", "Tag", true}, {"s", "ms", false}, {"Mb", "MB", false}, {"", "k", false}, {"s", "s", true}} {
+		if sameUnit(c.a, c.b) != c.same {
+			t.Errorf("%q and %q", c.a, c.b)
+		}
 	}
 }
 
