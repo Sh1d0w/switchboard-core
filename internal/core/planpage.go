@@ -285,12 +285,13 @@ func (p *planPic) render(w func(string, ...any), img string) {
 		w(`</header><div class="pp-bars">`)
 		top := 0.0
 		for _, r := range p.Bars {
-			top = max(top, planNumber(r.B))
+			n, _, _ := planNumber(r.B)
+			top = max(top, n)
 		}
 		for _, r := range p.Bars {
 			share := 0.0
-			if top > 0 {
-				share = 100 * planNumber(r.B) / top
+			if n, _, _ := planNumber(r.B); top > 0 {
+				share = 100 * n / top
 			}
 			w(`<b>%s</b><i style="--v:%.1f%%"></i><span>%s</span>`, r.A, share, r.B)
 		}
@@ -310,16 +311,34 @@ func (p *planPic) render(w func(string, ...any), img string) {
 	w("</section>\n")
 }
 
-var planNumberRe = lazyRegexp(`\d[\d,]*(?:\.\d+)?`)
+var planNumberRe = lazyRegexp(`^(\D*?)[~≈<>\s]*(\d+(?:[.,]\d+)?)(?:\s*[–-]\s*(\d+(?:[.,]\d+)?))?(\D*)$`)
 
-// planNumber is the largest number in a bar's value: "7–10 d" is drawn as 10.
-func planNumber(s string) (top float64) {
-	for _, m := range planNumberRe.FindAllString(s, -1) {
-		if v, err := strconv.ParseFloat(strings.ReplaceAll(m, ",", ""), 64); err == nil {
-			top = max(top, v)
-		}
+// planNumber is what a bar's value is drawn as and its unit: "7–10 d" is 10, d. "1.200" isn't one:
+// 1.2 or 1200, by the reader's language.
+func planNumber(s string) (n float64, unit string, ok bool) {
+	m := planNumberRe.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil {
+		return 0, "", false
 	}
-	return top
+	for _, x := range m[2:4] {
+		if x == "" {
+			continue
+		}
+		whole, frac, _ := strings.Cut(strings.ReplaceAll(x, ",", "."), ".")
+		if len(frac) == 3 && strings.Trim(whole, "0") != "" {
+			return 0, "", false
+		}
+		v, err := strconv.ParseFloat(whole+"."+frac, 64)
+		if err != nil {
+			return 0, "", false
+		}
+		n = max(n, v)
+	}
+	unit = strings.ToLower(strings.TrimSpace(m[1]) + strings.TrimSpace(m[4]))
+	if len(unit) > 3 { // (1 day, 2 days)
+		unit = strings.TrimSuffix(unit, "s")
+	}
+	return n, unit, true
 }
 
 // shapeArtifact is what an artifact's content is stored as, or why it isn't: a plan over
@@ -336,7 +355,7 @@ func (e *Engine) shapeArtifact(t *store.Thread, kind, content, prev string) (str
 	case kind == "plan":
 		d, probs, _ := parsePlan(content)
 		if q := planForged(d, prev); q != "" {
-			probs = append(probs, fmt.Sprintf("%q has an answer (`= …`) the user didn't give: only their pick writes one", clip(q, 60)))
+			probs = append(probs, fmt.Sprintf("%q has an answer (`= …`) the user didn't give: only their pick writes one, and its question stays as they answered it", clip(q, 60)))
 		}
 		if d.Pic != nil && d.Pic.SHA != "" {
 			if why := e.planImageProblem(t, d.Pic.SHA, prev); why != "" {

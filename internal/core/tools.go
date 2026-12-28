@@ -885,7 +885,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if err := fileUnread(t, a, content); err != nil {
 			return "", err
 		}
-		if cur.Version != n("base_version") { // (before shaping: a conflict mustn't use up a plan's one refusal)
+		if cur.Version != n("base_version") { // (before shaping: a conflict is said first)
 			return "", fmt.Errorf("artifact %s is at version %d, not %d (the user may have edited it). Read it again, merge, and retry", cur.ID, cur.Version, n("base_version"))
 		}
 		canvas := 0

@@ -88,6 +88,7 @@ var (
 	planNotesRe  = lazyRegexp(`^\[([^\]]+)\]\(artifact:([\w-]+)\)(?:\s*::\s*(.+))?$`)
 	planMarkupRe = lazyRegexp("`|\\*\\*|\\]\\(")
 	planPathRe   = lazyRegexp(`[\w.@-]*(?:/[\w.@-]+)*\.[A-Za-z]{1,5}(?::\d+)?\b`)
+	planFolderRe = lazyRegexp(`^\.?[^./]*/(?:.*/)?[^/]*\.[A-Za-z]+$`) // (not "Next.js/Node.js" or "a.m./p.m.")
 	planCallRe   = lazyRegexp(`\w\(\)`)
 )
 
@@ -95,11 +96,11 @@ var (
 var planCodeExt = map[string]bool{".go": true, ".ts": true, ".tsx": true, ".jsx": true, ".py": true, ".qml": true, ".kt": true, ".java": true,
 	".cpp": true, ".cc": true, ".h": true, ".rs": true, ".rb": true, ".swift": true, ".sql": true, ".css": true, ".sh": true}
 
-// planWords counts the words of a text: runs between spaces that hold a letter or a digit, and
-// scripts written without spaces at two characters a word.
+// planWords counts the words of a text: runs between spaces, dashes and slashes that hold a letter
+// or a digit, and scripts written without spaces at two characters a word.
 func planWords(s string) int {
 	n := 0
-	for _, f := range strings.Fields(s) {
+	for _, f := range strings.FieldsFunc(s, planWordEnd) {
 		cjk, other := 0, false
 		for _, r := range f {
 			switch {
@@ -115,6 +116,10 @@ func planWords(s string) int {
 		}
 	}
 	return n
+}
+
+func planWordEnd(r rune) bool {
+	return unicode.IsSpace(r) || strings.ContainsRune("—/\u200b\u2060\ufeff", r)
 }
 
 func planFields(l, sep string) []string {
@@ -150,7 +155,7 @@ func planPaths(s string) (n int) {
 		}
 		for _, m := range planPathRe.FindAllString(w, -1) {
 			file, line, _ := strings.Cut(m, ":")
-			if ext := path.Ext(file); file != ext && (planCodeExt[ext] || line != "" && ext != "" || strings.Contains(file, "/") && strings.ContainsFunc(ext, unicode.IsLetter)) {
+			if ext := path.Ext(file); file != ext && (planCodeExt[ext] || line != "" && ext != "" || planFolderRe.MatchString(file)) {
 				n++
 			}
 		}
@@ -172,6 +177,13 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 		if len(strayLines) < 4 {
 			strayLines = append(strayLines, fmt.Sprintf("line %d (%q) isn't %s", i+1, clip(strings.TrimSpace(lines[i]), 50), want))
 		}
+	}
+	once := func(i int, to *string, v string) {
+		if *to != "" {
+			stray(i, "the only one: its line is there twice")
+			return
+		}
+		*to = v
 	}
 	say := func(s ...string) {
 		for _, x := range s {
@@ -211,7 +223,7 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 			continue
 		}
 		if v, ok := planKey(l, "Notes"); ok && sec != "in short" && sec != "picture" {
-			if m := planNotesRe.FindStringSubmatch(v); m != nil {
+			if m := planNotesRe.FindStringSubmatch(v); m != nil && d.NotesID == "" {
 				d.NotesTitle, d.NotesID, d.NotesDetail = m[1], m[2], m[3]
 				if n := planWords(m[3]); n > planCaptionMax {
 					bad("the notes link's line has %d words (%d)", n, planCaptionMax)
@@ -241,17 +253,18 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 					stray(i, "`Status:`, `Effort:`, `PRs:` or `Risk:`")
 					break
 				} else {
-					f = *fact + " · " + f
+					*fact += " · " + f
+					continue
 				}
-				*fact = f
+				once(i, fact, f)
 			}
 		case "in short":
 			if v, ok := planKey(l, "What"); ok {
-				d.What = v
+				once(i, &d.What, v)
 			} else if v, ok := planKey(l, "Why"); ok {
-				d.Why = v
+				once(i, &d.Why, v)
 			} else if v, ok := planKey(l, "How"); ok {
-				d.How = v
+				once(i, &d.How, v)
 			} else {
 				stray(i, "`What:`, `Why:` or `How:`")
 			}
@@ -261,15 +274,21 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 				ask = &d.Asks[len(d.Asks)-1]
 			}
 			if q, ok := strings.CutPrefix(l, "? "); ok {
+				if slices.ContainsFunc(d.Asks, func(x planAsk) bool { return strings.EqualFold(x.Q, strings.TrimSpace(q)) }) {
+					stray(i, "another question: it's asked twice")
+				}
 				d.Asks = append(d.Asks, planAsk{Q: strings.TrimSpace(q), Answer: -1})
 				say(q)
 			} else if o, ok := strings.CutPrefix(l, "- "); ok && ask != nil {
 				label, why, _ := strings.Cut(o, "::")
 				label, rec := planSuffix(strings.TrimSpace(label), "recommended")
+				if label == "" || slices.ContainsFunc(ask.Opts, func(x planOpt) bool { return strings.EqualFold(x.Label, label) }) {
+					stray(i, "an answer of its own: each needs a different label")
+				}
 				ask.Opts = append(ask.Opts, planOpt{label, strings.TrimSpace(why), rec})
 				ask.line = i + 1
 				say(label, why)
-			} else if a, ok := strings.CutPrefix(l, "= "); ok && ask != nil {
+			} else if a, ok := strings.CutPrefix(l, "= "); ok && ask != nil && ask.Answer < 0 {
 				ask.Answer = slices.IndexFunc(ask.Opts, func(o planOpt) bool { return o.Label == strings.TrimSpace(a) })
 				if ask.Answer < 0 {
 					stray(i, "one of the question's answers")
@@ -329,7 +348,7 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 			d.words += planWords(l)
 		}
 	}
-	d.parsePicture(lines, picLines, stray, say, bad)
+	d.parsePicture(lines, picLines, stray, once, say, bad)
 	for _, f := range [][2]string{{"Status", d.Status}, {"Effort", d.Effort}, {"PRs", d.PRs}} {
 		label(f[0], f[1])
 	}
@@ -433,7 +452,7 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 	return d, append(append(budget, probs...), strayLines...), unreadable
 }
 
-func (d *planDoc) parsePicture(lines []string, at []int, stray func(int, string), say func(...string), bad func(string, ...any)) {
+func (d *planDoc) parsePicture(lines []string, at []int, stray func(int, string), once func(int, *string, string), say func(...string), bad func(string, ...any)) {
 	if len(at) == 0 {
 		return
 	}
@@ -476,17 +495,28 @@ func (d *planDoc) parsePicture(lines []string, at []int, stray func(int, string)
 			}
 		case "chart":
 			f := planFields(l, "|")
-			if len(f) != 2 || f[0] == "" || !strings.ContainsFunc(f[1], unicode.IsDigit) {
-				stray(i, "`label | value` with a number")
+			if len(f) != 2 || f[0] == "" {
+				stray(i, "`label | value`")
 				continue
+			}
+			_, unit, ok := planNumber(f[1])
+			if !ok {
+				stray(i, "a value a bar can show: a number (`1200`, `2.5` or `7–10`, no thousands separator) and its unit")
+				continue
+			}
+			if len(p.Bars) > 0 {
+				if _, first, _ := planNumber(p.Bars[0].B); unit != first {
+					stray(i, fmt.Sprintf("in the unit of the first bar (%q): bars compare one unit", first))
+					continue
+				}
 			}
 			p.Bars = append(p.Bars, planRow{A: f[0], B: f[1]})
 			say(f...)
 		case "screen":
 			if v, ok := planKey(l, "image"); ok && store.ValidBlobSHA(v) {
-				p.SHA = v
+				once(i, &p.SHA, v)
 			} else if v, ok := planKey(l, "caption"); ok {
-				p.Caption = v
+				once(i, &p.Caption, v)
 				say(v)
 				if n := planWords(v); n > planCaptionMax {
 					bad("the screen's caption has %d words (%d)", n, planCaptionMax)
@@ -541,7 +571,7 @@ func planAnswered(md string, d *planDoc, q, a int) string {
 	return strings.Join(slices.Insert(lines, d.Asks[q].line, "= "+d.Asks[q].Opts[a].Label), "\n")
 }
 
-// planForged: an answer in an agent's plan that the version before doesn't have.
+// planForged: an answer in an agent's plan that the version before doesn't have, word for word.
 func planForged(d *planDoc, prev string) string {
 	old, _, _ := parsePlan(prev)
 	for _, a := range d.Asks {
@@ -549,7 +579,8 @@ func planForged(d *planDoc, prev string) string {
 			continue
 		}
 		if !slices.ContainsFunc(old.Asks, func(o planAsk) bool {
-			return o.Answer >= 0 && o.Q == a.Q && o.Opts[o.Answer].Label == a.Opts[a.Answer].Label
+			return o.Answer >= 0 && o.Q == a.Q && o.Opts[o.Answer].Label == a.Opts[a.Answer].Label &&
+				slices.EqualFunc(o.Opts, a.Opts, func(x, y planOpt) bool { return x.Label == y.Label && x.Why == y.Why })
 		}) {
 			return a.Q
 		}

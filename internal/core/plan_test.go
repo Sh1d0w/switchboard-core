@@ -77,6 +77,11 @@ func TestPlanBudget(t *testing.T) {
 		{"no Proof", "## Proof", "## Risks", "rows in Proof"},
 		{"an empty section", "medium | Images are resent on every step | Capped at 4 and counted in the estimate.\nlow | Documents need Docker on the server | Without it, Operator says why.\n", "", "Risks is empty"},
 		{"an unknown box", "-> File store", "-> Disk", `"Disk"`},
+		{"two What lines", "Why: Operator", "What: Something else.\nWhy: Operator", "its line is there twice"},
+		{"two Status lines", "Effort: 9", "Status: Draft\nEffort: 9", "its line is there twice"},
+		{"the same answer twice", "- Build as a follow-up", "- leave out", "each needs a different label"},
+		{"the same question twice", "## Picture", "? Should files also travel on the cards that start an agent?\n- A (recommended) :: a\n- B :: b\n\n## Picture", "asked twice"},
+		{"glued words", "It would write into", strings.Repeat("a—b/c\u200bd", 80) + " into", "words (300)"},
 		{"a box left out", "-> File store, Model provider", "-> File store", `leaves out the box "Model provider"`},
 	} {
 		if !strings.Contains(ex, c.old) {
@@ -87,7 +92,7 @@ func TestPlanBudget(t *testing.T) {
 			t.Errorf("%s: %v, want %q", c.name, p, c.want)
 		}
 	}
-	for _, ok := range []string{"Reuse Node.js and README.md, 24/7, and/or v1.2.3", "Reuse https://example.com/docs/index.html"} {
+	for _, ok := range []string{"Reuse Node.js and README.md, 24/7, and/or v1.2.3", "Reuse https://example.com/docs/index.html", "Next.js/Node.js at 9 a.m./p.m., e.g./i.e. any"} {
 		if _, p, _ := parsePlan(strings.Replace(ex, "Reuse chat uploads", ok, 1)); len(p) != 0 {
 			t.Errorf("%q: %v", ok, p)
 		}
@@ -107,7 +112,7 @@ func TestPlanWordLimit(t *testing.T) {
 	if _, p, _ := parsePlan(pad(planWordsMax - d.words + 1)); len(p) != 1 || p[0] != "301 words (300)" {
 		t.Errorf("301 words: %v", p)
 	}
-	for s, want := range map[string]int{"": 0, "a · b | c": 3, "9–14 days": 2, "don't stop": 2, "— → 5": 1, "これは計画です": 4, "Кратко и ясно": 3} {
+	for s, want := range map[string]int{"": 0, "a · b | c": 3, "9–14 days": 2, "don't stop": 2, "— → 5": 1, "これは計画です": 4, "Кратко и ясно": 3, "and/or": 2} {
 		if n := planWords(s); n != want {
 			t.Errorf("%q: %d words, want %d", s, n, want)
 		}
@@ -147,6 +152,29 @@ func TestPlanPageShows(t *testing.T) {
 	ar.Content = strings.Replace(planExample(t), regexp.MustCompile(`(?s)diagram:.*?\n\n`).FindString(ar.Content), "chart: Effort by app\nCore | 7–10 d\nDesktop | 1–2 d\n\n", 1)
 	if p := e.PlanPage(ar, true); !strings.Contains(p, "--v:100.0%") || !strings.Contains(p, "--v:20.0%") {
 		t.Error("the bars aren't drawn to the largest value")
+	}
+}
+
+// A bar is as long as its number, however the language writes it; one it can't tell is refused.
+func TestPlanNumber(t *testing.T) {
+	for s, want := range map[string]struct {
+		n    float64
+		unit string
+	}{"2,5 s": {2.5, "s"}, "0,75 s": {.75, "s"}, "0.125 s": {.125, "s"}, "1200 €": {1200, "€"}, "$12": {12, "$"}, "7–10 d": {10, "d"},
+		"~3 days": {3, "day"}, "1 day": {1, "day"}, "240 ms": {240, "ms"}, "1.5k": {1.5, "k"}, "40": {40, ""}} {
+		if n, unit, ok := planNumber(s); !ok || n != want.n || unit != want.unit {
+			t.Errorf("%q: %v %q %v", s, n, unit, ok)
+		}
+	}
+	for _, s := range []string{"1.200 €", "1,200", "1 200", "1.2.3", "soon", ""} {
+		if n, _, ok := planNumber(s); ok {
+			t.Errorf("%q is drawn as %v", s, n)
+		}
+	}
+	ex := planExample(t)
+	diagram := regexp.MustCompile(`(?s)diagram:.*?\n\n`).FindString(ex)
+	if _, p, _ := parsePlan(strings.Replace(ex, diagram, "chart: Start\nNow | 1.8 s\nNew | 240 ms\n\n", 1)); !strings.Contains(strings.Join(p, " · "), "bars compare one unit") {
+		t.Errorf("two units in one chart: %v", p)
 	}
 }
 
@@ -249,6 +277,10 @@ func TestPlanRefusedEveryTime(t *testing.T) {
 	}
 	if _, err := e.shapeArtifact(th, "plan", answered, answered); err != nil {
 		t.Errorf("an update that keeps the user's answer: %v", err)
+	}
+	reworded := strings.Replace(answered, "It would write into", "It never writes into", 1)
+	if _, err := e.shapeArtifact(th, "plan", reworded, answered); err == nil || !strings.Contains(err.Error(), "stays as they answered it") {
+		t.Errorf("an agent reworded what the user answered: %v", err)
 	}
 }
 

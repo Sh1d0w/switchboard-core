@@ -62,7 +62,8 @@ The server refuses a plan over any of these, with the counts:
   left out, a risk's level, what shows a check. Nor do keys (`What:`),
   arrow lines, image ids and the `Notes:` line (10 words).
 - **In short**: `What:`, `Why:`, `How:`, 40 words together.
-- **Decide**: at most 2 questions, 2 or 3 answers each, one `(recommended)`, each with its why.
+- **Decide**: at most 2 questions, 2 or 3 answers each, one `(recommended)`, each with its own label and
+  its why.
 - **Picture**: one at most, its title in 10 words.
 - **Changes**: at most 7 rows, `area | what changes in 10 words | size · days` (S, M, L or XL), and
   at most 4 items left out (`out:`).
@@ -81,7 +82,8 @@ straight line are rows in Changes. Mermaid isn't drawn.
 
 - `diagram: title`, then up to 6 boxes `Name (new) :: detail` of 10 words each, then one arrow
   line through all of them; a comma puts boxes side by side: `A -> B, C -> D`.
-- `chart: title`, then 2 to 6 rows `label | value`, drawn as bars by the number in the value.
+- `chart: title`, then 2 to 6 rows `label | value`, drawn as bars by the number in the value: one unit
+  for all, no thousands separator (`1200 ms`, `2.5 s`, `7–10 d`).
 - `screen: title`, a mockup or screenshot: show it with `switchboard_attach` first, then write
   `image: <the image id attach answered>` and `caption: …` (10 words). PNG, JPEG, GIF or WebP, up
   to 1.5 MB.
@@ -101,4 +103,4 @@ straight line are rows in Changes. Mermaid isn't drawn.
 Each answer in Decide is a button. The user's pick arrives as their message, `Decision on
 [Title](artifact:<id>) vN: question`, then the answer; act on it. The server also writes the pick
 under its question as `= <answer>` in a new version: read the plan again before you change it, and
-keep that line. Never write one yourself.
+keep that question as it is. Never write one yourself.

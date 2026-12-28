@@ -984,14 +984,17 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	h("POST /api/v1/artifacts/{id}/answer", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
 			Version  int    `json:"version"`
-			Question int    `json:"q"`
-			Answer   int    `json:"a"`
+			Question *int   `json:"q"`
+			Answer   *int   `json:"a"`
 			ThreadID string `json:"thread_id"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		ar, err := a.e.AnswerPlan(r.PathValue("id"), req.Version, req.Question, req.Answer, req.ThreadID)
+		if req.Question == nil || req.Answer == nil {
+			return fmt.Errorf("q and a are required")
+		}
+		ar, err := a.e.AnswerPlan(r.PathValue("id"), req.Version, *req.Question, *req.Answer, req.ThreadID)
 		if err != nil {
 			return err
 		}

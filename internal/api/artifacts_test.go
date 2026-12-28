@@ -329,6 +329,11 @@ func TestPlanAnswerRoute(t *testing.T) {
 	if code, _ := do("POST", ar.ID+"/answer", "5", `{"version":1,"q":0,"a":1,"thread_id":"t_other"}`); code != 400 {
 		t.Errorf("another chat: %d", code)
 	}
+	for _, body := range []string{`{"version":1,"thread_id":%q}`, `{"version":1,"q":null,"a":null,"thread_id":%q}`, `{"version":1,"q":0,"thread_id":%q}`} {
+		if code, _ := do("POST", ar.ID+"/answer", "5", fmt.Sprintf(body, th.ID)); code != 400 {
+			t.Errorf("no answer named, %s: %d", body, code)
+		}
+	}
 	code, m := do("POST", ar.ID+"/answer", "5", pick)
 	if code != 200 || m["version"] != float64(2) || buttons(m) != 0 || !strings.Contains(m["content"].(string), "\n= No\n") {
 		t.Fatalf("answer: %d %v", code, m)
