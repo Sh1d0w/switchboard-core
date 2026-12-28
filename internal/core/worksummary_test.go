@@ -200,6 +200,10 @@ func TestWorkSummaryActiveFirst(t *testing.T) {
 	same("a chat's turn ended", []*workBench{busy, still, ready, quiet}, first, second, merge)
 	turn(quiet.coord, "user_message", at+5000)
 	same("the user wrote", []*workBench{busy, quiet, still, ready}, first, second, merge)
+	it := still.ask(solo, "Which one?")
+	if r := busy.summary(still.p.ID, nil).Projects[0].Rows[0]; r.ID != solo.ID || r.Updated < it.Created {
+		t.Errorf("the chat that asked: %+v, want it dated %d", r, it.Created)
+	}
 }
 
 // What no card shows: a failed automation, an urgent alert, the coordinator's own request.
@@ -312,6 +316,24 @@ func TestFeedReadAllChangesWork(t *testing.T) {
 			}
 		case <-time.After(30 * time.Second):
 			t.Fatalf("told %v", told)
+		}
+	}
+}
+
+// A message and a turn that starts or ends move a project among the others.
+func TestActivityChangesWork(t *testing.T) {
+	b := newWorkBench(t)
+	sub := b.e.hub.Subscribe(b.p.ID)
+	defer b.e.hub.Unsubscribe(sub)
+	for _, typ := range []string{"user_message", "run_started", "run_finished"} {
+		b.e.Emit(b.p.ID, b.coord.ID, typ, map[string]any{}, false)
+		for told := false; !told; {
+			select {
+			case ev := <-sub.C:
+				told = ev.Type == "work"
+			case <-time.After(30 * time.Second):
+				t.Fatalf("no work event after %s", typ)
+			}
 		}
 	}
 }

@@ -24,7 +24,8 @@ moved. In this order:
 
 - **What needs you.** A question is answered right there. An approval opens first, so you see the
   exact commit or change. An alert marked urgent is a row too, and not a second time in the feed.
-- **What is being worked on**, the latest activity first.
+- **What is being worked on**, the latest activity first: agents, and chats without a coordinator.
+  A coordinator at work alone has no row.
 - **What is ready to merge and new results**, the latest first. **Review and merge** opens the
   request with its checks. Nothing merges from the Dashboard.
 

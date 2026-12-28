@@ -145,12 +145,12 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 			coord = t
 		}
 	}
-	active := map[string]int64{}
+	active, err := e.st.LastActivity(projectID)
+	if err != nil {
+		return nil, err
+	}
 	for i := range threads {
-		if t := &threads[i]; !t.Archived && !e.isTidy(t) {
-			if active[t.ID], err = e.lastActivity(t); err != nil {
-				return nil, err
-			}
+		if t := &threads[i]; !e.isTidy(t) {
 			p.Updated = max(p.Updated, active[t.ID])
 		}
 	}
@@ -198,16 +198,6 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 	n := min(len(rows), summaryRows)
 	p.Rows, p.More = rows[:n], len(rows)-n
 	return p, nil
-}
-
-// lastActivity: a chat's last message, or when a turn of it last started or ended. (Its updated also
-// moves when it's renamed or its container starts or stops: opening the app would reorder the projects.)
-func (e *Engine) lastActivity(t *store.Thread) (int64, error) {
-	evs, err := e.st.RecentEvents(t.ID, []string{"user_message", "agent_message", "run_started", "run_finished"}, 1)
-	if err != nil || len(evs) == 0 {
-		return t.Created, err
-	}
-	return evs[0].TS, nil
 }
 
 // sortRows: what needs the user, then what is being worked on, then the rest, the latest
@@ -289,6 +279,9 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store
 		switch {
 		case len(of[t.ID]) > 0:
 			r.Group = workNeeds
+			for _, it := range of[t.ID] {
+				r.Updated = max(r.Updated, it.Created)
+			}
 		case busy[t.ID]:
 			r.Group = workWorking
 		default:
