@@ -302,7 +302,7 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store
 		}
 		if _, ok := pieces[chat.ID]; !ok {
 			var err error
-			if pieces[chat.ID], err = e.workPieces(chat, threads, all, time.Now()); err != nil {
+			if pieces[chat.ID], err = e.workPieces(chat, threads, all, time.Now(), true); err != nil {
 				return false, err
 			}
 		}

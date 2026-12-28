@@ -831,6 +831,9 @@ func TestWorkStandaloneChat(t *testing.T) {
 	b.turn(chat, 0, "", "end_turn")
 	b.turn(chat, 0, "Half a thought", "cancelled")
 	b.e.Emit(b.p.ID, chat.ID, "run_finished", map[string]any{"stop_reason": "end_turn", "compact": true}, false)
+	for range 12 {
+		b.turn(chat, 0, "", "error")
+	}
 	is("turns that bring no result", workEarlier, false, "The settings page has tabs now")
 	b.turn(chat, 0, "The tabs keep their place too.", "end_turn")
 	is("another turn", workNew, true, "The tabs keep their place too")
@@ -872,6 +875,19 @@ func TestWorkStandaloneChatFolds(t *testing.T) {
 	is("a reviewer waits", false)
 	b.report(review, "All good here.", "")
 	is("it reported", true)
+
+	b.e.Emit(b.p.ID, review.ID, "agent_message", map[string]string{"from": review.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
+	is("it found something", false)
+	check(t, b.e.st.SetArchived(chat.ID, true))
+	if pv := b.preview(pr); pv.Mergeable {
+		t.Error("archiving the chat lifted a failed review's hold")
+	}
+	for _, r := range b.summary(b.p.ID, nil).Projects[0].Rows {
+		if r.Kind == "pull" {
+			t.Errorf("a request a failed review holds is ready: %+v", r)
+		}
+	}
+	check(t, b.e.st.SetArchived(chat.ID, false))
 
 	if _, err := b.e.MarkWorkSeen(b.p.ID, second.ID, map[string]int64{chat.ID: 1}); err == nil {
 		t.Error("another coordinator marked the chat seen")

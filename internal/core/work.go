@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ const (
 	workProof       = 12
 	workReport      = 6000
 	workOutcome     = 160
+	workTurnsBack   = 200 // of a standalone chat, looking for the last that said something
 	workNotifyAfter = 300 * time.Millisecond
 	workStagesFor   = 10 * time.Second // a chat at work: how long what was read of its stages holds
 )
@@ -167,7 +169,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 // work is Work from its project's chats and requests, with the requests (pullKey) its cards took in, those it then left out included.
 func (e *Engine) work(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest) (*WorkView, map[string]bool, error) {
 	projectID, now := chat.ProjectID, time.Now()
-	pieces, err := e.workPieces(chat, threads, pulls, now)
+	pieces, err := e.workPieces(chat, threads, pulls, now, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -300,8 +302,9 @@ func mainChatOf(threads []store.Thread) *store.Thread {
 func standalone(t *store.Thread) bool { return t.Kind == "chat" && t.ParentID == "" }
 
 // workPieces: the coordinator's agents, and the main one's standalone chats, each with the chats
-// whose work is part of its own.
-func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest, now time.Time) ([]*workPiece, error) {
+// whose work is part of its own. gone: with the archived standalone chats, which have no card, but
+// whose checks still hold their requests.
+func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest, now time.Time, gone bool) ([]*workPiece, error) {
 	kids := map[string][]*store.Thread{}
 	for i := range threads {
 		if t := &threads[i]; t.ParentID != "" {
@@ -321,7 +324,7 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 	}
 	if main := mainChatOf(threads); main != nil && main.ID == chat.ID {
 		for i := range threads {
-			if t := &threads[i]; standalone(t) && !t.Archived {
+			if t := &threads[i]; standalone(t) && (gone || !t.Archived) {
 				roots = append(roots, t)
 			}
 		}
@@ -809,11 +812,13 @@ func (e *Engine) lateReport(c *WorkCard, p *workPiece, coordinator string) {
 // lastAnswer: a standalone chat has nobody to report to, so what its last finished turn said is
 // its result.
 func (e *Engine) lastAnswer(c *WorkCard, id string) {
-	ends, err := e.st.RecentEvents(id, []string{"run_finished"}, 10)
-	if err != nil {
-		return
-	}
-	for _, end := range slices.Backward(ends) {
+	before := int64(math.MaxInt64)
+	for range workTurnsBack {
+		end, err := e.st.EventBefore(id, "run_finished", before)
+		if err != nil {
+			return
+		}
+		before = end.ID
 		var fin struct {
 			StopReason string `json:"stop_reason"`
 			Compact    bool
@@ -834,8 +839,8 @@ func (e *Engine) lastAnswer(c *WorkCard, id string) {
 		if json.Unmarshal(said.Payload, &m) != nil || strings.TrimSpace(m.Text) == "" {
 			continue
 		}
-		c.setReport(end, m.Text, "")
-		c.add(end, "report", "Finished its turn", true)
+		c.setReport(*end, m.Text, "")
+		c.add(*end, "report", "Finished its turn", true)
 		c.Through = max(c.Through, end.ID)
 		return
 	}
@@ -964,7 +969,7 @@ func (e *Engine) startedChecks(t *store.Thread) ([]stageState, error) {
 	if err != nil {
 		return nil, err
 	}
-	pieces, err := e.workPieces(chat, threads, pulls, time.Now())
+	pieces, err := e.workPieces(chat, threads, pulls, time.Now(), true)
 	if err != nil {
 		return nil, err
 	}
