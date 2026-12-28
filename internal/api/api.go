@@ -963,7 +963,29 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err != nil {
 			return err
 		}
-		writeArtifact(w, ar)
+		a.writeArtifact(w, r, ar)
+		return nil
+	})
+	// the user's pick on a plan's page (core/plananswer.go): posted to the chat as their own
+	// message, with no grant. 409: the plan changed or was answered, load it again
+	h("POST /api/v1/artifacts/{id}/answer", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			Version  int    `json:"version"`
+			Question *int   `json:"q"`
+			Answer   *int   `json:"a"`
+			ThreadID string `json:"thread_id"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		if req.Question == nil || req.Answer == nil {
+			return fmt.Errorf("q and a are required")
+		}
+		ar, err := a.e.AnswerPlan(r.PathValue("id"), req.Version, *req.Question, *req.Answer, req.ThreadID)
+		if err != nil {
+			return err
+		}
+		a.writeArtifact(w, r, ar)
 		return nil
 	})
 	h("PUT /api/v1/artifacts/{id}", func(w http.ResponseWriter, r *http.Request) error {
@@ -997,7 +1019,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			}{ar, refused})
 			return nil
 		}
-		writeArtifact(w, ar) // (with its page: the apps show the saved plan as the page again)
+		a.writeArtifact(w, r, ar) // (with its page: the apps show the saved plan as the page again)
 		return nil
 	})
 	// inbox
@@ -1728,13 +1750,16 @@ func nonNil[T any](s []T) []T {
 }
 
 // writeArtifact answers with an artifact; a plan with the page the apps show for it (its
-// content stays the markdown to edit).
-func writeArtifact(w http.ResponseWriter, ar *store.Artifact) {
+// content stays the text to edit), unless it isn't in the plan format.
+func (a *API) writeArtifact(w http.ResponseWriter, r *http.Request, ar *store.Artifact) {
 	if ar.Kind == "plan" {
+		level, _ := strconv.Atoi(strings.TrimSpace(r.Header.Get(ClientAPIHeader)))
+		newest, err := a.st.Artifact(ar.ID, 0)
+		live := level >= core.PlanButtonsAPI && err == nil && newest.Version == ar.Version
 		writeJSON(w, 200, struct {
 			*store.Artifact
-			Page string `json:"page"`
-		}{ar, core.PlanPageAt(ar.Title, ar.Content, ar.Version, ar.Author)})
+			Page string `json:"page,omitempty"`
+		}{ar, a.e.PlanPage(ar, live)})
 		return
 	}
 	if ar.Kind == "html" && ar.Canvas == 2 {

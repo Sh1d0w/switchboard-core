@@ -65,8 +65,7 @@ A chat started before your server had this needs a restart to get the `/sb/skill
   - [`code-review`](#code-review) reviews a change in depth and ends with a verdict.
   - `html-artifact` writes an interactive HTML artifact that works in the apps' sandbox and
     follows the app's theme; see [Artifacts](artifacts.md#themed-html-pages).
-  - `plan-format` writes a plan, spec, proposal, review or written report as a `plan` artifact,
-    the structured page; see [Plans](artifacts.md#plans).
+  - `plan-format` writes a plan you decide from as a `plan` artifact, a page of at most 300 words; see [Plans](artifacts.md#plans).
   - `record-flows` shows a change on screen as proof: a screenshot, or a video of the app driven
     on a virtual screen (`record`).
   - `browser` drives the chat's own Chrome at `127.0.0.1:9222` (Playwright, Puppeteer, CDP),
@@ -262,7 +261,7 @@ simpler version.
 The review comes as findings ordered by severity (blocker, major, minor, nit), each with a
 `file:line` and a concrete fix, then a verdict (approve, approve with nits, or request
 changes), then what was verified: the commands it ran and what it couldn't run. A review of a
-pull request is posted as a comment on it; one without a pull request is saved as a `plan`
+pull request is posted as a comment on it; one without a pull request is saved as a `markdown`
 artifact, the verdict first, and a later round updates that same artifact. The review is
 read-only: the agent doesn't change the code. To review a branch yourself, line by line, see
 [Review an agent's changes](../how-to/code-review.md).

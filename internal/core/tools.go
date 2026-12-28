@@ -99,8 +99,8 @@ var allTools = []ToolDef{
 	{"memory_search", "Search project memory by words and meaning; returns the best matching passages with their file and line.", obj(map[string]any{"query": str("What you want to know, in words or a question")}, "query")},
 	{"memory_list", "List project memory files.", obj(map[string]any{})},
 	{"artifact_create", "Create a document the user sees in a side panel, made with Switchboard's templates. " +
-		"Kind plan for a plan, spec, proposal, written report or a review with no pull request: text in the plan format, which Switchboard builds into a structured page (summary first, then sections of tables, flows and callouts; switchboard_skill plan-format has the format). " +
-		"Kind html for a page with charts or interaction (switchboard_skill html-artifact) or a design canvas (switchboard_skill design-canvas); mermaid for a diagram; markdown only when the user asks for markdown or the document is plain prose (a letter, a post, release notes). " +
+		"Kind plan for a plan the user decides from: at most 300 words in the plan format (switchboard_skill plan-format), which Switchboard checks and builds into a page with answer buttons. " +
+		"Kind html for a page with charts or interaction (switchboard_skill html-artifact) or a design canvas (switchboard_skill design-canvas); mermaid for a diagram; markdown for a document to read (a report, spec, review with no pull request, implementation notes, a letter). " +
 		"Keep one copy: don't also write the document as a file (PLAN.md) or a second artifact; change it later with artifact_update on this id. " +
 		"Give content, or file: a file in your workspace whose text is the content (for a long page).",
 		obj(map[string]any{"title": str("Title"), "kind": map[string]any{"type": "string", "enum": []string{"markdown", "plan", "mermaid", "html", "code"}}, "content": str("Full content"),
@@ -885,7 +885,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if err := fileUnread(t, a, content); err != nil {
 			return "", err
 		}
-		if cur.Version != n("base_version") { // (before shaping: a conflict mustn't use up a plan's one refusal)
+		if cur.Version != n("base_version") { // (before shaping: a conflict is said first)
 			return "", fmt.Errorf("artifact %s is at version %d, not %d (the user may have edited it). Read it again, merge, and retry", cur.ID, cur.Version, n("base_version"))
 		}
 		canvas := 0

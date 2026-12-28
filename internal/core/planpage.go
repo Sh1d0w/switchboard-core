@@ -2,16 +2,17 @@ package core
 
 import (
 	_ "embed"
-	"encoding/json"
+	"encoding/base64"
 	"fmt"
 	"html"
-	"sort"
+	"os"
+	"slices"
+	"strconv"
 	"strings"
-	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
-	"github.com/Sh1d0w/switchboard-core/runner"
 )
 
 //go:embed pages/plan.css
@@ -20,352 +21,334 @@ var planCSS string
 //go:embed pages/plan.js
 var planJS string
 
-// The visual blocks and the Lucide icons they draw with, shared with the runner's graphics
-// (runner/graphic: icons.js, blocks.js, blocks.css).
-var planIcons, planBlocksJS, planBlocksCSS = runnerFile("graphic/icons.js"), runnerFile("graphic/blocks.js"), runnerFile("graphic/blocks.css")
-
-func runnerFile(name string) string {
-	b, err := runner.Files.ReadFile(name)
-	if err != nil {
-		panic("runner/" + name + " isn't embedded: " + err.Error())
-	}
-	return string(b)
-}
-
-// PlanPage is the page the apps show for a plan: its markdown, rendered in the page by
-// Switchboard's own renderer (pages/plan.js) into a structured, interactive document: a
-// header, a card per "##" section with a contents list, callouts, tables with state pills
-// and effort totals, flows, stats, timelines and tick-able task lists. The markdown goes
-// in as JSON (Go escapes "<", so nothing in it can end the script); the page runs nothing
-// the plan says.
-func PlanPage(title, markdown string) string { return PlanPageAt(title, markdown, 0, "") }
-
-// PlanPageAt is PlanPage for one version of the artifact: its header names the version, and
-// "edited by you" when author is "user".
-func PlanPageAt(title, markdown string, version int, author string) string {
-	src, _ := json.Marshal(markdown)
-	var b strings.Builder
-	b.WriteString("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n")
-	b.WriteString("<meta name=\"switchboard-theme\" content=\"app\">\n<title>")
-	b.WriteString(html.EscapeString(title))
-	b.WriteString("</title>\n<style>\n")
-	b.WriteString(planCSS)
-	b.WriteString(planBlocksCSS)
-	b.WriteString("</style>\n</head>\n<body>\n<div class=\"sbp\" id=\"sb-plan\"")
-	if version > 0 {
-		fmt.Fprintf(&b, " data-version=\"%d\"", version)
-	}
-	if author == "user" {
-		b.WriteString(" data-by=\"user\"")
-	}
-	b.WriteString("></div>\n<script type=\"application/json\" id=\"sb-plan-json\">")
-	b.Write(src)
-	b.WriteString("</script>\n<script>\n(function(){var j=document.getElementById('sb-plan-json');var s=document.createElement('script');s.type='text/plain';s.id='sb-plan-src';s.textContent=JSON.parse(j.textContent);document.body.appendChild(s);})();\n")
-	b.WriteString(planIcons)
-	b.WriteString("\n")
-	b.WriteString(planBlocksJS)
-	b.WriteString("\n")
-	b.WriteString(planJS)
-	b.WriteString("</script>\n</body>\n</html>\n")
-	return b.String()
-}
-
 // planFormat: the plan-format system skill's text (skills/plan-format.md), sent back with a plan
 // that misses it.
 var planFormat = systemSkills["plan-format"].Body
 
-// planShort: a plan shorter than this is checked only for HTML
-const planShort = 1500
-
-// planRetry: how long after a plan was sent back the next one from that chat is saved as it
-// comes (improved or insisted on: never a loop).
-const planRetry = 15 * time.Minute
-
-var (
-	planSectionRe = lazyRegexp(`(?m)^##\s+(.+)$`)
-	planSummaryRe = lazyRegexp(`(?i)^\s*(\d+[.)]?\s*)?(summary|tl;?dr|overview|at a glance|executive summary|zusammenfassung|überblick|résumé|resumen|resumo|sommario|riepilogo|samenvatting|sammanfattning|podsumowanie|shrnutí|резюме|обобщение|обзор|кратко|概要|摘要|要約|요약)`)
-	// HTML a page would show as text: a lowercase tag as a word of its own (not Promise<Section>),
-	// outside code (planCodeRe)
-	planHTMLRe = lazyRegexp(`(^|[^\w])<(div|span|table|section|p|style|script|img|iframe|font|center)(\s|>|/)|(?i:<br\s*/?>)`)
-	planCodeRe = lazyRegexp("(?s)```.*?(```|$)|~~~.*?(~~~|$)|`[^`\n]*`")
-
-	// One line of a plan, as pages/plan.js reads it: a list item's marker; a line that ends a
-	// paragraph (a heading, a fence, a quote, a table row, a list item); a fence; a rule; a
-	// fenced block it draws as a visual.
-	planMarkerRe  = lazyRegexp(`^\s*(?:[-*+]|\d+[.)])[ \t]+`)
-	planParaEndRe = lazyRegexp("^\\s*(#{1,6}\\s|```|~~~|>|\\|.*\\|\\s*$|(?:[-*+]|\\d+[.)])[ \\t]+)")
-	planFenceRe   = lazyRegexp("^\\s*(```+|~~~+)\\s*([\\w-]*)")
-	planRuleRe    = lazyRegexp(`^\s*(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$`)
-	planVisuals   = map[string]bool{"stats": true, "metrics": true, "kpis": true, "flow": true, "process": true, "steps": true, "timeline": true,
-		"phases": true, "milestones": true, "roadmap": true, "cards": true, "swatches": true, "colors": true, "colours": true, "compare": true,
-		"versus": true, "bars": true, "chart": true, "layers": true, "stack": true, "architecture": true, "diagram": true, "system": true}
-	// fences a model writes for a diagram that a plan page doesn't draw (it shows them as code)
-	planUndrawn = map[string]bool{"mermaid": true, "flowchart": true, "graph": true, "gantt": true, "sequence": true,
-		"infographic": true, "plantuml": true, "dot": true}
-	planArrowRe = lazyRegexp(`->|→|=>`)
-	// a diagram's arrows (blocks.js FENCES.diagram: "..>" too), and the lines that make an
-	// architecture or system block a diagram instead of layers (blocks.js FENCES.architecture)
-	planDiagramArrowRe = lazyRegexp(`->|→|=>|\.\.>`)
-	planDrawnRe        = lazyRegexp(`(?i)->|→|^\s*[a-z]+\s*:`)
-	planLaneRe         = lazyRegexp("^\\s*[^:>|`]{1,40}:\\s+")
-	// the title of a plan that holds evidence (plan-format: "Research notes: …"): tables and quotes, no visual needed
-	planNotesRe = lazyRegexp(`(?im)\A\s*#\s+.*\b(notes|evidence|research|sources|appendix|findings)\b`)
-)
-
-// Past these a run of text is a wall: a paragraph, and one list item with the lines under it.
+// A plan's picture travels inside its page, as base64 (4 bytes for 3): 2 MB, an artifact's cap.
 const (
-	planParaMax = 600
-	planItemMax = 1000
+	planImageMax  = 3 << 19
+	planImageSide = 4096
 )
 
-// planProblems: where a plan's markdown misses the plan format (pages/plan-format.md).
-func planProblems(md string) []string {
-	var probs []string
-	prose := planCodeRe.ReplaceAllString(md, "") // (code shows as code: any HTML in it is fine)
-	if utf8.RuneCountInString(md) < planShort {  // (a short plan is no wall of text: only what would show wrong)
-		if planHTMLRe.MatchString(prose) {
-			probs = append(probs, "it has HTML, which shows as text: use markdown and the blocks")
-		}
-		return probs
+// PlanButtonsAPI is the client level that sends a pick from a plan's page (POST
+// /artifacts/{id}/answer): an older app gets the answers as text.
+const PlanButtonsAPI = 5
+
+// PlanPage is the page the apps show for a plan, or "" when its text isn't in the plan format
+// (they show it as markdown then). Everything the plan says goes in as escaped text. live: the
+// answers are buttons (the newest version, in an app that sends the pick).
+func (e *Engine) PlanPage(ar *store.Artifact, live bool) string {
+	d, _, unreadable := parsePlan(ar.Content)
+	if unreadable {
+		return ""
 	}
-	secs := planSectionRe.FindAllStringSubmatch(md, -1)
+	img := ""
+	if d.Pic != nil && d.Pic.SHA != "" {
+		img = e.planImage(d.Pic.SHA)
+	}
+	return renderPlan(d, ar, live, img)
+}
+
+func (e *Engine) planImageProblem(t *store.Thread, sha, prev string) string {
+	shown, err := e.st.ThreadBlobs(t.ID)
+	old, _, _ := parsePlan(prev)
+	if err != nil || !shown[sha] && (old.Pic == nil || old.Pic.SHA != sha) {
+		return "the screen's image isn't one of this chat's files: show it with attach first and use the image id it answers with"
+	}
+	b, err := e.st.Blob(sha)
+	mime, w, h := e.blobImage(sha)
 	switch {
-	case len(secs) == 0:
-		probs = append(probs, "it has no `##` sections")
-	case !planSummaryRe.MatchString(secs[0][1]) && !planShortFirst(md):
-		probs = append(probs, fmt.Sprintf("its first section is %q, not the summary", strings.TrimSpace(secs[0][1])))
+	case err != nil || mime == "":
+		return "the screen's file isn't a PNG, JPEG, GIF or WebP image"
+	case b.Size > planImageMax || w > planImageSide || h > planImageSide:
+		return fmt.Sprintf("the screen's image is %d KB, %d×%d (%d KB, %d a side): make it smaller and attach it again", b.Size>>10, w, h, planImageMax>>10, planImageSide)
 	}
-	if planHTMLRe.MatchString(prose) {
-		probs = append(probs, "it has HTML, which shows as text: use markdown and the blocks")
-	}
-	paras, items, structured := planWalls(md)
-	if !structured {
-		probs = append(probs, "it's all prose: no list, table, quote, block (stats, flow, timeline, cards) or callout")
-	}
-	cells := 0
-	for _, l := range strings.Split(md, "\n") {
-		if l = strings.TrimSpace(l); strings.HasPrefix(l, "|") {
-			for _, c := range strings.Split(strings.Trim(l, "|"), "|") {
-				if len(strings.Fields(c)) > 40 {
-					cells++
-				}
-			}
-		}
-	}
-	if paras > 0 {
-		probs = append(probs, fmt.Sprintf("%d paragraph(s) over %d characters: make them bullets or a table", paras, planParaMax))
-	}
-	if items > 0 {
-		probs = append(probs, fmt.Sprintf("%d list item(s) over %d characters: one idea per item, so split them or make a table", items, planItemMax))
-	}
-	if cells > 0 {
-		probs = append(probs, fmt.Sprintf("%d table cell(s) over 40 words: keep a cell to a phrase, details in a callout or the notes", cells))
-	}
-	probs = append(probs, planBlockProblems(md)...)
-	if n := utf8.RuneCountInString(md); n > 30000 {
-		probs = append(probs, fmt.Sprintf("%d characters: keep it under 30,000: split it in two", n))
-	}
-	return probs
+	return ""
 }
 
-// planWalls reads a plan line by line as pages/plan.js lays it out, and counts the walls of text
-// on the page: paragraphs over planParaMax and list items (a marker's line and the indented lines
-// under it) over planItemMax. A quote, a table, a heading and code are no wall. structured: it
-// has a list, a table, a quote or callout, or a visual block, outside code.
-func planWalls(md string) (paras, items int, structured bool) {
-	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
-	fence := ""              // the open fence's marker
-	para, inPara := 0, false // the open paragraph's length in characters
-	item, inList := 0, false // the open list item's length
-	ordered := false         // the open list is numbered
-	endPara := func() {
-		if inPara && para > planParaMax {
-			paras++
-		}
-		para, inPara = 0, false
+// planImage is a plan's picture as a data: URL (a page loads nothing from outside), or "" when
+// the file is gone or isn't one a plan may show (a user's own edit isn't checked on save).
+func (e *Engine) planImage(sha string) string {
+	mime, w, h := e.blobImage(sha)
+	if st, err := os.Stat(e.BlobPath(sha)); err != nil || mime == "" || st.Size() > planImageMax || w > planImageSide || h > planImageSide {
+		return ""
 	}
-	endItem := func() {
-		if inList && item > planItemMax {
-			items++
-		}
-		item = 0
+	b, err := os.ReadFile(e.BlobPath(sha))
+	if err != nil {
+		return ""
 	}
-	endList := func() { endItem(); inList = false }
-	indent := func(l string) int { return len(l) - len(strings.TrimLeft(l, " \t")) }
-	numbered := func(marker string) bool { return strings.ContainsAny(marker, "0123456789") }
-	for i, l := range lines {
-		t := strings.TrimSpace(l)
-		if fence != "" { // (code: plan.js closes it at a line that starts with its marker)
-			if strings.HasPrefix(t, fence) {
-				fence = ""
+	return "data:" + mime + ";base64," + base64.StdEncoding.EncodeToString(b)
+}
+
+func plural(n int, one string) string {
+	if n == 1 {
+		return "1 " + one
+	}
+	return strconv.Itoa(n) + " " + one + "s"
+}
+
+func renderPlan(d *planDoc, ar *store.Artifact, live bool, img string) string {
+	var b strings.Builder
+	x := html.EscapeString
+	// w writes a template, every %s argument escaped
+	w := func(f string, a ...any) {
+		for i := range a {
+			if s, ok := a[i].(string); ok {
+				a[i] = x(s)
 			}
-			continue
 		}
-		if t == "" {
-			endPara()
-			if inList { // (plan.js goes on with the list after a blank line when an item or an indented line follows)
-				next := ""
-				if i+1 < len(lines) {
-					next = lines[i+1]
-				}
-				m := planMarkerRe.FindString(next)
-				item := m != "" && (indent(next) > 0 || numbered(m) == ordered) // (an unindented one: of the same kind)
-				if !item && (indent(next) < 2 || strings.TrimSpace(next) == "") {
-					endList()
-				}
+		fmt.Fprintf(&b, f, a...)
+	}
+	level := func(l string) {
+		w(`<i class="pp-dot"></i>%s`, upperFirst(l))
+	}
+	w("<!doctype html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<meta name=\"switchboard-theme\" content=\"app\">\n<title>%s</title>\n<style>\n", ar.Title)
+	b.WriteString(planCSS)
+	b.WriteString("</style>\n</head>\n<body>\n<main class=\"pp\">\n")
+
+	w(`<header class="pp-head"><div class="pp-kicker">`)
+	if d.Status != "" {
+		w(`<span class="pp-status">%s</span>`, d.Status)
+	}
+	w(`<span>Plan · v%d</span></div><h1>%s</h1><dl class="pp-facts">`, ar.Version, d.Title)
+	if d.Effort != "" {
+		w(`<div><dt>Effort</dt><dd>%s</dd></div>`, d.Effort)
+	}
+	if d.PRs != "" {
+		n, note, _ := strings.Cut(d.PRs, ",")
+		w(`<div><dt>Pull requests</dt><dd>%s <small>%s</small></dd></div>`, strings.TrimSpace(n), strings.TrimSpace(note))
+	}
+	if d.Risk != "" {
+		w(`<div><dt>Risk</dt><dd class="pp-lvl-%s">`, planLevel(d.Risk))
+		level(d.Risk)
+		w(`</dd></div>`)
+	}
+	needs := "Nothing"
+	if n := d.open(); n > 0 {
+		needs = plural(n, "decision")
+	}
+	w(`<div><dt>Needs you</dt><dd>%s</dd></div></dl></header>`+"\n", needs)
+
+	if d.What+d.Why+d.How != "" {
+		w(`<section class="pp-short"><h2 class="pp-label">In short</h2><dl>`)
+		for _, r := range [][2]string{{"What", d.What}, {"Why", d.Why}, {"How", d.How}} {
+			if r[1] != "" {
+				w(`<div><dt>%s</dt><dd>%s</dd></div>`, r[0], r[1])
 			}
-			continue
 		}
-		if f := planFenceRe.FindStringSubmatch(l); f != nil {
-			endPara()
-			if planVisuals[strings.ToLower(f[2])] {
-				structured = true
+		w("</dl></section>\n")
+	}
+	for q, a := range d.Asks {
+		d.renderAsk(w, q, a, live)
+	}
+
+	w(`<div class="pp-main">` + "\n")
+	if d.Pic != nil {
+		d.Pic.render(w, img)
+	}
+	if len(d.Changes)+len(d.Out) > 0 {
+		area := 0
+		var areas []string
+		for _, r := range d.Changes {
+			area = max(area, utf8.RuneCountInString(r.A))
+			if !containsFold(areas, r.A) {
+				areas = append(areas, r.A)
 			}
-			if inList && indent(l) < 2 {
-				endList()
-			}
-			fence = f[1]
-			continue
 		}
-		if inList {
-			if m := planMarkerRe.FindString(l); m != "" {
-				endItem()
-				item = utf8.RuneCountInString(strings.TrimSpace(l[len(m):]))
-				continue
-			}
-			if indent(l) >= 2 {
-				item += 1 + utf8.RuneCountInString(t)
-				continue
-			}
-			endList()
+		w(`<section class="pp-sec pp-chg" style="--a:%d"><header><h2>Changes</h2><span class="pp-count">%d</span><span class="pp-tot">%s</span></header><ul>`, min(area, 16), len(d.Changes), d.Effort)
+		for _, r := range d.Changes {
+			w(`<li class="pp-row"><span class="pp-area a%d">%s</span><span class="pp-t">%s</span><span class="pp-size"><b>%s</b>%s</span></li>`, indexFold(areas, r.A)%3, r.A, r.B, r.Size, r.Days)
 		}
-		if inPara {
-			if !planParaEndRe.MatchString(l) {
-				para += 1 + utf8.RuneCountInString(t)
-				continue
+		w(`</ul>`)
+		if len(d.Out) > 0 {
+			w(`<div class="pp-out"><span class="pp-label">Not in this change</span>`)
+			for _, o := range d.Out {
+				w(`<span class="pp-chip">%s</span>`, o)
 			}
-			endPara()
+			w(`</div>`)
 		}
+		w("</section>\n")
+	}
+	if d.NotesID != "" {
+		detail := d.NotesDetail
+		if detail == "" {
+			detail = "For whoever builds it."
+		}
+		w(`<a class="pp-more" href="artifact:%s"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/></svg><div><b>%s</b><small>%s</small></div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg></a>`+"\n", d.NotesID, d.NotesTitle, detail)
+	}
+	w("</div>\n<div class=\"pp-side\">\n")
+	if len(d.Risks) > 0 {
+		w(`<section class="pp-sec pp-risk"><header><h2>Risks</h2><span class="pp-count">%d</span></header><ul>`, len(d.Risks))
+		for _, r := range d.Risks {
+			w(`<li class="pp-row"><span class="pp-lvl pp-lvl-%s">`, planLevel(r.A))
+			level(r.A)
+			w(`</span><span class="pp-t">%s<small>%s</small></span></li>`, r.B, r.C)
+		}
+		w("</ul></section>\n")
+	}
+	if len(d.Proof) > 0 {
+		w(`<section class="pp-sec pp-proof"><header><h2>Proof</h2><span class="pp-count">%d</span></header><ul>`, len(d.Proof))
+		for _, r := range d.Proof {
+			w(`<li class="pp-row"><i class="pp-ring"></i><span class="pp-t">%s</span><span class="pp-ev">%s</span></li>`, r.A, upperFirst(r.B))
+		}
+		w("</ul></section>\n")
+	}
+	w("</div>\n</main>\n")
+	if live && d.open() > 0 {
+		b.WriteString("<script>\n" + planJS + "</script>\n")
+	}
+	b.WriteString("</body>\n</html>\n")
+	return b.String()
+}
+
+func planLevel(l string) string {
+	if l = strings.ToLower(l); l == "low" || l == "high" {
+		return l
+	}
+	return "medium"
+}
+
+func indexFold(ss []string, s string) int {
+	for i := range ss {
+		if strings.EqualFold(ss[i], s) {
+			return i
+		}
+	}
+	return -1
+}
+
+func containsFold(ss []string, s string) bool { return indexFold(ss, s) >= 0 }
+
+func (d *planDoc) renderAsk(w func(string, ...any), q int, a planAsk, live bool) {
+	head, hint := "Needs your answer", "Pick one. Your answer goes to the chat as your message."
+	if a.Answer >= 0 {
+		head, hint = "Answered", "Your answer went to the chat. To change it, say so there."
+	} else if !live {
+		hint = "Answer in the chat."
+	}
+	w(`<section class="pp-ask"><div><span class="pp-label">%s</span><h2>%s</h2>`, head, a.Q)
+	w(`<p class="pp-hint">%s</p></div><div class="pp-opts n%d">`, hint, len(a.Opts))
+	for i, o := range a.Opts {
+		tag, cls, badge, attr := "div", "", "", ""
 		switch {
-		case strings.HasPrefix(t, "#") && planParaEndRe.MatchString(l), planRuleRe.MatchString(l):
-		case strings.HasPrefix(t, ">"), strings.HasPrefix(t, "|") && strings.HasSuffix(t, "|"):
-			structured = true
-		case planMarkerRe.MatchString(l):
-			m := planMarkerRe.FindString(l)
-			structured, inList, ordered = true, true, numbered(m)
-			item = utf8.RuneCountInString(strings.TrimSpace(l[len(m):]))
-		default:
-			para, inPara = utf8.RuneCountInString(t), true
+		case a.Answer == i:
+			cls, badge = " picked", "Your answer"
+		case a.Answer >= 0:
+			cls = " off"
+		case o.Rec:
+			cls, badge = " rec", "Recommended"
 		}
+		if live && a.Answer < 0 {
+			tag, attr = "button", fmt.Sprintf(` type="button" data-q="%d" data-a="%d"`, q, i)
+		}
+		w(`<`+tag+` class="pp-opt`+cls+`"`+attr+`><b>%s`, o.Label)
+		if badge != "" {
+			w(` <span class="pp-rec">%s</span>`, badge)
+		}
+		w(`</b><small>%s</small></`+tag+`>`, o.Why)
 	}
-	endPara()
-	endList()
-	return paras, items, structured
+	w("</div></section>\n")
 }
 
-// planVisualsFrom: a long plan this many characters long has at least one visual block
-const planVisualsFrom = 6000
+func (p *planPic) render(w func(string, ...any), img string) {
+	w(`<section class="pp-sec pp-pic"><header><h2>%s</h2><span class="pp-count">%s</span>`, p.Title, upperFirst(p.Kind))
+	switch p.Kind {
+	case "diagram":
+		for _, b := range p.Boxes {
+			if b.New {
+				w(`<span class="pp-key"><i></i>Changes in this plan</span>`)
+				break
+			}
+		}
+		cls := "pp-dg"
+		if len(p.Steps) > 4 { // (side by side they'd be too narrow to read)
+			cls += " tall"
+		}
+		w(`</header><div class="`+cls+`" style="--n:%d">`, len(p.Steps))
+		for i, step := range p.Steps {
+			if i > 0 {
+				w(`<i class="pp-ar"></i>`)
+			}
+			w(`<div class="pp-fan">`)
+			for _, n := range step {
+				b, cls := p.Boxes[n], "pp-n"
+				if b.New {
+					cls += " new"
+				}
+				w(`<div class="`+cls+`"><b>%s</b><small>%s</small></div>`, b.Name, b.Detail)
+			}
+			w(`</div>`)
+		}
+		w(`</div>`)
+	case "chart":
+		w(`</header><div class="pp-bars">`)
+		top := 0.0
+		for _, r := range p.Bars {
+			n, _, _ := planNumber(r.B)
+			top = max(top, n)
+		}
+		for _, r := range p.Bars {
+			share := 0.0
+			if n, _, _ := planNumber(r.B); top > 0 {
+				share = 100 * n / top
+			}
+			w(`<b>%s</b><i style="--v:%.1f%%"></i><span>%s</span>`, r.A, share, r.B)
+		}
+		w(`</div>`)
+	case "screen":
+		w(`</header><figure class="pp-shot">`)
+		if img != "" {
+			w(`<img class="pp-img" src="%s" alt="%s">`, img, p.Title)
+		} else {
+			w(`<div class="pp-img gone">This picture is no longer available.</div>`)
+		}
+		if p.Caption != "" {
+			w(`<figcaption>%s</figcaption>`, p.Caption)
+		}
+		w(`</figure>`)
+	}
+	w("</section>\n")
+}
 
-// planBlockProblems: the fenced blocks pages/plan.js would draw wrong or not at all: a flow line
-// with one step (no arrow: one box), a diagram fence it shows as code (mermaid…), and a long plan
-// with no visual at all (but one of evidence: planNotesRe).
-func planBlockProblems(md string) []string {
-	var probs []string
-	visuals, single, unlinked := 0, 0, 0
-	undrawn := map[string]bool{}
-	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
-	for i := 0; i < len(lines); i++ {
-		f := planFenceRe.FindStringSubmatch(lines[i])
-		if f == nil {
+var planNumberRe = lazyRegexp(`^(\D*?)[~≈<>\s]*(\d+(?:[.,]\d+)?)(?:\s*[–-]\s*(\d+(?:[.,]\d+)?))?(\D*)$`)
+
+// planNumber is what a bar's value is drawn as and its unit: "7–10 d" is 10, d. "1.200" isn't one:
+// 1.2 or 1200, by the reader's language.
+func planNumber(s string) (n float64, unit string, ok bool) {
+	m := planNumberRe.FindStringSubmatch(strings.TrimSpace(s))
+	if m == nil || strings.ContainsAny(m[1], "-−–—‐‑") { // (a bar has no length below 0)
+		return 0, "", false
+	}
+	for _, x := range m[2:4] {
+		if x == "" {
 			continue
 		}
-		lang := strings.ToLower(f[2])
-		var body []string
-		for i++; i < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[i]), f[1]); i++ {
-			if strings.TrimSpace(lines[i]) != "" {
-				body = append(body, lines[i])
-			}
+		whole, frac, _ := strings.Cut(strings.ReplaceAll(x, ",", "."), ".")
+		if len(frac) == 3 && strings.Trim(whole, "0") != "" {
+			return 0, "", false
 		}
-		switch {
-		case planUndrawn[lang]:
-			undrawn[lang] = true
-		case planVisuals[lang]:
-			visuals++
-			// (a steps block is a flow only when no line has fields: plan.js)
-			flow := lang == "flow" || lang == "process"
-			if lang == "steps" {
-				flow = true
-				for _, l := range body {
-					if strings.Contains(l, "|") {
-						flow = false
-					}
-				}
-				flow = flow && planArrowRe.MatchString(strings.Join(body, "\n"))
-			}
-			for _, l := range body {
-				if flow && !planArrowRe.MatchString(planLaneRe.ReplaceAllString(l, "")) {
-					single++
-				}
-			}
-			// a diagram is things and arrows between them, inside its fence (blocks.js: an
-			// arrow line has no ":" before its arrow; "kind: Name :: a -> b" is a thing)
-			diagram := lang == "diagram"
-			if lang == "architecture" || lang == "system" {
-				for _, l := range body {
-					if planDrawnRe.MatchString(l) && !strings.Contains(l, "|") {
-						diagram = true
-					}
-				}
-			}
-			if diagram {
-				arrows := false
-				for _, l := range body {
-					if loc := planDiagramArrowRe.FindStringSubmatchIndex(l); loc != nil && !strings.Contains(l[:loc[0]], ":") {
-						arrows = true
-					}
-				}
-				if !arrows {
-					unlinked++
-				}
-			}
+		v, err := strconv.ParseFloat(whole+"."+frac, 64)
+		if err != nil {
+			return 0, "", false
 		}
+		n = max(n, v)
 	}
-	if single > 0 {
-		probs = append(probs, fmt.Sprintf("%d flow line(s) with one step: a flow line is `Lane: step -> step -> step` (a list of things is a `cards` or `steps` block)", single))
-	}
-	if unlinked > 0 {
-		probs = append(probs, fmt.Sprintf("%d diagram block(s) without arrows: put the `A -> B : label` lines inside the fence, after the `kind: Name` lines", unlinked))
-	}
-	if len(undrawn) > 0 {
-		names := make([]string, 0, len(undrawn))
-		for n := range undrawn {
-			names = append(names, "```"+n)
-		}
-		sort.Strings(names)
-		probs = append(probs, fmt.Sprintf("%s isn't drawn on a plan page (it shows as code): use the blocks (flow, steps, timeline, compare, bars, layers, cards, stats, diagram)", strings.Join(names, ", ")))
-	}
-	if visuals == 0 && utf8.RuneCountInString(md) >= planVisualsFrom && !planNotesRe.MatchString(md) {
-		probs = append(probs, "no visual block in a long plan: show the process as a flow or steps, the dates as a timeline, the numbers as stats or bars, the choice as compare or cards")
-	}
-	return probs
+	return n, strings.TrimSpace(m[1]) + strings.TrimSpace(m[4]), true
 }
 
-// planShortFirst: the first section is short enough to be the summary, whatever its heading
-// says (a plan in another language).
-func planShortFirst(md string) bool {
-	locs := planSectionRe.FindAllStringIndex(md, 2)
-	if len(locs) == 0 {
-		return false
+// sameUnit: the same word, or one with a plural's ending (day and days, Tag and Tage).
+func sameUnit(a, b string) bool {
+	if len(a) > len(b) {
+		a, b = b, a
 	}
-	end := len(md)
-	if len(locs) > 1 {
-		end = locs[1][0]
-	}
-	return utf8.RuneCountInString(strings.TrimSpace(md[locs[0][1]:end])) <= 900
+	end, ok := strings.CutPrefix(b, a)
+	word := utf8.RuneCountInString(a) >= 3 && !strings.ContainsFunc(a, func(r rune) bool { return !unicode.IsLetter(r) })
+	return a == b || ok && word && slices.Contains([]string{"s", "es", "e", "n", "en"}, end)
 }
 
-// shapeArtifact is what an artifact's content is stored as, or why it isn't: a plan that
-// misses the format is sent back once with the format (planProblems); a canvas source is
+// shapeArtifact is what an artifact's content is stored as, or why it isn't: a plan over
+// its budget or out of its format is sent back, every time (planparse.go); a canvas source is
 // checked and built into its page (canvaspage.go).
 func (e *Engine) shapeArtifact(t *store.Thread, kind, content, prev string) (string, error) {
 	if kind == store.VideoKind { // (only video_deliver writes one: video.go)
@@ -376,17 +359,20 @@ func (e *Engine) shapeArtifact(t *store.Thread, kind, content, prev string) (str
 	}
 	switch {
 	case kind == "plan":
-		probs := planProblems(content)
-		if len(probs) == 0 {
-			e.planRefused.Delete(t.ID)
-			return content, nil
+		d, probs, _ := parsePlan(content)
+		if q := planForged(d, prev); q != "" {
+			probs = append(probs, fmt.Sprintf("%q has an answer (`= …`) the user didn't give: only their pick writes one, and its question stays as they answered it", clip(q, 60)))
 		}
-		if at, ok := e.planRefused.Load(t.ID); ok && time.Since(at.(time.Time)) < planRetry {
-			return content, nil // (sent back once in this while: saved as it is)
+		if d.Pic != nil && d.Pic.SHA != "" {
+			if why := e.planImageProblem(t, d.Pic.SHA, prev); why != "" {
+				probs = append(probs, why)
+			}
 		}
-		e.planRefused.Store(t.ID, time.Now())
-		return "", fmt.Errorf("plan not saved: %s. Rewrite it in the plan format below and send it again (sent as it is again, it's saved as it is).\n\n%s",
-			strings.Join(probs, "; "), planFormat)
+		if len(probs) > 0 {
+			return "", fmt.Errorf("plan not saved: %s. Cut it, or for larger work move the rest to a markdown artifact titled \"Implementation notes: …\", and send the plan again. A report, spec, review or notes isn't a plan: kind markdown.\n\n%s",
+				strings.Join(probs, " · "), planFormat)
+		}
+		return content, nil
 	case kind == "html" && isCanvasSource(content):
 		content, err := keepDesign(content, prev)
 		if err != nil {

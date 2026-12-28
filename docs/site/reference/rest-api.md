@@ -23,7 +23,7 @@ The server's own idea of its address (the first `-public-url` flag, or `http://`
 
 <!-- source: internal/api/compat.go, internal/core/version.go -->
 
-Every response carries `Switchboard-Api: <api_min>-<api>` (today `1-4`): the client API levels this server serves. A client says which level it speaks with `Switchboard-Client-Api: <level>` on its requests. A level below `api_min` is refused with `426 Upgrade Required` and `{"error": "this app is too old for this server (it speaks level N; the server needs M or newer): update the app"}`. `GET` or `HEAD` on `/api/v1/health` and `/api/v1/whoami` still answer such a client, so it can say which versions are involved, and the machines' routes (`/machine/…`) never answer 426 (machines are matched by protocol and build). The header is on every answer, the host check's 421 included. A request without the header is served (older apps, browsers, scripts); a value that isn't a whole number is ignored, as if absent. See [Versions and compatibility](versions.md).
+Every response carries `Switchboard-Api: <api_min>-<api>` (today `1-5`): the client API levels this server serves. A client says which level it speaks with `Switchboard-Client-Api: <level>` on its requests. A level below `api_min` is refused with `426 Upgrade Required` and `{"error": "this app is too old for this server (it speaks level N; the server needs M or newer): update the app"}`. `GET` or `HEAD` on `/api/v1/health` and `/api/v1/whoami` still answer such a client, so it can say which versions are involved, and the machines' routes (`/machine/…`) never answer 426 (machines are matched by protocol and build). The header is on every answer, the host check's 421 included. A request without the header is served (older apps, browsers, scripts); a value that isn't a whole number is ignored, as if absent. See [Versions and compatibility](versions.md).
 
 <!-- source: internal/daemon/network.go; internal/api/network.go -->
 
@@ -126,7 +126,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 4, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "work": true, "log": true, "operator": true, "operator_global": true, "operator_files": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 5, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "work": true, "log": true, "operator": true, "operator_global": true, "operator_files": true, "url": "http://127.0.0.1:7777",
  "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
@@ -145,7 +145,7 @@ and little else until it pairs.
 
 `updatable` is true when the server can restart itself and may write the folder its binary is in. A server installed by a package can't replace its own binary, so it reports `false`. `restartable` is true when it can restart itself at all.
 
-`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "api": 4, "api_min": 1, "time": "<RFC 3339 time, UTC>"}`.
+`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "api": 5, "api_min": 1, "time": "<RFC 3339 time, UTC>"}`.
 
 `api` is the client API level this server speaks, `api_min` the oldest it still serves (the same two numbers as the `Switchboard-Api` header).
 
@@ -666,6 +666,7 @@ curl -s -X PUT $SB/api/v1/projects/<project id>/skills/release \
 | --- | --- | --- |
 | `GET` | `/api/v1/projects/{id}/artifacts` | List and search a project's artifacts |
 | `GET` | `/api/v1/artifacts/{id}` | One artifact with its content (`?version=` for an older one) |
+| `POST` | `/api/v1/artifacts/{id}/answer` | Answer a question on a plan's page |
 | `PUT` | `/api/v1/artifacts/{id}` | Save a new version |
 | `DELETE` | `/api/v1/artifacts/{id}` | Delete one, for good |
 | `POST` | `/api/v1/projects/{id}/artifacts/delete` | Delete several, all or nothing |
@@ -683,6 +684,8 @@ The list answers a bare array, newest first, without `content`. Each item has `s
 | `sort` | `updated` (default), `created`, `title` or `size` |
 | `order` | `asc` or `desc` (default `desc`, `asc` for `title`) |
 | `limit`, `offset` | Paging. `limit` defaults to 200, at most 1000. |
+
+`POST /api/v1/artifacts/{id}/answer` takes `{"version", "q", "a", "thread_id"}`: answer `a` of question `q`, both counted from 0, on the plan's version you showed, and the chat of its project to tell. The server posts "Decision on [Title](artifact:id) vN: question", a blank line and the answer to that chat as the user's message (with no grant), writes `= answer` under the question as a new version by `user`, and answers it as `GET` does. `409`, with nothing sent, when the plan changed since or the question has an answer: read it again. `400` for a question, answer or chat that is missing or isn't there.
 
 `PUT /api/v1/artifacts/{id}` takes `{"content", "base_version", "title"}`. `base_version` must be the version you edited: if someone saved a newer one meanwhile, you get `409`. `title` is optional. It answers the new version (a `plan` with its `page`, as `GET` gives it). Content is limited to 2 MB. A `video` artifact can't be saved this way (`409` `a video is changed with switchboard_video deliver`): its versions come only from its agent, and its `content` is a manifest (see [Videos and review notes](client-contract.md#videos-and-review-notes)).
 
