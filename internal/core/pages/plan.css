@@ -74,7 +74,12 @@ button.pp-opt:disabled { cursor: default; }
 .pp-opt.picked { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
 .pp-opt.picked .pp-rec { background: var(--ok); }
 .pp-opt.off { opacity: .5; }
-.pp-opt.sending b::after { content: "Sending…"; font: 400 12.5px var(--font); color: var(--dim); }
+.pp-opt.sending .pp-rec { color: var(--dim); background: color-mix(in srgb, var(--text) 10%, transparent); }
+@media (prefers-reduced-motion: no-preference) {
+  .pp-opt { transition: opacity .18s ease; }
+  .pp-ask.now .picked { animation: pp-picked .25s ease; }
+}
+@keyframes pp-picked { from { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); } }
 .pp-shot { margin: 0; padding: 2px 20px 18px; }
 .pp-shot .pp-img { display: block; width: 100%; max-height: 420px; object-fit: contain; border-radius: 10px; border: 1px solid var(--hair); background: var(--bg); }
 .pp-shot .gone { padding: 28px 16px; text-align: center; color: var(--dim); }

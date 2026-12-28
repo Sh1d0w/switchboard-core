@@ -211,7 +211,8 @@ built-in `plan-format` skill) and Switchboard builds the page, always in the sam
    steps, files and tests, for whoever builds it.
 
 A tap on an answer sends the question and your pick to the chat as your message, and the plan keeps
-it: the pick is marked, the others fade, and it can't be sent twice, also from another device. To
+it: the pick is marked and the others fade, in place, and it can't be sent twice, also from
+another device. To
 change your mind, say so in the chat. An app older than this shows the answers as text: answer in
 the chat.
 

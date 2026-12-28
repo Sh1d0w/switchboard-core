@@ -1,12 +1,38 @@
 // A plan's answer buttons: a click names the question and the answer by number to the app, which
-// asks the server to send it (POST /artifacts/{id}/answer) and loads the page again.
+// asks the server to send it (POST /artifacts/{id}/answer) and calls back: sbPlan.update(page)
+// puts the new version's page into this one, sbPlan.retry() gives the buttons back.
 (function () {
+  var asked = null, before = '';
   document.addEventListener('click', function (e) {
     var b = e.target.closest && e.target.closest('button.pp-opt');
-    if (!b || b.disabled) return;
-    b.closest('.pp-opts').querySelectorAll('button').forEach(function (o) { o.disabled = true; if (o !== b) o.classList.add('off'); });
+    if (!b || asked) return;
+    asked = b.closest('.pp-ask');
+    before = asked.outerHTML;
+    asked.querySelectorAll('button').forEach(function (o) { o.disabled = true; if (o !== b) o.classList.add('off'); });
+    var tag = b.querySelector('.pp-rec') || b.querySelector('b').appendChild(document.createElement('span'));
+    tag.className = 'pp-rec';
+    tag.textContent = 'Sending…';
     b.classList.add('sending');
     b.setAttribute('aria-busy', 'true');
     console.info('sb-plan ' + JSON.stringify({ t: 'answer', q: +b.dataset.q, a: +b.dataset.a }));
   });
+  window.sbPlan = {
+    update: function (page) {
+      var next = new DOMParser().parseFromString(page, 'text/html').querySelector('main.pp'), main = document.querySelector('main.pp');
+      if (!next) return false;
+      var was = Array.from(main.children), now = Array.from(next.children);
+      if (was.length !== now.length) main.replaceChildren.apply(main, now);
+      else was.forEach(function (el, i) {
+        if (el.outerHTML === now[i].outerHTML) return;
+        if (el === asked) now[i].classList.add('now');
+        el.replaceWith(now[i]);
+      });
+      asked = null;
+      return true;
+    },
+    retry: function () {
+      if (asked) asked.outerHTML = before;
+      asked = null;
+    }
+  };
 })();

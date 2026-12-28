@@ -223,15 +223,12 @@ func containsFold(ss []string, s string) bool { return indexFold(ss, s) >= 0 }
 func (d *planDoc) renderAsk(w func(string, ...any), q int, a planAsk, live bool) {
 	head, hint := "Needs your answer", "Pick one. Your answer goes to the chat as your message."
 	if a.Answer >= 0 {
-		head, hint = "Answered", ""
+		head, hint = "Answered", "Your answer went to the chat as your message."
 	} else if !live {
 		hint = "Answer in the chat."
 	}
 	w(`<section class="pp-ask"><div><span class="pp-label">%s</span><h2>%s</h2>`, head, a.Q)
-	if hint != "" {
-		w(`<p class="pp-hint">%s</p>`, hint)
-	}
-	w(`</div><div class="pp-opts n%d">`, len(a.Opts))
+	w(`<p class="pp-hint">%s</p></div><div class="pp-opts n%d">`, hint, len(a.Opts))
 	for i, o := range a.Opts {
 		tag, cls, badge, attr := "div", "", "", ""
 		switch {

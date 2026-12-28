@@ -12,7 +12,10 @@ import (
 	"strings"
 	"testing"
 
+	"fmt"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
+	"html"
+	"path/filepath"
 )
 
 // planExample is the plan the plan-format skill shows, which agents copy.
@@ -388,5 +391,63 @@ func TestMarkAnswerAfterUpdate(t *testing.T) {
 	update(question, "Something else?")
 	if up := a.e.markAnswer(seen, question, label); up.Version != 5 || strings.Contains(up.Content, "\n= ") {
 		t.Errorf("another question got the mark: v%d", up.Version)
+	}
+}
+
+// planProbe answers a plan in its page as an app does: what it says, what a failure gives back,
+// and what the next version's page changes, with everything else left as it was.
+const planProbe = `<script>
+var said = [], out = {}, info = console.info, NEXT = %s;
+console.info = function (m) { said.push(m); };
+function $(s) { return document.querySelector(s); }
+var before = $('.pp-ask').outerHTML, pic = $('.pp-pic');
+$('button[data-a="1"]').click(); $('button[data-a="0"]').click();
+out.said = said.slice();
+out.sending = $('.sending .pp-rec').textContent;
+sbPlan.retry();
+out.retried = $('.pp-ask').outerHTML === before;
+$('button[data-a="1"]').click();
+out.took = sbPlan.update(NEXT);
+out.answered = $('.pp-ask.now .picked').textContent;
+out.buttons = document.querySelectorAll('button').length;
+out.kicker = $('.pp-kicker').textContent;
+out.needs = $('.pp-facts').textContent;
+out.kept = $('.pp-pic') === pic;
+out.other = sbPlan.update('<p>not a plan</p>');
+document.body.insertAdjacentHTML('beforeend', '<pre id="probe"></pre>');
+$('#probe').textContent = JSON.stringify(out);
+</script>`
+
+func planProbePage(t *testing.T) string {
+	e := newTestEngine(t)
+	ex := planExample(t)
+	d, _, _ := parsePlan(ex)
+	next, _ := json.Marshal(e.PlanPage(&store.Artifact{Kind: "plan", Version: 2, Content: planAnswered(ex, d, 0, 1)}, true))
+	page := e.PlanPage(&store.Artifact{Kind: "plan", Version: 1, Content: ex}, true)
+	return strings.Replace(page, "</body>", fmt.Sprintf(planProbe, next)+"</body>", 1)
+}
+
+func TestPlanPageAnswersInPlace(t *testing.T) {
+	page := planProbePage(t)
+	if out := os.Getenv("SB_PLAN_PROBE"); out != "" { // (to open it in a browser that isn't on PATH)
+		if err := os.WriteFile(out, []byte(page), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	browser := canvasBrowser(t)
+	file := filepath.Join(t.TempDir(), "plan.html")
+	if err := os.WriteFile(file, []byte(page), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dom, stderr := dumpDOM(t, browser, file)
+	m := regexp.MustCompile(`(?s)<pre id="probe">(.*?)</pre>`).FindSubmatch(dom)
+	if m == nil {
+		t.Fatalf("the probe didn't run: %s", stderr)
+	}
+	const want = `{"said":["sb-plan {\"t\":\"answer\",\"q\":0,\"a\":1}"],"sending":"Sending…","retried":true,"took":true,` +
+		`"answered":"Build as a follow-up Your answerIts own card field and approval text, once this has shipped.","buttons":0,` +
+		`"kicker":"Ready to buildPlan · v2","needs":"Effort9–14 daysPull requests3 core firstRiskMediumNeeds youNothing","kept":true,"other":false}`
+	if got := html.UnescapeString(string(m[1])); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
