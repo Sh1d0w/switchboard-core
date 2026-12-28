@@ -1781,8 +1781,8 @@ An agent that is archived, or under an archived agent, shows only while it works
 
 Both are additive, with no level. The Dashboard uses the first; no released app uses the second yet.
 
-- **The Dashboard in one call:** only when `/whoami` says `"work_all": true`, `GET /work` ([its shape](rest-api.md#every-project-at-once)). On a `work` event read `?project=` again for that project alone; on `auth_confirmation`, `mcp_auth`, `resource_notice` and `inbox_resolved`, and after a reconnect, read all of it. Count an approval down from `now`, not from the device's clock.
-- **Without `work_all`** put the same rows together from the chats, the inbox, the automations and the requests. The needs-you counts come from the inbox either way.
+- **The Dashboard in one call:** only when `/whoami` says `"work_all": true`, `GET /work` ([its shape](rest-api.md#every-project-at-once)). On a `work` event read `?project=` again for that project alone, and put it back in the [order the server uses](rest-api.md#every-project-at-once); on `auth_confirmation`, `mcp_auth`, `resource_notice` and `inbox_resolved`, and after a reconnect, read all of it. Count an approval down from `now`, not from the device's clock.
+- **Without `work_all`** put the same rows together from the chats, the inbox, the automations and the requests, in the same order. The needs-you counts come from the inbox either way.
 - **Machine notices** (`resource_notice` with a `cause` other than `token`) are shown with their machine, not on the Dashboard, in Needs you or in the counts.
 - **What isn't in it:** machines that are offline, backups and updates keep their own routes. Show the server's card only while `server` has something.
 - **Archived chats:** only when `/whoami` says `"archived": true`, `GET /archived`, patched by id from `archived_holds`. Select all takes only `clear` chats. Delete with one `archive/delete` per project; send `discard_work` only after the user confirmed losing what the chosen chats hold.
