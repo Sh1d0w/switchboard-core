@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +33,9 @@ const (
 	opImageTokens = 1600     // about what a shown image takes of the context
 	opDocsKept    = 4        // documents whose text stays in memory, for the next page
 )
+
+// opNoDocText is what sbdoc prints of a document whose pages all hold no text.
+var opNoDocText = regexp.MustCompile(`^(?:\s*--- Page \d+ ---)*\s*\(no text on [^\n]*\s*$`)
 
 // opDocSlot: one document is read at a time.
 var opDocSlot = make(chan struct{}, 1)
@@ -257,7 +261,7 @@ func (e *Engine) opFileTextOf(ctx context.Context, f store.Attachment, kind opFi
 		if text, err = read(ctx, ext, data, limit); err != nil {
 			return "", false, err
 		}
-		if i := strings.LastIndex(text, "\n(no text on "); i >= 0 { // (sbdoc's hint for an agent's shell)
+		if opNoDocText.MatchString(text) { // (its page marks and sbdoc's hint for an agent's shell)
 			text = "(no text in it: scanned pages, or pictures of text. An agent can look at them)"
 		}
 		e.op.docs.put(f.SHA, text)

@@ -192,6 +192,21 @@ func TestOperatorReadsDocument(t *testing.T) {
 	}
 }
 
+// sbdoc's words for pages with no text, and not a document that says something like them.
+func TestOperatorDocumentWithoutText(t *testing.T) {
+	hint := "\n(no text on these pages: scanned pages or pictures of text. Look at them instead: sbdoc look /tmp/in/document.pdf --pages 1)\n"
+	for text, none := range map[string]bool{
+		"--- Page 1 ---\n\n\n--- Page 2 ---\n\n" + hint:                    true,
+		"--- Page 1 ---\n\n" + hint:                                        true,
+		"--- Page 1 ---\nReport\n(no text on page 3 was lost)\nTotal 42\n": false,
+		"--- Page 1 ---\nReport\n(no text on page 3 was lost)\n":           false,
+	} {
+		if opNoDocText.MatchString(text) != none {
+			t.Errorf("%q: none %v, want %v", text, !none, none)
+		}
+	}
+}
+
 func (s *opSetup) fakeKey() string { return "pv-key-" + strings.Repeat("z", 16) }
 
 // A message carries only files uploaded to its own conversation, within a chat's limits.
