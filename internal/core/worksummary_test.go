@@ -200,9 +200,15 @@ func TestWorkSummaryActiveFirst(t *testing.T) {
 	same("a chat's turn ended", []*workBench{busy, still, ready, quiet}, first, second, merge)
 	turn(quiet.coord, "user_message", at+5000)
 	same("the user wrote", []*workBench{busy, quiet, still, ready}, first, second, merge)
-	it := still.ask(solo, "Which one?")
-	if r := busy.summary(still.p.ID, nil).Projects[0].Rows[0]; r.ID != solo.ID || r.Updated < it.Created {
-		t.Errorf("the chat that asked: %+v, want it dated %d", r, it.Created)
+	if _, err := c.db.Exec(`UPDATE inbox SET created=? WHERE id=?`, at+6000, still.ask(solo, "Which one?").ID); err != nil {
+		t.Fatal(err)
+	}
+	if r := busy.summary(still.p.ID, nil).Projects[0].Rows[0]; r.ID != solo.ID || r.Updated != at+6000 {
+		t.Errorf("the chat that asked: %+v, want it dated %d", r, at+6000)
+	}
+	turn(solo, "answer", at+7000)
+	if p := busy.summary(still.p.ID, nil).Projects[0]; p.Updated != at+7000 {
+		t.Errorf("answered: updated %d, want %d", p.Updated, at+7000)
 	}
 }
 
