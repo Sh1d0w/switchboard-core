@@ -873,6 +873,9 @@ func TestWorkStandaloneChatFolds(t *testing.T) {
 	b.report(review, "All good here.", "")
 	is("it reported", true)
 
+	if _, err := b.e.MarkWorkSeen(b.p.ID, second.ID, map[string]int64{chat.ID: 1}); err == nil {
+		t.Error("another coordinator marked the chat seen")
+	}
 	other := b.project("Docs")
 	if _, err := b.e.MarkWorkSeen(other.p.ID, other.coord.ID, map[string]int64{chat.ID: 1}); err == nil {
 		t.Error("marked another project's chat seen")

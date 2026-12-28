@@ -1185,6 +1185,11 @@ func (e *Engine) MarkWorkSeen(projectID, chatID string, through map[string]int64
 	if _, err := e.workChat(projectID, chatID); err != nil {
 		return 0, err
 	}
+	threads, err := e.st.Threads(projectID)
+	if err != nil {
+		return 0, err
+	}
+	main := mainChatOf(threads)
 	for id := range through {
 		if id == chatID {
 			continue
@@ -1196,7 +1201,7 @@ func (e *Engine) MarkWorkSeen(projectID, chatID string, through map[string]int64
 		if err != nil {
 			return 0, err
 		}
-		if t.ParentID != chatID && !(standalone(t) && t.ProjectID == projectID) {
+		if t.ParentID != chatID && !(standalone(t) && t.ProjectID == projectID && main != nil && main.ID == chatID) {
 			return 0, fmt.Errorf("%q isn't a card of this chat", clip(id, 40))
 		}
 	}
