@@ -414,8 +414,9 @@ out.kicker = $('.pp-kicker').textContent;
 out.needs = $('.pp-facts').textContent;
 out.kept = $('.pp-pic') === pic;
 out.other = sbPlan.update('<p>not a plan</p>');
-document.body.insertAdjacentHTML('beforeend', '<pre id="probe"></pre>');
-$('#probe').textContent = JSON.stringify(out);
+var pre = document.body.appendChild(document.createElement('pre'));
+pre.id = 'probe';
+pre.textContent = JSON.stringify(out);
 </script>`
 
 func planProbePage(t *testing.T) string {
