@@ -104,6 +104,94 @@ func TestWorkSummary(t *testing.T) {
 	}
 }
 
+// What needs the user, then what is being worked on, then the rest, the latest activity first in
+// each and the kind and id after that, whatever order they come in.
+func TestSortRows(t *testing.T) {
+	want := []SummaryRow{
+		{ID: "asks-new", Group: workNeeds, Updated: 20},
+		{ID: "asks-old", Group: workNeeds, Updated: 1},
+		{ID: "works-new", Group: workWorking, Updated: 30},
+		{Kind: "agent", ID: "works-a", Group: workWorking, Updated: 5},
+		{Kind: "agent", ID: "works-b", Group: workWorking, Updated: 5},
+		{Kind: "chat", ID: "works-a", Group: workWorking, Updated: 5},
+		{ID: "result", Group: workNew, Updated: 90},
+		{ID: "merge", Group: workReady, Updated: 80},
+		{ID: "result-old", Group: workNew, Updated: 70},
+	}
+	name := func(rows []SummaryRow) (out []string) {
+		for _, r := range rows {
+			out = append(out, r.Kind+"/"+r.ID)
+		}
+		return out
+	}
+	for shift := range want {
+		rows := slices.Concat(want[shift:], want[:shift])
+		if sortRows(rows); !slices.Equal(name(rows), name(want)) {
+			t.Errorf("from %d: %v, want %v", shift, name(rows), name(want))
+		}
+	}
+}
+
+// A project being worked on comes before one with only a request to merge, and an agent at work
+// is placed by its last activity, not by when it was started.
+func TestWorkSummaryActiveFirst(t *testing.T) {
+	c := newChats(t)
+	at := time.Now().UnixMilli()
+	stamp := func(id string, updated int64) {
+		t.Helper()
+		if _, err := c.db.Exec(`UPDATE threads SET created=?, updated=? WHERE id=?`, at-1e6, updated, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	busy := &workBench{t, c.e, c.p, nil}
+	busy.coord = busy.thread("", "orchestrator", "", "Storefront")
+	stamp(busy.coord.ID, at-1e6)
+	first, second := busy.agent("implementer", "First", "x"), busy.agent("implementer", "Second", "x")
+	helper := busy.thread(first.ID, "sub", "", "Helper")
+	merge := busy.agent("implementer", "Merge me", "x")
+	busy.pull(merge, 7, nil)
+	for _, th := range []*store.Thread{first, second} {
+		check(t, c.e.st.SetThreadStatus(th.ID, "running"))
+	}
+	ready := busy.project("Docs")
+	ready.pull(ready.agent("implementer", "Search", "x"), 8, nil)
+	quiet := []string{busy.project("Quiet").p.ID, busy.project("Still").p.ID}
+	if _, err := c.db.Exec(`UPDATE threads SET updated=? WHERE project_id IN (?,?)`, at-1e6, quiet[0], quiet[1]); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(quiet)
+
+	order := func() (projects, rows []string) {
+		v := busy.summary("", nil)
+		for _, p := range v.Projects {
+			projects = append(projects, p.ProjectID)
+		}
+		for _, r := range v.Projects[0].Rows {
+			rows = append(rows, r.ID)
+		}
+		return projects, rows
+	}
+	stamp(first.ID, at+1000)
+	stamp(helper.ID, at+1000)
+	stamp(second.ID, at+2000)
+	projects, rows := order()
+	if want := append([]string{busy.p.ID, ready.p.ID}, quiet...); !slices.Equal(projects, want) {
+		t.Errorf("projects %v, want %v", projects, want)
+	}
+	if want := []string{second.ID, first.ID, merge.ID}; !slices.Equal(rows, want) {
+		t.Errorf("rows %v, want %v", rows, want)
+	}
+	stamp(helper.ID, at+3000) // (an agent's helper moving is the agent's activity)
+	if _, rows := order(); !slices.Equal(rows, []string{first.ID, second.ID, merge.ID}) {
+		t.Errorf("rows once the helper moved: %v", rows)
+	}
+	for range 5 {
+		if p, r := order(); !slices.Equal(p, projects) || r[0] != first.ID {
+			t.Fatalf("read again: %v %v", p, r)
+		}
+	}
+}
+
 // What no card shows: a failed automation, an urgent alert, the coordinator's own request.
 func TestWorkSummaryOtherRows(t *testing.T) {
 	b := newWorkBench(t)
@@ -128,6 +216,7 @@ func TestWorkSummaryOtherRows(t *testing.T) {
 	b.pull(b.coord, 9, nil)
 	blocked := b.agent("implementer", "Draft", "x")
 	b.pull(blocked, 10, func(pr *store.PullRequest) { pr.Checks = "failing" })
+	b.see(blocked.ID) // (its news would take the last of the three rows)
 
 	p := b.summary("", nil).Projects[0]
 	got := map[string]SummaryRow{}

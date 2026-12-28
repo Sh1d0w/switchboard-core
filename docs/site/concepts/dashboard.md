@@ -7,7 +7,8 @@ tags: [concepts, dashboard, desktop, android]
 
 # Dashboard
 
-The **Dashboard** is one page over your projects, the one that needs you first. Open it from the
+The **Dashboard** is one page over your projects: those that need you first, then those being
+worked on, then the rest, the latest activity first in each. Open it from the
 sidebar, or with **Ctrl+D**. The apps open on it, with the last project ready behind it.
 **Esc** (Back on Android) or Ctrl+D again goes back to where you were.
 
@@ -23,10 +24,13 @@ moved. In this order:
 
 - **What needs you.** A question is answered right there. An approval opens first, so you see the
   exact commit or change. An alert marked urgent is a row too, and not a second time in the feed.
-- **What is ready to merge**, with **Review and merge**, which opens the request with its checks.
-  Nothing merges from the Dashboard.
-- **New results, then what is being worked on.** An automation whose last run failed, a request
-  no agent has and a chat without a coordinator have rows as well.
+- **What is being worked on**, the latest activity first.
+- **What is ready to merge and new results**, the latest first. **Review and merge** opens the
+  request with its checks. Nothing merges from the Dashboard.
+
+An automation whose last run failed, a request no agent has and a chat without a coordinator have
+rows as well. The order stays the same until something happens: reading the page again, or a routine
+check of a request that finds nothing new, moves nothing.
 
 Click a row for [that piece of work](projects-and-agents.md#work), the card's title for the
 project. A project with nothing going on is one line: "Quiet since 11:03". A blue dot marks what

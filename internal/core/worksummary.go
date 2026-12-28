@@ -25,7 +25,7 @@ const (
 
 // WorkSummary is what GET /work answers.
 type WorkSummary struct {
-	Projects []ProjectSummary `json:"projects"` // those that need the user first
+	Projects []ProjectSummary `json:"projects"` // those that need the user first, then those being worked on
 	Server   ServerSummary    `json:"server"`
 	Now      int64            `json:"now"`
 }
@@ -120,9 +120,9 @@ func (e *Engine) WorkSummary(projectID string, device *store.AuthDevice) (*WorkS
 			v.Projects = append(v.Projects, *p)
 		}
 	}
-	slices.SortStableFunc(v.Projects, func(a, b ProjectSummary) int {
+	slices.SortFunc(v.Projects, func(a, b ProjectSummary) int { // (the apps sort the same way after reading one again)
 		return cmp.Or(cmp.Compare(b2n(b.Counts.Needs > 0), b2n(a.Counts.Needs > 0)),
-			cmp.Compare(b2n(b.Counts.Ready > 0), b2n(a.Counts.Ready > 0)), cmp.Compare(b.Updated, a.Updated))
+			cmp.Compare(b2n(b.Counts.Working > 0), b2n(a.Counts.Working > 0)), cmp.Compare(b.Updated, a.Updated), strings.Compare(a.ProjectID, b.ProjectID))
 	})
 	var err error
 	v.Server, err = e.serverSummary(device, v.Now)
@@ -156,7 +156,7 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 		p.Counts = w.Counts
 		for i := range w.Cards {
 			c := &w.Cards[i]
-			p.Updated = max(p.Updated, c.Updated)
+			p.Updated = max(p.Updated, c.Updated, c.active)
 			if c.Group != workEarlier {
 				rows = append(rows, cardRow(c))
 			}
@@ -178,17 +178,32 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 		p.Updated = max(p.Updated, r.Updated)
 	}
 	rows = append(rows, extra...)
-	slices.SortStableFunc(rows, func(a, b SummaryRow) int {
-		return cmp.Or(cmp.Compare(slices.Index(workGroups, a.Group), slices.Index(workGroups, b.Group)), cmp.Compare(b.Updated, a.Updated))
-	})
+	sortRows(rows)
 	n := min(len(rows), summaryRows)
 	p.Rows, p.More = rows[:n], len(rows)-n
 	return p, nil
 }
 
+// sortRows: what needs the user, then what is being worked on, then the rest, the latest
+// activity first in each.
+func sortRows(rows []SummaryRow) {
+	rank := func(group string) int {
+		switch group {
+		case workNeeds:
+			return 0
+		case workWorking:
+			return 1
+		}
+		return 2
+	}
+	slices.SortFunc(rows, func(a, b SummaryRow) int {
+		return cmp.Or(cmp.Compare(rank(a.Group), rank(b.Group)), cmp.Compare(b.Updated, a.Updated), strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
+	})
+}
+
 func cardRow(c *WorkCard) SummaryRow {
 	r := SummaryRow{Kind: c.Kind, ID: c.ID, Group: c.Group, Title: c.Title, Role: c.Role, Status: c.Status, Outcome: clip(c.Outcome, summaryText),
-		Error: clip(c.Error, summaryText), New: c.New, NewKind: c.NewKind, Updated: c.Updated, Steps: c.Steps, Pulls: []WorkPull{}}
+		Error: clip(c.Error, summaryText), New: c.New, NewKind: c.NewKind, Updated: max(c.Updated, c.active), Steps: c.Steps, Pulls: []WorkPull{}}
 	r.setAsks(c.Asks)
 	// (what can be merged first: it's why the card is among the ready ones)
 	pulls := slices.Clone(c.Pulls)
@@ -222,11 +237,12 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store
 	}
 	// (chats without a coordinator, their agents included)
 	var ids []string
-	busy := map[string]bool{}
+	busy, latest := map[string]bool{}, map[string]int64{}
 	for i := range threads {
 		if t := &threads[i]; root(t).Kind == "chat" && !t.Archived {
 			ids = append(ids, t.ID)
 			busy[root(t).ID] = busy[root(t).ID] || working(t)
+			latest[root(t).ID] = max(latest[root(t).ID], t.Updated)
 		}
 	}
 	asks, err := e.st.OpenInboxOf(ids)
@@ -243,7 +259,7 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store
 		if t.Kind != "chat" || t.ParentID != "" || t.Archived {
 			continue
 		}
-		r := SummaryRow{Kind: "chat", ID: t.ID, Title: t.Title, Status: t.Status, Updated: t.Updated}
+		r := SummaryRow{Kind: "chat", ID: t.ID, Title: t.Title, Status: t.Status, Updated: latest[t.ID]}
 		switch {
 		case len(of[t.ID]) > 0:
 			r.Group = workNeeds
