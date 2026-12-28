@@ -23,8 +23,13 @@
       var was = Array.from(main.children), now = Array.from(next.children);
       if (was.length !== now.length) main.replaceChildren.apply(main, now);
       else was.forEach(function (el, i) {
-        if (el.outerHTML === now[i].outerHTML) return;
-        if (el === asked) now[i].classList.add('now');
+        var html = now[i].outerHTML;
+        if ((el.sbHtml || el.outerHTML) === html) return;
+        if (el === asked) { // (as high as it was: nothing below it moves)
+          now[i].sbHtml = html;
+          now[i].classList.add('now');
+          now[i].style.minHeight = el.offsetHeight + 'px';
+        }
         el.replaceWith(now[i]);
       });
       asked = null;
