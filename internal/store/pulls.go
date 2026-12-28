@@ -96,15 +96,20 @@ func (s *Store) PutPullRequest(pr *PullRequest) error {
 	return err
 }
 
-// UpdatePullRequest saves what the watcher saw (and what it told the helper).
+// UpdatePullRequest saves what the watcher saw (and what it told the helper). Updated moves only
+// when the request itself changed: a routine look at it is no activity.
 func (s *Store) UpdatePullRequest(pr *PullRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	pr.Updated = now()
-	_, err := s.db.Exec(`UPDATE pull_requests SET title=?, state=?, draft=?, checks=?, conflict=?, reviews=?, changes_requested=?,
-		head_sha=?, notified=?, checked=?, updated=? WHERE thread_id=? AND repo=? AND number=?`,
+	err := s.db.QueryRow(`UPDATE pull_requests SET title=?1, state=?2, draft=?3, checks=?4, conflict=?5, reviews=?6, changes_requested=?7,
+		head_sha=?8, notified=?9, checked=?10,
+		updated=CASE WHEN (title,state,draft,checks,conflict,reviews,changes_requested,head_sha)=(?1,?2,?3,?4,?5,?6,?7,?8) THEN updated ELSE ?11 END
+		WHERE thread_id=?12 AND repo=?13 AND number=?14 RETURNING updated`,
 		pr.Title, pr.State, b2i(pr.Draft), pr.Checks, b2i(pr.Conflict), pr.Reviews, b2i(pr.ChangesRequested),
-		pr.HeadSHA, pr.Notified, pr.Checked, pr.Updated, pr.ThreadID, pr.Repo, pr.Number)
+		pr.HeadSHA, pr.Notified, pr.Checked, now(), pr.ThreadID, pr.Repo, pr.Number).Scan(&pr.Updated)
+	if errors.Is(err, sql.ErrNoRows) { // (gone meanwhile, or opened again as another number)
+		return nil
+	}
 	return err
 }
 
