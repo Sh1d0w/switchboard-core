@@ -279,6 +279,7 @@ func TestSweepGuests(t *testing.T) {
 	rt.mu.Unlock()
 	e.sweepGuests(nil)
 	waitUntil(t, "the end", func() bool { return !open(c.ID) })
+	waitUntil(t, "its record", func() bool { return e.consultRec(c.ID).Outcome != "" })
 	if rec := e.consultRec(c.ID); rec.Left != 0 || !strings.Contains(rec.Why, "container it ran in stopped") || controlCount(rt, "consult_end", c.ID) != 0 {
 		t.Errorf("gone: %+v", rec)
 	}
