@@ -114,7 +114,7 @@ func TestPlanWordLimit(t *testing.T) {
 		t.Errorf("301 words: %v", p)
 	}
 	for s, want := range map[string]int{"": 0, "a · b | c": 3, "9–14 days": 2, "don't stop": 2, "— → 5": 1, "これは計画です": 4, "Кратко и ясно": 3, "and/or": 2, "2.5 s, v1.2.3, follow-up": 4,
-		"one,two;three(four)five|six": 6, "a.b.c.d.e": 5, "state-of-the-art": 4, "یک می‌روم": 2} {
+		"one,two;three(four)five|six": 6, "a.b.c.d.e": 5, "state-of-the-art": 4, "2,5 Tage": 2, "日本語-日本語-日本語-日本語": 8, "یک می‌روم": 2} {
 		if n := planWords(s); n != want {
 			t.Errorf("%q: %d words, want %d", s, n, want)
 		}
@@ -168,7 +168,7 @@ func TestPlanNumber(t *testing.T) {
 			t.Errorf("%q: %v %q %v", s, n, unit, ok)
 		}
 	}
-	for _, s := range []string{"1.200 €", "1,200", "1 200", "1.2.3", "-5 ms", "−5 ms", "soon", ""} {
+	for _, s := range []string{"1.200 €", "1,200", "1 200", "1.2.3", "-5 ms", "−5 ms", "-$5", "–20%", "soon", ""} {
 		if n, _, ok := planNumber(s); ok {
 			t.Errorf("%q is drawn as %v", s, n)
 		}

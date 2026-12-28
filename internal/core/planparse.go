@@ -88,6 +88,7 @@ var (
 	planNotesRe  = lazyRegexp(`^\[([^\]]+)\]\(artifact:([\w-]+)\)(?:\s*::\s*(.+))?$`)
 	planMarkupRe = lazyRegexp("`|\\*\\*|\\]\\(")
 	planPathRe   = lazyRegexp(`[\w.@-]*(?:/[\w.@-]+)*\.[A-Za-z]{1,5}(?::\d+)?\b`)
+	planCommaRe  = lazyRegexp(`(\d),(\d)`) // a decimal comma
 	planCallRe   = lazyRegexp(`\w\(\)`)
 )
 
@@ -102,25 +103,26 @@ var planFileExt = map[string]bool{".js": true, ".mjs": true, ".vue": true, ".c":
 // planWords counts the words of a text: runs of letters and digits, which an apostrophe, a dot or
 // a hyphen holds together ("don't", "2.5", "follow-up") up to three parts, and scripts written
 // without spaces at two characters a word.
-func planWords(s string) int {
-	n := 0
-	for _, f := range strings.FieldsFunc(s, func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) && !strings.ContainsRune("'’.-–\u200c\u200d", r)
+func planWords(s string) (n int) {
+	joint := func(r rune) bool { return strings.ContainsRune("'’.-–", r) }
+	for _, f := range strings.FieldsFunc(planCommaRe.ReplaceAllString(s, "$1.$2"), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) && !joint(r) && r != '\u200c' && r != '\u200d'
 	}) {
-		cjk, other := 0, false
-		for _, r := range f {
-			switch {
-			case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai):
-				cjk++
-			case unicode.IsLetter(r) || unicode.IsDigit(r):
-				other = true
-			}
+		parts := strings.FieldsFunc(f, joint)
+		if len(parts) <= 3 {
+			parts = []string{f}
 		}
-		n += (cjk + 1) / 2
-		if parts := len(strings.FieldsFunc(f, func(r rune) bool { return strings.ContainsRune("'’.-–", r) })); parts > 3 {
-			n += parts
-		} else if other {
-			n++
+		for _, p := range parts {
+			cjk, other := 0, 0
+			for _, r := range p {
+				switch {
+				case unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Thai):
+					cjk++
+				case unicode.IsLetter(r) || unicode.IsDigit(r):
+					other = 1
+				}
+			}
+			n += (cjk+1)/2 + other
 		}
 	}
 	return n

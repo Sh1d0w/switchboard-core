@@ -320,7 +320,7 @@ var planNumberRe = lazyRegexp(`^(\D*?)[~≈<>\s]*(\d+(?:[.,]\d+)?)(?:\s*[–-]\s
 // 1.2 or 1200, by the reader's language.
 func planNumber(s string) (n float64, unit string, ok bool) {
 	m := planNumberRe.FindStringSubmatch(strings.TrimSpace(s))
-	if m == nil || strings.HasSuffix(m[1], "-") || strings.HasSuffix(m[1], "−") { // (a bar has no length below 0)
+	if m == nil || strings.ContainsAny(m[1], "-−–—‐‑") { // (a bar has no length below 0)
 		return 0, "", false
 	}
 	for _, x := range m[2:4] {
