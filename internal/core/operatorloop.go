@@ -37,6 +37,7 @@ const (
 	opEventOutput  = 4000  // a tool_call event's output, in characters
 	opEventInput   = 2000  // a tool_call event's input, in characters
 	opMaxCuts      = 4     // retries of a turn with less, when the provider says it's too long
+	opRoomLeast    = 500   // the fewest tokens for the conversation itself a model must leave
 	opSummaryMax   = 1500  // the summary's tokens
 	opSummaryInput = 60000 // the characters of older turns a summary reads (the newest)
 )
@@ -53,7 +54,7 @@ type opTurnState struct {
 	posts int   // feed posts so far
 	most  int64 // the tokens a step's messages may take, once the provider refused more (0: not yet)
 	cuts  int   // how often it did
-	over  error // its refusal, until a step goes through
+	over  error // its last refusal
 }
 
 // opTurn runs one turn of a conversation for the messages that were waiting.
@@ -97,8 +98,13 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 			return "cap", "Operator has used its tokens for today (its daily cap in Settings → Operator). It can carry on after midnight, or once the cap is raised."
 		}
 		msgs, err := t.history(ctx)
-		if t.over != nil && (errors.Is(err, errOpTooLong) || errors.Is(err, errOpTurnFull)) {
-			err = t.over // (the provider's words: the model's context may be set wrong)
+		if t.over != nil { // (the provider's words: the model's context may be set too high)
+			switch {
+			case errors.Is(err, errOpTooLong):
+				err = t.over
+			case errors.Is(err, errOpTurnFull):
+				return "cap", errOpTurnFull.Error() + " A longer request was refused: " + t.over.Error()
+			}
 		}
 		if err != nil {
 			return t.ended(ctx, err)
@@ -113,7 +119,6 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 		if err != nil {
 			return t.ended(ctx, err)
 		}
-		t.over = nil
 		if err := t.answered(msg); err != nil {
 			return t.ended(ctx, err)
 		}
@@ -140,7 +145,7 @@ func opOverContext(err error) bool {
 	return errors.As(err, &he) && (he.Status == 0 || he.Status == 400 || he.Status == 413) && opOverWords.MatchString(he.Message)
 }
 
-var opOverWords = lazyRegexp(`(?i)context[ _]?(length|window|limit|size)|prompt is too long|input.{0,20}too long|input (token|length).{0,40}exceed`)
+var opOverWords = lazyRegexp(`(?i)context[ _]?(length|window|limit|size)|prompt is too long|maximum prompt length|input.{0,20}too long|input (token|length).{0,40}exceed`)
 
 // failed ends the turn on an error, told as an error row.
 func (t *opTurnState) failed(err error) (string, string) {
@@ -170,7 +175,7 @@ func (t *opTurnState) ended(ctx context.Context, err error) (string, string) {
 		return "cap", fmt.Sprintf("This turn reached its limit of %d minutes. Ask again to carry on from here.", int(opTurnLimit/time.Minute))
 	case errors.Is(cause, errOpIdle):
 		return "error", fmt.Sprintf("The model sent nothing for %d seconds, so the turn was given up. Ask again, or check the model in Settings → Models.", int(opIdleWait/time.Second))
-	case errors.Is(cause, errOpTooLong), errors.Is(cause, errOpTurnFull):
+	case errors.Is(cause, errOpTooLong), errors.Is(cause, errOpSmall), errors.Is(cause, errOpTurnFull):
 		return "cap", cause.Error()
 	case t.e.bgCtx.Err() != nil:
 		return "restart", "The server is stopping. Ask again once it's back."
@@ -180,6 +185,9 @@ func (t *opTurnState) ended(ctx context.Context, err error) (string, string) {
 
 // errOpTooLong: the conversation can't be made to fit the model's context any more.
 var errOpTooLong = errors.New("This conversation no longer fits the model's context, even summarised. Start a new conversation.")
+
+// errOpSmall: Operator's instructions and tools leave a conversation no room.
+var errOpSmall = errors.New("This model's context is too small for Operator. Choose a model with a larger one in Settings → Operator, or correct its context in Settings → Models.")
 
 // errOpTurnFull: the turn's own steps fill the model's context; the next turn summarises them.
 var errOpTurnFull = errors.New("This turn's tool calls no longer fit the model's context. Ask again to carry on from here.")
@@ -460,6 +468,9 @@ func opViewText(v any) string {
 func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 	limit := t.contextLimit()
 	budget := int64(limit) - opReserve(limit) - estimateTokensText(t.e.opSystem()) - opToolsTokens()
+	if budget < opRoomLeast {
+		return nil, errOpSmall
+	}
 	if t.most > 0 {
 		budget = min(budget, t.most)
 	}

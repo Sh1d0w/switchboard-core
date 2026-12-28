@@ -266,18 +266,51 @@ func TestOperatorTellsWhyTooLong(t *testing.T) {
 	}
 }
 
+// The same with files read, on a follow-up too: "ask again" comes with the provider's reason.
+func TestOperatorTellsWhyTurnFull(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	c := s.conv(t, "")
+	a := s.attach(t, c.ID, "log.txt", []byte(strings.Repeat("calm words about the berths ", 500)))
+	s.sendFiles(t, c.ID, "hello")
+	s.fake.mu.Lock()
+	s.fake.limit = len(s.fake.bodies[0]) + 6000
+	s.fake.loop = &opStep{calls: []opFakeCall{opCallOf("read_file", map[string]any{"file": "log.txt"})}}
+	s.fake.mu.Unlock()
+	files := []store.Attachment{a}
+	for _, text := range []string{"read it", "go on", "go on"} {
+		s.sendFiles(t, c.ID, text, files...)
+		files = nil
+		if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "cap" || !strings.Contains(fmt.Sprint(f.p["note"]), "maximum context length is 32000") {
+			t.Errorf("%q ended %v", text, f.p)
+		}
+	}
+}
+
+func TestOperatorContextTooSmall(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	if err := s.e.st.SetModelContext(s.model, 8192); err != nil {
+		t.Fatal(err)
+	}
+	c := s.conv(t, "")
+	s.sendFiles(t, c.ID, "hello")
+	if f := opFinished(t, s.events(t, c.ID)); !strings.Contains(fmt.Sprint(f.p["note"]), "too small for Operator") || len(s.fake.requests()) != 0 {
+		t.Errorf("ended %v after %d requests", f.p, len(s.fake.requests()))
+	}
+}
+
 func TestOperatorOverContext(t *testing.T) {
 	for msg, over := range map[string]bool{
-		"This model's maximum context length is 32000 tokens":                  true,
-		"prompt is too long: 210000 tokens > 200000 maximum":                   true,
-		"input length and `max_tokens` exceed context limit: 190000 + 21333":   true,
-		"The input token count (1200000) exceeds the maximum number of tokens": true,
-		"Your input exceeds the context window of this model":                  true,
-		"the request exceeds the available context size (8192 tokens)":         true,
-		"tools.0.input_schema: input should be an object":                      false,
-		"Invalid input: image exceeds the 20 MB limit":                         false,
-		"Input tokens exceed the configured limit of 272000 tokens":            true,
-		"max_tokens is too large":                                              false,
+		"This model's maximum context length is 32000 tokens":                                  true,
+		"prompt is too long: 210000 tokens > 200000 maximum":                                   true,
+		"input length and `max_tokens` exceed context limit: 190000 + 21333":                   true,
+		"The input token count (1200000) exceeds the maximum number of tokens":                 true,
+		"Your input exceeds the context window of this model":                                  true,
+		"the request exceeds the available context size (8192 tokens)":                         true,
+		"tools.0.input_schema: input should be an object":                                      false,
+		"Invalid input: image exceeds the 20 MB limit":                                         false,
+		"Input tokens exceed the configured limit of 272000 tokens":                            true,
+		"This model's maximum prompt length is 131072 but the request contains 200000 tokens.": true,
+		"max_tokens is too large":                                                              false,
 	} {
 		if opOverContext(&llm.HTTPError{Status: 400, Message: msg}) != over {
 			t.Errorf("%q: want %v", msg, over)
