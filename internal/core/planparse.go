@@ -96,7 +96,7 @@ var planCodeExt = map[string]bool{".go": true, ".ts": true, ".tsx": true, ".jsx"
 	".cpp": true, ".cc": true, ".h": true, ".rs": true, ".rb": true, ".swift": true, ".sql": true, ".css": true, ".sh": true}
 
 // behind a folder these are paths too ("docs/plan.md"); "React/Next.js" and "a.m./p.m." aren't
-var planFileExt = map[string]bool{".js": true, ".mjs": true, ".md": true, ".txt": true, ".json": true, ".yml": true, ".yaml": true, ".toml": true, ".xml": true,
+var planFileExt = map[string]bool{".js": true, ".mjs": true, ".vue": true, ".c": true, ".csv": true, ".md": true, ".txt": true, ".json": true, ".yml": true, ".yaml": true, ".toml": true, ".xml": true,
 	".html": true, ".svg": true, ".png": true, ".gradle": true, ".kts": true, ".conf": true, ".mod": true, ".proto": true, ".service": true}
 
 // planWords counts the words of a text: runs between spaces, dashes and slashes that hold a letter
@@ -158,7 +158,7 @@ func planPaths(s string) (n int) {
 		}
 		for _, m := range planPathRe.FindAllString(w, -1) {
 			file, line, _ := strings.Cut(m, ":")
-			if ext := path.Ext(file); file != ext && (planCodeExt[ext] || line != "" && ext != "" || strings.Contains(file, "/") && planFileExt[ext] && (ext != ".js" || file == strings.ToLower(file))) {
+			if ext := path.Ext(file); file != ext && (planCodeExt[ext] || line != "" && ext != "" || strings.Contains(file, "/") && planFileExt[ext] && (ext != ".js" || path.Dir(file) == strings.ToLower(path.Dir(file)))) {
 				n++
 			}
 		}

@@ -6,8 +6,10 @@ import (
 	"fmt"
 	"html"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -342,7 +344,9 @@ func sameUnit(a, b string) bool {
 	if len(a) > len(b) {
 		a, b = b, a
 	}
-	return a == b || len(a) >= 3 && len(b)-len(a) <= 2 && strings.HasPrefix(b, a)
+	end, ok := strings.CutPrefix(b, a)
+	word := utf8.RuneCountInString(a) >= 3 && !strings.ContainsFunc(a, func(r rune) bool { return !unicode.IsLetter(r) })
+	return a == b || ok && word && slices.Contains([]string{"s", "es", "e", "n", "en"}, end)
 }
 
 // shapeArtifact is what an artifact's content is stored as, or why it isn't: a plan over

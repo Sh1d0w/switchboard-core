@@ -69,7 +69,7 @@ func TestPlanBudget(t *testing.T) {
 		{"a long label", "M · 1–2 d\nAndroid", "M · 1–2 d if the server part lands first\nAndroid", "a size has 8 words (5)"},
 		{"a path", "Reuse chat uploads", "Reuse internal/core/uploads.go", "1 file paths (0)"},
 		{"a file and line", "Reuse chat uploads", "Reuse Makefile.am:12", "1 file paths (0)"},
-		{"a path with a dotted folder", "Reuse chat uploads", "Reuse ../foo/bar.yml and my.app/config.yaml", "2 file paths (0)"},
+		{"a path with a dotted folder", "Reuse chat uploads", "Reuse ../foo/bar.yml, my.app/config.yaml and src/App.js", "3 file paths (0)"},
 		{"a function", "Reuse chat uploads", "Reuse PutBlob()", "1 function names (0)"},
 		{"code marks", "Reuse chat uploads", "Reuse `chat` uploads", "2 code, bold or link marks"},
 		{"a fence", "## Changes\n", "## Changes\n```mermaid\ngraph TD\n```\n", "no code blocks"},
@@ -180,7 +180,7 @@ func TestPlanNumber(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
 		same bool
-	}{{"day", "days", true}, {"Tage", "Tag", true}, {"s", "ms", false}, {"Mb", "MB", false}, {"", "k", false}, {"s", "s", true}} {
+	}{{"day", "days", true}, {"Tage", "Tag", true}, {"s", "ms", false}, {"Mb", "MB", false}, {"", "k", false}, {"€", "€k", false}, {"EUR", "EURk", false}, {"req", "req/s", false}, {"₽", "₽k", false}, {"Woche", "Wochen", true}, {"s", "s", true}} {
 		if sameUnit(c.a, c.b) != c.same {
 			t.Errorf("%q and %q", c.a, c.b)
 		}
