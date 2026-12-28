@@ -2031,8 +2031,8 @@ func (s *Store) RecentEvents(threadID string, types []string, n int) ([]Event, e
 	return out, rows.Err()
 }
 
-// LastActivity is when each open chat of a project last had a message, an answer or a decision, or
-// a turn that started or ended. (A chat's updated also moves when it's renamed or its container starts or stops.)
+// LastActivity is when each open chat of a project last had a message, an answer, an approval that
+// was decided or expired, or a turn that started or ended. (A chat's updated also moves when it's renamed or its container starts or stops.)
 func (s *Store) LastActivity(projectID string) (map[string]int64, error) {
 	latest := func(typ string) string { // (a seek per type: a long turn has thousands of other events)
 		return `ifnull((SELECT ts FROM events WHERE thread_id=t.id AND type='` + typ + `' ORDER BY id DESC LIMIT 1),0)`

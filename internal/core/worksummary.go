@@ -150,7 +150,7 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 		return nil, err
 	}
 	for i := range threads {
-		if t := &threads[i]; !e.isTidy(t) {
+		if t := &threads[i]; !t.Archived && !e.isTidy(t) {
 			p.Updated = max(p.Updated, active[t.ID])
 		}
 	}
