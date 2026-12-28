@@ -16,6 +16,13 @@
     b.setAttribute('aria-busy', 'true');
     console.info('sb-plan ' + JSON.stringify({ t: 'answer', q: +b.dataset.q, a: +b.dataset.a }));
   });
+  // (an answered question keeps its height until the page gets another width)
+  var width = innerWidth;
+  addEventListener('resize', function () {
+    if (innerWidth === width) return;
+    width = innerWidth;
+    document.querySelectorAll('.pp-ask').forEach(function (o) { o.style.minHeight = ''; });
+  });
   window.sbPlan = {
     update: function (page) {
       var next = new DOMParser().parseFromString(page, 'text/html').querySelector('main.pp'), main = document.querySelector('main.pp');
