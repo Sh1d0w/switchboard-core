@@ -25,7 +25,7 @@ const (
 
 // WorkSummary is what GET /work answers.
 type WorkSummary struct {
-	Projects []ProjectSummary `json:"projects"` // those that need the user first, then those being worked on
+	Projects []ProjectSummary `json:"projects"` // those that need the user first, then by being worked on, then the latest
 	Server   ServerSummary    `json:"server"`
 	Now      int64            `json:"now"`
 }

@@ -7,8 +7,8 @@ tags: [concepts, dashboard, desktop, android]
 
 # Dashboard
 
-The **Dashboard** is one page over your projects: those that need you first, then those being
-worked on, then the rest, the latest activity first in each. Open it from the
+The **Dashboard** is one page over your projects, those that need you first. Of those that need
+you, and of the others, the ones being worked on come first, then the latest activity. Open it from the
 sidebar, or with **Ctrl+D**. The apps open on it, with the last project ready behind it.
 **Esc** (Back on Android) or Ctrl+D again goes back to where you were.
 
