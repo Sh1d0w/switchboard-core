@@ -21,8 +21,8 @@ the project. Agents only ever see their own project's artifacts.
 
 | Kind | Shown as |
 |---|---|
-| `markdown` | Formatted text (agents use it only when you ask for Markdown) |
-| `plan` | A structured page built from its text: summary, numbered sections with a contents list, tables, flows, timeline, callouts (plans, specs, proposals, reviews and written reports) |
+| `markdown` | Formatted text: reports, specs, reviews, implementation notes, letters |
+| `plan` | A short page you decide from: in short, answers to pick, one picture, changes, risks, proof ([Plans](#plans)) |
 | `mermaid` | A rendered diagram |
 | `html` | A rendered page, in a sandbox with no network |
 | `code` | Source code |
@@ -41,12 +41,11 @@ One version's content can be at most 2 MB.
 
 ## One document, one copy
 
-Agents make every document for you with Switchboard's templates: a plan, spec, proposal, written
-report or a review of work that has no pull request is a `plan` (the structured page below), a
-page with charts or interaction is `html`, a UI design is a design canvas. They write Markdown
-(kind `markdown`) only when you ask for Markdown or the document is plain prose (a letter, a post,
-release notes), and then that is the only copy. Their chat replies, reports and pull request text
-stay Markdown as before.
+Agents make every document for you with Switchboard's templates: a plan you decide from is a
+`plan` (the short page below), a page with charts or interaction is `html`, a UI design is a
+design canvas, and a document to read (a report, a spec, a review of work that has no pull
+request, notes for a builder, a letter) is `markdown`. Their chat replies, reports and pull
+request text stay Markdown as before.
 
 The artifact is the copy you read, so it's the one they change: every later edit goes to the
 same artifact as a new version. They don't also keep the document as a file such as `PLAN.md`,
@@ -196,33 +195,38 @@ numbered regions the user clicks to comment on (below). A link in a page to anot
 
 ## Plans
 
-A plan is text in a set shape (the built-in `plan-format` skill), which agents also use for specs,
-proposals, reviews and written reports: a title with a few
-`Key: value` lines (status, effort, owner), a **Summary** first, then `##` sections. Switchboard
-turns it into a page you scan rather than read. It opens on what you need first: the title with
-its status and version ("v2 · edited by you" once you've edited it), the plan's facts as tiles,
-the decision it needs from you, and its main flow. Then:
+A plan is what you decide from, at most 300 words. An agent writes it as text in a set shape (the
+built-in `plan-format` skill) and Switchboard builds the page, always in the same order:
 
-- each section is a numbered card you can fold, listed in a contents column that follows your
-  scroll, with a filter box and **Collapse**/**Expand** (on a phone, a sticky bar of section
-  chips, without the filter);
-- tables get pills for status, size and risk, effort totals, sorting and a card view; a short
-  table with sizes shows as numbered steps, a table of more than 8 rows without sizes or states
-  starts folded, and so does a section named Reference, Appendix, Glossary, Fields, Schema or
-  Raw data;
-- fenced blocks become visuals with icons and colours: `stats` (headline numbers with a change),
-  `flow` (steps with arrows, before and after lanes, steps side by side), `steps` (numbered),
-  `timeline` (milestones), `compare` (before and after), `bars`, `layers` (a stack), `cards`,
-  `swatches`, and `diagram`: users, browsers, phones, servers, databases, clouds and agents drawn
-  as pictures with labelled arrows between them;
-- `> [!DECISION]`, `[!RISK]`, `[!QUESTION]`… callouts and task lists with progress.
+1. The title with its status and version, and four facts: effort, pull requests, risk, and what it
+   needs from you.
+2. **In short**: what, why and how, a line each (40 words together).
+3. **Decide**: at most 2 questions, with 2 or 3 answers each as buttons, one marked as recommended.
+4. One **picture**, if it helps: a diagram (up to 6 boxes), a bar chart (up to 6 bars) or a
+   screenshot or mockup with a caption. The image is inside the page, so the plan shows the same
+   picture whenever you open it.
+5. **Changes**: up to 7 rows with the area, the size and the days, then what is left out.
+6. **Risks**: up to 4, each with its guard, and **Proof**: up to 5 checks and what will show each.
+7. A link to the **implementation notes**, for larger work: a separate `markdown` artifact with the
+   steps, files and tests, for whoever builds it.
 
-![A plan page: the title with its status, the fact tiles, the decision and the flow](../assets/plan-page.png)
+A tap on an answer sends the question and your pick to the chat as your message, and the plan keeps
+it: the pick is marked, the others fade, and it can't be sent twice, also from another device. To
+change your mind, say so in the chat. An app older than this shows the answers as text: answer in
+the chat.
 
-When an agent saves a plan that's one wall of text (no sections, no summary first, all prose,
-very long paragraphs, list items or table cells, HTML, a long plan without any visual, a flow line of one step, a mermaid or other diagram code the page can't draw), Switchboard sends it back once with what's wrong and
-the format; a second try is saved as it is. **Show the source** shows the markdown, and editing a
-plan edits the markdown. An older plan renders the same way, as well as its markdown allows.
+![A plan page: the facts, in short, a question with its answers as buttons, a diagram and the changes](../assets/plan-page.png)
+
+**Enforced by the server** when an agent saves a plan: the sections and their limits, 300 words in
+all, the lengths of a change, a box, a title and a caption, no code blocks, links, file paths or
+function names, and an image of at most 1.5 MB and 4096 px a side (PNG, JPEG, GIF or WebP, by its
+contents) that was shown in the agent's chat. A plan over any of them isn't saved: the agent gets
+the counts and cuts it, every time, so you never see the long one. **Left to the agent:** whether
+the words are good, whether a picture is worth having, and when the work is large enough for notes.
+
+**Show the source** shows the text, and editing a plan edits it; your own edits aren't held to the
+limits. A plan whose text isn't in this shape (one from an older server, or an edit that left it)
+shows as formatted Markdown. Mermaid isn't drawn in a plan: it is a kind of its own.
 
 ## Design canvases in the app's real look
 
@@ -265,7 +269,7 @@ a screenshot of it, and a proposal like the product rather than a wireframe.
 
 ![A design canvas built with the website's own CSS, fonts and logo: today's pricing page above, the proposal below](../assets/canvas-real.png)
 
-<!-- source: Sh1d0w/switchboard:src/previewsandbox.cpp (optsIn, themed, themeScript); Sh1d0w/switchboard:src/SandboxView.qml; switchboard-android feature/artifacts/Sandbox.kt (PageTheme, SandboxPages); internal/core/skills/html-artifact.md; internal/core/planpage.go, pages/plan.js, runner/graphic/blocks.js, skills/plan-format.md; internal/core/canvaspage.go, pages/canvas.js, skills/design-canvas.md; runner/designkit.ts; Sh1d0w/switchboard:src/ArtifactPanel.qml (planPage); switchboard-android feature/artifacts/ArtifactKit.kt (planPage) -->
+<!-- source: Sh1d0w/switchboard:src/previewsandbox.cpp (optsIn, themed, themeScript); Sh1d0w/switchboard:src/SandboxView.qml; switchboard-android feature/artifacts/Sandbox.kt (PageTheme, SandboxPages); internal/core/skills/html-artifact.md; internal/core/planparse.go, planpage.go, plananswer.go, pages/plan.js, skills/plan-format.md; internal/core/canvaspage.go, pages/canvas.js, skills/design-canvas.md; runner/designkit.ts; Sh1d0w/switchboard:src/ArtifactPanel.qml (planPage); switchboard-android feature/artifacts/ArtifactKit.kt (planPage) -->
 
 ## Comments on a design canvas
 

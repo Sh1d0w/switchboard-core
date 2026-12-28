@@ -12,39 +12,9 @@ import (
 	"syscall"
 	"testing"
 	"time"
-	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
-
-// SB_PLAN_RENDER=in.md:out.html writes the page for a plan (for looking at it in a browser).
-func TestPlanPageRender(t *testing.T) {
-	io := os.Getenv("SB_PLAN_RENDER")
-	if io == "" {
-		t.Skip("SB_PLAN_RENDER not set")
-	}
-	in, out, _ := strings.Cut(io, ":")
-	b, err := os.ReadFile(in)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(out, []byte(PlanPage("Plan", string(b))), 0o644); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestPlanPageEscapes(t *testing.T) {
-	p := PlanPage("a</title><script>x()</script>", "# T\n\n</script><script>alert(1)</script>")
-	if strings.Count(p, "<script") != 2 || !strings.Contains(p, `\u003c/script\u003e\u003cscript\u003ealert`) || strings.Contains(p, "<title>a</title>") {
-		t.Fatalf("the plan broke out of its frame:\n%s", p[:300])
-	}
-	if p := PlanPageAt("T", "# T", 3, "user"); !strings.Contains(p, `id="sb-plan" data-version="3" data-by="user"></div>`) {
-		t.Error("the page doesn't carry its version and author")
-	}
-	if p := PlanPageAt("T", "# T", 0, "agent\" onload=\"x"); !strings.Contains(p, `id="sb-plan"></div>`) {
-		t.Error("an agent's or an unknown version leaks into the page")
-	}
-}
 
 // SB_CANVAS_RENDER=in.html:out.html checks a canvas source and writes its page.
 func TestCanvasPageRender(t *testing.T) {
@@ -62,65 +32,6 @@ func TestCanvasPageRender(t *testing.T) {
 	}
 	if err := os.WriteFile(out, []byte(expandCanvas(string(b))), 0o644); err != nil {
 		t.Fatal(err)
-	}
-}
-
-// The format's own example passes the checks; a wall of text doesn't, and is sent back once per
-// chat in 15 minutes: sent again, and any other in that while, it's saved as it is.
-func TestPlanGate(t *testing.T) {
-	_, ex, _ := strings.Cut(systemSkills["plan-format"].Body, "````markdown\n")
-	ex, _, _ = strings.Cut(ex, "\n````")
-	if p := planProblems(ex); len(p) != 0 {
-		t.Errorf("the plan-format example fails the checks: %v", p)
-	}
-	wall := "# Plan\n\n## Background\n\n" + strings.Repeat("This is a long sentence about the plan. ", 20) + "\n\n" + strings.Repeat("More of the same, in a second paragraph. ", 20) + "\n\n" + strings.Repeat("And a third one, as long. ", 25) + "\n"
-	if p := planProblems("# Steps\nAdd rate limiting."); len(p) != 0 {
-		t.Errorf("a short plan: %v", p)
-	}
-	if p := planProblems("# Steps\n<div>x</div>"); len(p) != 1 {
-		t.Errorf("a short plan with HTML: %v", p)
-	}
-	p := planProblems(wall)
-	if len(p) != 3 {
-		t.Errorf("a wall of text: %v", p)
-	}
-	e := newTestEngine(t)
-	th := &store.Thread{ID: "th_plan"}
-	if _, err := e.shapeArtifact(th, "plan", wall, ""); err == nil || !strings.Contains(err.Error(), "## Summary") {
-		t.Fatalf("first wall of text: %v", err)
-	}
-	if got, err := e.shapeArtifact(th, "plan", wall, ""); err != nil || got != wall {
-		t.Fatalf("sent again: %v", err)
-	}
-	if _, err := e.shapeArtifact(th, "plan", wall, ""); err != nil {
-		t.Fatalf("refused twice in 15 minutes: %v", err)
-	}
-	e.planRefused.Store(th.ID, time.Now().Add(-planRetry-time.Second))
-	if _, err := e.shapeArtifact(th, "plan", wall, ""); err == nil {
-		t.Fatal("a plan 15 minutes later isn't checked again")
-	}
-	// code is code: HTML in a code span or a fence, or a generic type, is no HTML on the page
-	for _, ok := range []string{"# Steps\nWrap it in `<div class=\"x\">`.", "# Steps\n```tsx\n<Table rows={rows}>\n<div>x</div>\n```", "# Steps\nReturn a Promise<Section> from function A<P>()."} {
-		if p := planProblems(ok); len(p) != 0 {
-			t.Errorf("%q: %v", ok, p)
-		}
-	}
-	// another language: a summary by its heading's word, or by being short
-	ru := "# План\n\n## Резюме\n\n" + strings.Repeat("Коротко. ", 10) + "\n\n## Шаги\n\n| Шаг | Что |\n|---|---|\n| 1 | " + strings.Repeat("слово ", 10) + "|\n\n" + strings.Repeat(strings.Repeat("Ещё одна строка текста. ", 20)+"\n\n", 4) // (each paragraph 480 characters, 900 bytes)
-	if utf8.RuneCountInString(ru) < planShort {
-		t.Fatal("the Russian plan is too short to be checked")
-	}
-	if p := planProblems(ru); len(p) != 0 {
-		t.Errorf("a plan in Russian: %v", p)
-	}
-	if p := planProblems(strings.Replace(ru, "Резюме", "Начало", 1)); len(p) != 0 {
-		t.Errorf("a short first section under another heading: %v", p)
-	}
-	if _, err := e.shapeArtifact(th, "plan", ex, ""); err != nil {
-		t.Fatalf("a good plan: %v", err)
-	}
-	if _, err := e.shapeArtifact(th, "markdown", "", ""); err == nil {
-		t.Fatal("empty content saved")
 	}
 }
 
@@ -357,54 +268,6 @@ func TestCanvasKeptVariants(t *testing.T) {
 	}
 }
 
-// renderPlanJS runs plan.js in node with a stub DOM and returns the HTML it renders for md.
-func renderPlanJS(t *testing.T, md string, env ...string) string {
-	t.Helper()
-	node, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is not installed")
-	}
-	stub := `
-const any = () => new Proxy(function () {}, { get: (t, k) => k === "forEach" ? () => {} : k === Symbol.iterator ? [][Symbol.iterator] : k === "length" ? 0 : any(), apply: () => any(), set: () => true });
-let html = "";
-const root = new Proxy({}, { get: (t, k) => k === "querySelectorAll" ? () => [] : k === "getAttribute" ? (a) => process.env["ATTR_" + a.replace(/-/g, "_")] || null : k === "innerHTML" ? html : any(), set: (t, k, v) => { if (k === "innerHTML") html = v; return true; } });
-globalThis.location = { hash: "" };
-globalThis.document = new Proxy({}, { get: (t, k) => k === "getElementById" ? (id) => id === "sb-plan-src" ? { textContent: process.env.MD } : id === "sb-plan" ? root : any() : any() });
-globalThis.window = globalThis; globalThis.addEventListener = () => {}; globalThis.setTimeout = () => {};
-try { const fs = require("fs"); (0, eval)(fs.readFileSync(process.env.ICONS, "utf8") + "\n" + fs.readFileSync(process.env.BLOCKS, "utf8") + "\n" + fs.readFileSync(process.env.JS, "utf8")); } catch (e) { if (!html) throw e; }
-process.stdout.write(html);
-`
-	cmd := exec.Command(node, "-e", stub)
-	cmd.Env = append(append(os.Environ(), "MD="+md, "JS=pages/plan.js", "ICONS=../../runner/graphic/icons.js", "BLOCKS=../../runner/graphic/blocks.js"), env...) // (as PlanPage puts them)
-	b, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("%v: %s", err, b)
-	}
-	return string(b)
-}
-
-// plan.js itself, run in node with a stub DOM: what it renders for markdown that has tripped it
-// (pills by their column, emphasis markers in a link's address, HTML in the plan).
-func TestPlanJSRenders(t *testing.T) {
-	md := "# P\n\n## Summary\n\n| Item | Risk | Confidence | Impact |\n|---|---|---|---|\n| A | high | high | high |\n| B | low | low | low |\n\n" +
-		"See [the module](https://example.com/pkg/__init__.py) and <script>alert(1)</script> `<b>`.\n"
-	page := renderPlanJS(t, md)
-	for _, want := range []string{
-		`<span class="pill bad">high</span></td><td><span class="pill good">high</span></td><td><span class="pill bad">high</span>`, // (a high risk, confidence, impact)
-		`<span class="pill good">low</span></td><td><span class="pill bad">low</span></td><td><span class="pill good">low</span>`,
-		`href="https://example.com/pkg/__init__.py"`,
-		`&lt;script&gt;`,
-		`<code>&lt;b&gt;</code>`,
-	} {
-		if !strings.Contains(page, want) {
-			t.Errorf("the page lacks %s", want)
-		}
-	}
-	if strings.Contains(page, "<script>") {
-		t.Error("the plan's HTML ran")
-	}
-}
-
 // Second review: comments are no markup (a commented-out artboard, an @import in a CSS comment),
 // framework attributes take their own values, and SVG or <object> loads count as network.
 func TestCanvasCommentsAndAttrs(t *testing.T) {
@@ -436,102 +299,6 @@ func TestCanvasCommentsAndAttrs(t *testing.T) {
 	}
 	if p := checkCanvas(strings.Replace(src, "<button", `<svg><symbol id="icon"><path d="M0 0"/></symbol><use href="#icon"/></svg><button`, 1)); p != "" {
 		t.Errorf("a local <use>: %s", p)
-	}
-}
-
-// The page opens on its lead: title, status and version on one line, the plan's fields as
-// tiles, the decision and the first flow moved up out of their sections (once, escaped); a short
-// table with sizes reads as steps; a long reference table and a reference section start folded.
-func TestPlanJSLead(t *testing.T) {
-	md := "# Export chats\nStatus: Proposed\nSize: M · 2 days\nRisk: Low\nOwner: planner\nRepos: switchboard-core, switchboard, switchboard-android\n\nOne file per chat.\n\n" +
-		"## Summary\n\n- Zipped on the server.\n\n> [!DECISION] Ship <b>B</b>\n> One JSON Lines file per chat plus a manifest.\n\n" +
-		"## Files\n\n```flow\nchat -> events -> manifest.json -> export.zip (new)\n```\n\n" +
-		"## Steps\n\n| # | Step | Size | Risk |\n|---|---|---|---|\n| 1 | Writer for chat lines | S · 1 d | low |\n| 2 | Zip on the server | M · 2–3 d | medium |\n\n" +
-		"## Reference\n\n### Fields\n\n| Field | Meaning |\n|---|---|\n" + strings.Repeat("| id | the chat's id |\n", 12)
-	page := renderPlanJS(t, md, "ATTR_data_version=2", "ATTR_data_by=user")
-	for _, want := range []string{
-		`<div class="line"><h1>Export chats</h1><span class="pill new">Proposed</span><span class="ver">v2 · edited by you</span></div>`,
-		`<div class="meta">Repos switchboard-core, switchboard, switchboard-android</div>`,
-		`<div class="fact"><b>M</b><span>size · 2 days</span></div>`, `<div class="fact"><b class="good">Low</b><span>risk</span></div>`,
-		`<div class="callout lead decision">`, `<div class="k">Decision for you</div>`, `Ship &lt;b&gt;B&lt;/b&gt;`,
-		`<div class="leadflow"><div class="cap">Files</div><div class="chain"><span class="node2">chat</span>`, `<span class="node2 t-new">export.zip</span>`,
-		`<div class="tbl as-steps"`, `<span class="sn">1</span><div class="stx"><b>Writer for chat lines</b><small>1 d</small></div><span class="sr"><span class="pill good">low</span><span class="size s">S</span></span>`,
-		`<details class="fold"><summary>`, `<span>Fields (12 rows)</span><span class="f">folded</span>`,
-		`<section class="card shut" id="reference">`,
-	} {
-		if !strings.Contains(page, want) {
-			t.Errorf("the page lacks %s", want)
-		}
-	}
-	if strings.Count(page, "One JSON Lines file") != 1 || strings.Contains(page, `id="files"`) {
-		t.Error("the decision or the flow stayed in its section (or the section it emptied stayed)")
-	}
-	if strings.Index(page, "callout lead") > strings.Index(page, `<section class="card`) {
-		t.Error("the decision isn't before the sections")
-	}
-	if !strings.Contains(page, `<div class="stot"><span>Total</span><span>3–4 days</span></div>`) {
-		t.Error("the step view lost the effort total")
-	}
-	// a decision paragraph ends where a list starts; an Evidence section starts open
-	dec := renderPlanJS(t, "# P\n\n## Summary\n\n**Decision:** Ship B\n- option one\n\n## Evidence\n\nLogs.\n")
-	if strings.Contains(dec[strings.Index(dec, `class="opener"`):strings.Index(dec, `<section`)], "option one") || !strings.Contains(dec, `<li>option one</li>`) {
-		t.Errorf("the list after a decision moved into the lead: %s", dec)
-	}
-	if !strings.Contains(dec, `<section class="card" id="evidence">`) {
-		t.Errorf("an Evidence section starts shut: %s", dec)
-	}
-	// an older plan without fields, decision or flow: no lead, its sections as they were
-	old := renderPlanJS(t, "# Old plan\n\nSome text.\n\n## Summary\n\n- one\n")
-	if strings.Contains(old, `class="opener"`) || strings.Contains(old, `class="ver"`) || !strings.Contains(old, `<section class="card summary" id="summary">`) {
-		t.Errorf("an older plan changed: %s", old)
-	}
-}
-
-// The visual blocks: each draws its own markup; a steps block with an arrow in a detail stays
-// numbered steps; icons come from the words or a :name:; nothing in a block runs.
-func TestPlanJSBlocks(t *testing.T) {
-	md := "# P\n\n## Summary\n\n```stats\n240 ms | p95 checkout time | -87%\n3 of 5 | Steps shipped\n```\n\n" +
-		"```flow\nToday: Open cart -> Load each item (removed) -> Pay\nProposed: Open cart -> :rocket: Batch-load (new) -> Pay | Save card (optional)\n```\n\n" +
-		"```steps\nReview PR #214 | The loader | you\nTurn on the flag | Settings → Flags → batch | done\n```\n\n" +
-		"```compare\n| Today | Proposed\nQueries | One per item | One per cart\n```\n\n" +
-		"```bars\nItem loads | 1,320 ms | 40 queries\nPricing | 310 ms\n```\n\n" +
-		"```layers\nData | Postgres, Redis <img src=x onerror=alert(1)>\n```\n\n" +
-		"```timeline\nWeek 1 | Loader behind a flag (done) | backend\nWeek 2 | Shadow traffic (now) | backend + QA\n```\n\n" +
-		"```diagram\nuser: Shoppers\nbrowser: Storefront :: shop.example.com\ndatabase: Postgres\n:credit-card: Payments :: card charge\nShoppers -> Storefront : browse\nStorefront --> Postgres : one query\nbrowser -> Payments : pay\n```\n\n" +
-		"```architecture\nCache | Redis\n```\n\n" +
-		// names every object has are no blocks, icons or kinds: the fence is code, the things boxes
-		"```constructor\n<img src=x onerror=alert(2)>\nsecond line\n```\n\n" +
-		"```diagram\nconstructor: Foo\n:constructor: Bar\n__proto__: Baz\ntoString -> valueOf : hasOwnProperty\nFoo -> Bar\n```\n\n" +
-		"## Constructor\n\nThe end.\n"
-	page := renderPlanJS(t, md)
-	for _, want := range []string{
-		`<div class="d up">`,                           // (a time going down is good)
-		`class="lane pc0 old"`, `class="lane pc1 new"`, // (today and proposed)
-		`<div class="node t-removed">`, `<div class="grp par">`, `<div class="node t-optional">`,
-		`<ol class="stepper">`, `<li class="st s-done">`, // (the arrows in a detail are text)
-		`<div class="ch b">`, `<div class="cx b">One per cart</div>`,
-		`<i style="width:100%">`, `<i style="width:23%">`, // (310 of 1,320)
-		`<div class="layers">`, `&lt;img src=x onerror=alert(1)&gt;`,
-		`<div class="diagram" id="sbd1" data-edges="[[0,1,0,0],[1,2,1,0],[1,3,0,0]]">`, `class="dn k-user pc0"`, `class="dn k-browser pc1"`, // (--> is dashed)
-		`<span class="dl" data-k="1">one query</span>`, `<span class="dl" data-k="2">pay</span>`, `<small>card charge</small>`, // (an icon thing; an arrow by kind)
-		`<span>Cache</span></div><div class="lp"><span class="part">`, // (architecture without arrows: layers)
-		"<pre><code>&lt;img src=x onerror=alert(2)&gt;\nsecond line</code></pre>",
-		`id="sbd2" data-edges="[[3,4,0,0],[0,1,0,0]]"`, `class="dn k-thing pc0"`, `<span class="dl" data-k="0">hasOwnProperty</span>`,
-		`<section class="card" id="constructor">`, `The end.`, // (the page goes on after them)
-		`<div class="timeline row" style="--n:2">`, `<div class="tl s-done">`, `<div class="tl s-now">`, `<span class="who pc`,
-	} {
-		if !strings.Contains(page, want) {
-			t.Errorf("the page lacks %s", want)
-		}
-	}
-	if !strings.Contains(page, `<path d="M12 15v5s3.03-.55 4-2`) { // (:rocket:)
-		t.Error("a named icon isn't drawn")
-	}
-	if strings.Contains(page, "<img") {
-		t.Error("the plan's HTML ran")
-	}
-	if strings.Contains(page, "native code") || strings.Contains(page, "[object") {
-		t.Error("something every object has was drawn as a block, an icon or a kind")
 	}
 }
 
@@ -615,68 +382,6 @@ const m = SBB.placeLabels(many);
 if (!m.bad.length) out.push("many: bad " + JSON.stringify(m.bad));
 process.stdout.write(out.length ? out.join("\n") : "ok");
 `
-
-// The gate's block checks: a flow line of one step, a diagram fence the page shows as code, and
-// a long plan without a visual.
-func TestPlanBlockProblems(t *testing.T) {
-	if p := planBlockProblems("```flow\nRelease: build -> upload\nRollout: status / halt / resume\n```"); len(p) != 1 || !strings.Contains(p[0], "1 flow line") {
-		t.Errorf("a one-step lane: %v", p)
-	}
-	if p := planBlockProblems("```steps\nReview | the PR | you\nShip | Settings -> Flags | me\n```"); len(p) != 0 {
-		t.Errorf("numbered steps with an arrow in a detail: %v", p)
-	}
-	if p := planBlockProblems("```mermaid\ngraph TD; A-->B\n```"); len(p) != 1 || !strings.Contains(p[0], "```mermaid") {
-		t.Errorf("mermaid: %v", p)
-	}
-	long := "# P\n\n## Summary\n\n- a\n\n" + strings.Repeat("| a | b |\n|---|---|\n| one | two |\n\n", 300)
-	if p := planBlockProblems(long); len(p) != 1 || !strings.Contains(p[0], "no visual block") {
-		t.Errorf("a long plan without a visual: %v", p)
-	}
-	if p := planBlockProblems(strings.Replace(long, "# P", "# Research notes: checkout", 1)); len(p) != 0 {
-		t.Errorf("evidence notes without a visual: %v", p)
-	}
-	if p := planBlockProblems(long + "```bars\nA | 1\n```\n"); len(p) != 0 {
-		t.Errorf("a long plan with bars: %v", p)
-	}
-	// a diagram's arrows go inside its fence; an arrow in a thing's detail isn't one
-	outside := "```diagram\nbrowser: Cart\ndatabase: Items :: 40 trips -> 1\n```\nbrowser -> database : load\n"
-	if p := planBlockProblems(outside); len(p) != 1 || !strings.Contains(p[0], "1 diagram block(s) without arrows") {
-		t.Errorf("a diagram with its arrows outside the fence: %v", p)
-	}
-	if p := planBlockProblems("```diagram\nbrowser: Cart\ndatabase: Items\nbrowser -> database : load\n```\n"); len(p) != 0 {
-		t.Errorf("a diagram with an arrow by kind: %v", p)
-	}
-	// every arrow blocks.js draws counts ("..>" too); an architecture block with kinds is a diagram
-	if p := planBlockProblems("```diagram\nbrowser: Cart\ndatabase: Items\nCart ..> Items : later\n```\n"); len(p) != 0 {
-		t.Errorf("a diagram with a dotted arrow: %v", p)
-	}
-	if p := planBlockProblems("```architecture\nbrowser: Cart\ndatabase: Items\n```\n"); len(p) != 1 || !strings.Contains(p[0], "1 diagram block(s) without arrows") {
-		t.Errorf("an architecture of kinds without arrows: %v", p)
-	}
-	if p := planBlockProblems("```architecture\nData | Postgres, Redis\nApp | API, Workers\n```\n"); len(p) != 0 {
-		t.Errorf("an architecture of layers: %v", p)
-	}
-}
-
-// Second review: <br> in a table cell and uppercase tags are HTML; a ~~~ fence is code; the
-// first section is measured by its own heading, not a ### before it.
-func TestPlanGateEdges(t *testing.T) {
-	for _, bad := range []string{"# P\n| a | one<br>two |", "# P\n| a | one<BR/>two |"} {
-		if p := planProblems(bad); len(p) != 1 {
-			t.Errorf("%q: %v", bad, p)
-		}
-	}
-	if p := planProblems("# P\nReplace the <Table> component with <DataGrid>; wrap in <Section> and <P>."); len(p) != 0 {
-		t.Errorf("component names in prose: %v", p)
-	}
-	if p := planProblems("# P\n~~~html\n<div>x</div>\n~~~\n"); len(p) != 0 {
-		t.Errorf("a ~~~ fence: %v", p)
-	}
-	md := "# P\n\n### Notes\n\nshort\n\n## Notes\n\n" + strings.Repeat("Long. ", 200) + "\n\n## Next\n\nx"
-	if planShortFirst(md) {
-		t.Error("the first ## section is long, but a ### before it was measured")
-	}
-}
 
 // A canvas page built by an older server gets this build's chrome when it's read: the artboards,
 // the design and the rest stay byte for byte; anything else comes back as it is.

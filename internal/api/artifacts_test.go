@@ -13,6 +13,8 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
+const apiPlan = "# Plan\nStatus: Draft\nEffort: 1 day · PRs: 1 · Risk: low\n\n## In short\nWhat: a\nWhy: b\nHow: c\n\n## Decide\n? Ship it?\n- Yes (recommended) :: Soon.\n- No :: Later.\n\n## Changes\nCore | One | S · 1 d\n\n## Proof\nIt runs | screenshot\n"
+
 func TestArtifactBrowseAndDelete(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "db"))
@@ -33,7 +35,7 @@ func TestArtifactBrowseAndDelete(t *testing.T) {
 		}
 		return a.ID
 	}
-	plan := mk("p1", "plan", "Rollout plan", "Ship the GATEWAY first")
+	plan := mk("p1", "plan", "Rollout plan", apiPlan+"The GATEWAY ships first | recording\n")
 	notes := mk("p1", "markdown", "Notes", "misc")
 	spec := mk("p1", "markdown", "Spec", "gateway spec")
 	foreign := mk("p2", "plan", "Other", "gateway")
@@ -85,7 +87,8 @@ func TestArtifactBrowseAndDelete(t *testing.T) {
 	if code, out := do(t, h, "GET", "/api/v1/artifacts/"+plan, "", ""); code != 200 || !strings.Contains(fmt.Sprint(out["page"]), "<html") {
 		t.Errorf("GET a plan: %d page %.40v", code, out["page"])
 	}
-	if code, out := do(t, h, "PUT", "/api/v1/artifacts/"+plan, "", `{"content":"# Rollout\n\nEdited.","base_version":1}`); code != 200 || !strings.Contains(fmt.Sprint(out["page"]), "Edited.") {
+	edit, _ := json.Marshal(map[string]any{"content": strings.Replace(apiPlan, "What: a", "What: Edited.", 1), "base_version": 1})
+	if code, out := do(t, h, "PUT", "/api/v1/artifacts/"+plan, "", string(edit)); code != 200 || !strings.Contains(fmt.Sprint(out["page"]), "Edited.") {
 		t.Errorf("PUT a plan: %d page %.40v", code, out["page"])
 	}
 	// a design canvas an older server built is read with this server's bar and script; what is
@@ -261,5 +264,91 @@ func TestCanvasSentWithItsDefinitionsOnce(t *testing.T) {
 	}
 	if ar, err := st.Artifact(a.ID, 0); err != nil || ar.Version != 4 {
 		t.Errorf("a refused save made a version: %v", err)
+	}
+}
+
+// A plan's page has answer buttons for an app that sends the pick (level 5), and only on the
+// newest version; the pick is one message and one new version, and a second tap is a 409.
+func TestPlanAnswerRoute(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	e, err := core.New(core.Config{DataDir: dir, RunDir: filepath.Join(dir, "run"), UID: os.Getuid(), GID: os.Getgid()}, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	h := New(e, "https://box.example.ts.net", nil)
+	p := &store.Project{Name: "p"}
+	if err := st.CreateProject(p); err != nil {
+		t.Fatal(err)
+	}
+	th := &store.Thread{ProjectID: p.ID, Kind: "chat", Title: "chat"}
+	if err := st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	ar := &store.Artifact{ProjectID: p.ID, ThreadID: th.ID, Kind: "plan", Title: "Plan", Author: th.ID, Content: apiPlan}
+	if err := st.CreateArtifact(ar); err != nil {
+		t.Fatal(err)
+	}
+	old := &store.Artifact{ProjectID: p.ID, ThreadID: th.ID, Kind: "plan", Title: "Old", Content: "# Old\n\n## Summary\n- x"}
+	if err := st.CreateArtifact(old); err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, level, body string) (int, map[string]any) {
+		t.Helper()
+		r := httptest.NewRequest(method, "/api/v1/artifacts/"+path, strings.NewReader(body))
+		if level != "" {
+			r.Header.Set(ClientAPIHeader, level)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		var out map[string]any
+		_ = json.Unmarshal(rec.Body.Bytes(), &out)
+		return rec.Code, out
+	}
+	buttons := func(m map[string]any) int {
+		page, _ := m["page"].(string)
+		if page == "" {
+			t.Error("no page")
+		}
+		return strings.Count(page, "<button")
+	}
+	for level, want := range map[string]int{"": 0, "4": 0, "5": 2, "6": 2} {
+		if _, m := do("GET", ar.ID, level, ""); buttons(m) != want {
+			t.Errorf("level %q: %d buttons, want %d", level, buttons(m), want)
+		}
+	}
+	if _, m := do("GET", old.ID, "5", ""); m["page"] != nil || m["content"] == nil {
+		t.Errorf("a plan in another shape: %v", m)
+	}
+	pick := fmt.Sprintf(`{"version":1,"q":0,"a":1,"thread_id":%q}`, th.ID)
+	if code, _ := do("POST", ar.ID+"/answer", "5", `{"version":1,"q":0,"a":1,"thread_id":"t_other"}`); code != 400 {
+		t.Errorf("another chat: %d", code)
+	}
+	code, m := do("POST", ar.ID+"/answer", "5", pick)
+	if code != 200 || m["version"] != float64(2) || buttons(m) != 0 || !strings.Contains(m["content"].(string), "\n= No\n") {
+		t.Fatalf("answer: %d %v", code, m)
+	}
+	if code, _ := do("POST", ar.ID+"/answer", "5", pick); code != 409 {
+		t.Errorf("a second tap: %d", code)
+	}
+	if _, m := do("GET", ar.ID+"?version=1", "5", ""); buttons(m) != 0 {
+		t.Error("an older version has buttons")
+	}
+	sent := 0
+	_ = st.ThreadEvents(th.ID, store.EventsQuery{}, func(evs []store.Event) error {
+		for _, ev := range evs {
+			if ev.Type == "user_message" {
+				sent++
+			}
+		}
+		return nil
+	})
+	if sent != 1 {
+		t.Errorf("%d messages sent", sent)
 	}
 }

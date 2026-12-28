@@ -62,7 +62,7 @@ Run what the project runs: build, linters/vet, tests for the touched packages (w
 ## 5. Write the review — comment on the PR
 
 If the target is a pull request (or a branch of one), post the review as a **comment on that PR** with `switchboard_comment_pull_request` (markdown). Put the full findings, the verdict and the verified list in that comment. Do NOT create an artifact just for the review when the PR exists.
-If the target has no pull request, save it as an artifact of kind `plan` (`switchboard_artifact_create`) in the second shape below. A later round updates that artifact (`switchboard_artifact_update`), never a new copy.
+If the target has no pull request, save it as an artifact of kind `markdown` (`switchboard_artifact_create`) in the second shape below. A later round updates that artifact (`switchboard_artifact_update`), never a new copy.
 
 Structure of a PR comment (markdown):
 
@@ -86,14 +86,13 @@ Request changes — one line why.
 - Related functionality checked: <each item, with path:line or "none found">
 ```
 
-Structure of an artifact (no pull request): a title, then `## Summary` first with the verdict as a callout (instead of `## Verdict`) and the count per severity, then the same sections:
+Structure of an artifact (no pull request): a title, then `## Summary` first with the verdict in bold (instead of `## Verdict`) and the count per severity, then the same sections:
 
 ```markdown
 # Review: <what you reviewed>
 
 ## Summary
-> [!DECISION] Request changes
-> One line why.
+**Request changes** — one line why.
 
 - Findings: 1 blocker, 0 major, 0 minor, 0 nits
 
