@@ -833,7 +833,7 @@ The download cache is `<cache dir>/attachments` (owner-only permissions). Files 
 
 - One request at a time, the first one without a `Range` (or `bytes=<length>-` to go on from a partial copy). When the player needs bytes far from where the transfer is (a jump ahead, a file with its index at the end), the app drops that request and asks for `bytes=<there>-`; what is still missing before that comes afterwards.
 - The size comes from `Content-Length` or `Content-Range`. An answer without one, or a `200` to a `Range` request, means the file arrives whole, from its start.
-- A dropped connection is retried after 1, 2, 5 and 10 s, counted again from each try that brought bytes; an HTTP error is final. The player shows what it has meanwhile.
+- A dropped connection is retried after 1, 2, 5 and 10 s, counted again from each try that brought bytes; an HTTP error is final. The player shows what it has meanwhile, and also once the rest won't come: only when it runs out does it stop, say why, and offer another try, which goes on from the partial copy.
 - When the player runs out of bytes, playback holds with a spinner until about 2 s more are here, then goes on by itself.
 - A partial copy with a gap in it is never taken for a resumable one: only its first unbroken part is kept (`<sha>….part`). The file gets its name in the cache once all of it is there.
 
