@@ -46,6 +46,7 @@ func startedConsult(t *testing.T, e *Engine, out string) *store.Thread {
 
 func TestRequestConsult(t *testing.T) {
 	e, opus, _, agent := consultSetup(t)
+	e.consultSeams = &consultSeams{start: func(string) {}} // (no container: a real start fails and ends the consult)
 	out, err := requestConsultAt(t, e, agent, nil, "Review my uncommitted changes: load the code-review skill and go wide", "")
 	if err != nil {
 		t.Fatal(err)
@@ -181,6 +182,7 @@ func TestRequestConsultCaps(t *testing.T) {
 // and the record write hold one per-chat lock, so the second caller sees the first's consult.
 func TestRequestConsultCapRace(t *testing.T) {
 	e, _, _, agent := consultSetup(t)
+	e.consultSeams = &consultSeams{start: func(string) {}} // (no container: a real start fails and ends the consult)
 	asker, _ := e.st.Thread(agent.ID)
 	rt := &threadRT{id: agent.ID, ch: make(chan struct{})}
 	const calls = 4

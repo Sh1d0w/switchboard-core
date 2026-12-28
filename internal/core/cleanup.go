@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -129,7 +130,7 @@ func RemoveTree(dir, image string) error {
 	if _, derr := docker(ctx, "run", "--rm", "--pull=never", "--network", "none", "--user", "0:0",
 		"--cap-drop", "ALL", "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges",
 		"--label", "switchboard=1", "-v", dir+":/x", image, "sh", "-c", "rm -rf /x/* /x/.[!.]* /x/..?*"); derr != nil {
-		return err
+		return fmt.Errorf("%w (nor could a container: %v)", err, derr)
 	}
 	return os.RemoveAll(dir)
 }
