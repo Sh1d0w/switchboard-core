@@ -2325,7 +2325,7 @@ These are part of the desktop app, not of the contract:
 
 - Setting up a server or a pool machine over SSH, and starting a server on this computer (`swbctl setup --json`, read by `HostSetup` and `SetupProgress.qml`).
 - Getting and checking the pinned `swbctl` (`Swbctl`), and **Update server** with it (`swbctl release fetch`, then the uploads).
-- Keyboard shortcuts (desktop): Ctrl+E switcher (coordinators and agents at work, every project), Ctrl+P the open project's and chat's actions, Ctrl+D Dashboard, Ctrl+O Operator, Ctrl+A Automations (select all in a text field), Ctrl+M Settings › Machines (owner), Ctrl+, Settings, Ctrl+? or F1 help, Esc close, Ctrl+Q quit. No other window keys. In a dialog Tab goes round its controls, Up/Down move through a list and Esc closes it ([Keyboard shortcuts](keyboard-shortcuts.md#in-a-dialog)).
+- Keyboard shortcuts (desktop): Ctrl+E switcher (coordinators and agents at work, every project), Ctrl+P the open project's and chat's actions, Ctrl+D Dashboard, Ctrl+O Operator, Ctrl+A Automations (select all in a text field), Ctrl+M Settings › Machines (owner), Ctrl+, Settings, Ctrl+? or F1 help, Esc close or back, Ctrl+Q quit. No other window keys. Settings and Automations are pages over the current view, not dialogs: Esc goes back to it. In a dialog Tab goes round its controls, Up/Down move through a list and Esc closes it ([Keyboard shortcuts](keyboard-shortcuts.md#in-a-dialog)).
 
 <!-- source: Sh1d0w/switchboard:src/hostsetup.h; Sh1d0w/switchboard:src/swbctl.h; Sh1d0w/switchboard:src/Welcome.qml:131-157, 221-239; Sh1d0w/switchboard:src/Main.qml:61-95; Sh1d0w/switchboard:src/HelpOverlay.qml:32-40 -->
 

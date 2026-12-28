@@ -7,9 +7,11 @@ tags: [reference, settings]
 
 This page lists every setting you can change in Switchboard: for the whole server, for a project, a model, a machine and a single chat, plus the few that live only in the desktop app. For each one you get its default, where to change it in the app, and the API field or `swbctl` flag. The last section lists the built-in values (timeouts, limits, sizes) that you can't change but that shape how Switchboard behaves. The `swbctl serve` command-line flags, such as `-idle-stop`, are on the [environment page](./environment.md).
 
-In the app, **Settings** (Ctrl+,) is a panel with its sections listed on the left, in two groups: **Agents** (Models, Connections, Web search, Chat, Notifications) and **Server** (Server, Machines, Backups, Usage, Export). The open section is on the right, with its own scroll; Esc or the close button in its corner closes the panel. **Connections** has three parts, picked at its top: Git hosts, Connected tools and Repositories. **Project settings** opens from the gear in a project chat's header (Ctrl+,) and is laid out the same way; see [Project settings](#project-settings).
+In the app, **Settings** (Ctrl+,) is a page in the main area, over the view that was open, with its sections listed on the left, in two groups: **Agents** (Models, Connections, Operator, Web search, Chat, Archived chats, Notifications) and **Server** (Server, Security, Machines, Docker & devices, Backups, Usage, Export). The open section is on the right, with its own scroll; Esc goes back to the view underneath (while a pairing code shows, press it twice). **Connections** has three parts, picked at its top: Git hosts, Connected tools and Repositories. **Project settings** opens from the gear in a project chat's header (or Ctrl+P → Project settings), as a dialog over the window laid out the same way; see [Project settings](#project-settings).
 
-<!-- source: Sh1d0w/switchboard:src/Settings.qml:15-44, Sh1d0w/switchboard:src/ChatPane.qml:155 -->
+<!-- source: Sh1d0w/switchboard:src/Settings.qml (sections, pressEscape), Sh1d0w/switchboard:src/Main.qml (over, cover, uncover), Sh1d0w/switchboard:src/ChatPane.qml (gearBtn), Sh1d0w/switchboard:src/ProjectDialog.qml -->
+
+<!-- screenshot needed: Settings as a main-area page (Models, Connections, Usage, Server, Chat, Web search); settings-*.png and websearch-settings.png show the old dialog -->
 
 ## Server-wide settings
 

@@ -47,11 +47,11 @@ Press **+** beside *Projects* in the sidebar.
 
 ![Project settings: name, repositories, bootstrap script, start hook, variables](../assets/project-settings.png)
 
-<!-- screenshot needed: the New project panel (sections on the left, General open); project-settings.png shows the old single-column dialog -->
+<!-- screenshot needed: the New project dialog (sections on the left, General open); project-settings.png shows the old single-column dialog -->
 
-It's a panel like Settings, with its sections on the left. The first one, **General**, is all
+It's a dialog laid out like Settings, with its sections on the left. The first one, **General**, is all
 you need to start: only the name is required, and the rest can wait until later (Ctrl+P → Project settings opens
-the same panel for an existing project).
+the same dialog for an existing project).
 
 | Section | Field | What it does |
 |---|---|---|

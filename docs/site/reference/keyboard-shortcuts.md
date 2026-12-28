@@ -8,7 +8,7 @@ tags: [reference, app, keyboard]
 # Keyboard shortcuts
 
 Press **Ctrl+?** (Ctrl+Shift+/ on a US layout) or **F1** in the app to see the main shortcuts.
-This page lists all of them, including the ones that work only in a panel or dialog.
+This page lists all of them, including the ones that work only in one page or in a dialog.
 
 ![The keyboard help overlay (Ctrl+? or F1)](../assets/keyboard-help.png)
 
@@ -27,17 +27,22 @@ model) is a button, or a row in **Ctrl+P**.
 | **Ctrl+M** | Settings › Machines (the server's owner only) |
 | **Ctrl+,** | Settings (models, connections, usage, server, machines, chat) |
 | **Ctrl+?** (Ctrl+Shift+/) or **F1** | Show or hide the keyboard help |
-| **Esc** | Close the help, the image viewer, the open artifact or the Dashboard (when no dialog is open); dialogs close with Esc too |
+| **Esc** | Close the help, the image viewer, the open artifact or the Dashboard (when no dialog is open); go back from Settings or Automations to the view underneath; dialogs close with Esc too |
 | **Ctrl+Q** | Quit |
 
 Ctrl+E and Ctrl+P work while you type; pressed again they close. Ctrl+D, Ctrl+O, Ctrl+M and
 Ctrl+, wait while a dialog or menu is open.
 
+Settings and Automations are pages in the main area, over the view that was open, not dialogs.
+**Esc** asks once before it leaves unsaved changes in Automations or a pairing code showing in
+Settings; press it again within 4 seconds to leave. Unsaved changes also keep Automations open
+when you press Ctrl+, or Ctrl+M.
+
 <!-- source: Sh1d0w/switchboard:src/Main.qml (the window's Shortcuts); Sh1d0w/switchboard:src/ChatSwitcher.qml; Sh1d0w/switchboard:src/ProjectActions.qml; Sh1d0w/switchboard:src/HelpOverlay.qml -->
 
 ## In a dialog
 
-Settings, Memory, Pull requests, a confirmation: everything that opens over the window takes
+Project settings, Memory, Pull requests, a confirmation: everything that opens over the window takes
 the keyboard while it is open. A ring marks the control you are on once you use the keyboard,
 and closing a dialog gives the keyboard back to what opened it.
 
@@ -179,7 +184,7 @@ Not while you type in the note field, except **Esc** and **Ctrl+Enter**. See
 | **↑** / **↓** | Move through the list (from the search box, into the list) |
 | **Space** | Switch the focused automation on or off |
 | **Delete** | Arm delete; **Delete** again confirms |
-| **Esc** | Close the ⋯ menu; else close (with unsaved changes, the first Esc asks to discard) |
+| **Esc** | Close the ⋯ menu; else go back to the view underneath (with unsaved changes, the first Esc asks to discard) |
 | **↑** / **↓**, mouse wheel | In the time field: minutes by 1 / by 5 |
 
 <!-- source: Sh1d0w/switchboard:src/AutomationsBrowser.qml, Sh1d0w/switchboard:src/TimeField.qml -->
