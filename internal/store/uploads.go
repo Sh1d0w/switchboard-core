@@ -419,24 +419,29 @@ func backfillBlobRefs(tx *sql.Tx) (int64, error) {
 
 const backfillPage = 1000
 
-// GrantUpload lets a chat's runner fetch a file another chat of the project holds: one
-// agent handing the user's file on with a task or message (core: handFiles).
-func (s *Store) GrantUpload(threadID, sha, name string) error {
-	if !ValidBlobSHA(sha) {
-		return fmt.Errorf("bad file id")
-	}
+// GrantUpload lets a chat's runner fetch files another chat of the project, or Operator, holds
+// (core: handFiles, opGrantFiles): all of them or none.
+func (s *Store) GrantUpload(threadID string, files ...Attachment) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// (only for a chat that still exists: a row for one deleted meanwhile would keep the blob)
-	res, err := s.db.Exec(`INSERT INTO uploads(thread_id,sha,name,created,sent) SELECT ?,?,?,?,1 WHERE EXISTS(SELECT 1 FROM threads WHERE id=?)
-		ON CONFLICT(thread_id,sha) DO UPDATE SET sent=1`, threadID, sha, name, now(), threadID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("no chat %s", threadID)
-	}
-	return nil
+	return s.inTx(func(tx *sql.Tx) error {
+		for _, f := range files {
+			if !ValidBlobSHA(f.SHA) {
+				return fmt.Errorf("bad file id")
+			}
+			// (only for a chat that still exists: a row for one deleted meanwhile would keep the blob)
+			res, err := tx.Exec(`INSERT INTO uploads(thread_id,sha,name,created,sent) SELECT ?1,?2,?3,?4,1
+				WHERE EXISTS(SELECT 1 FROM threads WHERE id=?1) AND EXISTS(SELECT 1 FROM blobs WHERE sha=?2)
+				ON CONFLICT(thread_id,sha) DO UPDATE SET sent=1`, threadID, f.SHA, f.Name, now())
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return fmt.Errorf("no chat %s, or the file %s is gone", threadID, f.Name)
+			}
+		}
+		return nil
+	})
 }
 
 // RecentUserFiles: the files of the user's latest message with files among the last three

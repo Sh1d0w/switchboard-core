@@ -296,6 +296,82 @@ func TestOperatorContextTooSmall(t *testing.T) {
 	if f := opFinished(t, s.events(t, c.ID)); !strings.Contains(fmt.Sprint(f.p["note"]), "too small for Operator") || len(s.fake.requests()) != 0 {
 		t.Errorf("ended %v after %d requests", f.p, len(s.fake.requests()))
 	}
+	// just enough for a short message, not for a long one
+	least := estimateTokensText(s.e.opSystem()) + opToolsTokens() + 200
+	if err := s.e.st.SetModelContext(s.model, int(least)*4/3+1); err != nil {
+		t.Fatal(err)
+	}
+	c = s.conv(t, "")
+	s.sendFiles(t, c.ID, "hello")
+	if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "done" {
+		t.Errorf("a short message ended %v", f.p)
+	}
+	c = s.conv(t, "")
+	s.sendFiles(t, c.ID, strings.Repeat("a long message ", 200))
+	if f := opFinished(t, s.events(t, c.ID)); !strings.Contains(fmt.Sprint(f.p["note"]), "too small for Operator") {
+		t.Errorf("a long message ended %v", f.p)
+	}
+}
+
+// A full page of prose still fits a 16k context.
+func TestOperatorPageFitsSmallContext(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	if err := s.e.st.SetModelContext(s.model, 16384); err != nil {
+		t.Fatal(err)
+	}
+	c := s.conv(t, "")
+	a := s.attach(t, c.ID, "report.txt", []byte(strings.Repeat("The harbour master of the north berth reviews the plan each morning, and tells the crane crew where to start. ", 400)))
+	s.fake.script(opStep{calls: []opFakeCall{opCallOf("read_file", map[string]any{"file": "report.txt"})}}, opStep{text: "Read."})
+	s.sendFiles(t, c.ID, "sum it up", a)
+	if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "done" || !strings.Contains(s.lastRequest(t), "The harbour master") {
+		t.Errorf("ended %v", f.p)
+	}
+}
+
+// An empty conversation an app left behind goes; one with a file waiting, or sent to, stays.
+func TestOperatorEmptyConversationsSwept(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	empty, waiting, sent := s.conv(t, ""), s.conv(t, ""), s.conv(t, "")
+	s.attach(t, waiting.ID, "a.txt", []byte("a"))
+	s.sendFiles(t, sent.ID, "hello")
+	if ids, err := s.e.st.OpDrafts(time.Hour); err != nil || len(ids) != 0 {
+		t.Fatalf("made just now: %v %v", ids, err)
+	}
+	if ids, err := s.e.st.OpDrafts(-time.Second); err != nil || !slices.Equal(ids, []string{empty.ID}) { // (as if a day passed)
+		t.Errorf("%v %v, want %s", ids, err, empty.ID)
+	}
+}
+
+// A file sent again under another name keeps its first: what the user sees and the model finds.
+func TestOperatorSameFileKeepsItsName(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	c := s.conv(t, "")
+	s.sendFiles(t, c.ID, "one", s.attach(t, c.ID, "a.txt", []byte("same")))
+	s.sendFiles(t, c.ID, "two", s.attach(t, c.ID, "b.txt", []byte("same")))
+	if f, err := s.e.opFile(c.ID, "a.txt"); err != nil || f.Name != "a.txt" {
+		t.Errorf("%+v %v", f, err)
+	}
+	for _, ev := range opOf(s.events(t, c.ID), "user_message") {
+		if !strings.Contains(ev.raw, `"a.txt"`) {
+			t.Errorf("the transcript: %s", ev.raw)
+		}
+	}
+}
+
+// A card's files are given all together or not at all.
+func TestOperatorGrantsAllFilesOrNone(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	a := s.attach(t, s.conv(t, "").ID, "a.txt", []byte("a"))
+	chat := &store.Thread{ProjectID: s.p.ID, Kind: "chat"}
+	if err := s.e.st.CreateThread(chat); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.e.st.GrantUpload(chat.ID, a, store.Attachment{SHA: strings.Repeat("f", 64), Name: "gone.txt"}); err == nil || s.e.st.SentAttachment(chat.ID, a.SHA) {
+		t.Errorf("granted with a missing file: %v", err)
+	}
+	if err := s.e.st.GrantUpload(chat.ID, a); err != nil || !s.e.st.SentAttachment(chat.ID, a.SHA) {
+		t.Errorf("not granted: %v", err)
+	}
 }
 
 func TestOperatorOverContext(t *testing.T) {
@@ -310,6 +386,7 @@ func TestOperatorOverContext(t *testing.T) {
 		"Invalid input: image exceeds the 20 MB limit":                                         false,
 		"Input tokens exceed the configured limit of 272000 tokens":                            true,
 		"This model's maximum prompt length is 131072 but the request contains 200000 tokens.": true,
+		"messages.0: input text is far too long a word for this field":                         false,
 		"max_tokens is too large":                                                              false,
 	} {
 		if opOverContext(&llm.HTTPError{Status: 400, Message: msg}) != over {

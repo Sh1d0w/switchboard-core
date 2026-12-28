@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -75,6 +76,20 @@ func (e *Engine) DropOperatorAttachment(id, sha string) error {
 		return err
 	}
 	return e.dropUpload(id, sha)
+}
+
+// sweepOperatorDrafts deletes the conversations an app made for files, never sent to, and didn't
+// come back to delete.
+func (e *Engine) sweepOperatorDrafts() {
+	ids, err := e.st.OpDrafts(unsentUpload)
+	if err != nil {
+		log.Printf("sweeping Operator's empty conversations: %v", err)
+	}
+	for _, id := range ids {
+		if err := e.DeleteOperatorConversation(id); err != nil {
+			log.Printf("sweeping Operator's empty conversation %s: %v", id, err)
+		}
+	}
 }
 
 // What Operator can do with a file.
@@ -208,7 +223,8 @@ func opReadFile(c *opCallCtx, a opArgs) opResult {
 		res.err = fmt.Errorf("%q couldn't be read: %w", f.Name, err)
 		return res
 	}
-	// (masked whole, before a page is cut out of it: a page's edge can't leave part of a secret)
+	// (masked whole, before a page is cut out of it: a page's edge can't leave part of a secret;
+	// and for each page again: a secret saved since the last one counts too)
 	text = c.t.clean(stripHidden(text))
 	if cut {
 		text = strings.ToValidUTF8(text[:max(0, len(text)-opFileOverlap)], "")
@@ -435,11 +451,11 @@ func (e *Engine) opGrantFiles(threadID string, files []opCardFile) ([]store.Atta
 		if err != nil {
 			return nil, fmt.Errorf("the file %s is gone", f.Name)
 		}
-		if err := e.st.GrantUpload(threadID, f.SHA, f.Name); err != nil {
-			return nil, err
-		}
 		w, h := e.imageSize(f.SHA)
 		out = append(out, store.Attachment{SHA: f.SHA, Name: f.Name, Mime: b.Mime, Size: b.Size, W: w, H: h, Preview: e.previewOf(f.SHA, f.Name, false)})
+	}
+	if err := e.st.GrantUpload(threadID, out...); err != nil {
+		return nil, err
 	}
 	return out, nil
 }

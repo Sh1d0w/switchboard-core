@@ -7,6 +7,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ---------- Operator: the assistant built into the server (core/operator.go) ----------
@@ -134,6 +135,14 @@ func (s *Store) OpConversation(id string) (*OpConversation, error) {
 // OpConversations are the newest conversations, at most limit.
 func (s *Store) OpConversations(limit int) ([]OpConversation, error) {
 	return s.opConversations(`SELECT `+opConvCols+` FROM op_conversations ORDER BY updated DESC, created DESC LIMIT ?`, limit)
+}
+
+// OpDrafts are the conversations made longer ago than age that hold nothing: no message was sent
+// to them, and no file waits.
+func (s *Store) OpDrafts(age time.Duration) ([]string, error) {
+	return s.opConvIDs(`SELECT id FROM op_conversations c WHERE scope='' AND title='' AND running=0 AND created<?
+		AND NOT EXISTS(SELECT 1 FROM uploads WHERE thread_id=c.id) AND NOT EXISTS(SELECT 1 FROM pending_uploads WHERE thread_id=c.id)
+		AND NOT EXISTS(SELECT 1 FROM op_queue WHERE conversation_id=c.id) AND NOT EXISTS(SELECT 1 FROM op_messages WHERE conversation_id=c.id)`, now()-age.Milliseconds())
 }
 
 // OpRunningConversations are the conversations a turn was running in.
@@ -460,7 +469,8 @@ var ErrOpFileGone = errors.New("a file of the message isn't uploaded to this con
 
 // QueueOpMessage keeps a message for the conversation's next turn, unless max wait already
 // (ErrOpQueueFull) or the conversation is gone (ErrNotFound). Its files are marked sent with it,
-// so one removed, or swept, meanwhile refuses the message (ErrOpFileGone) and none goes after.
+// so one removed, or swept, meanwhile refuses the message (ErrOpFileGone) and none goes after;
+// one sent before keeps the name it had, in m too.
 func (s *Store) QueueOpMessage(conv string, m OpQueued, max int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -475,13 +485,14 @@ func (s *Store) QueueOpMessage(conv string, m OpQueued, max int) error {
 		case waiting >= max:
 			return ErrOpQueueFull
 		}
-		for _, a := range m.Attachments {
-			res, err := tx.Exec(`UPDATE uploads SET sent=1, name=? WHERE thread_id=? AND sha=?`, a.Name, conv, a.SHA)
+		for i := range m.Attachments {
+			a := &m.Attachments[i]
+			err := tx.QueryRow(`UPDATE uploads SET sent=1, name=CASE WHEN sent=0 THEN ? ELSE name END WHERE thread_id=? AND sha=? RETURNING name`, a.Name, conv, a.SHA).Scan(&a.Name)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrOpFileGone
+			}
 			if err != nil {
 				return err
-			}
-			if n, _ := res.RowsAffected(); n == 0 {
-				return ErrOpFileGone
 			}
 		}
 		_, err := tx.Exec(`INSERT INTO op_queue(conversation_id,text,chat,attachments,ts) VALUES(?,?,?,?,?)`, conv, m.Text, m.Chat, attachmentsJSON(m.Attachments), now())

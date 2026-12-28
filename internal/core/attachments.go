@@ -140,6 +140,7 @@ func (e *Engine) sweepUploads() {
 	}
 	e.removeBlobs(orphans)
 	e.sweepPendingUploads()
+	e.sweepOperatorDrafts()
 	e.sweepHeldBlobs()
 	e.sweepStrayBlobs()
 }
@@ -382,7 +383,7 @@ func (e *Engine) handFiles(from, to *store.Thread, text string, userFiles bool) 
 	}
 	var granted []store.Attachment
 	for _, a := range out {
-		if err := e.st.GrantUpload(to.ID, a.SHA, CleanAttachmentName(a.Name)); err != nil {
+		if err := e.st.GrantUpload(to.ID, store.Attachment{SHA: a.SHA, Name: CleanAttachmentName(a.Name)}); err != nil {
 			log.Printf("handing %s to %s: %v", a.SHA[:12], to.ID, err)
 			continue
 		}

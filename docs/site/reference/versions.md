@@ -64,7 +64,7 @@ GET /api/v1/health
 {"ok": true, "mode": "local", "version": "1.1.0", "api": 2, "api_min": 1, "time": "2026-12-13T18:00:00Z"}
 ```
 
-`/whoami` answers `version`, `api`, `api_min`, `arch`, `updatable`, `restartable`, `url` and `network`, and the additive feature keys `feed`, `work`, `work_all`, `archived`, `log`, `operator`, `operator_global` and `operator_files`. `compat.json`'s `keys` lists both answers' keys, and the contract test checks them exactly.
+`/whoami` answers `version`, `api`, `api_min`, `arch`, `updatable`, `restartable`, `url` and `network`, and the additive feature keys `feed`, `work`, `work_all`, `archived`, `log`, `operator`, `operator_global` and `operator_files`. An app from before `operator_files` leaves a message's files out, so one sent with files alone is an empty bubble there. `compat.json`'s `keys` lists both answers' keys, and the contract test checks them exactly.
 
 **Every API response** carries the range in a header:
 

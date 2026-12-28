@@ -37,7 +37,7 @@ const (
 	opEventOutput  = 4000  // a tool_call event's output, in characters
 	opEventInput   = 2000  // a tool_call event's input, in characters
 	opMaxCuts      = 4     // retries of a turn with less, when the provider says it's too long
-	opRoomLeast    = 500   // the fewest tokens for the conversation itself a model must leave
+	opRoomLeast    = 500   // with fewer tokens left for the conversation, the model is too small
 	opSummaryMax   = 1500  // the summary's tokens
 	opSummaryInput = 60000 // the characters of older turns a summary reads (the newest)
 )
@@ -100,7 +100,7 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 		msgs, err := t.history(ctx)
 		if t.over != nil { // (the provider's words: the model's context may be set too high)
 			switch {
-			case errors.Is(err, errOpTooLong):
+			case errors.Is(err, errOpTooLong), errors.Is(err, errOpSmall):
 				err = t.over
 			case errors.Is(err, errOpTurnFull):
 				return "cap", errOpTurnFull.Error() + " A longer request was refused: " + t.over.Error()
@@ -145,7 +145,7 @@ func opOverContext(err error) bool {
 	return errors.As(err, &he) && (he.Status == 0 || he.Status == 400 || he.Status == 413) && opOverWords.MatchString(he.Message)
 }
 
-var opOverWords = lazyRegexp(`(?i)context[ _]?(length|window|limit|size)|prompt is too long|maximum prompt length|input.{0,20}too long|input (token|length).{0,40}exceed`)
+var opOverWords = lazyRegexp(`(?i)context[ _]?(length|window|limit)|available context size|prompt is too long|maximum prompt length|input is too long|input (token|length).{0,40}exceed`)
 
 // failed ends the turn on an error, told as an error row.
 func (t *opTurnState) failed(err error) (string, string) {
@@ -468,9 +468,10 @@ func opViewText(v any) string {
 func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 	limit := t.contextLimit()
 	budget := int64(limit) - opReserve(limit) - estimateTokensText(t.e.opSystem()) - opToolsTokens()
-	if budget < opRoomLeast {
+	if budget <= 0 {
 		return nil, errOpSmall
 	}
+	small := budget < opRoomLeast
 	if t.most > 0 {
 		budget = min(budget, t.most)
 	}
@@ -502,6 +503,7 @@ func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 			msgs[i] = opCleanMessage(msgs[i], mask)
 		}
 		msgs, ids = opPaired(msgs, ids)
+		said, saidIDs := msgs, ids // (a summary takes these: what showImages adds isn't the user's)
 		msgs, ids = t.showImages(msgs, ids)
 		unread := opUnread(msgs)
 		opStubResults(msgs, max(opKeepResults, unread))
@@ -516,7 +518,10 @@ func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 		if len(ids) > 0 && ids[0] >= t.from && slices.ContainsFunc(msgs, stepped) {
 			return nil, errOpTurnFull
 		}
-		if summarised || !t.summarise(ctx, c, msgs, ids) {
+		if summarised || !t.summarise(ctx, c, said, saidIDs) {
+			if small {
+				return nil, errOpSmall
+			}
 			return nil, errOpTooLong
 		}
 	}
