@@ -52,7 +52,7 @@ Today: `api` 5, `api_min` 1, `protocol` 8, `setup_schema` 1.
 | 2 | 0.1.0.r976 | `@model` in a chat other than the coordinator asks a consult agent instead of switching the chat's model: threads' `consult`, the consult events, `POST /threads/{id}/end-consult` |
 | 3 | 1.19.0 | A project's [stage agents](../concepts/stage-agents.md): `stages` on projects and `PATCH /projects/{id}` (a client shows its Stage agents section from this level on). `advisor` stays as the advisor stage's model: `"off"` for none, and `""` now sets none. The server's default advisor is gone: `GET /settings/advisor` answers none, `PUT` refuses a model, and the `advisor` event isn't sent |
 | 4 | 1.20.0 | The agent model's effort: `default_agent_effort` on projects, `POST /projects` and `PATCH /projects/{id}`, a level the project's `default_agent_model` takes (a client shows it from this level on; an older server ignores the field). A `PATCH` of `default_agent_model` alone keeps the effort when the new model takes it, else clears it, so older apps need no change |
-| 5 | 1.21.0 | A plan page's [answer buttons](../concepts/artifacts.md#plans): the page writes `sb-plan {"t":"answer","q":0,"a":1}` to the console and the app sends it with `POST /artifacts/{id}/answer`. The page has buttons only for a client that declares 5 or more; an older app shows the answers as text |
+| 5 | 1.23.0 | A plan page's [answer buttons](../concepts/artifacts.md#plans): the page writes `sb-plan {"t":"answer","q":0,"a":1}` to the console and the app sends it with `POST /artifacts/{id}/answer`. The page has buttons only for a client that declares 5 or more; an older app shows the answers as text |
 
 Version 1.0.0 adds `api_min` and the two headers below. They are additive, so they raise nothing.
 
