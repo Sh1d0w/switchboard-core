@@ -3,6 +3,10 @@
 // puts the new version's page into this one, sbPlan.retry() gives the buttons back.
 (function () {
   var asked = null, before = '';
+  function done() {
+    asked = null;
+    document.querySelectorAll('main.pp').forEach(function (m) { m.removeAttribute('aria-busy'); });
+  }
   document.addEventListener('click', function (e) {
     var b = e.target.closest && e.target.closest('button.pp-opt');
     if (!b || asked) return;
@@ -13,7 +17,7 @@
     tag.className = 'pp-rec';
     tag.textContent = 'Sending…';
     b.classList.add('sending');
-    b.setAttribute('aria-busy', 'true');
+    asked.closest('main.pp').setAttribute('aria-busy', 'true');
     console.info('sb-plan ' + JSON.stringify({ t: 'answer', q: +b.dataset.q, a: +b.dataset.a }));
   });
   // (an answered question keeps its height until the page gets another width)
@@ -26,25 +30,25 @@
   window.sbPlan = {
     update: function (page) {
       var next = new DOMParser().parseFromString(page, 'text/html').querySelector('main.pp'), main = document.querySelector('main.pp');
-      if (!next) return false;
+      if (!next || !main) return false;
       var was = Array.from(main.children), now = Array.from(next.children);
       if (was.length !== now.length) main.replaceChildren.apply(main, now);
       else was.forEach(function (el, i) {
         var html = now[i].outerHTML;
         if ((el.sbHtml || el.outerHTML) === html) return;
-        if (el === asked) { // (as high as it was: nothing below it moves)
+        if (el === asked && now[i].querySelector('.picked')) { // (as high as it was: nothing below it moves)
           now[i].sbHtml = html;
           now[i].classList.add('now');
-          now[i].style.minHeight = el.offsetHeight + 'px';
+          now[i].style.minHeight = el.getBoundingClientRect().height + 'px';
         }
         el.replaceWith(now[i]);
       });
-      asked = null;
+      done();
       return true;
     },
     retry: function () {
       if (asked) asked.outerHTML = before;
-      asked = null;
+      done();
     }
   };
 })();

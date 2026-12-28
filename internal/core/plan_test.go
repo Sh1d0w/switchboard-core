@@ -404,10 +404,11 @@ var before = $('.pp-ask').outerHTML, pic = $('.pp-pic');
 $('button[data-a="1"]').click(); $('button[data-a="0"]').click();
 out.said = said.slice();
 out.sending = $('.sending .pp-rec').textContent;
+out.busy = !!$('main.pp[aria-busy]');
 sbPlan.retry();
 out.retried = $('.pp-ask').outerHTML === before;
 $('button[data-a="1"]').click();
-out.took = sbPlan.update(NEXT);
+out.took = sbPlan.update(NEXT) && !$('main.pp[aria-busy]');
 out.answered = $('.pp-ask.now .picked').textContent;
 out.buttons = document.querySelectorAll('button').length;
 out.kicker = $('.pp-kicker').textContent;
@@ -445,7 +446,7 @@ func TestPlanPageAnswersInPlace(t *testing.T) {
 	if m == nil {
 		t.Fatalf("the probe didn't run: %s", stderr)
 	}
-	const want = `{"said":["sb-plan {\"t\":\"answer\",\"q\":0,\"a\":1}"],"sending":"Sending…","retried":true,"took":true,` +
+	const want = `{"said":["sb-plan {\"t\":\"answer\",\"q\":0,\"a\":1}"],"sending":"Sending…","busy":true,"retried":true,"took":true,` +
 		`"answered":"Build as a follow-up Your answerIts own card field and approval text, once this has shipped.","buttons":0,` +
 		`"kicker":"Ready to buildPlan · v2","needs":"Effort9–14 daysPull requests3 core firstRiskMediumNeeds youNothing","kept":true,"other":false}`
 	if got := html.UnescapeString(string(m[1])); got != want {

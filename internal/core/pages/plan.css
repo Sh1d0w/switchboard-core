@@ -70,6 +70,7 @@ button.pp-opt { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 button.pp-opt:hover { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 8%, var(--surface)); }
 button.pp-opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button.pp-opt:disabled { cursor: default; }
+.pp[aria-busy] button.pp-opt:not(:disabled) { opacity: .6; pointer-events: none; transition-delay: .4s; } /* another question's answer is on its way */
 .pp-opt.rec { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
 .pp-opt.picked { border-color: var(--ok); box-shadow: 0 0 0 1px var(--ok); }
 .pp-opt.picked .pp-rec { background: var(--ok); }
