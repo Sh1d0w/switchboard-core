@@ -205,7 +205,7 @@ built-in `plan-format` skill) and Switchboard builds the page, always in the sam
 4. One **picture**, if it helps: a diagram (up to 6 boxes), a bar chart (up to 6 bars) or a
    screenshot or mockup with a caption. The image is inside the page, so the plan shows the same
    picture whenever you open it.
-5. **Changes**: up to 7 rows with the area, the size and the days, then what is left out.
+5. **Changes**: up to 7 rows with the area, the size and the days, then what is left out (up to 4).
 6. **Risks**: up to 4, each with its guard, and **Proof**: up to 5 checks and what will show each.
 7. A link to the **implementation notes**, for larger work: a separate `markdown` artifact with the
    steps, files and tests, for whoever builds it.
