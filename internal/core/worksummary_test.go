@@ -150,13 +150,13 @@ func TestWorkSummaryActiveFirst(t *testing.T) {
 	helper := busy.thread(first.ID, "sub", "", "Helper")
 	merge := busy.agent("implementer", "Merge me", "x")
 	busy.pull(merge, 7, nil)
-	for _, th := range []*store.Thread{first, second} {
+	for _, th := range []*store.Thread{first, second, helper} {
 		check(t, c.e.st.SetThreadStatus(th.ID, "running"))
 	}
 	ready := busy.project("Docs")
 	ready.pull(ready.agent("implementer", "Search", "x"), 8, nil)
 	quiet := []string{busy.project("Quiet").p.ID, busy.project("Still").p.ID}
-	if _, err := c.db.Exec(`UPDATE threads SET updated=? WHERE project_id IN (?,?)`, at-1e6, quiet[0], quiet[1]); err != nil {
+	if _, err := c.db.Exec(`UPDATE threads SET created=? WHERE project_id IN (?,?)`, at-1e6, quiet[0], quiet[1]); err != nil {
 		t.Fatal(err)
 	}
 	slices.Sort(quiet)
@@ -185,10 +185,18 @@ func TestWorkSummaryActiveFirst(t *testing.T) {
 	if _, rows := order(); !slices.Equal(rows, []string{first.ID, second.ID, merge.ID}) {
 		t.Errorf("rows once the helper moved: %v", rows)
 	}
-	for range 5 {
+	// a resting coordinator's container started and stopped (the app was opened): nothing happened
+	coord, err := c.e.st.Threads(quiet[1])
+	check(t, err)
+	for _, status := range []string{"stopped", "idle", "stopped"} {
+		check(t, c.e.st.SetThreadStatus(coord[0].ID, status))
 		if p, r := order(); !slices.Equal(p, projects) || r[0] != first.ID {
 			t.Fatalf("read again: %v %v", p, r)
 		}
+	}
+	c.e.Emit(quiet[1], coord[0].ID, "user_message", map[string]string{"text": "Hi"}, false)
+	if p, _ := order(); p[1] != quiet[1] {
+		t.Errorf("projects once the user wrote to %s: %v", quiet[1], p)
 	}
 }
 

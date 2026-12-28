@@ -147,7 +147,10 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 	}
 	rows, carried := []SummaryRow{}, map[string]bool{}
 	if coord != nil {
-		p.Chat, p.Updated = coord.ID, max(p.Updated, coord.Updated)
+		p.Chat = coord.ID
+		if p.Updated, err = e.lastActivity(coord); err != nil {
+			return nil, err
+		}
 		w, taken, err := e.work(coord, threads, all)
 		if err != nil {
 			return nil, err
@@ -182,6 +185,19 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 	n := min(len(rows), summaryRows)
 	p.Rows, p.More = rows[:n], len(rows)-n
 	return p, nil
+}
+
+// lastActivity: when a chat's turn started, or while it rests, its last message or turn. (A chat's
+// updated also moves when its container starts or stops: opening the app would reorder the projects.)
+func (e *Engine) lastActivity(t *store.Thread) (int64, error) {
+	if working(t) {
+		return t.Updated, nil
+	}
+	evs, err := e.st.RecentEvents(t.ID, []string{"user_message", "agent_message", "run_started", "run_finished"}, 1)
+	if err != nil || len(evs) == 0 {
+		return t.Created, err
+	}
+	return evs[0].TS, nil
 }
 
 // sortRows: what needs the user, then what is being worked on, then the rest, the latest
@@ -237,12 +253,12 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store
 	}
 	// (chats without a coordinator, their agents included)
 	var ids []string
-	busy, latest := map[string]bool{}, map[string]int64{}
+	busy, team := map[string]bool{}, map[string][]*store.Thread{}
 	for i := range threads {
 		if t := &threads[i]; root(t).Kind == "chat" && !t.Archived {
 			ids = append(ids, t.ID)
 			busy[root(t).ID] = busy[root(t).ID] || working(t)
-			latest[root(t).ID] = max(latest[root(t).ID], t.Updated)
+			team[root(t).ID] = append(team[root(t).ID], t)
 		}
 	}
 	asks, err := e.st.OpenInboxOf(ids)
@@ -259,7 +275,7 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store
 		if t.Kind != "chat" || t.ParentID != "" || t.Archived {
 			continue
 		}
-		r := SummaryRow{Kind: "chat", ID: t.ID, Title: t.Title, Status: t.Status, Updated: latest[t.ID]}
+		r := SummaryRow{Kind: "chat", ID: t.ID, Title: t.Title, Status: t.Status}
 		switch {
 		case len(of[t.ID]) > 0:
 			r.Group = workNeeds
@@ -267,6 +283,13 @@ func (e *Engine) extraRows(projectID string, threads []store.Thread, all []store
 			r.Group = workWorking
 		default:
 			continue
+		}
+		for _, k := range team[t.ID] {
+			at, err := e.lastActivity(k)
+			if err != nil {
+				return nil, err
+			}
+			r.Updated = max(r.Updated, at)
 		}
 		row(r, of[t.ID]...)
 	}

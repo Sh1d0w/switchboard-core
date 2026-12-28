@@ -91,7 +91,7 @@ type WorkCard struct {
 	SeenAt     int64             `json:"seen_at"`
 	Through    int64             `json:"through"` // what marking it seen sends back
 
-	active int64 // when a chat of it last changed, while it's being worked on (the Dashboard's order)
+	active int64 // its chats' last activity, while it's being worked on (the Dashboard's order)
 }
 
 type WorkSteps struct {
@@ -237,7 +237,15 @@ func (e *Engine) work(chat *store.Thread, threads []store.Thread, pulls []store.
 		e.fillCard(&c, p, chat.ID, busy, len(evs) >= workEvents)
 		setSeen(&c, marks, baseline)
 		if c.Group = groupOf(&c, busy); c.Group == workWorking {
-			c.active = p.active()
+			for _, t := range p.members {
+				if !t.Archived {
+					at, err := e.lastActivity(t)
+					if err != nil {
+						return nil, nil, err
+					}
+					c.active = max(c.active, at)
+				}
+			}
 		}
 		v.Cards = append(v.Cards, c)
 	}
@@ -343,16 +351,6 @@ func (p *workPiece) latest() (at int64, live bool) {
 		at, live = max(at, t.Updated), live || !t.Archived
 	}
 	return at, live
-}
-
-// active: when a chat of it that isn't archived last changed.
-func (p *workPiece) active() (at int64) {
-	for _, t := range p.members {
-		if !t.Archived {
-			at = max(at, t.Updated)
-		}
-	}
-	return at
 }
 
 // newestPieces: as many as there are cards for, the live and the finished counted apart, by the

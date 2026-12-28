@@ -29,8 +29,8 @@ moved. In this order:
   request with its checks. Nothing merges from the Dashboard.
 
 An automation whose last run failed, a request no agent has and a chat without a coordinator have
-rows as well. The order stays the same until something happens: reading the page again, or a routine
-check of a request that finds nothing new, moves nothing.
+rows as well. The order stays the same until something happens: reading the page again, opening
+the app or a routine check of a request that finds nothing new moves nothing.
 
 Click a row for [that piece of work](projects-and-agents.md#work), the card's title for the
 project. A project with nothing going on is one line: "Quiet since 11:03". A blue dot marks what
