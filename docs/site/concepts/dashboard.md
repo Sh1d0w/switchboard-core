@@ -28,8 +28,8 @@ moved. In this order:
 - **New results, then what is being worked on.** An automation whose last run failed, a request
   no agent has and a chat without a coordinator have rows as well.
 
-Click a row for [that piece of work](projects-and-agents.md#work), the card's title for the
-project. A project with nothing going on is one line: "Quiet since 11:03". A blue dot marks what
+Click a row for [that piece of work](projects-and-agents.md#work): it opens over the Dashboard,
+and Back (Esc on the desktop) returns to where you were. Click the card's title for the project. A project with nothing going on is one line: "Quiet since 11:03". A blue dot marks what
 is new since you opened it.
 
 Today's cost is at the top; click it for Settings → Usage.
