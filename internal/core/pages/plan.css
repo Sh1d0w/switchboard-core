@@ -84,7 +84,7 @@ button.pp-opt:disabled { cursor: default; }
 .pp-bars i { height: 10px; border-radius: 999px; background: color-mix(in srgb, var(--text) 10%, transparent); }
 .pp-bars i::before { content: ""; display: block; width: var(--v); height: 100%; border-radius: inherit; background: var(--accent); }
 .pp-bars span { font-size: 12.5px; color: var(--dim); font-variant-numeric: tabular-nums; }
-.pp-rec { padding: 1px 8px; border-radius: 999px; font: 600 11px/1.6 var(--font); color: var(--on-accent); background: var(--accent); }
+.pp-rec { padding: 1px 8px; white-space: nowrap; border-radius: 999px; font: 600 11px/1.6 var(--font); color: var(--on-accent); background: var(--accent); }
 
 .pp-sec { border-radius: 14px; background: var(--surface); border: 1px solid var(--hair); }
 .pp-sec > header { display: flex; align-items: baseline; gap: 8px; padding: 16px 20px 12px; }
@@ -132,6 +132,9 @@ button.pp-opt:disabled { cursor: default; }
 .pp-more small { display: block; font-size: 12.5px; }
 .pp-more div { flex: 1; }
 
+@container page (max-width: 900px) {
+  .pp-ask { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+}
 @container page (max-width: 700px) {
   .pp { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 20px 16px 32px; }
   .pp-kicker { flex-wrap: wrap; }
