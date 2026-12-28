@@ -2033,6 +2033,30 @@ func (s *Store) RecentEvents(threadID string, types []string, n int) ([]Event, e
 	return out, rows.Err()
 }
 
+// LastActivity is when each open chat of a project last had a message, an answer, an approval that
+// was decided or expired, or a turn that started or ended. (A chat's updated also moves when it's renamed or its container starts or stops.)
+func (s *Store) LastActivity(projectID string) (map[string]int64, error) {
+	latest := func(typ string) string { // (a seek per type: a long turn has thousands of other events)
+		return `ifnull((SELECT ts FROM events WHERE thread_id=t.id AND type='` + typ + `' ORDER BY id DESC LIMIT 1),0)`
+	}
+	rows, err := s.db.Query(`SELECT id, max(created,`+latest("user_message")+`,`+latest("answer")+`,`+latest("approval_resolved")+`,`+latest("agent_message")+`,`+latest("run_started")+`,`+latest("run_finished")+`)
+		FROM threads t WHERE project_id=? AND archived=0`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			return nil, err
+		}
+		out[id] = at
+	}
+	return out, rows.Err()
+}
+
 // LatestEventWith is a chat's newest event of a type whose payload has these top-level string
 // fields (nil: none). For what a bounded RecentEvents scan may miss: an agent's report from
 // long ago.

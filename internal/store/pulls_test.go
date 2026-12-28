@@ -47,3 +47,44 @@ func TestCurrentPullRequests(t *testing.T) {
 		t.Errorf("the full list (the watcher's, the coordinator's state) has %d, want 9", len(all))
 	}
 }
+
+// A look at a request that finds it as it was moves only checked: updated is when it last changed.
+func TestUpdatePullRequestKeepsUpdated(t *testing.T) {
+	s := openTest(t)
+	pr := &PullRequest{ThreadID: "t1", Repo: "app", ProjectID: "p1", Kind: "pull_request", Number: 1, URL: "u", Branch: "b", Base: "main", Title: "Search"}
+	if err := s.PutPullRequest(pr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE pull_requests SET updated=5`); err != nil {
+		t.Fatal(err)
+	}
+	look := func(set func()) int64 {
+		t.Helper()
+		set()
+		if err := s.UpdatePullRequest(pr); err != nil {
+			t.Fatal(err)
+		}
+		got, err := s.PullRequest("t1", "app")
+		if err != nil || got.Updated != pr.Updated || got.Checked != pr.Checked || got.Notified != pr.Notified {
+			t.Fatalf("saved %+v, told %+v (%v)", got, pr, err)
+		}
+		return got.Updated
+	}
+	if at := look(func() { pr.Checked, pr.Notified = 9, "passing" }); at != 5 {
+		t.Errorf("updated = %d after a look that found nothing, want 5", at)
+	}
+	for name, set := range map[string]func(){
+		"title": func() { pr.Title = "Find" }, "state": func() { pr.State = "closed" }, "draft": func() { pr.Draft = true }, "checks": func() { pr.Checks = "passing" },
+		"conflict": func() { pr.Conflict = true }, "reviews": func() { pr.Reviews++ }, "changes": func() { pr.ChangesRequested = true }, "head": func() { pr.HeadSHA = "abc" },
+	} {
+		if _, err := s.db.Exec(`UPDATE pull_requests SET updated=5`); err != nil {
+			t.Fatal(err)
+		}
+		if at := look(set); at <= 5 {
+			t.Errorf("%s changed, updated stayed", name)
+		}
+	}
+	if err := s.UpdatePullRequest(&PullRequest{ThreadID: "gone", Repo: "app", Number: 1}); err != nil {
+		t.Errorf("one that isn't there: %v", err)
+	}
+}
