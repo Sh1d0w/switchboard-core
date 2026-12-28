@@ -136,16 +136,8 @@ func TestSortRows(t *testing.T) {
 // is placed by its last activity, not by when it was started.
 func TestWorkSummaryActiveFirst(t *testing.T) {
 	c := newChats(t)
-	at := time.Now().UnixMilli()
-	stamp := func(id string, updated int64) {
-		t.Helper()
-		if _, err := c.db.Exec(`UPDATE threads SET created=?, updated=? WHERE id=?`, at-1e6, updated, id); err != nil {
-			t.Fatal(err)
-		}
-	}
 	busy := &workBench{t, c.e, c.p, nil}
 	busy.coord = busy.thread("", "orchestrator", "", "Storefront")
-	stamp(busy.coord.ID, at-1e6)
 	first, second := busy.agent("implementer", "First", "x"), busy.agent("implementer", "Second", "x")
 	helper := busy.thread(first.ID, "sub", "", "Helper")
 	merge := busy.agent("implementer", "Merge me", "x")
@@ -155,49 +147,59 @@ func TestWorkSummaryActiveFirst(t *testing.T) {
 	}
 	ready := busy.project("Docs")
 	ready.pull(ready.agent("implementer", "Search", "x"), 8, nil)
-	quiet := []string{busy.project("Quiet").p.ID, busy.project("Still").p.ID}
-	if _, err := c.db.Exec(`UPDATE threads SET created=? WHERE project_id IN (?,?)`, at-1e6, quiet[0], quiet[1]); err != nil {
+	quiet, still := busy.project("Quiet"), busy.project("Still")
+	if still.p.ID < quiet.p.ID {
+		quiet, still = still, quiet
+	}
+	solo := still.thread("", "chat", "", "Solo")
+	at := time.Now().UnixMilli()
+	if _, err := c.db.Exec(`UPDATE threads SET created=? WHERE project_id IN (?,?)`, at-1e6, quiet.p.ID, still.p.ID); err != nil {
 		t.Fatal(err)
 	}
-	slices.Sort(quiet)
+	turn := func(th *store.Thread, typ string, ts int64) {
+		t.Helper()
+		if _, err := c.db.Exec(`INSERT INTO events(project_id,thread_id,type,payload,ts) VALUES(?,?,?,'{}',?)`, th.ProjectID, th.ID, typ, ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	same := func(when string, projects []*workBench, rows ...*store.Thread) {
+		t.Helper()
+		sum := busy.summary("", nil)
+		var got, want []string
+		for _, p := range sum.Projects {
+			got = append(got, p.ProjectID)
+		}
+		for _, r := range sum.Projects[0].Rows {
+			got = append(got, r.ID)
+		}
+		for _, p := range projects {
+			want = append(want, p.p.ID)
+		}
+		for _, r := range rows {
+			want = append(want, r.ID)
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("%s: %v, want %v", when, got, want)
+		}
+	}
+	all := []*workBench{busy, ready, quiet, still}
+	turn(first, "run_started", at+1000)
+	turn(second, "run_started", at+2000)
+	same("two at work", all, second, first, merge)
+	turn(helper, "run_started", at+3000)
+	same("the helper's turn is its agent's activity", all, first, second, merge)
 
-	order := func() (projects, rows []string) {
-		v := busy.summary("", nil)
-		for _, p := range v.Projects {
-			projects = append(projects, p.ProjectID)
-		}
-		for _, r := range v.Projects[0].Rows {
-			rows = append(rows, r.ID)
-		}
-		return projects, rows
+	for _, status := range []string{"stopped", "idle", "stopped"} { // (the app was opened: its container started and stopped)
+		check(t, c.e.st.SetThreadStatus(still.coord.ID, status))
+		same("a resting coordinator "+status, all, first, second, merge)
 	}
-	stamp(first.ID, at+1000)
-	stamp(helper.ID, at+1000)
-	stamp(second.ID, at+2000)
-	projects, rows := order()
-	if want := append([]string{busy.p.ID, ready.p.ID}, quiet...); !slices.Equal(projects, want) {
-		t.Errorf("projects %v, want %v", projects, want)
-	}
-	if want := []string{second.ID, first.ID, merge.ID}; !slices.Equal(rows, want) {
-		t.Errorf("rows %v, want %v", rows, want)
-	}
-	stamp(helper.ID, at+3000) // (an agent's helper moving is the agent's activity)
-	if _, rows := order(); !slices.Equal(rows, []string{first.ID, second.ID, merge.ID}) {
-		t.Errorf("rows once the helper moved: %v", rows)
-	}
-	// a resting coordinator's container started and stopped (the app was opened): nothing happened
-	coord, err := c.e.st.Threads(quiet[1])
-	check(t, err)
-	for _, status := range []string{"stopped", "idle", "stopped"} {
-		check(t, c.e.st.SetThreadStatus(coord[0].ID, status))
-		if p, r := order(); !slices.Equal(p, projects) || r[0] != first.ID {
-			t.Fatalf("read again: %v %v", p, r)
-		}
-	}
-	c.e.Emit(quiet[1], coord[0].ID, "user_message", map[string]string{"text": "Hi"}, false)
-	if p, _ := order(); p[1] != quiet[1] {
-		t.Errorf("projects once the user wrote to %s: %v", quiet[1], p)
-	}
+	check(t, c.e.st.SetThreadField(second.ID, "title", "Renamed"))
+	same("renamed at work", all, first, second, merge)
+
+	turn(solo, "run_finished", at+4000) // (no row any more)
+	same("a chat's turn ended", []*workBench{busy, still, ready, quiet}, first, second, merge)
+	turn(quiet.coord, "user_message", at+5000)
+	same("the user wrote", []*workBench{busy, quiet, still, ready}, first, second, merge)
 }
 
 // What no card shows: a failed automation, an urgent alert, the coordinator's own request.

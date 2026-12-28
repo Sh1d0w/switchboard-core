@@ -91,7 +91,7 @@ type WorkCard struct {
 	SeenAt     int64             `json:"seen_at"`
 	Through    int64             `json:"through"` // what marking it seen sends back
 
-	active int64 // its chats' last activity, while it's being worked on (the Dashboard's order)
+	members map[string]*store.Thread // its chats
 }
 
 type WorkSteps struct {
@@ -236,17 +236,7 @@ func (e *Engine) work(chat *store.Thread, threads []store.Thread, pulls []store.
 		busy := e.workBusy(p, timers)
 		e.fillCard(&c, p, chat.ID, busy, len(evs) >= workEvents)
 		setSeen(&c, marks, baseline)
-		if c.Group = groupOf(&c, busy); c.Group == workWorking {
-			for _, t := range p.members {
-				if !t.Archived {
-					at, err := e.lastActivity(t)
-					if err != nil {
-						return nil, nil, err
-					}
-					c.active = max(c.active, at)
-				}
-			}
-		}
+		c.Group, c.members = groupOf(&c, busy), p.members
 		v.Cards = append(v.Cards, c)
 	}
 	c, err := e.coordinatorCard(chat, asks)
