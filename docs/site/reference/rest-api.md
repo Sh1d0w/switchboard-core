@@ -1476,11 +1476,11 @@ curl -s -X POST $SB/api/v1/mcp/servers -d '{"name": "Sentry", "url": "https://mc
 | `GET` | `/api/v1/blobs/{sha}` | A stored file (an attachment, image or media) by its SHA |
 | `GET` | `/api/v1/presets` | The `@preset` names for restricted networks and the domains each allows |
 
-Blobs come back with their own `Content-Type`, `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so a stored HTML or SVG file can't run as a page. They support `Range` requests (for video seeking) and are cached as immutable.
+Blobs come back with their own `Content-Type`, `Content-Security-Policy: default-src 'none'; sandbox` and `X-Content-Type-Options: nosniff`, so a stored HTML or SVG file can't run as a page. They support `Range` requests (to resume a download, or to seek in a video) and are sent with `Cache-Control: private, no-store`: a blob can be a private attachment, so nothing between the server and the client may keep it. A blob's bytes never change for its SHA, so a client may keep copies in a cache of its own.
 
 `GET /api/v1/presets` answers an object from preset name to domain list, for example `"@npm": ["registry.npmjs.org", "*.npmjs.org", "registry.yarnpkg.com"]`. The presets are `@npm`, `@pypi`, `@docker`, `@github`, `@gitlab`, `@go`, `@crates`, `@pub`, `@debian` and `@unity`.
 
-<!-- source: internal/api/api.go:585-606, internal/core/net.go:27-39 -->
+<!-- source: internal/api/api.go (GET /api/v1/blobs/{sha}, GET /api/v1/presets); internal/core/net.go:27-39 -->
 
 ## Machine agent API (internal)
 
