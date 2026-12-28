@@ -23,8 +23,8 @@
   }
 }
 * { box-sizing: border-box; }
-html { scroll-behavior: smooth; scroll-padding-top: 16px; }
-body { margin: 0; background: var(--bg); color: var(--text); font: 14px/1.6 var(--font); -webkit-font-smoothing: antialiased; container: page / inline-size; }
+html { background: var(--bg); scroll-behavior: smooth; scroll-padding-top: 16px; } /* (body is a container: its background would end with it) */
+body { margin: 0; color: var(--text); font: 14px/1.6 var(--font); -webkit-font-smoothing: antialiased; container: page / inline-size; }
 .pp { --dim: color-mix(in srgb, var(--text) 82%, var(--surface)); --hair: color-mix(in srgb, var(--line) 55%, transparent);
   color: var(--text); font: 14px/1.5 var(--font); overflow-wrap: anywhere; }
 .pp * { box-sizing: border-box; min-width: 0; }
