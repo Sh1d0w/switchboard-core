@@ -78,10 +78,10 @@ normal.
 
 Clicking a notification brings Switchboard to the front:
 
-- one question or approval opens its chat, where its card is;
+- one question or approval opens **Needs you** on the Dashboard at that item (Esc or Back goes back);
 - a sign-in opens Settings → Connections (or the project's settings for a project's own tool);
 - an automation's notice opens the automation;
-- several items open **Needs you**;
+- several items open **Needs you**; notices about machines alone open the machine;
 - a finished chat opens that chat.
 
 A minimized window is restored, and a maximized or full-screen one stays as it was.

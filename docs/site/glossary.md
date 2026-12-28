@@ -54,9 +54,8 @@ tags: [reference, glossary]
   its state. On the desktop a pill opens its view large over the window (not in a side panel);
   Tools lists the connected tools under itself. The header's **•••** menu reaches the same views.
 
-- **Overview panel**: The static column at the right of a project's coordinator chat: what
-  needs you, its agents, their open pull requests and the project's latest artifacts. Only the
-  coordinator has it. See [The Overview panel](concepts/projects-and-agents.md#the-overview-panel).
+- **Overview panel**: What an older server has beside the coordinator's chat in place of the
+  project's work. See [Work](concepts/projects-and-agents.md#work).
 
 - **Done (mark done)**: Saying a job is finished: the chat and its finished agents are archived and their disk is
   freed at once.
@@ -99,7 +98,7 @@ tags: [reference, glossary]
 - **Mirror**: The project's shared copy of a repository (`origin` in chats), where chats publish their
   branches.
 
-- **Needs you**: The inbox of approvals and questions waiting for you.
+- **Needs you**: The approvals and questions waiting for you, in full on the Dashboard.
 
 - **OpenCode**: The open-source agent harness inside every chat container.
 

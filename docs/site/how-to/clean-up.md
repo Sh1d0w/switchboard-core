@@ -33,19 +33,19 @@ curl -s -X POST "http://127.0.0.1:7777/api/v1/threads/$CHAT/done?discard=1"   # 
 
 - **One chat**: hover it in the sidebar, press the trash icon, and click again to confirm.
   Its agents go with it. (`swbctl rm <chat-id>`)
-- **A project's archive**: hover **Archived · N** → **Delete archived chats…**, then pick
-  "archived more than 90 days ago" (the default), 30 or 7 days, or everything, and press
-  **Delete chats**.
+- **Many archived chats**: **Settings → Archived chats** (or a project's **•••** → **Archived
+  chats**). It lists those older than 90 days; pick another age, a project or a word to search
+  for. Tick chats, or **Select all**, which leaves those that still hold work, then **Delete**.
 
 Deleting removes branches, transcripts, the artifacts those chats made and attachments
 nothing else uses. It can't be undone. Anything already pushed to GitHub or GitLab stays
 there.
 
-<!-- source: Sh1d0w/switchboard:src/Sidebar.qml:340-460; internal/cli ("rm") -->
+<!-- source: Sh1d0w/switchboard:src/Sidebar.qml, src/ArchivedPane.qml; internal/cli ("rm") -->
 
 ## Delete old chats automatically
 
-**Settings → Chat → Delete archived chats after**: Never (default), 7, 14, 30 or 90 days, or
+**Settings → Archived chats → Delete archived chats after**: Never (default), 7, 14, 30 or 90 days, or
 **Custom…** (1–365 days).
 
 ```sh

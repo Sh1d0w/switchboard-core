@@ -82,8 +82,8 @@ meanwhile is left alone.
 ## Archive
 
 You archive a chat yourself (hover it in the sidebar), and **agents are archived when they
-finish**. Archived chats move under **Archived · N** in the sidebar, collapsed; open it to
-search them. A new message to an archived chat brings it back. An agent that has reported and
+finish**. Archived chats leave the sidebar for **Settings → Archived chats**, where you
+search, open, restore or delete them, for every project or one. A new message to an archived chat brings it back. An agent that has reported and
 is brought back by its coordinator's (or another agent's) message goes back to the archive when
 that turn ends, unless more messages wait for it; if you write in its chat, it stays open.
 
@@ -153,8 +153,8 @@ attachments and images nothing else refers to.
   confirm (a second click within half a second is ignored, so a double click can't delete).
   Or `swbctl rm <chat>`, or `DELETE /api/v1/threads/{id}`. Any chat but the project's main
   chat, which goes only with its project.
-- **Archived chats in bulk:** hover **Archived · N** → **Delete archived chats…**: those
-  archived more than 90 days ago (the default), 30 or 7 days ago, or all of them. API:
+- **Archived chats in bulk:** **Settings → Archived chats**: tick chats, or **Select all**,
+  which takes only those that lose nothing by it. Each row says what a chat still holds. API:
   `POST /api/v1/projects/{id}/archive/delete` with `{"ids": [...]}` or
   `{"older_than_days": N}`. Each chat is looked at once more just before it goes; a tree
   with a member that isn't archived any more (an agent brought back) is skipped, and the
@@ -178,7 +178,7 @@ chat after all, its Done request stays and the sweep of finished chats completes
 
 ## Retention
 
-**Settings → Chat → Delete archived chats after** (Never, 7, 14, 30, 90 days, or a custom
+**Settings → Archived chats → Delete archived chats after** (Never, 7, 14, 30, 90 days, or a custom
 1–365) deletes archived chats on their own. It's **off by default**.
 
 A chat goes this many days after it was archived or last active, whichever is later, but

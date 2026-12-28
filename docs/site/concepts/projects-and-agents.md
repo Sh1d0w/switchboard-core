@@ -82,46 +82,45 @@ The coordinator follows a strict role:
 9. **Manage artifacts itself** when you ask about them (search, cite, delete on request).
 10. **Close finished work** with `switchboard_mark_done`, only after you confirm.
 
-### The Overview panel
+### Work
 
-The coordinator's chat has a panel at its right with what you'd otherwise look for in the
-chat: what **needs you** in the project (questions, approvals, sign-ins), the coordinator's
-**work** (below) and the project's ten latest **artifacts**. It updates live. A click opens what
-the row shows. Only the coordinator has it; the chat itself is unchanged. With a server that has
-no Work cards, the panel lists the agents and their open pull requests instead.
+A project opens on two tabs, **Work** and **Chat**. It comes back on the one you used last there; one
+with no work yet starts on Chat. A blue dot on **Work** says something there is new.
 
-On the desktop, the arrow keys move between the panel's rows once it has the focus (a click
-or Tab), Enter opens; Esc goes back to the message box. In a window narrower
-than 1164 px the projects sidebar tucks away to make room (your setting isn't changed): open it
-over the chat with its button. On an Android phone the panel is a sheet
-behind the **Overview** button in the chat's top bar, which shows how many items need you; on a
-tablet or a wide window it sits at the chat's right.
+**Work** shows what the coordinator's agents did, a row for each piece of work. An agent's own
+tester, reviewer, planner and agents are part of its row, and so is a reviewer the coordinator started
+for exactly that work. The groups:
 
-![The coordinator's chat with its Overview panel](../assets/coordinator-overview.png)
-
-### Work cards
-
-**Work** (the panel's tab, or **Open** on its section) shows what the coordinator's agents did,
-one card for each piece of work. The agent's own tester, reviewer, planner and agents are part of
-its card, and so is a reviewer the coordinator started for exactly that work. The cards come in
-groups:
-
-- **Needs you:** a question or an approval waits. Answer it on the card.
+- **Needs you:** a question or an approval waits.
 - **Ready to merge:** nothing Switchboard knows of stands in the way of merging a request.
-  **Review and merge** opens the request's preview, which reads the host again and has the last
-  word; nothing merges from the card.
 - **New results:** finished since you last looked.
 - **Working:** the step the agent is on.
-- **Earlier:** finished and seen, for a week.
+- **Earlier:** finished and seen, for a week. Folded.
 
-A card says the outcome in a line and shows the proof (pictures, videos), the requests with their
-checks, the artifacts and who checked the work. Click it for the report and what changed since
-you last looked. A card is **new** after a report, a question, proof added once the agent had
-finished, checks that turned failing, a request that became ready or was merged, or an agent that
-stopped on an error. Opening the card or **Mark all seen** clears that on all your devices; opening
-the list doesn't.
+A piece of work opens beside the list: the outcome, the question if there is one, the proof
+(pictures, videos), the requests with their checks, who checked the work, the agent's report and what
+changed since you last looked. **Review and merge** opens the request, which is read again from the host
+and has the last word; nothing merges from here. **Open chat** is the agent's own chat. In a narrow
+window and on a phone, the list and the open work take turns.
 
-<!-- source: internal/core/work.go, internal/store/work.go, internal/api/work.go -->
+A piece is **new** after a report, a question, proof added once the agent had finished, checks that
+turned failing, a request that became ready or was merged, or an agent that stopped on an error.
+Opening it clears that on all your devices, and so does **Mark all seen** in the **•••** menu;
+showing the list doesn't.
+
+![A project's work, one piece open](../assets/project-work.png)
+
+**Chat** is the coordinator's chat, with the same rows in a narrow column beside it. Questions
+are answered there too, and a line under them says what runs beside the agents (Docker, devices, browsers).
+On the desktop, the column goes in a window narrower than 744 px, and under 1164 px the
+sidebar tucks away to make room (your setting isn't changed). On Android it's there from tablet width.
+
+![The coordinator's chat with the project's work beside it](../assets/coordinator-chat.png)
+
+A server that has no Work shows the older **Overview** panel beside the chat instead: what needs you,
+the agents, their open pull requests and the latest artifacts.
+
+<!-- source: internal/core/work.go, internal/store/work.go, internal/api/work.go; Sh1d0w/switchboard:src/WorkPage.qml, src/WorkList.qml, src/WorkDetail.qml, src/Main.qml (projectTab, pickTab); switchboard-android app/src/main/java/app/switchboard/chat/WorkScreen.kt -->
 
 ### It works from the project's state, not its memory
 
