@@ -66,6 +66,7 @@ func TestPlanBudget(t *testing.T) {
 		{"questions", "## Picture", row("? Another?\n- A (recommended) :: a\n- B :: b", 2) + "\n## Picture", "3 questions (2)"},
 		{"no recommendation", " (recommended)", "", "it has 2, 0 recommended"},
 		{"one answer", "- Build as a follow-up :: Its own card field and approval text, once this has shipped.\n", "", "needs 2 or 3 answers"},
+		{"a long label", "M · 1–2 d\nAndroid", "M · 1–2 d if the server part lands first\nAndroid", "a size has 8 words (5)"},
 		{"a path", "Reuse chat uploads", "Reuse internal/core/uploads.go", "1 file paths (0)"},
 		{"a file and line", "Reuse chat uploads", "Reuse Makefile.am:12", "1 file paths (0)"},
 		{"a function", "Reuse chat uploads", "Reuse PutBlob()", "1 function names (0)"},

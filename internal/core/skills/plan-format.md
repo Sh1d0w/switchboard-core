@@ -57,12 +57,15 @@ Notes: [Implementation notes](artifact:ar_5d02c7e1a4) :: Steps, files and tests
 
 The server refuses a plan over any of these, with the counts:
 
-- **300 words in all**, the picture's included. Keys (`What:`), arrow lines, image ids and the
-  notes link's title don't count.
+- **300 words in all**, the picture's included. Labels don't count, and hold 5 words at most: the
+  facts under the title, an area, a size, an item
+  left out, a risk's level, what shows a check. Nor do keys (`What:`),
+  arrow lines, image ids and the `Notes:` line (10 words).
 - **In short**: `What:`, `Why:`, `How:`, 40 words together.
 - **Decide**: at most 2 questions, 2 or 3 answers each, one `(recommended)`, each with its why.
 - **Picture**: one at most, its title in 10 words.
-- **Changes**: at most 7 rows, `area | what changes in 10 words | size · days` (S, M, L or XL).
+- **Changes**: at most 7 rows, `area | what changes in 10 words | size · days` (S, M, L or XL), and
+  at most 4 items left out (`out:`).
 - **Risks**: at most 4 rows, `low, medium or high | risk | guard`.
 - **Proof**: at most 5 rows, `check | what shows it`.
 - No other section. The header, In short, Changes and Proof are always there; leave out Decide,

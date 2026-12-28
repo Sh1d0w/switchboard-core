@@ -218,7 +218,7 @@ the chat.
 ![A plan page: the facts, in short, a question with its answers as buttons, a diagram and the changes](../assets/plan-page.png)
 
 **Enforced by the server** when an agent saves a plan: the sections and their limits, 300 words in
-all, the lengths of a change, a box, a title and a caption, no code blocks, links, file paths or
+all (labels such as an area, a size or a risk's level don't count, and are 5 words at most), the lengths of a change, a box, a title and a caption, no code blocks, links, file paths or
 function names, and an image of at most 1.5 MB and 4096 px a side (PNG, JPEG, GIF or WebP, by its
 contents) that was shown in the agent's chat. A plan over any of them isn't saved: the agent gets
 the counts and cuts it, every time, so you never see the long one. **Left to the agent:** whether

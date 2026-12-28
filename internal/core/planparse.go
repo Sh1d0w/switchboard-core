@@ -24,6 +24,8 @@ const (
 	planChangeWords = 10
 	planRisksMax    = 4
 	planProofMax    = 5
+	planLabelWords  = 5
+	planOutMax      = 4
 )
 
 type planDoc struct {
@@ -40,7 +42,7 @@ type planDoc struct {
 	NotesID           string
 	NotesDetail       string
 
-	words int
+	words int // of what the reader reads: not its labels (facts, area, size, what is left out, level, how a check is shown)
 }
 
 type planAsk struct {
@@ -176,6 +178,11 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 			d.words += planWords(x)
 		}
 	}
+	label := func(what string, s string) {
+		if n := planWords(s); n > planLabelWords {
+			bad("%s has %d words (%d): %q", what, n, planLabelWords, clip(s, 40))
+		}
+	}
 	var picLines []int
 	sec, secs, pics := "", []string{}, 0
 	fact := &d.Status
@@ -206,7 +213,9 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 		if v, ok := planKey(l, "Notes"); ok && sec != "in short" && sec != "picture" {
 			if m := planNotesRe.FindStringSubmatch(v); m != nil {
 				d.NotesTitle, d.NotesID, d.NotesDetail = m[1], m[2], m[3]
-				say(m[3])
+				if n := planWords(m[3]); n > planCaptionMax {
+					bad("the notes link's line has %d words (%d)", n, planCaptionMax)
+				}
 			} else {
 				stray(i, "`Notes: [Implementation notes](artifact:<id>)`")
 			}
@@ -275,7 +284,7 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 				for _, o := range planFields(v, ",") {
 					if o != "" {
 						d.Out = append(d.Out, o)
-						say(o)
+						label("an item left out", o)
 					}
 				}
 				continue
@@ -292,7 +301,9 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 				continue
 			}
 			d.Changes = append(d.Changes, planRow{A: f[0], B: f[1], Size: size, Days: strings.TrimSpace(days)})
-			say(f...)
+			label("an area", f[0])
+			label("a size", days)
+			say(f[1])
 			if n := planWords(f[1]); n > planChangeWords {
 				bad("change %d has %d words (%d)", len(d.Changes), n, planChangeWords)
 			}
@@ -303,7 +314,7 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 				continue
 			}
 			d.Risks = append(d.Risks, planRow{A: strings.ToLower(f[0]), B: f[1], C: f[2]})
-			say(f...)
+			say(f[1], f[2])
 		case "proof":
 			f := planFields(l, "|")
 			if len(f) != 2 || f[0] == "" || f[1] == "" {
@@ -311,14 +322,18 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 				continue
 			}
 			d.Proof = append(d.Proof, planRow{A: f[0], B: f[1]})
-			say(f...)
+			label("how a check is shown", f[1])
+			say(f[0])
 		default:
 			unreadable = true
 			d.words += planWords(l)
 		}
 	}
 	d.parsePicture(lines, picLines, stray, say, bad)
-	say(d.Status, d.Effort, d.PRs, d.Risk, d.What, d.Why, d.How)
+	for _, f := range [][2]string{{"Status", d.Status}, {"Effort", d.Effort}, {"PRs", d.PRs}} {
+		label(f[0], f[1])
+	}
+	say(d.What, d.Why, d.How)
 
 	// the budget, then what's missing, then the lines it can't read
 	var over []string
@@ -351,6 +366,7 @@ func parsePlan(md string) (d *planDoc, probs []string, unreadable bool) {
 	limit(len(d.Asks), planAsksMax, "questions")
 	limit(pics, 1, "pictures")
 	limit(len(d.Changes), planChangesMax, "changes")
+	limit(len(d.Out), planOutMax, "items left out")
 	limit(len(d.Risks), planRisksMax, "risks")
 	limit(len(d.Proof), planProofMax, "checks in Proof")
 	limit(planPaths(md), 0, "file paths")

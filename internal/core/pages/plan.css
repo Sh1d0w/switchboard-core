@@ -114,7 +114,7 @@ button.pp-opt:disabled { cursor: default; }
 .pp-chg .pp-row { grid-template-columns: calc(var(--a) * .56em + 20px) minmax(0, 1fr) auto; }
 .pp-area { justify-self: start; padding: 1px 9px; border-radius: 6px; font: 600 11.5px/1.7 var(--font); color: var(--c); background: color-mix(in srgb, var(--c) 14%, transparent); --c: var(--accent); }
 .pp-area.a1 { --c: var(--pink); } .pp-area.a2 { --c: var(--ok); }
-.pp-size { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.pp-size { min-width: 66px; display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--dim); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .pp-size b { display: inline-grid; place-items: center; width: 22px; height: 20px; border-radius: 5px; font-size: 11px; color: var(--strong); border: 1px solid var(--line); }
 .pp-out { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 12px 20px 16px; border-top: 1px solid var(--hair); }
 .pp-out .pp-label { margin-right: 4px; }
