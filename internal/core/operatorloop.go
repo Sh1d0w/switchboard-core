@@ -53,6 +53,7 @@ type opTurnState struct {
 	posts int   // feed posts so far
 	most  int64 // the tokens a step's messages may take, once the provider refused more (0: not yet)
 	cuts  int   // how often it did
+	over  error // its refusal, until a step goes through
 }
 
 // opTurn runs one turn of a conversation for the messages that were waiting.
@@ -96,18 +97,23 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 			return "cap", "Operator has used its tokens for today (its daily cap in Settings → Operator). It can carry on after midnight, or once the cap is raised."
 		}
 		msgs, err := t.history(ctx)
+		if t.over != nil && (errors.Is(err, errOpTooLong) || errors.Is(err, errOpTurnFull)) {
+			err = t.over // (the provider's words: the model's context may be set wrong)
+		}
 		if err != nil {
 			return t.ended(ctx, err)
 		}
 		msg, stop, err := t.step(ctx, msgs)
 		if err != nil && ctx.Err() == nil && t.cuts < opMaxCuts && opOverContext(err) {
 			t.cuts++
+			t.over = err
 			t.most = estimateTokens(msgs) * 2 / 3
 			continue
 		}
 		if err != nil {
 			return t.ended(ctx, err)
 		}
+		t.over = nil
 		if err := t.answered(msg); err != nil {
 			return t.ended(ctx, err)
 		}
@@ -134,7 +140,7 @@ func opOverContext(err error) bool {
 	return errors.As(err, &he) && (he.Status == 0 || he.Status == 400 || he.Status == 413) && opOverWords.MatchString(he.Message)
 }
 
-var opOverWords = lazyRegexp(`(?i)context[ _]?(length|window|limit|size)|prompt is too long|input.{0,40}(exceeds?\b|too long)`)
+var opOverWords = lazyRegexp(`(?i)context[ _]?(length|window|limit|size)|prompt is too long|input.{0,20}too long|input (token|length).{0,40}exceed`)
 
 // failed ends the turn on an error, told as an error row.
 func (t *opTurnState) failed(err error) (string, string) {

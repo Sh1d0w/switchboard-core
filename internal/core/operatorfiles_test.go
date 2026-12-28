@@ -245,6 +245,27 @@ func TestOperatorRetriesTooLongRequest(t *testing.T) {
 	}
 }
 
+// A model that takes less than its context says: the provider's reason ends the turn.
+func TestOperatorTellsWhyTooLong(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	s.fake.limit = 100
+	c := s.conv(t, "")
+	s.sendFiles(t, c.ID, "hello")
+	if evs := s.events(t, c.ID); !strings.Contains(fmt.Sprint(evs), "maximum context length is 32000") || opFinished(t, evs).p["reason"] != "error" {
+		t.Errorf("the provider's reason isn't shown: %v", evs)
+	}
+	if n := len(s.fake.requests()); n > opMaxCuts+1 {
+		t.Errorf("%d requests", n)
+	}
+	s.fake.mu.Lock()
+	s.fake.limit = 0
+	s.fake.mu.Unlock()
+	s.sendFiles(t, c.ID, "again")
+	if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "done" {
+		t.Errorf("still stuck: %v", f.p)
+	}
+}
+
 func TestOperatorOverContext(t *testing.T) {
 	for msg, over := range map[string]bool{
 		"This model's maximum context length is 32000 tokens":                  true,
@@ -254,6 +275,8 @@ func TestOperatorOverContext(t *testing.T) {
 		"Your input exceeds the context window of this model":                  true,
 		"the request exceeds the available context size (8192 tokens)":         true,
 		"tools.0.input_schema: input should be an object":                      false,
+		"Invalid input: image exceeds the 20 MB limit":                         false,
+		"Input tokens exceed the configured limit of 272000 tokens":            true,
 		"max_tokens is too large":                                              false,
 	} {
 		if opOverContext(&llm.HTTPError{Status: 400, Message: msg}) != over {
