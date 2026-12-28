@@ -776,3 +776,173 @@ func TestWorkChangedGathers(t *testing.T) {
 		t.Error("another is due without a change")
 	}
 }
+
+// turn: one turn of a chat, begun by mail (0: none), that said text and ended for a reason.
+func (b *workBench) turn(th *store.Thread, mail int64, text, stop string) {
+	b.Helper()
+	b.e.Emit(b.p.ID, th.ID, "run_started", map[string]any{"mail_ids": []int64{mail}}, false)
+	if text != "" {
+		b.e.Emit(b.p.ID, th.ID, "assistant_text", map[string]string{"text": text}, false)
+	}
+	b.e.Emit(b.p.ID, th.ID, "run_finished", map[string]string{"stop_reason": stop}, false)
+}
+
+// A chat with no coordinator over it (one Operator started) has a card as an agent has: its last
+// finished turn is its result.
+func TestWorkStandaloneChat(t *testing.T) {
+	b := newWorkBench(t)
+	chat := b.thread("", "chat", "", "Settings page")
+	status := func(s string) {
+		t.Helper()
+		if err := b.e.st.SetThreadStatus(chat.ID, s); err != nil {
+			t.Fatal(err)
+		}
+	}
+	is := func(when, group string, fresh bool, outcome string) {
+		t.Helper()
+		if c := b.card(chat.ID); c.Kind != "agent" || c.Group != group || c.New != fresh || c.Outcome != outcome {
+			t.Errorf("%s: %s, group %s, new %v (%s), outcome %q; want group %s, new %v, %q", when, c.Kind, c.Group, c.New, c.NewKind, c.Outcome, group, fresh, outcome)
+		}
+	}
+	status("running")
+	is("at work", workWorking, false, "")
+	it := b.ask(chat, "Tabs or a list?")
+	is("asking", workNeeds, true, "")
+	b.answer(it, "Tabs")
+	_ = b.e.st.DropMail(chat.ID) // (its turn took the answer)
+	b.turn(chat, 0, "The settings page has tabs now.\n\nTests pass.", "end_turn")
+	status("idle")
+	is("finished", workNew, true, "The settings page has tabs now")
+	if c := b.card(chat.ID); c.NewKind != "report" || c.Report != "The settings page has tabs now.\n\nTests pass." || c.ReportAt == 0 {
+		t.Errorf("its result: %q (%s) at %d", c.Report, c.NewKind, c.ReportAt)
+	}
+	b.see(chat.ID)
+	is("seen", workEarlier, false, "The settings page has tabs now")
+
+	note := &store.Mail{ThreadID: chat.ID, FromThread: "system", Kind: "system", Body: "[Switchboard] " + todoNote + `"Ship it".`}
+	if err := b.e.st.PutMail(note); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = b.e.st.TakeMail(chat.ID, 1, true)
+	if _, err := b.e.st.ConfirmMail(chat.ID, []int64{note.ID}); err != nil {
+		t.Fatal(err)
+	}
+	b.turn(chat, note.ID, "Updated the list.", "end_turn")
+	b.turn(chat, 0, "", "end_turn")
+	b.turn(chat, 0, "Half a thought", "cancelled")
+	b.turn(chat, 0, "I can't help with that", "refusal")
+	b.e.Emit(b.p.ID, chat.ID, "run_finished", map[string]any{"stop_reason": "end_turn", "compact": true}, false)
+	for range 12 {
+		b.turn(chat, 0, "", "error")
+	}
+	b.e.Emit(b.p.ID, chat.ID, "run_started", map[string]any{"mail_ids": []int64{0}}, false)
+	b.e.Emit(b.p.ID, chat.ID, "assistant_text", map[string]string{"text": "Cut off by a restart"}, false)
+	b.turn(chat, 0, "", "end_turn")
+	is("turns that bring no result", workEarlier, false, "The settings page has tabs now")
+	b.turn(chat, 0, "The tabs keep their place too.", "end_turn")
+	is("another turn", workNew, true, "The tabs keep their place too")
+
+	if err := b.e.st.SetArchived(chat.ID, true); err != nil {
+		t.Fatal(err)
+	}
+	if v := b.view(); len(v.Cards) != 0 {
+		t.Errorf("archived: %+v", v.Cards)
+	}
+}
+
+// Its agents and their questions are part of its card, only the main coordinator lists it, and
+// the reviewers that one starts for it hold its request in the card and the preview alike.
+func TestWorkStandaloneChatFolds(t *testing.T) {
+	b := newWorkBench(t)
+	chat := b.thread("", "chat", "", "Settings page")
+	helper := b.thread(chat.ID, "sub", "implementer", "Icons")
+	it := b.ask(helper, "Which set?")
+	if c := b.card(chat.ID); len(b.view().Cards) != 1 || len(c.Asks) != 1 || c.Asks[0].ID != it.ID {
+		t.Errorf("cards %+v, want the chat's alone with its agent's question", b.view().Cards)
+	}
+	b.answer(it, "Lucide")
+
+	second := b.thread("", "orchestrator", "", "Second")
+	if v, err := b.e.Work(b.p.ID, second.ID); err != nil || len(v.Cards) != 0 {
+		t.Errorf("another coordinator's cards: %+v %v", v, err)
+	}
+
+	pr := b.pull(chat, 9, nil)
+	is := func(when string, ready bool) {
+		t.Helper()
+		if c, pv := b.card(chat.ID), b.preview(pr); c.Pulls[0].Ready != ready || pv.Mergeable != ready {
+			t.Errorf("%s: the card's ready %v, the preview's %v (%s), want %v", when, c.Pulls[0].Ready, pv.Mergeable, pv.Blocked, ready)
+		}
+	}
+	is("no reviewer", true)
+	review := b.agent("reviewer", "Review", "Review "+pr.URL)
+	is("a reviewer waits", false)
+	b.report(review, "All good here.", "")
+	is("it reported", true)
+
+	b.e.Emit(b.p.ID, review.ID, "agent_message", map[string]string{"from": review.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
+	is("it found something", false)
+	check(t, b.e.st.SetArchived(chat.ID, true))
+	if pv := b.preview(pr); pv.Mergeable {
+		t.Error("archiving the chat lifted a failed review's hold")
+	}
+	for _, r := range b.summary(b.p.ID, nil).Projects[0].Rows {
+		if r.Kind == "pull" {
+			t.Errorf("a request a failed review holds is ready: %+v", r)
+		}
+	}
+	check(t, b.e.st.SetArchived(chat.ID, false))
+
+	if _, err := b.e.MarkWorkSeen(b.p.ID, second.ID, map[string]int64{chat.ID: 1}); err == nil {
+		t.Error("another coordinator marked the chat seen")
+	}
+	other := b.project("Docs")
+	if _, err := b.e.MarkWorkSeen(other.p.ID, other.coord.ID, map[string]int64{chat.ID: 1}); err == nil {
+		t.Error("marked another project's chat seen")
+	}
+}
+
+// A review that names an archived plain chat as background holds the work it's of, in the card and
+// the preview alike.
+func TestWorkReviewNamesAnArchivedChat(t *testing.T) {
+	for _, kind := range []string{"chat", "sub", "old"} { // (old: an agent archived long ago)
+		b := newWorkBench(t)
+		first := b.thread("", "chat", "", "First")
+		b.pull(first, 8, func(p *store.PullRequest) { p.State = "merged" })
+		next := b.agent("", "Follow-up", "Keep each tab's place")
+		if kind == "chat" {
+			next = b.thread("", "chat", "", "Follow-up")
+		}
+		pr := b.pull(next, 9, nil)
+		check(t, b.e.st.SetArchived(first.ID, true))
+		if kind == "old" {
+			check(t, b.e.st.SetArchived(next.ID, true))
+			(&doneTree{e: b.e}).age(t, next.ID)
+		}
+		rev := b.agent("reviewer", "Review", "Review https://github.com/acme/storefront/pull/9, the follow-up of https://github.com/acme/storefront/pull/8")
+		b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
+		if c, pv := b.card(next.ID), b.preview(pr); c.Pulls[0].Ready || pv.Mergeable {
+			t.Errorf("%s: the card's ready %v, the preview's %v, want neither", kind, c.Pulls[0].Ready, pv.Mergeable)
+		}
+	}
+}
+
+// Nor does a plain chat that isn't archived, named by its request or by itself, take the review.
+func TestWorkReviewNamesALiveChat(t *testing.T) {
+	for _, by := range []string{"request", "chat"} {
+		b := newWorkBench(t)
+		first := b.thread("", "chat", "", "First")
+		old := b.pull(first, 8, func(p *store.PullRequest) { p.State = "merged" })
+		next := b.agent("", "Follow-up", "Keep each tab's place")
+		pr := b.pull(next, 9, nil)
+		task := "Review " + pr.URL + ", the follow-up of " + old.URL
+		if by == "chat" {
+			task = "Review sb/" + next.ID + ", which builds on sb/" + first.ID
+		}
+		rev := b.agent("reviewer", "Review", task)
+		b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
+		if c, pv := b.card(next.ID), b.preview(pr); c.Pulls[0].Ready || pv.Mergeable {
+			t.Errorf("by its %s: the card's ready %v, the preview's %v, want neither", by, c.Pulls[0].Ready, pv.Mergeable)
+		}
+	}
+}

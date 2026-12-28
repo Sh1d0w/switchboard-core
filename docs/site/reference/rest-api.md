@@ -770,8 +770,10 @@ curl -s -X PATCH "$SB/api/v1/feed/fi_0a1b2c3d4e" -H 'Content-Type: application/j
 A card is an agent the coordinator started, with every chat under it, and the reviewers, testers and
 planners the coordinator started whose task names exactly that agent (its chat's id, its branch or
 its request's URL; a bare `#12` doesn't count, nor does work archived over 30 days ago named beside
-current work). The coordinator's own waiting question is a card of
-kind `coordinator`. `chat` must be a project's coordinator (`400` otherwise; `404` for a chat of
+current work, or a plain chat named beside an agent). The project's main coordinator (its oldest) also has a card for each plain chat, one
+with no coordinator over it (Operator's `start_chat`, the API, an automation in `chat` mode), with
+every chat under it, until the chat is archived: also of kind `agent`. The coordinator's own waiting
+question is a card of kind `coordinator`. `chat` must be a project's coordinator (`400` otherwise; `404` for a chat of
 another project).
 
 `counts` is `{needs, ready, new, working}`: `ready` counts requests, the others cards. The cards come
@@ -782,7 +784,7 @@ latest news first.
 | --- | --- |
 | `id`, `kind`, `title`, `role`, `status`, `model_id`, `started`, `updated` | The agent's chat (`kind` `agent` or `coordinator`); `updated` is its latest news |
 | `group`, `new`, `new_kind` | Its group; whether something happened since it was seen, and the most important kind of it |
-| `outcome`, `report`, `report_cut`, `report_at` | The result in one line of plain text (the report's `outcome`, else its first line that says something), and the latest report (markdown, cut at 6,000 characters) |
+| `outcome`, `report`, `report_cut`, `report_at` | The result in one line of plain text (the report's `outcome`, else its first line that says something), and the latest report (markdown, cut at 6,000 characters). A plain chat reports to nobody: its report is the last thing it said in its latest turn that ended well and said something |
 | `error` | Why it stopped, when its status is `error` |
 | `steps` | Its todo list: `{done, total, now}` |
 | `proof`, `proof_total` | The latest 12 files its chats attached, as `media` events have them, and how many there are |
@@ -833,7 +835,7 @@ level was raised, and `/whoami` says `"work": true`.
 | Row `kind` | `id` | When |
 | --- | --- | --- |
 | `agent`, `coordinator` | the chat's | a Work card |
-| `chat` | the chat's | a chat without a coordinator that asks something, or works (its agents included) |
+| `chat` | the chat's | a plain chat on no card (its project has no coordinator, say) that asks something, or works (its agents included) |
 | `pull` | `repo#number` | a request ready to merge that is on no card |
 | `automation` | the automation's | it's on, and its last run failed or couldn't start |
 | `alert` | the feed item's | an unread `urgent` alert |

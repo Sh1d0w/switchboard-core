@@ -1,7 +1,8 @@
 package core
 
 // Work cards: a coordinator's work, one card for each agent it started, with everything done
-// for that agent's task folded in (its tester, reviewer, planner and own agents). A card is
+// for that agent's task folded in (its tester, reviewer, planner and own agents). A project's
+// main one has the standalone chats too: nobody else lists what Operator started. A card is
 // put together on every read from what's stored already (chats, events, inbox, requests,
 // artifacts); only the read mark is its own (store/work.go). Nothing here merges or asks the
 // host: a request's preview decides whether it can be merged (prpreview.go).
@@ -13,6 +14,7 @@ import (
 	"fmt"
 	"log"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -31,6 +33,7 @@ const (
 	workProof       = 12
 	workReport      = 6000
 	workOutcome     = 160
+	workTurnsBack   = 200 // of a standalone chat, looking for the last that said something
 	workNotifyAfter = 300 * time.Millisecond
 	workStagesFor   = 10 * time.Second // a chat at work: how long what was read of its stages holds
 )
@@ -166,7 +169,7 @@ func (e *Engine) Work(projectID, chatID string) (*WorkView, error) {
 // work is Work from its project's chats and requests, with the requests (pullKey) its cards took in, those it then left out included.
 func (e *Engine) work(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest) (*WorkView, map[string]bool, error) {
 	projectID, now := chat.ProjectID, time.Now()
-	pieces, err := e.workPieces(chat, threads, pulls, now)
+	pieces, err := e.workPieces(chat, threads, pulls, now, false)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -284,8 +287,23 @@ func (e *Engine) workChat(projectID, chatID string) (*store.Thread, error) {
 	return t, nil
 }
 
-// workPieces: the coordinator's agents, each with the chats whose work is part of its own.
-func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest, now time.Time) ([]*workPiece, error) {
+// mainChatOf: the project's coordinator, the oldest when it has several (nil: none).
+func mainChatOf(threads []store.Thread) *store.Thread {
+	var main *store.Thread
+	for i := range threads {
+		if t := &threads[i]; isMainChat(t) && (main == nil || t.Created < main.Created) {
+			main = t
+		}
+	}
+	return main
+}
+
+// standalone: a chat with no coordinator over it, such as one Operator started.
+func standalone(t *store.Thread) bool { return t.Kind == "chat" && t.ParentID == "" }
+
+// workPieces: the coordinator's agents and the main one's standalone chats, each with the chats
+// that are part of its work. gone: archived standalone chats too (no card, but checks still hold).
+func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []store.PullRequest, now time.Time, gone bool) ([]*workPiece, error) {
 	kids := map[string][]*store.Thread{}
 	for i := range threads {
 		if t := &threads[i]; t.ParentID != "" {
@@ -302,6 +320,13 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 			continue
 		}
 		roots = append(roots, t)
+	}
+	if main := mainChatOf(threads); main != nil && main.ID == chat.ID {
+		for i := range threads {
+			if t := &threads[i]; standalone(t) && (gone || !t.Archived) {
+				roots = append(roots, t)
+			}
+		}
 	}
 	slices.SortFunc(roots, func(a, b *store.Thread) int { // (a card names its checks in this order)
 		return cmp.Or(b2n(a.Archived)-b2n(b.Archived), cmp.Compare(b.Updated, a.Updated), strings.Compare(a.ID, b.ID))
@@ -393,7 +418,8 @@ func checkerStage(role string) string {
 // checkersOf: the coordinator's reviewers, testers and planners whose task names exactly one
 // other agent of its (its chat, its branch or its request's address), and that agent. One that
 // names none or several has a card of its own, as does one that names a bare #12: that could
-// be another repository's. Work archived before old counts only when it's all a task names.
+// be another repository's. A standalone chat named beside an agent is background, as is work
+// archived before old.
 func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[string][]*store.Thread, pulls []store.PullRequest, old int64) (map[string]string, error) {
 	into := map[string]string{}
 	checkers := map[string]bool{}
@@ -407,13 +433,15 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 	}
 	names := map[string]string{} // what names another agent in a task → the agent
 	of := map[string]string{}    // a chat → the agent whose tree it's in
-	past := map[string]bool{}    // agents archived long ago
+	// What gives way when a task names several: archived standalone chats (no card shows them), the
+	// other ones (they never take a check from an agent), then agents archived long ago.
+	gone, plain, past := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for _, t := range roots {
 		if checkers[t.ID] {
 			continue
 		}
 		names[t.ID] = t.ID
-		past[t.ID] = t.Archived && t.Updated < old
+		gone[t.ID], plain[t.ID], past[t.ID] = t.Archived && standalone(t), standalone(t), t.Archived && t.Updated < old
 		tree := map[string]*store.Thread{}
 		addTree(tree, t, kids)
 		for id := range tree {
@@ -435,8 +463,10 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 			continue
 		}
 		hit := namedIn(p.Task, names)
-		if len(hit) > 1 { // (past work is named as background, "the follow-up of …")
-			hit = slices.DeleteFunc(hit, func(id string) bool { return past[id] })
+		for _, background := range []map[string]bool{gone, plain, past} { // ("the follow-up of …")
+			if len(hit) > 1 {
+				hit = slices.DeleteFunc(hit, func(id string) bool { return background[id] })
+			}
 		}
 		if len(hit) == 1 {
 			into[p.Child] = hit[0]
@@ -693,7 +723,9 @@ func (e *Engine) fillCard(c *WorkCard, p *workPiece, coordinator string, busy, c
 			}
 		}
 	}
-	if cut && c.ReportAt == 0 {
+	if standalone(&p.root) {
+		e.lastAnswer(c, p.root.ID)
+	} else if cut && c.ReportAt == 0 {
 		e.lateReport(c, p, coordinator)
 	}
 	if c.Status == "error" && e.ModelWaitOf(p.root.ID) == nil {
@@ -779,6 +811,43 @@ func (e *Engine) lateReport(c *WorkCard, p *workPiece, coordinator string) {
 	c.setReport(*ev, m.Text, m.Outcome)
 	c.add(*ev, "report", "Reported its result", true)
 	c.Through = max(c.Through, ev.ID)
+}
+
+// lastAnswer: a standalone chat reports to nobody: its last finished turn's words are its result.
+func (e *Engine) lastAnswer(c *WorkCard, id string) {
+	before := int64(math.MaxInt64)
+	for range workTurnsBack { // (from its words back: silent turns cost nothing)
+		said, err := e.st.EventBefore(id, "assistant_text", before)
+		if err != nil {
+			return
+		}
+		start, err := e.st.EventBefore(id, "run_started", said.ID)
+		if err != nil {
+			return
+		}
+		before = start.ID
+		end, err := e.st.EventAfter(id, "run_finished", said.ID)
+		if err != nil {
+			continue // (the turn under way)
+		}
+		if next, err := e.st.EventAfter(id, "run_started", said.ID); err == nil && next.ID < end.ID {
+			continue // (cut off, by a restart say: that end is a later turn's)
+		}
+		var fin struct {
+			StopReason string `json:"stop_reason"`
+			Compact    bool
+		}
+		_ = json.Unmarshal(end.Payload, &fin)
+		var m struct{ Text string }
+		if fin.Compact || slices.Contains([]string{"error", "cancelled", "refusal"}, fin.StopReason) ||
+			json.Unmarshal(said.Payload, &m) != nil || strings.TrimSpace(m.Text) == "" || e.todoNoteTurn(start) {
+			continue
+		}
+		c.setReport(*end, m.Text, "")
+		c.add(*end, "report", "Finished its turn", true)
+		c.Through = max(c.Through, end.ID)
+		return
+	}
 }
 
 // pullReady: what the stored request itself says for a merge; the gates in prGates that need no
@@ -893,22 +962,33 @@ func (e *Engine) startedChecks(t *store.Thread) ([]stageState, error) {
 		}
 		chat = up
 	}
-	if chat.ID == t.ID || chat.Kind != "orchestrator" {
-		return nil, nil
-	}
 	threads, err := e.st.Threads(t.ProjectID)
 	if err != nil {
 		return nil, err
+	}
+	if chat = cardsOf(chat, threads); chat == nil || chat.ID == t.ID {
+		return nil, nil
 	}
 	pulls, err := e.st.PullRequests(t.ProjectID, "")
 	if err != nil {
 		return nil, err
 	}
-	pieces, err := e.workPieces(chat, threads, pulls, time.Now())
+	pieces, err := e.workPieces(chat, threads, pulls, time.Now(), true)
 	if err != nil {
 		return nil, err
 	}
 	return e.checksIn(pieces, t, chat.ID), nil
+}
+
+// cardsOf: the coordinator whose cards hold the work under root, a top chat (nil: none).
+func cardsOf(root *store.Thread, threads []store.Thread) *store.Thread {
+	switch {
+	case isMainChat(root):
+		return root
+	case standalone(root):
+		return mainChatOf(threads)
+	}
+	return nil
 }
 
 // checksIn: the checks started for the piece of a coordinator's work that t is part of.
@@ -1114,6 +1194,11 @@ func (e *Engine) MarkWorkSeen(projectID, chatID string, through map[string]int64
 	if _, err := e.workChat(projectID, chatID); err != nil {
 		return 0, err
 	}
+	threads, err := e.st.Threads(projectID)
+	if err != nil {
+		return 0, err
+	}
+	main := mainChatOf(threads)
 	for id := range through {
 		if id == chatID {
 			continue
@@ -1125,7 +1210,7 @@ func (e *Engine) MarkWorkSeen(projectID, chatID string, through map[string]int64
 		if err != nil {
 			return 0, err
 		}
-		if t.ParentID != chatID {
+		if t.ParentID != chatID && !(standalone(t) && t.ProjectID == projectID && main != nil && main.ID == chatID) {
 			return 0, fmt.Errorf("%q isn't a card of this chat", clip(id, 40))
 		}
 	}

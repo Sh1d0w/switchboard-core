@@ -2085,6 +2085,32 @@ func (s *Store) LatestEventWith(threadID, typ string, fields map[string]string) 
 	return &e, nil
 }
 
+// EventBefore is a chat's newest event of a type older than the event before.
+func (s *Store) EventBefore(threadID, typ string, before int64) (*Event, error) {
+	return s.oneEvent(`thread_id=? AND type=? AND id<? ORDER BY id DESC`, threadID, typ, before)
+}
+
+// EventAfter is a chat's oldest event of a type newer than the event after.
+func (s *Store) EventAfter(threadID, typ string, after int64) (*Event, error) {
+	return s.oneEvent(`thread_id=? AND type=? AND id>? ORDER BY id`, threadID, typ, after)
+}
+
+func (s *Store) oneEvent(where string, args ...any) (*Event, error) {
+	rows, err := s.db.Query(`SELECT id,project_id,thread_id,type,payload,ts FROM events WHERE `+where+` LIMIT 1`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	evs, err := scanEvents(rows)
+	if err != nil {
+		return nil, err
+	}
+	if len(evs) == 0 {
+		return nil, ErrNotFound
+	}
+	return &evs[0], nil
+}
+
 // LastEventID is the newest event id of a project, or of everything when projectID is "".
 func (s *Store) LastEventID(projectID string) (int64, error) {
 	var id sql.NullInt64

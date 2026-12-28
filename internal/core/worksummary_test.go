@@ -200,7 +200,8 @@ func TestWorkSummaryActiveFirst(t *testing.T) {
 	same("a chat's turn ended", []*workBench{busy, still, ready, quiet}, first, second, merge)
 	turn(quiet.coord, "user_message", at+5000)
 	same("the user wrote", []*workBench{busy, quiet, still, ready}, first, second, merge)
-	if _, err := c.db.Exec(`UPDATE inbox SET created=? WHERE id=?`, at+6000, still.ask(solo, "Which one?").ID); err != nil {
+	still.ask(solo, "Which one?")
+	if _, err := c.db.Exec(`UPDATE events SET ts=? WHERE thread_id=? AND type='question'`, at+6000, solo.ID); err != nil {
 		t.Fatal(err)
 	}
 	if r := busy.summary(still.p.ID, nil).Projects[0].Rows[0]; r.ID != solo.ID || r.Updated != at+6000 {
@@ -430,4 +431,28 @@ func BenchmarkWorkSummary(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+// A chat outside the coordinator's team is one row and one count: its card's.
+func TestWorkSummaryStandaloneChatOnce(t *testing.T) {
+	b := newWorkBench(t)
+	chat := b.thread("", "chat", "", "Settings page")
+	is := func(when, group string) {
+		t.Helper()
+		p, c := b.summary(b.p.ID, nil).Projects[0], b.view().Counts
+		if len(p.Rows) != 1 || p.Rows[0].ID != chat.ID || p.Rows[0].Kind != "agent" || p.Rows[0].Group != group || p.Counts != c {
+			t.Errorf("%s: rows %+v, counts %+v, the cards' %+v", when, p.Rows, p.Counts, c)
+		}
+	}
+	check(t, b.e.st.SetThreadStatus(chat.ID, "running"))
+	is("at work", workWorking)
+	it := b.ask(chat, "Tabs or a list?")
+	is("asking", workNeeds)
+	b.answer(it, "Tabs")
+	_ = b.e.st.DropMail(chat.ID) // (its turn took the answer)
+	b.turn(chat, 0, "The settings page has tabs now.", "end_turn")
+	check(t, b.e.st.SetThreadStatus(chat.ID, "idle"))
+	is("finished", workNew)
+	b.pull(chat, 9, nil)
+	is("a request", workReady)
 }

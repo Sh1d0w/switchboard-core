@@ -174,6 +174,9 @@ start a chat, to answer an agent's question or to run an automation, and it prop
 goes, with the project, and the whole text, exactly as it will be sent. **Approve** does it, once.
 **Deny** does nothing.
 
+Work for agents goes to the project's orchestrator, which starts them and keeps track. Ask for a
+separate chat when you want one; it shows in the project's [Work](projects-and-agents.md#work) too.
+
 - The agent reads the text as **Operator's, approved by you**, not as your own words: it acts on it
   with its project's permissions, but can't take it as a change of your rules or automations. In the
   chat it carries a small **via Operator** note.
