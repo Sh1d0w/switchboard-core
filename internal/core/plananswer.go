@@ -3,6 +3,8 @@ package core
 import (
 	"errors"
 	"fmt"
+	"log"
+	"slices"
 	"strings"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -42,36 +44,42 @@ func (e *Engine) AnswerPlan(id string, version, q, a int, threadID string) (*sto
 	if err := e.PostUserMessage(t.ID, text, store.Grant{}, nil); err != nil {
 		return nil, err
 	}
-	// sent: from here the pick is only marked. An agent's update in between gets the mark when it
-	// still asks the same
+	return e.markAnswer(ar, ask.Q, ask.Opts[a].Label), nil
+}
+
+// markAnswer writes the pick into the plan. Its message is sent by now, so a failure here is no
+// error: the plan stays as it is. An agent's update in between gets the mark when it still asks
+// the same.
+func (e *Engine) markAnswer(ar *store.Artifact, question, label string) *store.Artifact {
 	for range 3 {
+		d, _, unreadable := parsePlan(ar.Content)
+		q, a := d.openAnswer(question, label)
+		if unreadable || q < 0 {
+			return ar
+		}
 		up, err := e.st.UpdateArtifactPage(ar.ID, ar.Version, planAnswered(ar.Content, d, q, a), "user", "", 0)
 		if err == nil {
 			e.Emit(up.ProjectID, up.ThreadID, "artifact", map[string]any{"id": up.ID, "title": up.Title, "kind": up.Kind, "version": up.Version, "action": "updated", "by": "user"}, false)
-			return up, nil
+			return up
 		}
 		if !errors.Is(err, store.ErrConflict) {
-			return nil, err
+			log.Printf("plan %s: marking the answer: %v", ar.ID, err)
+			return ar
 		}
-		if ar, err = e.st.Artifact(id, 0); err != nil {
-			return nil, err
+		next, err := e.st.Artifact(ar.ID, 0)
+		if err != nil {
+			return ar
 		}
-		d, _, unreadable = parsePlan(ar.Content)
-		if q, a = d.sameAsk(ask, a); unreadable || q < 0 {
-			break
-		}
+		ar = next
 	}
-	return ar, nil
+	return ar
 }
 
-// sameAsk finds an open question and one of its answers again in another version of the plan.
-func (d *planDoc) sameAsk(ask planAsk, a int) (int, int) {
+// openAnswer finds an open question and one of its answers by their words.
+func (d *planDoc) openAnswer(question, label string) (q, a int) {
 	for i, x := range d.Asks {
-		if x.Q != ask.Q || x.Answer >= 0 {
-			continue
-		}
-		for j, o := range x.Opts {
-			if o.Label == ask.Opts[a].Label {
+		if x.Q == question && x.Answer < 0 {
+			if j := slices.IndexFunc(x.Opts, func(o planOpt) bool { return o.Label == label }); j >= 0 {
 				return i, j
 			}
 		}

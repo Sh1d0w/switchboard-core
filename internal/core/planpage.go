@@ -52,7 +52,8 @@ func (e *Engine) PlanPage(ar *store.Artifact, live bool) string {
 
 func (e *Engine) planImageProblem(t *store.Thread, sha, prev string) string {
 	shown, err := e.st.ThreadBlobs(t.ID)
-	if err != nil || !shown[sha] && !strings.Contains(prev, sha) {
+	old, _, _ := parsePlan(prev)
+	if err != nil || !shown[sha] && (old.Pic == nil || old.Pic.SHA != sha) {
 		return "the screen's image isn't one of this chat's files: show it with attach first and use the image id it answers with"
 	}
 	b, err := e.st.Blob(sha)
@@ -319,7 +320,7 @@ var planNumberRe = lazyRegexp(`^(\D*?)[~≈<>\s]*(\d+(?:[.,]\d+)?)(?:\s*[–-]\s
 // 1.2 or 1200, by the reader's language.
 func planNumber(s string) (n float64, unit string, ok bool) {
 	m := planNumberRe.FindStringSubmatch(strings.TrimSpace(s))
-	if m == nil {
+	if m == nil || strings.HasSuffix(m[1], "-") || strings.HasSuffix(m[1], "−") { // (a bar has no length below 0)
 		return 0, "", false
 	}
 	for _, x := range m[2:4] {

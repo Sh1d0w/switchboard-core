@@ -99,11 +99,14 @@ var planCodeExt = map[string]bool{".go": true, ".ts": true, ".tsx": true, ".jsx"
 var planFileExt = map[string]bool{".js": true, ".mjs": true, ".vue": true, ".c": true, ".csv": true, ".md": true, ".txt": true, ".json": true, ".yml": true, ".yaml": true, ".toml": true, ".xml": true,
 	".html": true, ".svg": true, ".png": true, ".gradle": true, ".kts": true, ".conf": true, ".mod": true, ".proto": true, ".service": true}
 
-// planWords counts the words of a text: runs between spaces, dashes and slashes that hold a letter
-// or a digit, and scripts written without spaces at two characters a word.
+// planWords counts the words of a text: runs of letters and digits, which an apostrophe, a dot or
+// a hyphen holds together ("don't", "2.5", "follow-up") up to three parts, and scripts written
+// without spaces at two characters a word.
 func planWords(s string) int {
 	n := 0
-	for _, f := range strings.FieldsFunc(s, planWordEnd) {
+	for _, f := range strings.FieldsFunc(s, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r) && !strings.ContainsRune("'’.-–\u200c\u200d", r)
+	}) {
 		cjk, other := 0, false
 		for _, r := range f {
 			switch {
@@ -114,15 +117,13 @@ func planWords(s string) int {
 			}
 		}
 		n += (cjk + 1) / 2
-		if other {
+		if parts := len(strings.FieldsFunc(f, func(r rune) bool { return strings.ContainsRune("'’.-–", r) })); parts > 3 {
+			n += parts
+		} else if other {
 			n++
 		}
 	}
 	return n
-}
-
-func planWordEnd(r rune) bool {
-	return unicode.IsSpace(r) || strings.ContainsRune("—/\u200b\u2060\ufeff", r)
 }
 
 func planFields(l, sep string) []string {

@@ -136,8 +136,7 @@ func TestCanvasRoundTrip(t *testing.T) {
 }
 
 // SB_SHAPE=kind:in:out[:prev] runs an artifact's content through the server's checks and writes
-// what would be stored, or "ERROR: why" (for the eval harnesses; the plan's send-back-once is
-// theirs to keep).
+// what would be stored, or "ERROR: why" (for the eval harnesses).
 func TestShapeCLI(t *testing.T) {
 	spec := os.Getenv("SB_SHAPE")
 	if spec == "" {

@@ -113,7 +113,8 @@ func TestPlanWordLimit(t *testing.T) {
 	if _, p, _ := parsePlan(pad(planWordsMax - d.words + 1)); len(p) != 1 || p[0] != "301 words (300)" {
 		t.Errorf("301 words: %v", p)
 	}
-	for s, want := range map[string]int{"": 0, "a · b | c": 3, "9–14 days": 2, "don't stop": 2, "— → 5": 1, "これは計画です": 4, "Кратко и ясно": 3, "and/or": 2} {
+	for s, want := range map[string]int{"": 0, "a · b | c": 3, "9–14 days": 2, "don't stop": 2, "— → 5": 1, "これは計画です": 4, "Кратко и ясно": 3, "and/or": 2, "2.5 s, v1.2.3, follow-up": 4,
+		"one,two;three(four)five|six": 6, "a.b.c.d.e": 5, "state-of-the-art": 4, "یک می‌روم": 2} {
 		if n := planWords(s); n != want {
 			t.Errorf("%q: %d words, want %d", s, n, want)
 		}
@@ -167,7 +168,7 @@ func TestPlanNumber(t *testing.T) {
 			t.Errorf("%q: %v %q %v", s, n, unit, ok)
 		}
 	}
-	for _, s := range []string{"1.200 €", "1,200", "1 200", "1.2.3", "soon", ""} {
+	for _, s := range []string{"1.200 €", "1,200", "1 200", "1.2.3", "-5 ms", "−5 ms", "soon", ""} {
 		if n, _, ok := planNumber(s); ok {
 			t.Errorf("%q is drawn as %v", s, n)
 		}
@@ -256,6 +257,11 @@ func TestPlanScreen(t *testing.T) {
 		if p := a.e.PlanPage(ar, true); strings.Contains(p, "<img") || !strings.Contains(p, "no longer available") {
 			t.Errorf("a picture a plan can't have is in the page: %s", sha)
 		}
+	}
+	// naming an image in the text of one version doesn't let the next one show it
+	named := strings.Replace(planExample(t), "Reuse chat uploads", "Reuse "+other.SHA, 1)
+	if _, err := a.e.shapeArtifact(th, "plan", plan(other.SHA), named); err == nil {
+		t.Error("a picture the chat never showed was let in by the version before")
 	}
 	// another chat may keep the picture the plan already has
 	if _, err := a.e.shapeArtifact(a.own, "plan", plan(good), content); err != nil {
@@ -351,5 +357,36 @@ func TestAnswerPlan(t *testing.T) {
 	}
 	if m := said(); len(m) != 1 {
 		t.Errorf("%d messages after a second tap", len(m))
+	}
+}
+
+// The plan changed while the answer was sent: the mark follows the answer's words, not its place.
+func TestMarkAnswerAfterUpdate(t *testing.T) {
+	a := newAdvisorSetup(t)
+	ex := planExample(t)
+	seen := &store.Artifact{ProjectID: a.p.ID, ThreadID: a.lead.ID, Kind: "plan", Title: "Files", Content: ex, Author: a.lead.ID}
+	if err := a.e.st.CreateArtifact(seen); err != nil {
+		t.Fatal(err)
+	}
+	const question, label = "Should files also travel on the cards that start an agent?", "Build as a follow-up"
+	update := func(old, new string) {
+		t.Helper()
+		cur, err := a.e.st.Artifact(seen.ID, 0)
+		if err == nil {
+			_, err = a.e.st.UpdateArtifactPage(cur.ID, cur.Version, strings.Replace(cur.Content, old, new, 1), a.lead.ID, "", 0)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	update("- Leave out", "- Ask again later :: Not now.\n- Leave out")
+	up := a.e.markAnswer(seen, question, label)
+	if d, _, _ := parsePlan(up.Content); up.Version != 3 || d.Asks[0].Answer != 2 {
+		t.Errorf("v%d marks answer %d: %s", up.Version, d.Asks[0].Answer, up.Content)
+	}
+	update("= "+label+"\n", "")
+	update(question, "Something else?")
+	if up := a.e.markAnswer(seen, question, label); up.Version != 5 || strings.Contains(up.Content, "\n= ") {
+		t.Errorf("another question got the mark: v%d", up.Version)
 	}
 }
