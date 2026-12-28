@@ -766,8 +766,8 @@ curl -s -X PATCH "$SB/api/v1/feed/fi_0a1b2c3d4e" -H 'Content-Type: application/j
 
 A card is an agent the coordinator started, with every chat under it, and the reviewers, testers and
 planners the coordinator started whose task names exactly that agent (its chat's id, its branch or
-its request's URL; a bare `#12` doesn't count, nor does work archived over 30 days ago named beside
-current work). The project's main coordinator (its oldest) also has a card for each plain chat, one
+its request's URL; a bare `#12` doesn't count, nor does work archived over 30 days ago, or an archived
+plain chat, named beside current work). The project's main coordinator (its oldest) also has a card for each plain chat, one
 with no coordinator over it (Operator's `start_chat`, the API, an automation in `chat` mode), with
 every chat under it, until the chat is archived: also of kind `agent`. The coordinator's own waiting
 question is a card of kind `coordinator`. `chat` must be a project's coordinator (`400` otherwise; `404` for a chat of

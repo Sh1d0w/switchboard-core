@@ -419,7 +419,8 @@ func checkerStage(role string) string {
 // checkersOf: the coordinator's reviewers, testers and planners whose task names exactly one
 // other agent of its (its chat, its branch or its request's address), and that agent. One that
 // names none or several has a card of its own, as does one that names a bare #12: that could
-// be another repository's. Work archived before old counts only when it's all a task names.
+// be another repository's. Work archived before old, or an archived standalone chat, counts only
+// when it's all a task names.
 func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[string][]*store.Thread, pulls []store.PullRequest, old int64) (map[string]string, error) {
 	into := map[string]string{}
 	checkers := map[string]bool{}
@@ -433,13 +434,13 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 	}
 	names := map[string]string{} // what names another agent in a task → the agent
 	of := map[string]string{}    // a chat → the agent whose tree it's in
-	past := map[string]bool{}    // agents archived long ago
+	past := map[string]bool{}    // agents archived long ago, and archived standalone chats
 	for _, t := range roots {
 		if checkers[t.ID] {
 			continue
 		}
 		names[t.ID] = t.ID
-		past[t.ID] = t.Archived && t.Updated < old
+		past[t.ID] = t.Archived && (t.Updated < old || standalone(t)) // (such a chat has no card to hold)
 		tree := map[string]*store.Thread{}
 		addTree(tree, t, kids)
 		for id := range tree {
@@ -813,30 +814,28 @@ func (e *Engine) lateReport(c *WorkCard, p *workPiece, coordinator string) {
 // its result.
 func (e *Engine) lastAnswer(c *WorkCard, id string) {
 	before := int64(math.MaxInt64)
-	for range workTurnsBack {
-		end, err := e.st.EventBefore(id, "run_finished", before)
+	for range workTurnsBack { // (from its words back: a turn that said nothing isn't read)
+		said, err := e.st.EventBefore(id, "assistant_text", before)
 		if err != nil {
 			return
 		}
-		before = end.ID
+		start, err := e.st.EventBefore(id, "run_started", said.ID)
+		if err != nil {
+			return
+		}
+		before = start.ID
+		end, err := e.st.EventAfter(id, "run_finished", said.ID)
+		if err != nil {
+			continue // (the turn under way)
+		}
 		var fin struct {
 			StopReason string `json:"stop_reason"`
 			Compact    bool
 		}
 		_ = json.Unmarshal(end.Payload, &fin)
-		if fin.Compact || fin.StopReason == "error" || fin.StopReason == "cancelled" {
-			continue
-		}
-		start, err := e.st.EventBefore(id, "run_started", end.ID)
-		if err != nil || e.todoNoteTurn(start) {
-			continue
-		}
-		said, err := e.st.EventBefore(id, "assistant_text", end.ID)
-		if err != nil || said.ID < start.ID {
-			continue
-		}
 		var m struct{ Text string }
-		if json.Unmarshal(said.Payload, &m) != nil || strings.TrimSpace(m.Text) == "" {
+		if fin.Compact || fin.StopReason == "error" || fin.StopReason == "cancelled" ||
+			json.Unmarshal(said.Payload, &m) != nil || strings.TrimSpace(m.Text) == "" || e.todoNoteTurn(start) {
 			continue
 		}
 		c.setReport(*end, m.Text, "")

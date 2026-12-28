@@ -897,3 +897,25 @@ func TestWorkStandaloneChatFolds(t *testing.T) {
 		t.Error("marked another project's chat seen")
 	}
 }
+
+// A review that names an archived plain chat as background holds the work it's of, in the card and
+// the preview alike.
+func TestWorkReviewNamesAnArchivedChat(t *testing.T) {
+	for _, kind := range []string{"chat", "sub"} {
+		b := newWorkBench(t)
+		first := b.thread("", "chat", "", "First")
+		b.pull(first, 8, func(p *store.PullRequest) { p.State = "merged" })
+		parent := ""
+		if kind == "sub" {
+			parent = b.coord.ID
+		}
+		next := b.thread(parent, kind, "", "Follow-up")
+		pr := b.pull(next, 9, nil)
+		check(t, b.e.st.SetArchived(first.ID, true))
+		rev := b.agent("reviewer", "Review", "Review https://github.com/acme/storefront/pull/9, the follow-up of https://github.com/acme/storefront/pull/8")
+		b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
+		if c, pv := b.card(next.ID), b.preview(pr); c.Pulls[0].Ready || pv.Mergeable {
+			t.Errorf("%s: the card's ready %v, the preview's %v, want neither", kind, c.Pulls[0].Ready, pv.Mergeable)
+		}
+	}
+}
