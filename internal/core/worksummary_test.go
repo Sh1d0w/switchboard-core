@@ -206,9 +206,12 @@ func TestWorkSummaryActiveFirst(t *testing.T) {
 	if r := busy.summary(still.p.ID, nil).Projects[0].Rows[0]; r.ID != solo.ID || r.Updated != at+6000 {
 		t.Errorf("the chat that asked: %+v, want it dated %d", r, at+6000)
 	}
-	turn(solo, "answer", at+7000)
-	if p := busy.summary(still.p.ID, nil).Projects[0]; p.Updated != at+7000 {
-		t.Errorf("answered: updated %d, want %d", p.Updated, at+7000)
+	for i, typ := range []string{"answer", "approval_resolved"} {
+		want := at + 7000 + int64(i)
+		turn(solo, typ, want)
+		if p := busy.summary(still.p.ID, nil).Projects[0]; p.Updated != want {
+			t.Errorf("%s: updated %d, want %d", typ, p.Updated, want)
+		}
 	}
 }
 
