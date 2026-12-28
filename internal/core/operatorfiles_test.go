@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -212,6 +213,67 @@ func TestOperatorReadsManyFilesAtOnce(t *testing.T) {
 	s.sendFiles(t, c.ID, "and now?")
 	if n := strings.Count(s.lastRequest(t), "pier code N"); n != opKeepResults {
 		t.Errorf("%d results whole once answered, want %d", n, opKeepResults)
+	}
+}
+
+// A request the provider refuses as too long goes again with less, and the turn still answers.
+func TestOperatorRetriesTooLongRequest(t *testing.T) {
+	s := newOpSetup(t, KindCompatible)
+	c := s.conv(t, "")
+	var files []store.Attachment
+	var reads []opFakeCall
+	for i := range MaxAttachments {
+		name := fmt.Sprintf("log%d.txt", i)
+		files = append(files, s.attach(t, c.ID, name, []byte(fmt.Sprintf("log N%d.", i)+strings.Repeat(" ten calm words about the berths and the tide", 300))))
+		reads = append(reads, opCallOf("read_file", map[string]any{"file": name}))
+	}
+	s.fake.script(opStep{calls: reads}, opStep{text: "Read."}, opStep{text: "Again."})
+	s.sendFiles(t, c.ID, "the logs?")
+	first := len(s.lastRequest(t))
+	s.fake.mu.Lock()
+	s.fake.steps, s.fake.limit = []opStep{{calls: reads}, {text: "Read."}, {text: "Again."}}, first+70_000
+	s.fake.mu.Unlock()
+	for _, text := range []string{"read them", "and now?"} {
+		s.sendFiles(t, c.ID, text, files...)
+		files = nil
+		if f := opFinished(t, s.events(t, c.ID)); f.p["reason"] != "done" {
+			t.Fatalf("%q ended %v", text, f.p)
+		}
+		if r := s.lastRequest(t); !strings.Contains(r, "log N9.") || strings.Contains(r, "log N0.") {
+			t.Errorf("%q: the newest files whole, the oldest left out", text)
+		}
+	}
+}
+
+func TestOperatorOverContext(t *testing.T) {
+	for msg, over := range map[string]bool{
+		"This model's maximum context length is 32000 tokens":                  true,
+		"prompt is too long: 210000 tokens > 200000 maximum":                   true,
+		"input length and `max_tokens` exceed context limit: 190000 + 21333":   true,
+		"The input token count (1200000) exceeds the maximum number of tokens": true,
+		"Your input exceeds the context window of this model":                  true,
+		"the request exceeds the available context size (8192 tokens)":         true,
+		"tools.0.input_schema: input should be an object":                      false,
+		"max_tokens is too large":                                              false,
+	} {
+		if opOverContext(&llm.HTTPError{Status: 400, Message: msg}) != over {
+			t.Errorf("%q: want %v", msg, over)
+		}
+	}
+	if opOverContext(&llm.HTTPError{Status: 429, Message: "context length tokens per minute"}) {
+		t.Error("a rate limit isn't a long request")
+	}
+}
+
+// Logs and tables aren't counted as prose (counted with o200k_base).
+func TestOperatorEstimatesData(t *testing.T) {
+	for text, least := range map[string]int64{
+		"2026-12-28T14:03:07.003Z INFO 10.0.3.3 GET /api/v1/x/9f3ab27c41de 200 3ms\n": 45,
+		"48213,731.52,0.418,7\n": 13,
+	} {
+		if n := estimateTokensData(text); n < least || n > 2*least {
+			t.Errorf("%q: %d, want at least %d", text, n, least)
+		}
 	}
 }
 

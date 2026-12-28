@@ -36,6 +36,7 @@ const (
 	opResultMax    = 16000 // a tool result's characters, after masking
 	opEventOutput  = 4000  // a tool_call event's output, in characters
 	opEventInput   = 2000  // a tool_call event's input, in characters
+	opMaxCuts      = 4     // retries of a turn with less, when the provider says it's too long
 	opSummaryMax   = 1500  // the summary's tokens
 	opSummaryInput = 60000 // the characters of older turns a summary reads (the newest)
 )
@@ -50,6 +51,8 @@ type opTurnState struct {
 	from  int64 // the first message this turn added (older ones are earlier turns')
 	tests int   // test_model calls so far
 	posts int   // feed posts so far
+	most  int64 // the tokens a step's messages may take, once the provider refused more (0: not yet)
+	cuts  int   // how often it did
 }
 
 // opTurn runs one turn of a conversation for the messages that were waiting.
@@ -97,6 +100,11 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 			return t.ended(ctx, err)
 		}
 		msg, stop, err := t.step(ctx, msgs)
+		if err != nil && ctx.Err() == nil && t.cuts < opMaxCuts && opOverContext(err) {
+			t.cuts++
+			t.most = estimateTokens(msgs) * 2 / 3
+			continue
+		}
 		if err != nil {
 			return t.ended(ctx, err)
 		}
@@ -118,6 +126,15 @@ func (t *opTurnState) do(ctx context.Context, queued []store.OpQueued) (reason, 
 		}
 	}
 }
+
+// opOverContext: the provider refused a request as longer than the model's context (the vendors
+// have no code in common for it, only words).
+func opOverContext(err error) bool {
+	var he *llm.HTTPError
+	return errors.As(err, &he) && (he.Status == 0 || he.Status == 400 || he.Status == 413) && opOverWords.MatchString(he.Message)
+}
+
+var opOverWords = lazyRegexp(`(?i)context[ _]?(length|window|limit|size)|prompt is too long|input.{0,40}(exceeds?\b|too long)`)
 
 // failed ends the turn on an error, told as an error row.
 func (t *opTurnState) failed(err error) (string, string) {
@@ -437,6 +454,9 @@ func opViewText(v any) string {
 func (t *opTurnState) history(ctx context.Context) ([]llm.Message, error) {
 	limit := t.contextLimit()
 	budget := int64(limit) - opReserve(limit) - estimateTokensText(t.e.opSystem()) - opToolsTokens()
+	if t.most > 0 {
+		budget = min(budget, t.most)
+	}
 	for summarised := false; ; summarised = true {
 		c, err := t.e.st.OpConversation(t.c.ID)
 		if err != nil {
@@ -781,7 +801,11 @@ const opSummarySystem = `You summarise a conversation between a user and Operato
 func estimateTokens(msgs []llm.Message) int64 {
 	var n int64
 	for _, m := range msgs {
-		n += 8 + estimateTokensText(m.Text)
+		if m.Role == llm.RoleTool {
+			n += 8 + estimateTokensData(m.Text)
+		} else {
+			n += 8 + estimateTokensText(m.Text)
+		}
 		n += int64(len(m.Images)) * opImageTokens
 		for _, c := range m.Calls {
 			n += 8 + estimateTokensText(c.Name+c.Args)
@@ -794,6 +818,23 @@ func estimateTokens(msgs []llm.Message) int64 {
 }
 
 func estimateTokensText(s string) int64 { return int64(len(s)+3) / 4 }
+
+// estimateTokensData is estimateTokensText for what a tool read: logs, tables and code take two
+// to three times a prose's tokens, as digits and punctuation split finer.
+func estimateTokensData(s string) int64 {
+	var quarters int64
+	for i := range len(s) {
+		switch c := s[i]; {
+		case c == ' ' || c >= 0x80 || c|0x20 >= 'a' && c|0x20 <= 'z':
+			quarters++
+		case c >= '0' && c <= '9':
+			quarters += 3
+		default:
+			quarters += 4
+		}
+	}
+	return (quarters + 3) / 4
+}
 
 // newOpMessageID names one of Operator's answers (its deltas and its text share it).
 func newOpMessageID() string {

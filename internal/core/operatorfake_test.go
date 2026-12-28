@@ -28,6 +28,7 @@ type opFake struct {
 	summary string
 	bodies  []string
 	inTok   int  // the input tokens each answer reports (0: about a quarter of its bytes)
+	limit   int  // it refuses a request of more bytes, as one over its context (0: none)
 	noUsage bool // it reports no usage at all, as some self-hosted endpoints do
 }
 
@@ -65,6 +66,12 @@ func (f *opFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.bodies = append(f.bodies, string(body))
 	n := len(f.bodies)
+	if f.limit > 0 && len(body) > f.limit && len(req.Tools) > 0 {
+		f.mu.Unlock()
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"error": {"message": "This model's maximum context length is 32000 tokens. Please reduce the length of the messages."}}`)
+		return
+	}
 	var step opStep
 	switch {
 	case len(req.Tools) == 0:
