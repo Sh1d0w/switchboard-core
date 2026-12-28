@@ -1,11 +1,14 @@
 package api
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strconv"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Large files, uploaded in chunks (core/chunkupload.go): create, PATCH the bytes at the
@@ -18,21 +21,7 @@ func (a *API) uploadRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 		writeJSON(w, 200, a.e.UploadLimits())
 		return nil
 	})
-	h("POST /api/v1/threads/{id}/uploads", func(w http.ResponseWriter, r *http.Request) error {
-		var req struct {
-			Name string `json:"name"`
-			Size int64  `json:"size"`
-		}
-		if err := decode(r, &req); err != nil {
-			return err
-		}
-		u, err := a.e.StartUpload(r.PathValue("id"), req.Name, req.Size)
-		if err != nil {
-			return uploadError(w, err)
-		}
-		writeJSON(w, 201, map[string]any{"id": u.ID, "name": u.Name, "size": u.Size, "offset": u.Offset, "chunk": core.UploadChunk})
-		return nil
-	})
+	h("POST /api/v1/threads/{id}/uploads", startUploadHandler(a.e.StartUpload))
 	h("PATCH /api/v1/uploads/{id}", func(w http.ResponseWriter, r *http.Request) error {
 		offset, err := strconv.ParseInt(r.URL.Query().Get("offset"), 10, 64)
 		if err != nil || offset < 0 {
@@ -107,4 +96,42 @@ func uploadError(w http.ResponseWriter, err error) error {
 	}
 	writeJSON(w, status, body)
 	return nil
+}
+
+// uploadHandler takes a file in one request: the raw bytes, ?name= its name.
+func uploadHandler(put func(id, name string, data []byte) (*store.Attachment, error)) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, core.MaxAttachmentSize))
+		if tooBig := (*http.MaxBytesError)(nil); errors.As(err, &tooBig) {
+			writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{"error": fmt.Sprintf("file too large (max %d MB)", core.MaxAttachmentSize>>20)})
+			return nil
+		} else if err != nil {
+			return err
+		}
+		att, err := put(r.PathValue("id"), r.URL.Query().Get("name"), data)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 201, att)
+		return nil
+	}
+}
+
+// startUploadHandler begins a chunked upload.
+func startUploadHandler(start func(id, name string, size int64) (*store.PendingUpload, error)) func(http.ResponseWriter, *http.Request) error {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		u, err := start(r.PathValue("id"), req.Name, req.Size)
+		if err != nil {
+			return uploadError(w, err)
+		}
+		writeJSON(w, 201, map[string]any{"id": u.ID, "name": u.Name, "size": u.Size, "offset": u.Offset, "chunk": core.UploadChunk})
+		return nil
+	}
 }

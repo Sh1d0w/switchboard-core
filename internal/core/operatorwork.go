@@ -30,18 +30,24 @@ const opHearsBack = "Operator hears back when it finishes, asks you something or
 var opNotFollowed = fmt.Sprintf("Operator follows %d chats already, so it doesn't hear back from this one", opMaxFollows)
 
 var opWorkKinds = map[string]*opKind{
-	opSendMessage: {target: "chat", verb: "Send a message", compare: []string{"archived"}, help: "value: the message's text, as the user asked for it to be said (plain text, at most 4000 characters, one message; it can't start with /), or {\"text\", \"push\": true, \"pr\": true} when the user also said the agent may push its branch, or open a pull request, for it. The user reads it whole on the card; approved, it reaches the agent as yours",
-		fields: []opField{{name: "text", label: "Message", show: opShowText, text: true}, opMayPush, opMayPR},
+	opSendMessage: {target: "chat", verb: "Send a message", compare: []string{"archived"}, help: "value: the message's text, as the user asked for it to be said (plain text, at most 4000 characters, one message; it can't start with /), or {\"text\", \"push\": true, \"pr\": true} when the user also said the agent may push its branch, or open a pull request, for it, or \"files\": [ids of files attached to this conversation], for the agent to have them. The user reads it whole on the card; approved, it reaches the agent as yours",
+		fields: []opField{{name: "text", label: "Message", show: opShowText, text: true}, opFilesField, opMayPush, opMayPR},
 		read:   opReadRecipient,
-		value: func(_ *Engine, now opNow, v string) (map[string]string, error) {
+		value: func(e *Engine, now opNow, v string) (map[string]string, error) {
 			if err := opCanReceive(now); err != nil {
 				return nil, err
 			}
 			after := map[string]string{"text": strings.TrimSpace(v)}
 			if m, ok := opJSON(v).(map[string]any); ok && m["text"] != nil {
-				var err error
+				files, err := e.opTakeFiles(now.conv, m)
+				if err != nil {
+					return nil, err
+				}
 				if after, err = opOptions(m, []string{"text"}, "push", "pr"); err != nil {
 					return nil, err
+				}
+				if files != "" {
+					after["files"] = files
 				}
 			}
 			opOnlyYes(after, "push", "pr")
@@ -58,7 +64,7 @@ var opWorkKinds = map[string]*opKind{
 			return opCanReceive(now)
 		},
 		work: func(_ context.Context, e *Engine, id string, after map[string]string) (string, error) {
-			return id, e.postOperatorMessage(id, after["text"], opGrant(after))
+			return id, e.postOperatorMessage(id, after["text"], opGrant(after), opCardFiles(after["files"]))
 		},
 		effects: func(e *Engine, now opNow, _ map[string]string) []string {
 			out := []string{"The agent acts on it with " + opCardName(e, e.projectLabel(now.project)) + "'s permissions, and reads it as Operator's, approved by you"}
@@ -74,13 +80,24 @@ var opWorkKinds = map[string]*opKind{
 		},
 		warning: opPushWarning("push", "pr", "Lets the agent")},
 
-	"start_chat": {target: "project", verb: "Start a chat", titled: "title", compare: []string{}, help: "value: {\"title\": a short name, \"text\": the first message (its whole task, complete on its own, at most 8000 characters; it can't start with /), \"kind\": \"chat\" (the default) or \"orchestrator\" (one that starts agents of its own), \"push\": true, \"pr\": true}; push and pr only when the user said it may push its branch or open a pull request. It runs on the project's default model",
-		fields: []opField{{name: "title", label: "Chat"}, {name: "kind", label: "Kind", show: opShowChatKind}, {name: "text", label: "First message", show: opShowText, text: true}, opMayPush, opMayPR},
+	"start_chat": {target: "project", verb: "Start a chat", titled: "title", compare: []string{}, help: "value: {\"title\": a short name, \"text\": the first message (its whole task, complete on its own, at most 8000 characters; it can't start with /), \"kind\": \"chat\" (the default) or \"orchestrator\" (one that starts agents of its own), \"push\": true, \"pr\": true, \"files\": [ids of files attached to this conversation, for its agent to have them]}; push and pr only when the user said it may push its branch or open a pull request. It runs on the project's default model",
+		fields: []opField{{name: "title", label: "Chat"}, {name: "kind", label: "Kind", show: opShowChatKind}, {name: "text", label: "First message", show: opShowText, text: true}, opFilesField, opMayPush, opMayPR},
 		read:   opReadProjectOnly,
-		value: func(_ *Engine, _ opNow, v string) (map[string]string, error) {
-			after, err := opOptions(opJSON(v), []string{"title", "text", "kind"}, "push", "pr")
+		value: func(e *Engine, now opNow, v string) (map[string]string, error) {
+			m := opJSON(v)
+			var files string
+			if o, ok := m.(map[string]any); ok {
+				var err error
+				if files, err = e.opTakeFiles(now.conv, o); err != nil {
+					return nil, err
+				}
+			}
+			after, err := opOptions(m, []string{"title", "text", "kind"}, "push", "pr")
 			if err != nil {
 				return nil, err
+			}
+			if files != "" {
+				after["files"] = files
 			}
 			opOnlyYes(after, "push", "pr")
 			after["kind"] = cmp.Or(after["kind"], "chat")
@@ -108,7 +125,7 @@ var opWorkKinds = map[string]*opKind{
 			if err != nil {
 				return "", err
 			}
-			if err := e.postOperatorMessage(t.ID, after["text"], opGrant(after)); err != nil {
+			if err := e.postOperatorMessage(t.ID, after["text"], opGrant(after), opCardFiles(after["files"])); err != nil {
 				if _, _, derr := e.deleteTree(t.ID, nil); derr != nil { // (without its task it is an empty chat)
 					log.Printf("operator: deleting chat %s: %v", t.ID, derr)
 				}

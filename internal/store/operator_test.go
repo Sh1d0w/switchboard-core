@@ -219,7 +219,7 @@ func TestDeleteOpConversations(t *testing.T) {
 	opEvent(t, s, a, "user_message", `{"text":"hi"}`)
 	opEvent(t, s, b, "user_message", `{"text":"hi"}`)
 	p := opProposal(t, s, a, "set_model_label", "model", "pv/m", "")
-	cancelled, err := s.DeleteOpConversations([]string{a.ID})
+	cancelled, _, err := s.DeleteOpConversations([]string{a.ID})
 	if err != nil || len(cancelled) != 1 || cancelled[0].ID != p.ID {
 		t.Fatalf("cancelled = %+v, %v", cancelled, err)
 	}
@@ -232,7 +232,7 @@ func TestDeleteOpConversations(t *testing.T) {
 	if evs, _ := s.OpEvents(b.ID, EventsQuery{}); len(evs) != 1 {
 		t.Fatalf("the other conversation lost its events: %+v", evs)
 	}
-	if _, err := s.DeleteOpConversations(nil); err != nil {
+	if _, _, err := s.DeleteOpConversations(nil); err != nil {
 		t.Fatal(err)
 	}
 	if list, _ := s.OpConversations(50); len(list) != 0 {

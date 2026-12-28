@@ -73,13 +73,10 @@ func (s *Store) CreatePendingUpload(u *PendingUpload, max int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.inTx(func(tx *sql.Tx) error {
-		var exists, open int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM threads WHERE id=?`, u.ThreadID).Scan(&exists); err != nil {
+		if _, err := uploadProject(tx, u.ThreadID); err != nil {
 			return err
 		}
-		if exists == 0 {
-			return ErrNotFound
-		}
+		var open int
 		if err := tx.QueryRow(`SELECT COUNT(*) FROM pending_uploads WHERE thread_id=? AND sha=''`, u.ThreadID).Scan(&open); err != nil {
 			return err
 		}
@@ -151,10 +148,13 @@ func (s *Store) FinishUpload(id string, b *Blob) error {
 	defer s.mu.Unlock()
 	return s.inTx(func(tx *sql.Tx) error {
 		var threadID, name string
-		err := tx.QueryRow(`SELECT p.thread_id, p.name FROM pending_uploads p JOIN threads t ON t.id=p.thread_id WHERE p.id=? AND p.sha=''`, id).Scan(&threadID, &name)
+		err := tx.QueryRow(`SELECT thread_id, name FROM pending_uploads WHERE id=? AND sha=''`, id).Scan(&threadID, &name)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		} else if err != nil {
+			return err
+		}
+		if _, err := uploadProject(tx, threadID); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(`INSERT OR IGNORE INTO blobs(sha,mime,size,name,project_id,created) VALUES(?,?,?,?,?,?)`, b.SHA, b.Mime, b.Size, b.Name, b.ProjectID, now()); err != nil {

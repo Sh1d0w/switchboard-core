@@ -73,12 +73,20 @@ func (a *API) operatorRoutes(h func(string, func(http.ResponseWriter, *http.Requ
 	})
 	h("POST /api/v1/operator/conversations/{id}/messages", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
-			Text string `json:"text"`
+			Text        string             `json:"text"`
+			Attachments []store.Attachment `json:"attachments"` // sha and name; the rest is the server's
 		}
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		return ok(w, a.e.PostOperatorMessage(r.PathValue("id"), req.Text))
+		return ok(w, a.e.PostOperatorMessage(r.PathValue("id"), req.Text, req.Attachments))
+	})
+	// Files to send with a message, as a chat's (api.go, uploads.go): one in a request, one
+	// begun in chunks (then /uploads/{id}), and one removed before it's sent.
+	h("POST /api/v1/operator/conversations/{id}/attachments", uploadHandler(a.e.UploadOperatorAttachment))
+	h("POST /api/v1/operator/conversations/{id}/uploads", startUploadHandler(a.e.StartOperatorUpload))
+	h("DELETE /api/v1/operator/conversations/{id}/attachments/{sha}", func(w http.ResponseWriter, r *http.Request) error {
+		return ok(w, a.e.DropOperatorAttachment(r.PathValue("id"), r.PathValue("sha")))
 	})
 	h("POST /api/v1/operator/conversations/{id}/stop", func(w http.ResponseWriter, r *http.Request) error {
 		return ok(w, a.e.StopOperator(r.PathValue("id")))

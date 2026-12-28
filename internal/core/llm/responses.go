@@ -43,7 +43,16 @@ func responsesInput(ms []Message) []map[string]any {
 	for _, m := range ms {
 		switch m.Role {
 		case RoleUser:
-			out = append(out, map[string]any{"role": "user", "content": m.Text})
+			images := m.shown()
+			if len(images) == 0 {
+				out = append(out, map[string]any{"role": "user", "content": m.Text})
+				continue
+			}
+			parts := []map[string]any{{"type": "input_text", "text": m.Text}}
+			for _, i := range images {
+				parts = append(parts, map[string]any{"type": "input_image", "image_url": i.dataURL()})
+			}
+			out = append(out, map[string]any{"role": "user", "content": parts})
 		case RoleTool:
 			out = append(out, map[string]any{"type": "function_call_output", "call_id": m.CallID, "output": resultText(m)})
 		case RoleAssistant:

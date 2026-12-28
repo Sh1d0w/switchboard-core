@@ -14,6 +14,8 @@ import (
 // Files the user uploads to send with a message belong to the chat they were uploaded to:
 // a message may carry only those, and the chat's runner may fetch only those it was sent.
 // One removed before sending, or never sent, goes (with its blob, if nothing else has it).
+// A conversation of Operator's holds its files the same way, its id as the chat's: that row is
+// all that keeps a sent one (op_events records no references), and it goes with the conversation.
 
 // ValidBlobSHA checks a blob id (sha-256, lowercase hex).
 func ValidBlobSHA(s string) bool {
@@ -30,8 +32,27 @@ func (s *Store) PutUpload(threadID, sha, name string) error {
 	return err
 }
 
+// uploadProject is the project a file uploaded to a chat is stored under, or "" for one to a
+// conversation of Operator's. ErrNotFound: neither is there to take it (a conversation that can
+// only be read takes none).
+func uploadProject(q rowQuerier, id string) (project string, err error) {
+	err = q.QueryRow(`SELECT project_id FROM threads WHERE id=?1 UNION ALL SELECT '' FROM op_conversations WHERE id=?1 AND scope=''`, id).Scan(&project)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	return project, err
+}
+
+type rowQuerier interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+// UploadProject is uploadProject on the store.
+func (s *Store) UploadProject(id string) (string, error) { return uploadProject(s.db, id) }
+
 // PutBlobUpload records a blob and its upload to a chat in one transaction: something
 // deleting the same bytes elsewhere never sees the blob without the upload that keeps it.
+// ErrNotFound: the chat is gone (an upload to it would keep the blob for good).
 func (s *Store) PutBlobUpload(b *Blob, threadID, name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -40,6 +61,9 @@ func (s *Store) PutBlobUpload(b *Blob, threadID, name string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if _, err := uploadProject(tx, threadID); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(`INSERT OR IGNORE INTO blobs(sha,mime,size,name,project_id,created) VALUES(?,?,?,?,?,?)`, b.SHA, b.Mime, b.Size, b.Name, b.ProjectID, now()); err != nil {
 		return err
 	}
@@ -395,31 +419,36 @@ func backfillBlobRefs(tx *sql.Tx) (int64, error) {
 
 const backfillPage = 1000
 
-// GrantUpload lets a chat's runner fetch a file another chat of the project holds: one
-// agent handing the user's file on with a task or message (core: handFiles).
-func (s *Store) GrantUpload(threadID, sha, name string) error {
-	if !ValidBlobSHA(sha) {
-		return fmt.Errorf("bad file id")
-	}
+// GrantUpload lets a chat's runner fetch files another chat of the project, or Operator, holds
+// (core: handFiles, opGrantFiles): all of them or none.
+func (s *Store) GrantUpload(threadID string, files ...Attachment) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	// (only for a chat that still exists: a row for one deleted meanwhile would keep the blob)
-	res, err := s.db.Exec(`INSERT INTO uploads(thread_id,sha,name,created,sent) SELECT ?,?,?,?,1 WHERE EXISTS(SELECT 1 FROM threads WHERE id=?)
-		ON CONFLICT(thread_id,sha) DO UPDATE SET sent=1`, threadID, sha, name, now(), threadID)
-	if err != nil {
-		return err
-	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return fmt.Errorf("no chat %s", threadID)
-	}
-	return nil
+	return s.inTx(func(tx *sql.Tx) error {
+		for _, f := range files {
+			if !ValidBlobSHA(f.SHA) {
+				return fmt.Errorf("bad file id")
+			}
+			// (only for a chat that still exists: a row for one deleted meanwhile would keep the blob)
+			res, err := tx.Exec(`INSERT INTO uploads(thread_id,sha,name,created,sent) SELECT ?1,?2,?3,?4,1
+				WHERE EXISTS(SELECT 1 FROM threads WHERE id=?1) AND EXISTS(SELECT 1 FROM blobs WHERE sha=?2)
+				ON CONFLICT(thread_id,sha) DO UPDATE SET sent=1`, threadID, f.SHA, f.Name, now())
+			if err != nil {
+				return err
+			}
+			if n, _ := res.RowsAffected(); n == 0 {
+				return fmt.Errorf("no chat %s, or the file %s is gone", threadID, f.Name)
+			}
+		}
+		return nil
+	})
 }
 
 // RecentUserFiles: the files of the user's latest message with files among the last three
 // this chat has read (delivered, or handed to its runner for the turn now starting), sent
 // since the given time (ms): "here's the doc", a question, "yes, go" still finds the doc.
 func (s *Store) RecentUserFiles(threadID string, since int64) []Attachment {
-	rows, err := s.db.Query(`SELECT attachments FROM mailbox WHERE thread_id=? AND kind='user' AND (delivered>0 OR delivered=?) AND created>=?
+	rows, err := s.db.Query(`SELECT attachments FROM mailbox WHERE thread_id=? AND kind IN ('user','`+OperatorMail+`') AND (delivered>0 OR delivered=?) AND created>=?
 		ORDER BY id DESC LIMIT 3`, threadID, mailInFlight, since)
 	if err != nil {
 		return nil

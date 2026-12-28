@@ -47,7 +47,16 @@ func chatMessages(r Request) []map[string]any {
 	for _, m := range r.Messages {
 		switch m.Role {
 		case RoleUser:
-			out = append(out, map[string]any{"role": "user", "content": m.Text})
+			images := m.shown()
+			if len(images) == 0 {
+				out = append(out, map[string]any{"role": "user", "content": m.Text})
+				continue
+			}
+			parts := []map[string]any{{"type": "text", "text": m.Text}}
+			for _, i := range images {
+				parts = append(parts, map[string]any{"type": "image_url", "image_url": map[string]any{"url": i.dataURL()}})
+			}
+			out = append(out, map[string]any{"role": "user", "content": parts})
 		case RoleTool:
 			out = append(out, map[string]any{"role": "tool", "tool_call_id": m.CallID, "content": resultText(m)})
 		case RoleAssistant:

@@ -345,6 +345,8 @@ ALTER TABLE op_conversations ADD COLUMN wakes INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE op_queue ADD COLUMN wake INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE op_proposals ADD COLUMN chat TEXT NOT NULL DEFAULT ''`, ""},
 	{opFollowsTable, opFollowsIndex},
+	// files the user sends Operator
+	{`ALTER TABLE op_queue ADD COLUMN attachments TEXT NOT NULL DEFAULT ''`, ""},
 }
 
 type Store struct {
@@ -2269,6 +2271,8 @@ type Attachment struct {
 	// a document's preview as it was when the message was sent (the server's; ignored in a
 	// client's refs): the apps draw its pages from it (previews.go)
 	Preview *Preview `json:"preview,omitempty"`
+	// Note: why Operator can't open it, on an upload's answer (operatorfiles.go)
+	Note string `json:"note,omitempty"`
 }
 
 func attachmentsJSON(a []Attachment) string {

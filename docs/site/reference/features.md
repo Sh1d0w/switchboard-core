@@ -2723,7 +2723,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **Acceptance:**
   - a turn ends at 10 minutes with `run_finished {reason: "cap"}` and a note, however many tools it calls or input tokens its steps take; so does one whose own tool calls fill the model's context (asking again carries on); a model silent for 2 minutes ends it with `reason: "error"`;
   - at the daily cap a message is refused with 429, and a turn under way ends with `reason: "cap"`;
-  - a message is at most 16 KB; at most 8 wait for a turn (the next is refused with 409);
+  - a message is at most 16 KB and may have files, or be files alone (OPS-010); at most 8 wait for a turn (the next is refused with 409);
   - an endpoint that reports no usage is charged an estimate, so the daily cap counts it; a step sends at most 100,000 tokens of context, whatever its model takes, unless the user sets another size;
   - a tool call left without its result (the server was killed between the two) is answered "Not run" when the conversation is next sent, so the conversation goes on;
   - Operator's usage is recorded with no project and the conversation as its thread, and shows as the usage report's `"operator": true` row;
@@ -2735,7 +2735,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 
 ### OPS-004 · Operator's tools
 
-- **Behaviour:** Operator reads the server through typed tools, each a view of only the fields it shows: health_check, server_log, list_chats, chat_info, read_transcript, chat_stats, chat_build_log, agent_tree, list_providers, list_models, test_model, list_projects, project_settings, project_memory, project_bootstrap, project_bootstrap_save, list_machines, machine_usage, machine_storage, list_automations, automation_runs, usage_report, waiting_on_you, docs (the embedded user guide), backup_status, network_mode, list_feed, read_feed_item, feed_post, feed_dismiss, propose.
+- **Behaviour:** Operator reads the server through typed tools, each a view of only the fields it shows: health_check, server_log, list_chats, chat_info, read_transcript, chat_stats, chat_build_log, agent_tree, list_providers, list_models, test_model, list_projects, project_settings, project_memory, project_bootstrap, project_bootstrap_save, list_machines, machine_usage, machine_storage, list_automations, automation_runs, usage_report, waiting_on_you, docs (the embedded user guide), backup_status, network_mode, list_feed, read_feed_item, feed_post, feed_dismiss, read_file (OPS-010), propose.
 - **Acceptance:**
   - every result is masked (every project's secrets, every server credential), scrubbed, clipped and framed as untrusted data, hidden characters stripped; so is every stored event;
   - every tool reads every project; one about a single project (settings, memory, bootstrap, feed) needs its id, and each result is recorded with the projects it shows, so a delete reaches it;
@@ -2789,7 +2789,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
   - the card is the server's but for the text: "Send a message · <chat> (<project>)", the whole message as the change (multi-line, never shortened, plain text), that the agent reads it as Operator's and acts on it with the project's permissions, and how it reaches the chat as it was when proposed (starts the next turn, waits for the current step, waits for the chat's machine);
   - an unknown chat, an Operator conversation, an archived chat and a consult agent's ended chat are refused;
   - the text is at most 4000 characters, not empty, doesn't start with `/`, and is refused (never rewritten) when it holds a project's secret, a server credential, what looks like one, or an invisible or control character other than a newline or a tab; checked again at Approve, so a secret registered after the card was written makes it `failed` and nothing is sent (the card reads back masked);
-  - approving sends it once through the path of `POST /threads/{id}/messages` (queued while the agent works, mail, the wake), with no files or mentions, a push or pull request permission only when the card showed it, and its `user_message` says `via: "operator"`; a second answer is 409; the audit keeps a row;
+  - approving sends it once through the path of `POST /threads/{id}/messages` (queued while the agent works, mail, the wake), with only the files the card lists (OPS-010) and no mentions, a push or pull request permission only when the card showed it, and its `user_message` says `via: "operator"`; a second answer is 409; the audit keeps a row;
   - nothing is compared but the target: a chat archived since makes the card `stale` and nothing is sent, and one deleted since (or whose project was) cancels it; a server stop mid-send ends it `failed`, never sent again;
   - the agent's instructions and the message's frame say it is not the user's own words and changes no rule or automation;
   - an answer is only for a plain question: one that gives a permission or changes a rule, and any approval, is refused; marking done never discards work; an automation's connected-tool permission can't be set; memory's work log and archive can't be edited;
@@ -2813,6 +2813,21 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 - **Android:** the same.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 
-<!-- source: internal/core/operator.go, internal/core/operatorloop.go, internal/core/operatortools.go, internal/core/operatorproposals.go, internal/core/operatorwork.go, internal/core/operatorfollow.go, internal/store/operator.go, internal/store/operatorfollow.go, internal/api/operator.go -->
+### OPS-010 · Files in Operator
+
+- **Behaviour:** The user attaches files and images to a message to Operator, as in a chat (picker, drop, paste, progress, remove before sending). Operator reads text files and the text of PDF, Word and PowerPoint documents, and sees images when its model can. It can pass files on: a `send_message` or `start_chat` card lists them, and once approved they are in that chat's workspace (a project's orchestrator, any chat).
+- **Acceptance:**
+  - a chat's limits and names hold; a message takes only files uploaded to its own conversation; files may go without text; sending waits for uploads; sent files show in the transcript after a restart and open or download as in a chat;
+  - a file's text is masked and scrubbed whole before it is paged, at most 2 MB of it; the newest 4 images are sent at each step, an older one again through `read_file`; nothing is run;
+  - a file Operator can't open says so on its card, and Operator says so rather than guess;
+  - while files wait, the apps name the provider they go to, unless the model is local;
+  - removing an unsent file deletes it from the server at once, one never sent goes after 24 hours; a sent one stays through summaries and goes from the storage when its conversation is deleted, unless a chat or another conversation has the same file;
+  - without `operator_files` in `/whoami` the message box has no attach button.
+- **API / events / tools:** API: `POST /operator/conversations/{id}/attachments`, `…/uploads`, `DELETE …/attachments/{sha}`, `attachments` on `…/messages`; events: `user_message` (`attachments`), `attachment_preview`; tool: `read_file`; `files` on `send_message` and `start_chat`.
+- **Desktop:** the Operator page's message box and transcript.
+- **Android:** the same, with the system's pickers.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
+
+<!-- source: internal/core/operator.go, internal/core/operatorfiles.go, internal/core/operatorloop.go, internal/core/operatortools.go, internal/core/operatorproposals.go, internal/core/operatorwork.go, internal/core/operatorfollow.go, internal/store/operator.go, internal/store/operatorfollow.go, internal/api/operator.go -->
 
 <!-- source: Sh1d0w/switchboard:src (Main.qml, Sidebar.qml, ChatPane.qml, MessageDelegate.qml, TodoPanel.qml, Settings.qml, ProjectDialog.qml, ArtifactsBrowser.qml, SkillPicker.qml, SkillsEditor.qml, MemoryView.qml, MachinesPane.qml, Welcome.qml), internal/cli, internal/api/*.go, internal/core/tools.go; see each linked page for line-level sources -->

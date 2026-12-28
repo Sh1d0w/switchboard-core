@@ -408,6 +408,8 @@ func UploadRefusal(err error) (status int, body map[string]any, ok bool) {
 		return ue.Status, body, true
 	case errors.Is(err, store.ErrNotFound):
 		return http.StatusNotFound, map[string]any{"error": "no such upload or chat"}, true
+	case errors.Is(err, store.ErrConflict): // (a conversation that can only be read)
+		return http.StatusConflict, map[string]any{"error": err.Error()}, true
 	case errors.Is(err, syscall.ENOSPC): // (the volume filled while the file was written)
 		return errNoDisk.Status, map[string]any{"error": errNoDisk.Msg}, true
 	case errors.Is(err, os.ErrDeadlineExceeded): // (IdleBody; a 5xx: the apps resume after one)

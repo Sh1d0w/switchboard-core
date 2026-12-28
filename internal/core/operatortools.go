@@ -65,6 +65,8 @@ type opResult struct {
 	title string
 	refs  []store.OpRef
 	err   error
+	// images the result shows the model beside its view (read_file)
+	images []llm.Image
 }
 
 func opFail(format string, args ...any) opResult { return opResult{err: fmt.Errorf(format, args...)} }
@@ -191,6 +193,8 @@ func opTools() []opTool {
 			run: opFeedPost},
 		{name: "feed_dismiss", title: "Dismiss feed item", desc: "Dismiss one of your own feed items (by its id or the key you posted it with).",
 			params: map[string]any{"project": opProjectArg, "item": str("The item's id (fi_…) or key")}, required: []string{"project", "item"}, run: opFeedDismiss},
+		{name: "read_file", title: "Read file", desc: "Read a file the user attached to this conversation: the text of a text file, a PDF, a Word or a PowerPoint document, about 12,000 characters a page; an image is shown to you again, when you can see images. With no file: the list of the files attached so far. It reads nothing else: no file of the server, of a project or of a chat.",
+			params: map[string]any{"file": str("The file's id (f_…) or its name"), "page": opInt("The page, from 1")}, run: opReadFile},
 		{name: "propose", title: "Propose", desc: "Propose a change for the user to approve or deny: it shows as a card with the change as the server will apply it. Nothing changes until the user approves, and you can't approve it. At most " + strconv.Itoa(opMaxWaiting) + " of yours wait at a time. Kinds and their fields: " + opProposalHelp(),
 			params: map[string]any{"kind": opEnum("The kind of change", opProposable()...),
 				"target": str("What it changes: a model id, project id (pj_…), machine id, automation id, chat id (t…) or question id (from waiting_on_you), as the kind says"),
