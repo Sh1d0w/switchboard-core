@@ -434,13 +434,14 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 	}
 	names := map[string]string{} // what names another agent in a task → the agent
 	of := map[string]string{}    // a chat → the agent whose tree it's in
-	past := map[string]bool{}    // agents archived long ago, and archived standalone chats
+	past := map[string]bool{}    // agents archived long ago
+	gone := map[string]bool{}    // archived standalone chats: no card has them, so they go first
 	for _, t := range roots {
 		if checkers[t.ID] {
 			continue
 		}
 		names[t.ID] = t.ID
-		past[t.ID] = t.Archived && (t.Updated < old || standalone(t)) // (such a chat has no card to hold)
+		past[t.ID], gone[t.ID] = t.Archived && t.Updated < old, t.Archived && standalone(t)
 		tree := map[string]*store.Thread{}
 		addTree(tree, t, kids)
 		for id := range tree {
@@ -462,8 +463,10 @@ func (e *Engine) checkersOf(chat *store.Thread, roots []*store.Thread, kids map[
 			continue
 		}
 		hit := namedIn(p.Task, names)
-		if len(hit) > 1 { // (past work is named as background, "the follow-up of …")
-			hit = slices.DeleteFunc(hit, func(id string) bool { return past[id] })
+		for _, background := range []map[string]bool{gone, past} { // ("the follow-up of …")
+			if len(hit) > 1 {
+				hit = slices.DeleteFunc(hit, func(id string) bool { return background[id] })
+			}
 		}
 		if len(hit) == 1 {
 			into[p.Child] = hit[0]
@@ -827,6 +830,9 @@ func (e *Engine) lastAnswer(c *WorkCard, id string) {
 		end, err := e.st.EventAfter(id, "run_finished", said.ID)
 		if err != nil {
 			continue // (the turn under way)
+		}
+		if next, err := e.st.EventAfter(id, "run_started", said.ID); err == nil && next.ID < end.ID {
+			continue // (cut off, by a restart say: that end is a later turn's)
 		}
 		var fin struct {
 			StopReason string `json:"stop_reason"`

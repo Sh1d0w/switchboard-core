@@ -834,6 +834,9 @@ func TestWorkStandaloneChat(t *testing.T) {
 	for range 12 {
 		b.turn(chat, 0, "", "error")
 	}
+	b.e.Emit(b.p.ID, chat.ID, "run_started", map[string]any{"mail_ids": []int64{0}}, false)
+	b.e.Emit(b.p.ID, chat.ID, "assistant_text", map[string]string{"text": "Cut off by a restart"}, false)
+	b.turn(chat, 0, "", "end_turn")
 	is("turns that bring no result", workEarlier, false, "The settings page has tabs now")
 	b.turn(chat, 0, "The tabs keep their place too.", "end_turn")
 	is("another turn", workNew, true, "The tabs keep their place too")
@@ -901,17 +904,20 @@ func TestWorkStandaloneChatFolds(t *testing.T) {
 // A review that names an archived plain chat as background holds the work it's of, in the card and
 // the preview alike.
 func TestWorkReviewNamesAnArchivedChat(t *testing.T) {
-	for _, kind := range []string{"chat", "sub"} {
+	for _, kind := range []string{"chat", "sub", "old"} { // (old: an agent archived long ago)
 		b := newWorkBench(t)
 		first := b.thread("", "chat", "", "First")
 		b.pull(first, 8, func(p *store.PullRequest) { p.State = "merged" })
-		parent := ""
-		if kind == "sub" {
-			parent = b.coord.ID
+		next := b.agent("", "Follow-up", "Keep each tab's place")
+		if kind == "chat" {
+			next = b.thread("", "chat", "", "Follow-up")
 		}
-		next := b.thread(parent, kind, "", "Follow-up")
 		pr := b.pull(next, 9, nil)
 		check(t, b.e.st.SetArchived(first.ID, true))
+		if kind == "old" {
+			check(t, b.e.st.SetArchived(next.ID, true))
+			(&doneTree{e: b.e}).age(t, next.ID)
+		}
 		rev := b.agent("reviewer", "Review", "Review https://github.com/acme/storefront/pull/9, the follow-up of https://github.com/acme/storefront/pull/8")
 		b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
 		if c, pv := b.card(next.ID), b.preview(pr); c.Pulls[0].Ready || pv.Mergeable {
