@@ -223,7 +223,7 @@ func containsFold(ss []string, s string) bool { return indexFold(ss, s) >= 0 }
 func (d *planDoc) renderAsk(w func(string, ...any), q int, a planAsk, live bool) {
 	head, hint := "Needs your answer", "Pick one. Your answer goes to the chat as your message."
 	if a.Answer >= 0 {
-		head, hint = "Answered", "Your answer went to the chat as your message."
+		head, hint = "Answered", "Your answer went to the chat. To change it, say so there."
 	} else if !live {
 		hint = "Answer in the chat."
 	}
