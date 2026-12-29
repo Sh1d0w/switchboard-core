@@ -19,7 +19,8 @@ disk: 150GiB
 nestedVirtualization: true
 
 # Agents run code of their own in here: none of the Mac's files, no ports published on the Mac,
-# and no way to what listens on the Mac's 127.0.0.1.
+# and no way to what listens on the Mac's 127.0.0.1. The Mac's LAN address and the rest of the LAN
+# stay reachable.
 mounts: []
 portForwards:
 - guestIP: 0.0.0.0

@@ -30,14 +30,16 @@ The server and its installers stay as they are, and nothing changes on macOS but
 
 ### 2. Create the VM
 
-In the Mac's Terminal (Lima 2.3 or later):
+In the Mac's Terminal (Lima 2.3 or later). Set `MEM` to your number from the table. Before the pull
+request is merged, set `REF` to its branch.
 
 ```sh
 brew install lima
-REF=sb/t1e4a5b9a04   # the pull request's branch; main once it is merged
+REF=main
+MEM=8
 BASE=https://raw.githubusercontent.com/Sh1d0w/switchboard-core/$REF/scripts/macbook-spike
 curl -fsSLO "$BASE/lima.yaml" && curl -fsSLO "$BASE/hand-install.sh"
-limactl create -y --name=switchboard --memory=8 lima.yaml
+limactl create -y --name=switchboard --memory="$MEM" lima.yaml
 limactl start switchboard
 limactl copy hand-install.sh switchboard:hand-install.sh
 ```
@@ -53,8 +55,15 @@ limactl copy hand-install.sh switchboard:hand-install.sh
 
 ### 4. Run the hand install
 
+Open a shell inside the VM:
+
 ```sh
-limactl shell switchboard                                  # now you're inside the VM
+limactl shell switchboard
+```
+
+Then, in that shell:
+
+```sh
 bash ~/hand-install.sh https://<server>.<tailnet>.ts.net
 ```
 
@@ -73,6 +82,8 @@ only near the end, so an earlier stop means pasting it again.
 As soon as it is online, any project without **Runs on** labels can start chats there.
 
 - [ ] Set one test project's **Runs on** to `macbook`.
+- [ ] Don't run more chats at once than the table says: the machine's capacity is only a preference,
+      so nothing stops more from starting.
 - [ ] Turn the machine's **Runs chats** off whenever you aren't testing.
 - [ ] Don't use switchboard-android as the test project: its toolchain doesn't exist on arm64 Linux.
 
@@ -115,13 +126,16 @@ An agent can't do any of the steps at the MacBook, and can't reach the VM before
 ## After a server update
 
 The server can't update a machine with another kind of CPU. When the update changes the machine
-protocol or the chat runner, the machine shows **outdated: update it by hand** and runs no chats.
-Run `bash ~/hand-install.sh https://<server>.<tailnet>.ts.net` in the VM again: it installs the
-server's version and keeps the token.
+protocol or the chat runner, the machine shows **update it by hand (swbctl setup machine)** and
+runs no chats. Don't use that command, it refuses arm64. Run
+`bash ~/hand-install.sh https://<server>.<tailnet>.ts.net` in the VM again: it installs the server's
+version and keeps the token.
 
 If the server runs a development build, there is no release to download. Build one from the
 server's commit (`make dist ARCH=arm64`), copy it in with
 `limactl copy dist/swbctl-linux-arm64 switchboard:swbctl-linux-arm64`, and add `--binary ~/swbctl-linux-arm64`.
+Don't turn on Rosetta or other x86 emulation in the VM: such a build could then replace itself with
+the server's x86-64 one.
 
 ## Take it away again
 
