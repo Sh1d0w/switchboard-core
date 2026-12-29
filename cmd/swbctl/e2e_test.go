@@ -62,6 +62,7 @@ func start(t *testing.T, sb *setuptest.Sandbox, w, h int, args ...string) *term 
 	}
 	pty.Setsize(ptmx, &pty.Winsize{Cols: uint16(w), Rows: uint16(h)})
 	tm := &term{t: t, ptmx: ptmx, tty: tty, done: make(chan struct{}), scr: tuitest.New(w, h)}
+	sb.NativeCPU(t)
 	cmd := exec.Command(swbctlBin, args...)
 	cmd.Env = append(sb.Env(), "TERM=xterm-256color", "COLORTERM=truecolor")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty
@@ -425,6 +426,7 @@ func TestHomeMenuCtrlC(t *testing.T) {
 // plainRun runs the real swbctl in the sandbox without a terminal (stdin /dev/null).
 func plainRun(t *testing.T, sb *setuptest.Sandbox, args ...string) (int, string) {
 	t.Helper()
+	sb.NativeCPU(t)
 	cmd := exec.Command(swbctlBin, args...)
 	cmd.Env = sb.Env()
 	out, _ := cmd.CombinedOutput()

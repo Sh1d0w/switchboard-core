@@ -185,7 +185,7 @@ func TestBinaryFlagRefusesWhatIsntAProgram(t *testing.T) {
 	if libs, _ := filepath.Glob("/usr/lib*/libm.so.6"); len(libs) > 0 {
 		paths = append(paths, libs[0])
 	}
-	if libs, _ := filepath.Glob("/usr/lib/x86_64-linux-gnu/libm.so.6"); len(libs) > 0 {
+	if libs, _ := filepath.Glob("/usr/lib/*-linux-gnu/libm.so.6"); len(libs) > 0 {
 		paths = append(paths, libs[0])
 	}
 	for _, p := range paths {
@@ -238,6 +238,7 @@ func TestBinaryFlagTakesAStaticPIE(t *testing.T) {
 	}
 	f.Close()
 	h := newHarness(t)
+	h.sb.NativeCPU(t)
 	h.sb.Switch(t, "nopasswd", "")
 	h.sb.InstallDocker(t)
 	if _, err := h.run(setup.Options{Mode: "server", Target: "me@box", Network: "local", Binary: bin}, nil); err != nil {

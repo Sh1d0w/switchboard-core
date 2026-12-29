@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -126,6 +127,18 @@ func (s *Sandbox) Switch(t testing.TB, name, content string) {
 	if err := os.WriteFile(filepath.Join(s.Fake, name), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// NativeCPU gives the remote this computer's CPU (default: x86-64), for a test that copies a
+// program built here to it.
+func (s *Sandbox) NativeCPU(t testing.TB) {
+	t.Helper()
+	cpu := "x86_64"
+	if runtime.GOARCH == "arm64" {
+		cpu = "aarch64"
+	}
+	s.Switch(t, "arch", cpu+"\n")
+	s.Switch(t, "arch-name", cpu+"\n")
 }
 
 // DockerFake is a docker whose `docker info` works.
