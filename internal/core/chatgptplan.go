@@ -644,7 +644,7 @@ func (e *Engine) planToken(ctx context.Context, id, failed string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	if t.Access == "" && t.Refresh == "" {
+	if t.Refresh == "" {
 		return "", errPlanSignIn{"This server has no ChatGPT sign-in."}
 	}
 	now := e.now()
