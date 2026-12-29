@@ -147,7 +147,7 @@ func probe(chatUser string) Capability {
 	if os.Geteuid() != 0 {
 		for _, d := range []string{"/dev/kvm", "/dev/vhost-vsock"} {
 			if unix.Access(d, unix.R_OK|unix.W_OK) != nil {
-				return Capability{Tier: TierNone, Reason: "Switchboard's user can't open " + d, Fix: "kvm"}
+				return Capability{Tier: TierNone, Reason: "Switchboard's user can't open " + d + " (just ran the setup command? Restart this computer)", Fix: "kvm"}
 			}
 		}
 	}
