@@ -250,7 +250,7 @@ fi
 
 say "Done: the machine is online in Settings > Machines"
 if [ -e /dev/kvm ]; then
-  echo "/dev/kvm: there. For Docker for agents, run this, then restart this VM:"
+  echo "/dev/kvm: there. For Docker for agents, run this, then restart this machine:"
   echo "  sudo $BIN/swbctl machine setup --kvm --user $ME"
 else
   echo "/dev/kvm: missing (no Docker for agents here)"

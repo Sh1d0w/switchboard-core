@@ -110,6 +110,7 @@ bash ~/hand-install.sh https://<server>.<tailnet>.ts.net
 2. Open the Tailscale link it prints and sign the VM in. If your tailnet uses device approval or
    Tailnet Lock, approve or sign it too: the script waits up to 30 minutes for each.
 3. It ends with **Done**, and the machine is online in **Settings → Machines**.
+   Where Docker for agents can run, it also prints the command for [step 5](#5-docker-for-agents).
 
 It installs git, Tailscale, Docker CE, the server's version of `swbctl` (from its GitHub release,
 its signature checked) and the machine service. If it stops, it says why: fix that and run it
