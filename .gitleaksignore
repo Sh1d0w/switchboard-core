@@ -20,4 +20,8 @@ internal/core/openrouter_test.go:generic-api-key:313
 internal/core/operatorinject_test.go:private-key:24
 internal/core/skillfolders_test.go:generic-api-key:364
 internal/core/skills_review_test.go:generic-api-key:154
+internal/core/training_test.go:generic-api-key:144
+internal/core/training_test.go:generic-api-key:145
+internal/core/training_test.go:generic-api-key:181
+internal/core/training_test.go:generic-api-key:192
 internal/release/release_test.go:private-key:259
