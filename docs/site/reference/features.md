@@ -2475,7 +2475,7 @@ See [Connected tools](../concepts/connected-tools.md), [Connect Jira, Linear, Gi
   - a server on everywhere (no choice stored for the project) runs when approved;
   - "always" sets the tool to Allow;
   - the card renders every string as plain text.
-- **API / events / tools:** API: `POST /inbox/{id}/answer` `{text: "approve" | "deny", always?}`; events: `approval` (`action: "mcp_call"`), `approval_resolved` (`outcome`: done, failed, stale, declined).
+- **API / events / tools:** API: `POST /inbox/{id}/answer` `{text: "approve" | "deny", always?}`; events: `approval` (`action: "mcp_call"`), `approval_resolved` (first without `outcome` as an approved call starts, then `outcome`: done, failed; or stale, declined).
 - **Desktop:** the chat's approval card; Needs you ("Approve Jira: Create an issue").
 - **Parity:** Desktop ✅ · Android ◐ · swbctl ✅ (`inbox`, `approve [--always]`, `deny`; `log` and `watch` print the call with its arguments)
 
