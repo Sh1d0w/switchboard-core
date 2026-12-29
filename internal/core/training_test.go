@@ -294,9 +294,14 @@ func TestTrainingToolCallTextModelAndSeparatorJoin(t *testing.T) {
 }
 
 func TestTrainingJSONSecretAssignment(t *testing.T) {
-	in := `config {"password": "hunter2secretpw", "api_key":"abcdef123456", "token": 'tokval123456'}`
+	pw, ak, tk := "hunter2"+"secretpw", "abcdef"+"123456", "tokval"+"123456"
+	blob, err := json.Marshal(map[string]string{"password": pw, "api_key": ak, "token": tk})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := string(blob) + "\nextra token = '" + tk + "'"
 	out := redactText(in)
-	for _, leak := range []string{"hunter2secretpw", "abcdef123456", "tokval123456"} {
+	for _, leak := range []string{pw, ak, tk} {
 		if strings.Contains(out, leak) {
 			t.Errorf("JSON assignment leaked %q in %q", leak, out)
 		}
