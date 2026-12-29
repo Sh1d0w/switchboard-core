@@ -206,5 +206,5 @@ Point `XDG_CACHE_HOME` at a temporary folder too, so test releases never land in
 
 The repository is public since 2026-12-09, so its releases download without a token or sign-in. What going public asked for, and what is still open:
 
-- Run gitleaks over the whole repo: `ci.yml`'s "Secret scan" job runs it on every CI run, with the known fake test secrets in `.gitleaksignore`. Run a privacy grep for the tailnet name, the servers' IPs and home paths: `git grep -nE '\.ts\.net|([0-9]{1,3}\.){3}[0-9]{1,3}|/home/[a-z]|/root/'`. Findings are fixed, or the user decides.
+- Run gitleaks over the whole repo: `ci.yml`'s "Secret scan" job runs it on every CI run (a pull request's own commits; every branch by hand and in a release), with the known fake test secrets in `.gitleaksignore`. Run a privacy grep for the tailnet name, the servers' IPs and home paths: `git grep -nE '\.ts\.net|([0-9]{1,3}\.){3}[0-9]{1,3}|/home/[a-z]|/root/'`. Findings are fixed, or the user decides.
 - Move `SB_RELEASE_KEY` into an environment `release` with a required reviewer ("The signing key", above), and add `actions/attest-build-provenance` to the release job.
