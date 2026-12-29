@@ -21,3 +21,4 @@ internal/core/operatorinject_test.go:private-key:24
 internal/core/skillfolders_test.go:generic-api-key:364
 internal/core/skills_review_test.go:generic-api-key:154
 internal/release/release_test.go:private-key:259
+9c8d0f8f20c5c533ace9d99c8b4bea2ec70b3d58:internal/core/training_test.go:generic-api-key:418

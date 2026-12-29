@@ -126,10 +126,12 @@ var (
 	rePrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|.*)`)
 	reBearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{8,}`)
 	reAuth       = regexp.MustCompile(`(?i)\b(authorization["']?\s*[:=]\s*["']?(?:basic|token|bot|digest)\s+)([^\s"',;]{4,})`)
-	reURLPass    = regexp.MustCompile(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s/@]+)@`)
-	reAssignment = regexp.MustCompile(`(?i)\b([a-z0-9_.\-]*(?:password|passwd|passphrase|secret|token|(?:api|access|private|secret|signing|encryption)[_-]?key))(["']?\s*[:=]\s*)("[^"\n]*"?|'[^'\n]*'?|[^\s"']+)`)
+	reURLPass    = regexp.MustCompile(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s]+)@`)
+	reFlag       = regexp.MustCompile(`(?i)(--(?:[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[_-]?key)))\s+([^\s"',;]{4,})`)
+	reProse      = regexp.MustCompile(`(?i)\b(password|passwd|passphrase|secret|token|api[_-]?key)\s+is\s+([^\s"',;]{4,})`)
+	reAssignment = regexp.MustCompile(`(?i)\b([a-z0-9_.\-]*(?:password|passwd|passphrase|pwd|secret|token|session|cookie|(?:api|access|private|secret|signing|encryption)[_-]?key))(["']?\s*[:=]\s*)("[^"\n]*"?|'[^'\n]*'?|[^\s"']+)`)
 	reKeyShapes  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36,}|SBO-[0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3}|(?:sbd_|sbm_)[0-9a-f]{64}|(?i:sbvk1-)[A-Z2-7]{5}(?:-[A-Z2-7]{5}){10}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
-	reHomePath   = regexp.MustCompile(`(?i)(?:/home|/Users|/root)/[^\s"'` + "`" + `<>]+|C:[\\/]Users[\\/][^\s"'` + "`" + `<>]+|\$HOME(?:/[^\s"'` + "`" + `<>]*)?`)
+	reHomePath   = regexp.MustCompile(`(?i)(?:/home|/Users|/root)/[^\s"'` + "`" + `<>]+|[A-Za-z]:[\\/]Users[\\/][^\s"'` + "`" + `<>]+|\$HOME(?:/[^\s"'` + "`" + `<>]*)?`)
 	reUUID       = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
 	// store.NewID: a prefix plus 10 lowercase hex digits (threads: bare "t").
 	reInternalID    = regexp.MustCompile(`\b(?:ap|ar|ba|cn|fi|ib|mc|ms|ng|op|opp|pj|ps|pv|rc|rr|rv|sc|tm)_[0-9a-f]{10}\b|\b(?:t|cf|dev)[0-9a-f]{10}\b`)
@@ -144,6 +146,8 @@ func redactText(s string) string {
 	s = reBearer.ReplaceAllString(s, "Bearer <SECRET>")
 	s = reAuth.ReplaceAllString(s, `${1}<SECRET>`)
 	s = reURLPass.ReplaceAllString(s, `${1}<SECRET>@`)
+	s = reFlag.ReplaceAllString(s, `${1} <SECRET>`)
+	s = reProse.ReplaceAllString(s, `${1} is <SECRET>`)
 	s = reAssignment.ReplaceAllString(s, `${1}${2}"<SECRET>"`)
 	s = reKeyShapes.ReplaceAllString(s, "<SECRET>")
 	s = reHomePath.ReplaceAllString(s, "<PATH>")
@@ -177,6 +181,13 @@ func secretSurvives(s string) bool {
 	for _, m := range reURLPass.FindAllStringSubmatch(s, -1) {
 		if len(m) > 2 && !isPlaceholder(m[2]) {
 			return true
+		}
+	}
+	for _, re := range []*regexp.Regexp{reFlag, reProse} {
+		for _, m := range re.FindAllStringSubmatch(s, -1) {
+			if len(m) > 2 && !isPlaceholder(strings.Trim(m[2], `"'`)) {
+				return true
+			}
 		}
 	}
 	for _, m := range reAssignment.FindAllStringSubmatch(s, -1) {
@@ -440,17 +451,20 @@ func jaccard(a, b map[string]struct{}) float64 {
 }
 
 // exampleFilter keeps the dataset-wide dedup state, so chats can be filtered as
-// they are read instead of holding every chat's candidates at once.
+// they are read instead of holding every chat's candidates at once. keptByShingle
+// indexes kept prompts by word shingle: a near-duplicate (Jaccard ≥ 0.9) must
+// share a shingle, so only those kept prompts are compared.
 type exampleFilter struct {
-	opts        TrainingOptions
-	dropped     map[string]int
-	seenExact   map[string]struct{}
-	keptShingle []map[string]struct{}
-	kept        []trainingExample
+	opts          TrainingOptions
+	dropped       map[string]int
+	seenExact     map[string]struct{}
+	keptShingle   []map[string]struct{}
+	keptByShingle map[string][]int
+	kept          []trainingExample
 }
 
 func newExampleFilter(opts TrainingOptions, dropped map[string]int) *exampleFilter {
-	return &exampleFilter{opts: opts, dropped: dropped, seenExact: map[string]struct{}{}}
+	return &exampleFilter{opts: opts, dropped: dropped, seenExact: map[string]struct{}{}, keptByShingle: map[string][]int{}}
 }
 
 func (f *exampleFilter) add(ex trainingExample) {
@@ -496,14 +510,29 @@ func (f *exampleFilter) add(ex trainingExample) {
 			return
 		}
 		sh := wordShingles(prompt, 5)
-		for _, prev := range f.keptShingle {
+		cands := map[int]bool{}
+		for k := range sh {
+			for _, idx := range f.keptByShingle[k] {
+				cands[idx] = true
+			}
+		}
+		for idx := range cands {
+			prev := f.keptShingle[idx]
+			// Jaccard ≥ 0.9 needs |prev| and |sh| within 10% of each other
+			if len(prev)*10 < len(sh)*9 || len(prev)*9 > len(sh)*10 {
+				continue
+			}
 			if jaccard(sh, prev) >= 0.9 {
 				dropped["near_duplicate"]++
 				return
 			}
 		}
 		f.seenExact[key] = struct{}{}
+		idx := len(f.keptShingle)
 		f.keptShingle = append(f.keptShingle, sh)
+		for k := range sh {
+			f.keptByShingle[k] = append(f.keptByShingle[k], idx)
+		}
 		f.kept = append(f.kept, ex)
 	}
 }

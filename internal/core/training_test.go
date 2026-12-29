@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -477,6 +478,56 @@ func TestTrainingOpenAIFunctionToolCallObject(t *testing.T) {
 	}
 	if isToolCallJSON(`{"type":"function","function":{"description":"about functions"}}`) {
 		t.Error("non-call function object flagged as tool call")
+	}
+}
+
+func TestTrainingRedactionMoreShapes(t *testing.T) {
+	val := "abcdef" + "123456"
+	cases := []string{
+		"pwd=" + val,
+		"--password " + val,
+		"the password is " + val,
+		"Cookie: session=" + val,
+		"https://user:p@ss" + val + "@example.com/path",
+		`D:\Users\alice\secret.txt`,
+	}
+	for _, in := range cases {
+		if !strings.HasSuffix(in, `secret.txt`) && !secretSurvives(in) {
+			t.Errorf("secretSurvives missed %q", in)
+		}
+		out := redactText(in)
+		if secretSurvives(out) || strings.Contains(out, val) || strings.Contains(out, "p@ss") {
+			t.Errorf("redaction leaked %q: %q", in, out)
+		}
+	}
+	if out := redactText(`D:\Users\alice\secret.txt`); out != "<PATH>" {
+		t.Errorf("windows path: %q", out)
+	}
+}
+
+// near-dup lookup is indexed by shingle, so distinct prompts stay fast
+func TestTrainingDedupDistinctPrompts(t *testing.T) {
+	opts := DefaultTrainingOptions()
+	var cands []trainingExample
+	for i := 0; i < 2000; i++ {
+		var prompt strings.Builder
+		for w := 0; w < 40; w++ {
+			if w > 0 {
+				prompt.WriteByte(' ')
+			}
+			fmt.Fprintf(&prompt, "w%d_%d", i, w)
+		}
+		cands = append(cands, trainingExample{
+			Messages: []trainingMessage{
+				{Role: "user", Content: prompt.String()},
+				{Role: "assistant", Content: words("r", 30)},
+			},
+			Source: trainingSource{ConversationID: "c", Model: "m", SourceKind: "user_chat"},
+			convID: "c", project: "P", promptTok: 60, respTok: 30,
+		})
+	}
+	if kept := filterExamples(cands, opts, map[string]int{}); len(kept) != 2000 {
+		t.Fatalf("kept %d, want 2000 distinct prompts", len(kept))
 	}
 }
 
