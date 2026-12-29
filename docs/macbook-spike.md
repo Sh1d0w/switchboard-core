@@ -1,8 +1,9 @@
 # Spike: a MacBook M3 as a Switchboard machine
 
-Pool machines are still Linux x86-64 only ([Add machines](site/how-to/add-machines.md)). This is
-the checklist for trying one arm64 Linux VM on a MacBook before any support is built. **Nothing
-here has run on a Mac yet**; that is what the spike is for.
+The checklist for trying an arm64 Linux VM on a MacBook. To add such a machine, follow the user
+guide instead: [Add an arm64 machine](site/how-to/arm-machines.md). What the spike has shown so far
+(2026-12-29): `hand-install.sh` and chats work on an M3, in Debian 13 under UTM. Not confirmed yet:
+the Lima steps and the lid test.
 
 | File | What it is |
 |---|---|
@@ -125,17 +126,8 @@ An agent can't do any of the steps at the MacBook, and can't reach the VM before
 
 ## After a server update
 
-The server can't update a machine with another kind of CPU. When the update changes the machine
-protocol or the chat runner, the machine shows **update it by hand (swbctl setup machine)** and
-runs no chats. Don't use that command, it refuses arm64. Run
-`bash ~/hand-install.sh https://<server>.<tailnet>.ts.net` in the VM again: it installs the server's
-version and keeps the token.
-
-If the server runs a development build, there is no release to download. Build one from the
-server's commit (`make dist ARCH=arm64`), copy it in with
-`limactl copy dist/swbctl-linux-arm64 switchboard:swbctl-linux-arm64`, and add `--binary ~/swbctl-linux-arm64`.
-Don't turn on Rosetta or other x86 emulation in the VM: such a build could then replace itself with
-the server's x86-64 one.
+The machine updates itself: [After a server update](site/how-to/arm-machines.md#after-a-server-update),
+also for a server on a development build.
 
 ## Take it away again
 

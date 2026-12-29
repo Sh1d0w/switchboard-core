@@ -210,8 +210,7 @@ func TestOtherCPUReleaseCantBeDownloaded(t *testing.T) {
 	if w := p.send("GET", "/machine/v1/binary", ""); w.Code != 503 || !strings.Contains(w.Body.String(), "HTTP 500") {
 		t.Fatalf("the binary: %d %s", w.Code, w.Body)
 	}
-	p.hello("an-older-runner", "1.0.0")
-	if o := p.outdated(); o == nil || !o.SelfUpdate || !strings.Contains(o.Reason, "HTTP 500") {
+	if o := p.outdated(); o == nil || !o.SelfUpdate || !strings.Contains(o.Reason, "couldn't download release 1.1.0") || !strings.Contains(o.Reason, "HTTP 500") {
 		t.Fatalf("outdated: %+v", o)
 	}
 	if w := p.hello(core.Version, "1.0.0"); w.Code != 200 {

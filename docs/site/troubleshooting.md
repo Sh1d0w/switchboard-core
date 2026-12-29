@@ -288,7 +288,8 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 - **Settings → Machines says this server is reachable on its own computer only**: It's a Local only or SSH-tunnel server. See
   [Add machines](how-to/add-machines.md#before-you-start).
 
-- **`Machines in the pool are x86-64 for now`**: Pool machines must be x86-64 Linux.
+- **`Machines in the pool are x86-64 for now`** (or `Switchboard machines are Linux x86-64 for now`): the setup and the
+  installer take x86-64 only. An arm64 Linux machine is set up by hand: [Add an arm64 machine](how-to/arm-machines.md).
 
 - **`pulling the image from the control plane: …`** (a chat on a machine doesn't start): the machine pulls each chat's
   image from the server's image registry. Check that the machine reaches the server (it's online in **Settings →

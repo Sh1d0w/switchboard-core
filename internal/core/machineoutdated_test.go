@@ -10,8 +10,9 @@ import (
 )
 
 // A machine whose hello is refused (another build or runner) is served as outdated: one on
-// this CPU updates itself (self_update), one on another CPU can't ("update it by hand"). A
-// hello that fits clears it.
+// this CPU updates itself (self_update); one on another CPU can't here, since a development
+// build has no release for it ("update it by hand"; a release's: internal/api's
+// TestOtherCPU…). A hello that fits clears it.
 func TestMachineOutdated(t *testing.T) {
 	e := newTestEngine(t)
 	m, tok, err := e.st.CreateMachine("box", nil, 2)
@@ -57,7 +58,7 @@ func TestMachineOutdated(t *testing.T) {
 		t.Errorf("asked again: %+v", o)
 	}
 	b, _ := json.Marshal(MachineView{Outdated: o})
-	if !strings.Contains(string(b), `"outdated":{"build":"0.1.9","arch":"`+other+`","self_update":false,"since":`) {
+	if !strings.Contains(string(b), `"outdated":{"build":"0.1.9","arch":"`+other+`","self_update":false,"reason":"the server runs a development build (`+Build+`)`) {
 		t.Errorf("json: %s", b)
 	}
 	if c := hello("an-older-runner", "0.1.9", runtime.GOARCH); c != 409 {

@@ -300,9 +300,6 @@ func (e *Engine) MachineAPI() http.Handler {
 					o.SelfUpdate, o.Reason = false, clip(err.Error(), 300)
 					said += ": update it by hand: " + o.Reason
 				} else {
-					if _, err := e.machineReleaseState(o.Arch); err != nil {
-						o.Reason = clip(err.Error(), 300)
-					}
 					_, _ = e.machineReleaseJob(o.Arch) // (it asks for it next)
 				}
 			}

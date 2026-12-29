@@ -180,7 +180,7 @@ func (c *machineConn) setOutdated(o *MachineOutdated) bool {
 	case o == nil:
 		c.outdated = nil
 		return prev != nil
-	case prev != nil && prev.Build == o.Build && prev.Arch == o.Arch && prev.SelfUpdate == o.SelfUpdate && prev.Reason == o.Reason:
+	case prev != nil && prev.Build == o.Build && prev.Arch == o.Arch && prev.SelfUpdate == o.SelfUpdate:
 		c.refused = time.Now()
 		return false // (the same machine asking again: keep since)
 	}
@@ -680,7 +680,7 @@ func (e *Engine) Machines() ([]MachineView, error) {
 		id := m.ID
 		rs := e.resourcesOf(func(r Resource) bool { return r.MachineID == id })
 		out = append(out, MachineView{Machine: m, Online: e.machineOnline(m.ID), Running: e.machineLoad(m.ID),
-			Removing: e.st.Setting("remove_machine:"+m.ID) == "1", Disk: e.machineDisk(m.ID), Outdated: e.conn(m.ID).outdatedState(),
+			Removing: e.st.Setting("remove_machine:"+m.ID) == "1", Disk: e.machineDisk(m.ID), Outdated: e.outdatedShown(m.ID),
 			Capability: e.capabilityOf(m.ID), Resources: Totals(rs, e.sharedOf(m.ID)), Docker: e.machineDocker(&m)})
 	}
 	return out, nil

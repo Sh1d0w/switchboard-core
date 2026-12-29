@@ -94,10 +94,12 @@ func (e *Engine) machineReleaseJob(arch string) (*machineRelease, error) {
 	}
 	j := &machineRelease{done: make(chan struct{})}
 	if !e.goBG(func() {
+		defer e.machinesChanged() // (why it failed shows with the machine)
 		defer close(j.done)
 		j.got, j.err = e.fetchMachineRelease(arch)
 		if j.err != nil {
-			log.Printf("machines: couldn't get release %s for linux/%s: %v", Build, arch, j.err)
+			j.err = fmt.Errorf("the server couldn't download release %s for %s: %w", Build, arch, j.err)
+			log.Printf("machines: %v", j.err)
 			return
 		}
 		log.Printf("machines: release %s for linux/%s is here: machines with that CPU update to it", Build, arch)
@@ -131,6 +133,18 @@ func (e *Engine) fetchMachineRelease(arch string) (*release.Fetched, error) {
 		}
 	}
 	return got, nil
+}
+
+// outdatedShown is the machine's outdated state for the apps, with why the last download of its
+// swbctl failed.
+func (e *Engine) outdatedShown(machineID string) *MachineOutdated {
+	o := e.conn(machineID).outdatedState()
+	if o != nil && o.SelfUpdate && otherCPU(o.Arch) {
+		if _, err := e.machineReleaseState(o.Arch); err != nil {
+			o.Reason = clip(err.Error(), 300)
+		}
+	}
+	return o
 }
 
 // machineReleaseState: the release for arch is here; err is why the last download failed.
