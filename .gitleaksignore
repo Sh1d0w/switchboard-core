@@ -26,4 +26,5 @@ internal/core/training_test.go:generic-api-key:181
 internal/core/training_test.go:generic-api-key:192
 internal/core/training_test.go:generic-api-key:297
 internal/core/training_test.go:generic-api-key:299
+internal/core/training_test.go:private-key:418
 internal/release/release_test.go:private-key:259
