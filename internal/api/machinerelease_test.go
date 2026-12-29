@@ -230,6 +230,21 @@ func TestOtherCPUReleaseCantBeDownloaded(t *testing.T) {
 	}
 }
 
+// One newer than the server that doesn't fit it (the server went back) never takes the server's
+// older release: updated by hand, and nothing is downloaded for it.
+func TestOtherCPUMachineNewerThanTheServer(t *testing.T) {
+	p := newOtherCPUPool(t, "1.1.0")
+	if w := p.hello("a-newer-runner", "1.2.0"); w.Code != 409 || !strings.Contains(w.Body.String(), "update it by hand: it runs a newer release than the server (1.1.0)") {
+		t.Fatalf("hello: %d %s", w.Code, w.Body)
+	}
+	if o := p.outdated(); o == nil || o.SelfUpdate || !strings.Contains(o.Reason, "newer release") {
+		t.Fatalf("outdated: %+v", o)
+	}
+	if n := p.downloads.Load(); n != 0 {
+		t.Errorf("downloaded %d times", n)
+	}
+}
+
 // A development build has no release: by hand, saying why, and never this CPU's program.
 func TestOtherCPUMachineOfADevelopmentServer(t *testing.T) {
 	const build = "1.1.1-dev.3+gabcdef0"

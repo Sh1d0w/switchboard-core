@@ -152,8 +152,8 @@ type machineConn struct {
 
 // MachineOutdated: the machine said hello with another build or runner than this control
 // plane's, and was told to update itself (409). SelfUpdate is false for a machine on another
-// CPU when this build has no release to get its swbctl from (machinerelease.go): someone has to
-// update it by hand. Reason says why, or why the last download of its swbctl failed (it asks
+// CPU when this build has no release to get its swbctl from, or an older one than it runs
+// (machinerelease.go): someone has to update it by hand. Reason says why, or why the last download of its swbctl failed (it asks
 // again every 5 minutes). Cleared
 // by its next hello that fits, and outdatedFor after its last refused hello (a machine that
 // can't update itself says hello again every 5 minutes: one silent for longer is gone, and is

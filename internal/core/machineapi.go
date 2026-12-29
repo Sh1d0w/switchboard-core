@@ -296,7 +296,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			o := &MachineOutdated{Build: clip(firstNonEmpty(req.Info.Build, req.Info.Version), 80), Arch: clip(req.Info.Arch, 20), SelfUpdate: true, Since: time.Now().Unix()}
 			said := fmt.Sprintf("this machine runs a different Switchboard (%s; the control plane runs %s)", firstNonEmpty(req.Info.Build, req.Info.Version), firstNonEmpty(Build, Version))
 			if other {
-				if err := noMachineRelease(o.Arch); err != nil {
+				if err := cantFollow(req.Info); err != nil {
 					o.SelfUpdate, o.Reason = false, clip(err.Error(), 300)
 					said += ": update it by hand: " + o.Reason
 				} else {

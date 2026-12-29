@@ -55,6 +55,18 @@ func noMachineRelease(arch string) error {
 	return nil
 }
 
+// cantFollow is why a machine on another CPU doesn't get to this build on its own, or nil: no
+// release for its CPU, or it runs a newer one (release.CheckFollow: it never goes back).
+func cantFollow(info store.MachineInfo) error {
+	if err := noMachineRelease(info.Arch); err != nil {
+		return err
+	}
+	if c, ok := release.Compare(Build, info.Build); ok && c < 0 && !release.IsDevBuild(info.Build) {
+		return errors.New("it runs a newer release than the server (" + Build + ") and never goes back on its own")
+	}
+	return nil
+}
+
 func otherCPU(arch string) bool { return arch != "" && arch != runtime.GOARCH }
 
 // MachineRelease is this build's release for linux/arch, downloaded if it isn't here yet; one
@@ -164,9 +176,9 @@ func (e *Engine) machineReleaseState(arch string) (ready bool, err error) {
 }
 
 // machineBehind: a machine on another CPU, on this runner and protocol, runs another build
-// that it would replace with this release (release.CheckFollow: never one older than its own).
+// that it would replace with this release.
 func machineBehind(info store.MachineInfo) bool {
-	if !otherCPU(info.Arch) || info.Build == Build || noMachineRelease(info.Arch) != nil {
+	if !otherCPU(info.Arch) || info.Build == Build || cantFollow(info) != nil {
 		return false
 	}
 	if release.IsDevBuild(info.Build) {
