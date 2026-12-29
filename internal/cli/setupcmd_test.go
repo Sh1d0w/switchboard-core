@@ -100,6 +100,7 @@ echo "@result network=local"
 // --json: the sudo password comes as an NDJSON line on stdin when the need is asked.
 func TestJSONSudoOverStdin(t *testing.T) {
 	sb := setuptest.New(t)
+	sb.NativeCPU(t)
 	sb.Scenario(t, sudoScenario)
 	inR, inW, _ := os.Pipe()
 	outR, outW, _ := os.Pipe()
@@ -140,6 +141,7 @@ func TestJSONSudoOverStdin(t *testing.T) {
 // --sudo-stdin: one line on stdin, read before anything runs; the view is plain.
 func TestSudoStdinFlag(t *testing.T) {
 	sb := setuptest.New(t)
+	sb.NativeCPU(t)
 	sb.Scenario(t, sudoScenario)
 	r := setupIn(t, sb, "pw from stdin\nnot read\n", false, "server", "me@box", "--network", "local", "--sudo-stdin")
 	if r.code != 0 || sb.Read("fake/got-password") != "pw from stdin" {
@@ -306,6 +308,7 @@ func TestApproveMachineStoppedCancelsCard(t *testing.T) {
 // ends with the run (nothing listens on the channel afterwards).
 func TestSetupSIGQUIT(t *testing.T) {
 	sb := setuptest.New(t)
+	sb.NativeCPU(t)
 	sb.Scenario(t, `IFS= read -r pw; echo "@step os ok Linux"; echo "@step docker run Docker"; sleep 30`)
 	inR, inW, _ := os.Pipe()
 	defer inW.Close()

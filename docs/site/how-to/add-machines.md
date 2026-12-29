@@ -396,7 +396,7 @@ Turn **Runs chats** off on **This machine** to keep the server's CPU and memory 
 ## Known limits
 
 - Pool machines run Linux. The setup and the installer take x86-64 only; an arm64 machine is
-  [set up by hand](arm-machines.md), without Docker for agents or Android devices. A Mac runs
+  [set up by hand](arm-machines.md), without Android devices. A Mac runs
   chats in a Linux VM, not in macOS itself.
 - Branch deletions don't propagate between copies.
 - A machine removed before this release (its agent stopped) doesn't uninstall itself: run

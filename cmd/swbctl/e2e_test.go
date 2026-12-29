@@ -56,6 +56,7 @@ type term struct {
 
 func start(t *testing.T, sb *setuptest.Sandbox, w, h int, args ...string) *term {
 	t.Helper()
+	sb.NativeCPU(t)
 	ptmx, tty, err := pty.Open()
 	if err != nil {
 		t.Skipf("no pty: %v", err)
@@ -425,6 +426,7 @@ func TestHomeMenuCtrlC(t *testing.T) {
 // plainRun runs the real swbctl in the sandbox without a terminal (stdin /dev/null).
 func plainRun(t *testing.T, sb *setuptest.Sandbox, args ...string) (int, string) {
 	t.Helper()
+	sb.NativeCPU(t)
 	cmd := exec.Command(swbctlBin, args...)
 	cmd.Env = sb.Env()
 	out, _ := cmd.CombinedOutput()

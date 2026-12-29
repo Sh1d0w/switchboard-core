@@ -1659,11 +1659,15 @@ func (e *Engine) dockerPreamble(p *store.Project, t *store.Thread) string {
 				"Don't install Docker or start a daemon of your own; if a task needs Docker, tell the user" + dockerOffer(c) + ".\n"
 		}
 	}
+	cpu := ""
+	if e.machineArch(e.chatMachine(host)) == "arm64" {
+		cpu = "It is arm64: an image made only for x86-64 fails with \"exec format error\"; use one that has arm64 too. "
+	}
 	return "- Docker: `docker`, `docker compose` and `docker buildx` work, in a small VM of your own (started by your first " +
 		"docker command: seconds, or a few minutes the first time on a machine; stopped 10 minutes after your turn ends with no docker command, running containers included: start them again when you need them; its images and volumes kept, and freed after a day stopped). " +
 		"`/work` is shared with it at the same path, so `-v /work/...` binds work. Its containers reach the network only as you do " +
 		"(the proxy is set in them). Ports they publish (`-p 8080:80`) are reachable from your shell at `localhost:<port>` while they run. " +
-		cachePreamble + "\n"
+		cpu + cachePreamble + "\n"
 }
 
 // chatMachine is the machine a chat runs on: its container's while it has one, else where it

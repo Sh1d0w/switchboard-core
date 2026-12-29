@@ -120,8 +120,9 @@ An agent can't do any of the steps at the MacBook, and can't reach the VM before
 - **Android:** the bootstrap script skips the JDK, the Android SDK and Gradle on arm64, so there are
   no Android builds there. It also makes `gradle-seed-link` on x86-64 only: a start hook that calls
   it fails.
-- **Docker for agents and Android devices** stay off there: both are x86-64 only in the code,
-  whatever `/dev/kvm` says. The check is for later.
+- **Docker for agents:** a VM with KVM started on a MacBook (`scripts/arm64-kvm-smoke.sh`, UTM,
+  2026-12-29); a chat's Docker hasn't run there yet. Android devices stay off: Google has no emulator
+  for Linux on ARM.
 - **Sleep:** whether the VM's clock, Tailscale and the machine service recover after the lid opens.
 
 ## After a server update

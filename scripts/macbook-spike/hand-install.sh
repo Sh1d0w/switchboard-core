@@ -249,7 +249,12 @@ if [[ "$SERVER" == https://* ]]; then
 fi
 
 say "Done: the machine is online in Settings > Machines"
-if [ -e /dev/kvm ]; then echo "/dev/kvm: there"; else echo "/dev/kvm: missing"; fi
+if [ -e /dev/kvm ]; then
+  echo "/dev/kvm: there. For Docker for agents, run this, then restart this machine:"
+  echo "  sudo $BIN/swbctl machine setup --kvm --user $ME"
+else
+  echo "/dev/kvm: missing (no Docker for agents here)"
+fi
 if [[ "$SERVER" == https://*.ts.net* ]]; then
   HOST="${SERVER#https://}"
   echo "Tailscale to the server (\"via DERP\" is relayed, \"via <address>\" is direct):"

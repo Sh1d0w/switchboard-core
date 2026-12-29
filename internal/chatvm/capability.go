@@ -90,13 +90,13 @@ func (m *Manager) Recheck() Capability {
 	return c
 }
 
-// Probe checks this machine for a VM per chat: an x86-64 CPU, the KVM and vsock devices
+// Probe checks this machine for a VM per chat: an x86-64 or arm64 CPU, the KVM and vsock devices
 // (usable by the chats' user), QEMU, virtiofsd, systemd and Docker's build.
 func Probe(chatUser string) Capability { return ProbeWith(chatUser, false) }
 
 // ProbeWith is Probe on a machine whose owner turned on Docker without a VM (noVM): where a
-// VM can't run for want of KVM (or an x86-64 CPU), the compose tier when this machine can run
-// it; with noVM off, the offer of it.
+// VM can't run for want of KVM, the compose tier when this machine can run it; with noVM off,
+// the offer of it. (x86-64 only: that tier hasn't run on arm64 yet.)
 func ProbeWith(chatUser string, noVM bool) Capability {
 	probeMu.Lock()
 	hook := probeHook
@@ -120,12 +120,26 @@ func ProbeWith(chatUser string, noVM bool) Capability {
 
 var baseProbe = probe // (tests: a machine of their own)
 
-func probe(chatUser string) Capability {
-	if runtime.GOARCH != "amd64" {
-		return Capability{Tier: TierNone, Reason: "Docker for agents needs an x86-64 machine for now"}
+// noKVMArm is what an arm64 machine without /dev/kvm needs: most are VMs on a Mac.
+const noKVMArm = "it needs hardware virtualisation; in a VM on a Mac: an M3 or later, macOS 15 or later, and nested virtualisation on"
+
+// kvmProbe is probe's first step, for a CPU and whether the machine has /dev/kvm.
+func kvmProbe(arch string, kvm bool) (Capability, bool) {
+	switch {
+	case arch != "amd64" && arch != "arm64":
+		return Capability{Tier: TierNone, Reason: "Docker for agents needs an x86-64 or arm64 machine"}, false
+	case !kvm && arch == "arm64":
+		return Capability{Tier: TierNone, Reason: "no KVM: no /dev/kvm (" + noKVMArm + ")"}, false
+	case !kvm:
+		return Capability{Tier: TierNone, Reason: "no KVM: no /dev/kvm (this machine has no hardware virtualisation, or it is off)", noKVM: true}, false
 	}
-	if _, err := os.Stat("/dev/kvm"); err != nil {
-		return Capability{Tier: TierNone, Reason: "no KVM: no /dev/kvm (this machine has no hardware virtualisation, or it is off)", noKVM: true}
+	return Capability{}, true
+}
+
+func probe(chatUser string) Capability {
+	_, err := os.Stat("/dev/kvm")
+	if c, ok := kvmProbe(runtime.GOARCH, err == nil); !ok {
+		return c
 	}
 	if _, err := os.Stat("/dev/vhost-vsock"); err != nil {
 		return Capability{Tier: TierNone, Reason: "no /dev/vhost-vsock (the vhost_vsock kernel module isn't loaded)", Fix: "kvm"}
@@ -133,7 +147,7 @@ func probe(chatUser string) Capability {
 	if os.Geteuid() != 0 {
 		for _, d := range []string{"/dev/kvm", "/dev/vhost-vsock"} {
 			if unix.Access(d, unix.R_OK|unix.W_OK) != nil {
-				return Capability{Tier: TierNone, Reason: "Switchboard's user can't open " + d, Fix: "kvm"}
+				return Capability{Tier: TierNone, Reason: "Switchboard's user can't open " + d + " (just ran the setup command? Restart that machine)", Fix: "kvm"}
 			}
 		}
 	}

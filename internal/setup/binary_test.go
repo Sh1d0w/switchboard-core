@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -185,11 +186,12 @@ func TestBinaryFlagRefusesWhatIsntAProgram(t *testing.T) {
 	if libs, _ := filepath.Glob("/usr/lib*/libm.so.6"); len(libs) > 0 {
 		paths = append(paths, libs[0])
 	}
-	if libs, _ := filepath.Glob("/usr/lib/x86_64-linux-gnu/libm.so.6"); len(libs) > 0 {
+	if libs, _ := filepath.Glob("/usr/lib/*-linux-gnu/libm.so.6"); len(libs) > 0 {
 		paths = append(paths, libs[0])
 	}
 	for _, p := range paths {
 		h := newHarness(t)
+		h.sb.NativeCPU(t)
 		done := make(chan struct{})
 		var ev []ui.Event
 		var err error
@@ -202,9 +204,32 @@ func TestBinaryFlagRefusesWhatIsntAProgram(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s: hangs", p)
 		}
-		if code(err) != ui.ExitUsage || !strings.Contains(ev[len(ev)-1].Err.Message, "(--binary)") {
+		want := "isn't a Linux program (--binary)"
+		if p == fifo || p == d {
+			want = "isn't a file (--binary)"
+		}
+		if code(err) != ui.ExitUsage || !strings.Contains(ev[len(ev)-1].Err.Message, want) {
 			t.Fatalf("%s: exit %d %+v", p, code(err), ev[len(ev)-1].Err)
 		}
+	}
+}
+
+// --binary for another CPU than the target's is refused (here: this test program itself).
+func TestBinaryFlagRefusesAnotherCPU(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	other := "amd64" // (the sandbox's default)
+	if runtime.GOARCH == "amd64" {
+		other = "arm64"
+		h.sb.Switch(t, "arch", "aarch64\n")
+	}
+	ev, err := h.run(setup.Options{Mode: "server", Target: "me@box", Network: "local", Binary: self}, nil)
+	want := " is for " + runtime.GOARCH + ", and me@box is " + other + " (--binary)"
+	if code(err) != ui.ExitUsage || !strings.Contains(ev[len(ev)-1].Err.Message, want) {
+		t.Fatalf("exit %d %+v", code(err), ev[len(ev)-1].Err)
 	}
 }
 
@@ -238,6 +263,7 @@ func TestBinaryFlagTakesAStaticPIE(t *testing.T) {
 	}
 	f.Close()
 	h := newHarness(t)
+	h.sb.NativeCPU(t)
 	h.sb.Switch(t, "nopasswd", "")
 	h.sb.InstallDocker(t)
 	if _, err := h.run(setup.Options{Mode: "server", Target: "me@box", Network: "local", Binary: bin}, nil); err != nil {

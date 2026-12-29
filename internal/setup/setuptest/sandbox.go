@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -128,7 +129,17 @@ func (s *Sandbox) Switch(t testing.TB, name, content string) {
 	}
 }
 
-// DockerFake is a docker whose `docker info` works.
+// NativeCPU makes the fake ssh answer with this computer's CPU (default: x86-64), for a test
+// that copies a program built here.
+func (s *Sandbox) NativeCPU(t testing.TB) {
+	t.Helper()
+	cpu := "x86_64"
+	if runtime.GOARCH == "arm64" {
+		cpu = "aarch64"
+	}
+	s.Switch(t, "arch", cpu+"\n")
+}
+
 // DockerFake is a docker: its version is SB_FAKE/docker-version (default 29.1.0); live-restore
 // is on when the sandbox's daemon.json says so; SB_FAKE/swarm is its swarm state;
 // SB_FAKE/docker-ps the chats' containers running, SB_FAKE/docker-ps-all every running

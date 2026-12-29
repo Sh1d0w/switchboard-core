@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -166,7 +167,7 @@ func TestServerSignature(t *testing.T) {
 	})
 }
 
-// buildStamped builds a small Go program for linux/amd64 whose …/internal/core.Build is
+// buildStamped builds a small Go program for this CPU whose …/internal/core.Build is
 // stamped version ("": not stamped), as release.yml builds swbctl (-trimpath, -X).
 func buildStamped(t *testing.T, version string, flags ...string) string {
 	t.Helper()
@@ -217,7 +218,7 @@ func main() {
 	}
 	cmd := exec.Command("go", append(args, ".")...)
 	cmd.Dir = src
-	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH=amd64", "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
+	cmd.Env = append(os.Environ(), "GOOS=linux", "GOARCH="+runtime.GOARCH, "CGO_ENABLED=0", "GOWORK=off", "GOFLAGS=")
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("go build: %v\n%s", err, b)
 	}
@@ -235,6 +236,7 @@ func TestBinaryFlagSignature(t *testing.T) {
 	// nil: none
 	run := func(t *testing.T, build string, sig func(h *harness, body string) []byte) (*harness, []ui.Event) {
 		h := newHarness(t)
+		h.sb.NativeCPU(t)
 		h.sb.Switch(t, "nopasswd", "")
 		h.sb.InstallDocker(t)
 		b, _ := os.ReadFile(build)
@@ -289,6 +291,7 @@ func TestBinaryFlagSignature(t *testing.T) {
 
 	t.Run("PATH.sig is a FIFO: passed over, never opened", func(t *testing.T) {
 		h := newHarness(t)
+		h.sb.NativeCPU(t)
 		h.sb.Switch(t, "nopasswd", "")
 		h.sb.InstallDocker(t)
 		b, _ := os.ReadFile(stamped)
