@@ -27,7 +27,7 @@ untested() { result 2 "FAIL (KVM was not tested): $*"; }
 
 stop() { echo "$*" >&2; exit 2; }
 
-# shellcheck disable=SC2317 # (boot_vm's trap calls it)
+# shellcheck disable=SC2317,SC2329 # (boot_vm's trap calls it)
 cleanup() {
   trap - EXIT
   trap '' INT TERM HUP
