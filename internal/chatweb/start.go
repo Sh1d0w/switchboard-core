@@ -163,17 +163,20 @@ func (m *Manager) startFor(ctx context.Context, thread, project string, o StartO
 			err := m.start(bctx, d, o)
 			m.mu.Lock()
 			cancelled := bctx.Err() != nil && d.stopBy != ""
-			d.boot, d.bootErr, d.cancelBoot = nil, err, nil
+			d.bootErr = err
 			switch {
 			case err != nil && cancelled: // (stopped while it started: Stop records who)
 				d.state, d.by, d.reason, d.progress, d.ended = Stopped, d.stopBy, cmp.Or(d.stopWhy, stopReason(d.stopBy, m.cfg.IdleAfter)), nil, time.Now()
 			case err != nil:
 				d.state, d.by, d.reason, d.progress, d.ended = Failed, ByError, clip(err.Error(), 400), nil, time.Now()
 			}
+			m.mu.Unlock()
+			m.changed(d) // (before anyone waiting goes on: a stop's changes come after it)
+			m.mu.Lock()
+			d.boot, d.cancelBoot = nil, nil
 			close(boot)
 			m.mu.Unlock()
 			cancel()
-			m.changed(d)
 		}()
 		select {
 		case <-boot:

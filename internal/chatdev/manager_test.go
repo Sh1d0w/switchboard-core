@@ -961,3 +961,25 @@ func TestDeviceStartKeeps(t *testing.T) {
 		t.Fatalf("with nothing to keep: %+v %v", s, err)
 	}
 }
+
+// Start answers once the server was told that the device runs: told later, a stop right after
+// could be overtaken by it.
+func TestStartAnswersAfterItsChange(t *testing.T) {
+	r := newRig(t)
+	var told, open bool
+	r.m.cfg.Changed = func(s Status) {
+		if s.State == Running {
+			r.m.mu.Lock()
+			if !told { // (a later tick says it again)
+				told, open = true, r.m.devs["t1"].boot != nil
+			}
+			r.m.mu.Unlock()
+		}
+	}
+	r.chat("t1")
+	r.m.mu.Lock()
+	defer r.m.mu.Unlock()
+	if !told || !open {
+		t.Fatalf("told that it runs: %v, before Start answered: %v", told, open)
+	}
+}

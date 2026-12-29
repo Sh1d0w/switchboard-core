@@ -124,7 +124,7 @@ answers `426 Upgrade Required` with
 versions (other methods on them don't). `/machine/…` never answers 426: machines are matched by
 `protocol` and build. Without the header (or with a value that isn't a whole number) the request
 is served as before. `swbctl` and the desktop send it on every request and the event stream
-(the desktop: `Switchboard-Client-Api: 4`); Android sends its `SERVER_API` on every request
+(the desktop: `Switchboard-Client-Api: 5`); Android sends its `SERVER_API` on every request
 too (since 1.0.0). Both apps follow the same rules:
 
 - `GET /whoami` goes first, before anything else is loaded. Its `api` and `api_min` decide the
@@ -188,7 +188,7 @@ Servers older than the network modes answer without `network`: hide the section.
 
 <!-- source: internal/api/api.go (whoami); internal/api/network.go (Network.Summary); internal/listen/status.go; internal/api/update.go:70-73; Sh1d0w/switchboard:src/ServerPane.qml -->
 
-The desktop compares API levels, not versions (`Backend::compareApi`): it speaks `C = 4` and works with servers from `C_min = 1` on, against the server's `api_min`..`api` from `/whoami` (no `api_min`: `api_min = api`, while a present `api_min` of 0 is taken as given; no `api`, or one ≤ 0: no comparison):
+The desktop compares API levels, not versions (`Backend::compareApi`): it speaks `C = 5` and works with servers from `C_min = 1` on, against the server's `api_min`..`api` from `/whoami` (no `api_min`: `api_min = api`, while a present `api_min` of 0 is taken as given; no `api`, or one ≤ 0: no comparison):
 
 - `C < api_min`: `app-too-old`. `api < C_min`: `server-too-old`.
 - `C < api`: `app-older`. `api < C`: `server-older`. Equal: `same`.
