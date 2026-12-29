@@ -5,9 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -33,6 +38,35 @@ type acpReply struct {
 	Err    string
 }
 
+// endHome ends what OpenCode started and left (its server, Claude Code, the tools), known by
+// the test's HOME, and waits for it: it still writes there while the test's folder is removed.
+func endHome(t *testing.T, env []string) {
+	home := ""
+	for _, kv := range env { // (the last one counts)
+		if strings.HasPrefix(kv, "HOME=") {
+			home = kv
+		}
+	}
+	if home == "" || home == "HOME="+os.Getenv("HOME") { // (never what the developer runs)
+		return
+	}
+	waitUntil(t, "OpenCode's helpers to end", func() bool {
+		left := 0
+		files, _ := filepath.Glob("/proc/[0-9]*/environ")
+		for _, f := range files {
+			b, _ := os.ReadFile(f) // (empty once it ended)
+			if !slices.Contains(strings.Split(string(b), "\x00"), home) {
+				continue
+			}
+			left++
+			if pid, _ := strconv.Atoi(filepath.Base(filepath.Dir(f))); pid > 1 && pid != os.Getpid() {
+				_ = syscall.Kill(pid, syscall.SIGKILL)
+			}
+		}
+		return left == 0
+	})
+}
+
 func startACP(t *testing.T, bin string, env []string, work string) *acpClient {
 	t.Helper()
 	cmd := exec.Command(bin, "acp") // (in work: OpenCode 2.x has no --cwd)
@@ -42,7 +76,7 @@ func startACP(t *testing.T, bin string, env []string, work string) *acpClient {
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	t.Cleanup(func() { _ = in.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait(); endHome(t, env) })
 	c := &acpClient{t: t, in: in, pending: map[int]chan acpReply{}}
 	go func() {
 		sc := bufio.NewScanner(out)
