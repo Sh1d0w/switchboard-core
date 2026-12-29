@@ -9,7 +9,7 @@
 # Installs qemu-system-arm, virtiofsd and uidmap and loads vhost_vsock; these stay (Docker for
 # agents needs them). The VM and its files are removed.
 #
-# Exit codes: 0 pass; 1 no usable KVM, or the VM failed; 2 stopped before KVM was tested.
+# Exit codes: 0 pass; 1 no usable KVM, or the VM or a part of it failed; 2 stopped before that.
 set -uo pipefail
 
 BOOT_TIMEOUT=180
@@ -90,8 +90,8 @@ alarm 0;
 opendir $d, "/sys/bus/virtio/drivers/virtio_balloon";
 check("balloon", scalar grep /^virtio\d/, readdir $d);
 print "SBTEST end\n";
-syscall(81);                                               # sync
-syscall(142, 0xfee1dead, 672274793, 0x4321fedc, 0);        # power off
+syscall(81); # sync
+syscall(142, 0xfee1dead, 672274793, 0x4321fedc, 0); # power off
 EOF
   chmod 0755 "$W/root/usr/sbin/init" || return 1
   mkfs.ext4 -q -L sbroot -d "$W/root" "$W/root.img" 64M || return 1
@@ -263,4 +263,4 @@ case $rc in
 esac
 echo "kernel log (sudo):"
 sudo dmesg | grep -iE 'kvm|vhost' | tail -n 10
-result 1 "FAIL: the test VM didn't work under KVM, see above"
+result 1 "FAIL: the test VM didn't work, the reason is above"
