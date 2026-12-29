@@ -70,7 +70,7 @@ func qemuPath() string {
 func qemuArgs(s LaunchSpec, arch string) []string {
 	board, console := "microvm,isa-serial=on,rtc=on,pit=off,pic=off,acpi=on,pcie=off", "ttyS0"
 	if arch == "arm64" {
-		board, console = "virt,gic-version=max", "ttyAMA0"
+		board, console = "virt,gic-version=max,its=off", "ttyAMA0"
 	}
 	data := fmt.Sprintf(`{"driver":"qcow2","node-name":"data","discard":"unmap","file":{"driver":"file","filename":%s}`, jsonString(s.Data))
 	if s.Backing != "" {

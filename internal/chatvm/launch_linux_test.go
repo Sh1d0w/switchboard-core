@@ -21,7 +21,7 @@ func TestQEMUArgsPerCPU(t *testing.T) {
 	}
 	const kernel = " root=LABEL=sbroot rw rootfstype=ext4 noresume quiet systemd.show_status=0 panic=-1"
 	if want := []string{
-		"microvm,isa-serial=on,rtc=on,pit=off,pic=off,acpi=on,pcie=off", "virt,gic-version=max",
+		"microvm,isa-serial=on,rtc=on,pit=off,pic=off,acpi=on,pcie=off", "virt,gic-version=max,its=off",
 		"console=ttyS0" + kernel, "console=ttyAMA0" + kernel,
 	}; !slices.Equal(diff, want) {
 		t.Fatalf("differences:\n%s", strings.Join(diff, "\n"))

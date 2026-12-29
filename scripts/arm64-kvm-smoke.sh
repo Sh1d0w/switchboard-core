@@ -151,7 +151,7 @@ boot_vm() {
   # "quiet" (a boot that hangs shows where)
   started=$SECONDS
   TMPDIR="$W" timeout -k 5 "$BOOT_TIMEOUT" qemu-system-aarch64 \
-    -M virt,gic-version=3 \
+    -M virt,gic-version=max,its=off \
     -enable-kvm -cpu host -smp 2 -m "$MEM_MB" \
     -nodefaults -no-user-config -nographic -display none \
     -object "memory-backend-memfd,id=mem,size=${MEM_MB}M,share=on" -numa node,memdev=mem \
