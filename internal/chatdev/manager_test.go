@@ -961,3 +961,25 @@ func TestDeviceStartKeeps(t *testing.T) {
 		t.Fatalf("with nothing to keep: %+v %v", s, err)
 	}
 }
+
+// Start answers once the server was told that the device runs: told later, a stop right after
+// could be overtaken by it.
+func TestStartAnswersAfterItsChange(t *testing.T) {
+	r := newRig(t)
+	var mu sync.Mutex
+	var told []string
+	r.m.cfg.Changed = func(s Status) {
+		if s.State == Running {
+			time.Sleep(50 * time.Millisecond) // (a slow listener)
+		}
+		mu.Lock()
+		told = append(told, s.State)
+		mu.Unlock()
+	}
+	r.chat("t1")
+	mu.Lock()
+	defer mu.Unlock()
+	if len(told) == 0 || told[len(told)-1] != Running {
+		t.Fatalf("told when Start answered: %v", told)
+	}
+}
