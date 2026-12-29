@@ -120,7 +120,7 @@ start_virtiofsd() {
 }
 
 boot_vm() {
-  local d rc port="" got="" out c problems=()
+  local d rc started port="" got="" out c problems=()
   KVER=$(uname -r) OWNER_1000=""
   W=$(mktemp -d /var/tmp/sb-kvm-smoke.XXXXXX) || stop "can't make a temporary folder"
   trap cleanup EXIT
@@ -149,6 +149,7 @@ boot_vm() {
 
   # qemuArgs, but: the machine, the console, a raw data disk, and "earlycon" in place of
   # "quiet" (a boot that hangs shows where)
+  started=$SECONDS
   TMPDIR="$W" timeout -k 5 "$BOOT_TIMEOUT" qemu-system-aarch64 \
     -M virt,gic-version=3 \
     -enable-kvm -cpu host -smp 2 -m "$MEM_MB" \
@@ -178,7 +179,8 @@ boot_vm() {
   [ -z "$out" ] || printf '%s\n' "$out"
   case $rc in
     0) ;;
-    124 | 137) problems+=("the VM was still running after $BOOT_TIMEOUT s") ;;
+    124) problems+=("the VM was still running after $BOOT_TIMEOUT s") ;;
+    137) problems+=("QEMU was killed after $((SECONDS - started)) s (out of memory, or it hung past $BOOT_TIMEOUT s)") ;;
     *) problems+=("QEMU ended with exit code $rc") ;;
   esac
   if ! grep -q '^SBTEST booted ' <<<"$out"; then
@@ -262,5 +264,5 @@ case $rc in
   130) untested "interrupted" ;;
 esac
 echo "kernel log (sudo):"
-sudo dmesg | grep -iE 'kvm|vhost' | tail -n 10
+sudo dmesg | grep -iE 'kvm|vhost|out of memory|oom' | tail -n 10
 result 1 "FAIL: the test VM didn't work, the reason is above"
