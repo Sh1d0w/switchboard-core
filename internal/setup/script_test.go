@@ -173,6 +173,22 @@ func TestScriptMachine(t *testing.T) {
 	}
 }
 
+// An arm64 pool machine is refused before anything is installed.
+func TestScriptMachineRefusesArm64(t *testing.T) {
+	h := newHarness(t)
+	h.sb.Switch(t, "nopasswd", "")
+	h.sb.Switch(t, "arch", "aarch64\n")
+	h.sb.Switch(t, "arch-name", "aarch64\n")
+	ev, err := h.run(setup.Options{Mode: "machine", Target: "pool-1", Network: "none", ServerURL: "https://box.tail1234.ts.net"}, &setup.Secrets{Token: []byte("sbm_x")})
+	last := ev[len(ev)-1]
+	if code(err) != ui.ExitFailed || last.Err.Step != "os" || !strings.Contains(last.Err.Message, "x86-64 for now (this is aarch64)") {
+		t.Fatalf("exit %d %+v", code(err), last.Err)
+	}
+	if h.sb.Log("sudo")+h.sb.Log("curl")+h.sb.Log("pacman") != "" {
+		t.Fatalf("it went on:\n%s", h.sb.Logs())
+	}
+}
+
 // A mesh (WireGuard wg0 with the peers' network): the copied swbctl's `network check` decides
 // where it may listen (setup-host.sh runs "$HERE/swbctl" network check, so the server and the
 // script agree on the addresses), and the unit runs

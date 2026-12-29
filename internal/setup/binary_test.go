@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
@@ -190,6 +191,7 @@ func TestBinaryFlagRefusesWhatIsntAProgram(t *testing.T) {
 	}
 	for _, p := range paths {
 		h := newHarness(t)
+		h.sb.NativeCPU(t)
 		done := make(chan struct{})
 		var ev []ui.Event
 		var err error
@@ -205,6 +207,25 @@ func TestBinaryFlagRefusesWhatIsntAProgram(t *testing.T) {
 		if code(err) != ui.ExitUsage || !strings.Contains(ev[len(ev)-1].Err.Message, "(--binary)") {
 			t.Fatalf("%s: exit %d %+v", p, code(err), ev[len(ev)-1].Err)
 		}
+	}
+}
+
+// --binary for another CPU than the target's is refused (here: this test program itself).
+func TestBinaryFlagRefusesAnotherCPU(t *testing.T) {
+	self, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newHarness(t)
+	other := "amd64" // (the sandbox's default)
+	if runtime.GOARCH == "amd64" {
+		other = "arm64"
+		h.sb.Switch(t, "arch", "aarch64\n")
+	}
+	ev, err := h.run(setup.Options{Mode: "server", Target: "me@box", Network: "local", Binary: self}, nil)
+	want := " is for " + runtime.GOARCH + ", and me@box is " + other + " (--binary)"
+	if code(err) != ui.ExitUsage || !strings.Contains(ev[len(ev)-1].Err.Message, want) {
+		t.Fatalf("exit %d %+v", code(err), ev[len(ev)-1].Err)
 	}
 }
 
