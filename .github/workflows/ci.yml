@@ -246,7 +246,8 @@ jobs:
       # gitleaks/gitleaks-action: that action is third-party (this repo uses actions/* only) and
       # needs a licence key for organisations. In a container it runs with no network and sees
       # only a read-only copy of the checkout: no token, no runner, nowhere to send what it finds.
-      # Update: the tag's digest from `docker buildx imagetools inspect ghcr.io/gitleaks/gitleaks:<tag>`.
+      # Update: the tag's digest from `docker buildx imagetools inspect ghcr.io/gitleaks/gitleaks:<tag>`;
+      # then check that an unknown --log-opts range still fails the step (it looks for " ERR ").
       - name: gitleaks
         env:
           EVENT: ${{ github.event_name }}
