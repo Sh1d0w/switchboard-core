@@ -127,8 +127,8 @@ var (
 	reBearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{8,}`)
 	reAuth       = regexp.MustCompile(`(?i)\b(authorization["']?\s*[:=]\s*["']?(?:basic|token|bot|digest)\s+)([^\s"',;]{4,})`)
 	reURLPass    = regexp.MustCompile(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s/@]+)@`)
-	reAssignment = regexp.MustCompile(`(?i)\b([a-z0-9_.\-]*(?:password|passwd|passphrase|secret|token|(?:api|access|private|secret|signing|encryption)[_-]?key))(["']?\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"']+)`)
-	reKeyShapes  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|SBO-[0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3}|(?:sbd_|sbm_)[0-9a-f]{64}|(?i:sbvk1-)[A-Z2-7]{5}(?:-[A-Z2-7]{5}){10}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
+	reAssignment = regexp.MustCompile(`(?i)\b([a-z0-9_.\-]*(?:password|passwd|passphrase|secret|token|(?:api|access|private|secret|signing|encryption)[_-]?key))(["']?\s*[:=]\s*)("[^"\n]*"?|'[^'\n]*'?|[^\s"']+)`)
+	reKeyShapes  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36,}|SBO-[0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3}|(?:sbd_|sbm_)[0-9a-f]{64}|(?i:sbvk1-)[A-Z2-7]{5}(?:-[A-Z2-7]{5}){10}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
 	reHomePath   = regexp.MustCompile(`(?i)(?:/home|/Users|/root)/[^\s"'` + "`" + `<>]+|C:[\\/]Users[\\/][^\s"'` + "`" + `<>]+|\$HOME(?:/[^\s"'` + "`" + `<>]*)?`)
 	reUUID       = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
 	// store.NewID: a prefix plus 10 lowercase hex digits (threads: bare "t").
@@ -240,8 +240,12 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 	}
 	for _, ev := range evs {
 		var payload map[string]any
-		if len(ev.Payload) > 0 && json.Valid(ev.Payload) {
-			_ = json.Unmarshal(ev.Payload, &payload)
+		switch ev.Type { // only handled types read payload (skips tool_call output blobs)
+		case "user_message", "agent_message", "handoff", "run_started", "run_finished", "assistant_text":
+			var m map[string]any
+			if err := json.Unmarshal(ev.Payload, &m); err == nil {
+				payload = m
+			}
 		}
 		str := func(k string) string { v, _ := payload[k].(string); return v }
 		switch ev.Type {
@@ -757,16 +761,16 @@ func isToolCallObject(v map[string]any) bool {
 	if (hasName && hasArgs) || v["type"] == "tool_call" || (hasInput && hasName) {
 		return true
 	}
+	// bare OpenAI tool-call object {"type":"function","function":{"name":…}}
+	if fn, ok := v["function"].(map[string]any); ok {
+		if _, ok := fn["name"]; ok {
+			return true
+		}
+	}
 	if calls, ok := v["tool_calls"].([]any); ok {
 		for _, c := range calls {
-			call, ok := c.(map[string]any)
-			if !ok {
-				continue
-			}
-			if fn, ok := call["function"].(map[string]any); ok {
-				if _, ok := fn["name"]; ok {
-					return true
-				}
+			if call, ok := c.(map[string]any); ok && isToolCallObject(call) {
+				return true
 			}
 		}
 	}

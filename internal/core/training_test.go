@@ -440,6 +440,46 @@ func TestTrainingRedactionShapesAndAssignments(t *testing.T) {
 	}
 }
 
+func TestTrainingRedactionUnclosedQuotesAndKeyPrefixes(t *testing.T) {
+	val := "abcdef" + "123456"
+	cases := []string{
+		`password="` + val,
+		`token='` + val,
+		`export OPENAI_API_KEY="` + val,
+		`sk_live_` + strings.Repeat("a", 24),
+		`rk_live_` + strings.Repeat("b", 24),
+		`hf_` + strings.Repeat("c", 34),
+		`npm_` + strings.Repeat("d", 36),
+	}
+	for _, in := range cases {
+		if !secretSurvives(in) {
+			t.Errorf("secretSurvives missed %q", in)
+		}
+		out := redactText(in)
+		if strings.Contains(out, val) || strings.Contains(out, "aaaa") || strings.Contains(out, "cccc") || strings.Contains(out, "dddd") {
+			t.Errorf("redaction leaked %q: %q", in, out)
+		}
+		if !strings.Contains(out, "<SECRET>") || secretSurvives(out) {
+			t.Errorf("bad redaction for %q: %q (surv=%v)", in, out, secretSurvives(out))
+		}
+	}
+	if out := redactText(`password="two words" next`); out != `password="<SECRET>" next` {
+		t.Errorf("closed multi-word quote over-consumed: %q", out)
+	}
+}
+
+func TestTrainingOpenAIFunctionToolCallObject(t *testing.T) {
+	obj := `{"type":"function","function":{"name":"bash","arguments":"{\"command\":\"ls\"}"}}`
+	for _, s := range []string{obj, "[" + obj + "]"} {
+		if !isToolCallJSON(s) {
+			t.Errorf("isToolCallJSON missed %s", s)
+		}
+	}
+	if isToolCallJSON(`{"type":"function","function":{"description":"about functions"}}`) {
+		t.Error("non-call function object flagged as tool call")
+	}
+}
+
 func TestTrainingLengthAndModelFilters(t *testing.T) {
 	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
 	opts := DefaultTrainingOptions()
