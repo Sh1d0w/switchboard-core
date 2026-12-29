@@ -270,7 +270,6 @@ func TestExportTrainingDataset(t *testing.T) {
 	turn := func(prompt, reply string) {
 		add("user_message", map[string]any{"text": prompt})
 		add("run_started", map[string]any{})
-		add("tool_call", map[string]any{"title": "read", "status": "completed", "output": "irrelevant"})
 		add("assistant_text", map[string]any{"text": reply})
 		add("run_finished", map[string]any{"stop_reason": "end_turn"})
 	}

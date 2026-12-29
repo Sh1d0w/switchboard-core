@@ -41,9 +41,7 @@ func TestTrainingChunkJoiningAndExclusions(t *testing.T) {
 		ev("user_message", map[string]any{"text": words("prompt", 30)}),
 		ev("run_started", map[string]any{}),
 		ev("reasoning", map[string]any{"text": "SECRET-THOUGHT " + words("thought", 30)}),
-		ev("tool_call", map[string]any{"title": "read", "status": "completed", "output": "TOOL-OUTPUT " + words("tool", 30)}),
 		ev("assistant_text", map[string]any{"text": words("reply", 15)}),
-		ev("tool_call", map[string]any{"title": "edit", "status": "completed", "output": "more"}),
 		ev("assistant_text", map[string]any{"text": words("reply", 15)}),
 		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
 	}
@@ -55,11 +53,23 @@ func TestTrainingChunkJoiningAndExclusions(t *testing.T) {
 	if !strings.Contains(got, "\n\n") || strings.Count(got, "reply") < 2 {
 		t.Errorf("chunks not joined: %q", got[:80])
 	}
-	if strings.Contains(got, "SECRET-THOUGHT") || strings.Contains(got, "TOOL-OUTPUT") {
-		t.Errorf("reasoning/tool output leaked into the response")
+	if strings.Contains(got, "SECRET-THOUGHT") {
+		t.Errorf("reasoning leaked into the response")
 	}
 	if kept[0].Source.Model != "m1" || kept[0].Source.SourceKind != "user_chat" {
 		t.Errorf("source: %+v", kept[0].Source)
+	}
+	// a turn with tool calls is narration around calls, not a single-turn answer
+	evs = []store.Event{
+		ev("user_message", map[string]any{"text": words("prompt", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": words("reply", 15)}),
+		ev("tool_call", map[string]any{"title": "read", "status": "completed", "output": "TOOL-OUTPUT"}),
+		ev("assistant_text", map[string]any{"text": words("reply", 15)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, dropped := run(evs, entry, DefaultTrainingOptions()); len(kept) != 0 || dropped["tool_turn"] != 1 {
+		t.Fatalf("tool turn kept %d dropped %v", len(kept), dropped)
 	}
 }
 
@@ -100,25 +110,37 @@ func TestTrainingIncompleteTurnsDropped(t *testing.T) {
 			ev("run_started", map[string]any{}),
 			ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
 		}, "no_response"},
-		{"superseded", []store.Event{
-			ev("user_message", map[string]any{"text": words("p", 30)}),
-			ev("user_message", map[string]any{"text": words("q", 30)}),
-			ev("run_started", map[string]any{}),
-			ev("assistant_text", map[string]any{"text": words("r", 30)}),
-			ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
-		}, "superseded_prompt"},
 	}
 	for _, c := range cases {
 		kept, dropped := run(c.evs, entry, opts)
 		if dropped[c.want] != 1 {
 			t.Errorf("%s: dropped %v, want %s:1", c.name, dropped, c.want)
 		}
-		if c.name == "superseded" && len(kept) != 1 {
-			t.Errorf("%s: kept %d, want the second prompt", c.name, len(kept))
-		}
-		if c.name != "superseded" && len(kept) != 0 {
+		if len(kept) != 0 {
 			t.Errorf("%s: kept %d, want 0", c.name, len(kept))
 		}
+	}
+	// several prompts batched into one run join into one prompt
+	evs := []store.Event{
+		ev("user_message", map[string]any{"text": words("one", 30)}),
+		ev("user_message", map[string]any{"text": words("two", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	kept, _ := run(evs, entry, opts)
+	if len(kept) != 1 || !strings.Contains(kept[0].Messages[0].Content, "\n\n---\n\n") {
+		t.Fatalf("batched prompts not joined: %+v", kept)
+	}
+	// a message sent during a prompt-less run must not steal its output
+	evs = []store.Event{
+		ev("run_started", map[string]any{"mail_ids": []int64{99}}),
+		ev("user_message", map[string]any{"text": words("stray", 30), "queued": true}),
+		ev("assistant_text", map[string]any{"text": words("other", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, dropped := run(evs, entry, opts); len(kept) != 0 || dropped["queued_dropped"] != 1 {
+		t.Fatalf("prompt-less run hijacked: kept %d dropped %v", len(kept), dropped)
 	}
 }
 
@@ -137,7 +159,9 @@ func TestTrainingRecoverableErrorAndQueuedMessage(t *testing.T) {
 	if kept, _ := run(evs, entry, opts); len(kept) != 1 {
 		t.Fatalf("recoverable error dropped a complete turn: %+v", kept)
 	}
-	// a message queued while the turn runs pairs with the next turn's reply
+	// a message queued while the turn runs is dropped (interjection and
+	// next-turn prompts are indistinguishable in stored events); the running
+	// turn keeps its own prompt
 	evs = []store.Event{
 		ev("user_message", map[string]any{"text": words("first", 30)}),
 		ev("run_started", map[string]any{}),
@@ -148,13 +172,20 @@ func TestTrainingRecoverableErrorAndQueuedMessage(t *testing.T) {
 		ev("assistant_text", map[string]any{"text": words("replytwo", 30)}),
 		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
 	}
-	kept, _ := run(evs, entry, opts)
-	if len(kept) != 2 ||
-		!strings.HasPrefix(kept[0].Messages[0].Content, "first") ||
-		!strings.HasPrefix(kept[0].Messages[1].Content, "replyone") ||
-		!strings.HasPrefix(kept[1].Messages[0].Content, "queued") ||
-		!strings.HasPrefix(kept[1].Messages[1].Content, "replytwo") {
-		t.Fatalf("queued message mispaired the turns: %+v", kept)
+	kept, dropped := run(evs, entry, opts)
+	if len(kept) != 1 || !strings.HasPrefix(kept[0].Messages[0].Content, "first") ||
+		!strings.HasPrefix(kept[0].Messages[1].Content, "replyone") || dropped["queued_dropped"] != 1 {
+		t.Fatalf("queued message mishandled: kept %+v dropped %v", kept, dropped)
+	}
+	// a message sent during /compact never pairs with the compaction summary
+	evs = []store.Event{
+		ev("run_started", map[string]any{"compact": true}),
+		ev("user_message", map[string]any{"text": words("during", 30)}),
+		ev("assistant_text", map[string]any{"text": words("summary", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn", "compact": true}),
+	}
+	if kept, dropped := run(evs, entry, opts); len(kept) != 0 || dropped["queued_dropped"] != 1 {
+		t.Fatalf("compact turn paired: kept %d dropped %v", len(kept), dropped)
 	}
 }
 
@@ -252,6 +283,22 @@ func TestTrainingLengthAndModelFilters(t *testing.T) {
 	}
 	if kept, _ := run(good, entry, opts); len(kept) != 1 || kept[0].Source.Model != "m2" {
 		t.Fatalf("handoff model: %+v", kept)
+	}
+	// a turn before the handoff keeps the old model, not the chat's final one
+	pre := []store.Event{
+		ev("user_message", map[string]any{"text": words("before", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+		ev("handoff", map[string]any{"from": "m1", "to": "m2"}),
+		ev("user_message", map[string]any{"text": words("after", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, _ := run(pre, ExportEntry{ID: "c1", Project: "P", ModelID: "m2"}, opts); len(kept) != 2 ||
+		kept[0].Source.Model != "m1" || kept[1].Source.Model != "m2" {
+		t.Fatalf("pre-handoff model: %+v", kept)
 	}
 	opts.ExcludeModels = []string{"m2"}
 	if _, dropped := run(good, entry, opts); dropped["model_excluded"] != 1 {

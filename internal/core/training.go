@@ -26,7 +26,8 @@ import (
 // (or, with IncludeInternal, an agent_message) opens a prompt; following
 // assistant_text events accumulate until run_finished. Only a run_finished with
 // stop_reason "end_turn" is a complete turn — the codebase's own clean-completion
-// test everywhere. Everything else (tool_call,
+// test everywhere. Turns with tool calls are dropped: their text is narration
+// around tool calls, not a single-turn answer. Everything else (tool_call,
 // reasoning, status, usage, container, handoff, todos, ...) is ignored, never
 // used as text. No event type stores a system prompt, so none is invented.
 
@@ -89,9 +90,10 @@ type TrainingStats struct {
 }
 
 var dropOrder = []string{
-	"internal_excluded", "superseded_prompt", "compacted_turn", "no_response",
-	"bad_stop_reason", "missing_run_finished", "empty_text",
-	"model_excluded", "prompt_too_short", "prompt_too_long", "response_too_short",
+	"internal_excluded", "not_this_chat", "held_note", "queued_dropped",
+	"compacted_turn", "tool_turn", "no_response", "bad_stop_reason",
+	"missing_run_finished", "empty_text", "model_excluded",
+	"prompt_too_short", "prompt_too_long", "response_too_short",
 	"response_too_long", "secret_survived", "exact_duplicate", "near_duplicate",
 }
 
@@ -100,7 +102,7 @@ func trainingTokens(s string) int { return int(math.Ceil(float64(len([]rune(s)))
 func tokenHist(t int) string {
 	switch {
 	case t <= 50:
-		return "20-50"
+		return "0-50"
 	case t <= 100:
 		return "51-100"
 	case t <= 200:
@@ -180,18 +182,35 @@ type pendingTurn struct {
 	kind    string // user_chat | agent_message
 	model   string
 	sawText bool
-	started bool // a run_started has opened its turn
-	compact bool // a compaction turn: answers "/compact", never a stored prompt
+	sawTool bool
 	parts   []string
 }
 
 // reconstructTurns returns candidate single-turn examples (before filtering)
 // and drop counts for turns that never completed. evs must be in id order.
+//
+// Runs are tracked independently of prompts (inRun/runCompact): a run can
+// start with no stored prompt (mail delivered without a user_message), and a
+// prompt can arrive while a run is in progress. Pairing is only trusted when
+// exactly one prompt precedes the run it answers; anything ambiguous is
+// dropped rather than guessed. Turns with tool calls are dropped: their
+// assistant_text segments are narration around tool calls, not a single-turn
+// answer.
 func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions, dropped map[string]int) []trainingExample {
 	var out []trainingExample
-	var p *pendingTurn
-	var deferred *pendingTurn // a prompt queued mid-turn: opened by the next run_started
 	model := entry.ModelID
+	// the chat's current model is the final one; seed from the first handoff
+	for _, ev := range evs {
+		if ev.Type == "handoff" {
+			var payload struct{ From string }
+			if json.Unmarshal(ev.Payload, &payload) == nil && payload.From != "" {
+				model = payload.From
+			}
+			break
+		}
+	}
+	var p *pendingTurn // a prompt waiting for, or inside, its run
+	inRun, runCompact := false, false
 	flushBad := func(reason string) {
 		if p != nil {
 			dropped[reason]++
@@ -213,66 +232,53 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 				}
 				// stored on both threads: only the recipient's copy is its prompt
 				if to := str("to"); to != "" && to != entry.ID {
+					dropped["not_this_chat"]++
 					continue
 				}
-				// a held note starts no turn (tools.go): it is not a prompt
-				if payload["starts_turn"] == false && (p == nil || p.compact) {
+				if payload["starts_turn"] == false {
+					dropped["held_note"]++
 					continue
 				}
+			}
+			if inRun {
+				// queued into the current run (or into a compaction): stored
+				// events cannot tell interjection from a next-turn prompt, so
+				// it is dropped and the running turn keeps its own prompt
+				dropped["queued_dropped"]++
+				continue
 			}
 			kind := "user_chat"
 			if ev.Type == "agent_message" {
 				kind = "agent_message"
 			}
-			if p != nil && p.started && !p.compact {
-				// queued while the turn runs: it opens the next run instead
-				if deferred == nil {
-					deferred = &pendingTurn{prompt: str("text"), kind: kind, model: model}
-				} else {
-					dropped["superseded_prompt"]++
-				}
+			if p != nil {
+				// several prompts batched into one run: join them as the run
+				// receives them (ctl.go joins mail the same way)
+				p.prompt += "\n\n---\n\n" + str("text")
 				continue
-			}
-			if p != nil && !p.compact {
-				flushBad("superseded_prompt")
 			}
 			p = &pendingTurn{prompt: str("text"), kind: kind, model: model}
 		case "handoff":
 			if to := str("to"); to != "" {
 				model = to
-				if p != nil && !p.compact {
+				if p != nil {
 					p.model = to
 				}
 			}
 		case "run_started":
-			if payload["compact"] == true {
-				// compaction turns answer "/compact", never a stored prompt
-				if p != nil && !p.compact {
-					flushBad("compacted_turn")
-				}
-				if deferred != nil {
-					dropped["compacted_turn"]++
-					deferred = nil
-				}
-				p = &pendingTurn{compact: true}
-				continue
-			}
-			if p == nil && deferred != nil {
-				// the queued message's run: it takes over as this run's prompt
-				p = deferred
-				deferred = nil
-			}
-			if p == nil || p.compact {
-				continue // a run with no stored prompt before it: nothing to pair
-			}
-			if p.started {
-				// second run_started with no run_finished between: turn never ended
+			if inRun {
 				flushBad("missing_run_finished")
-				continue
 			}
-			p.started = true
+			inRun, runCompact = true, payload["compact"] == true
+			if runCompact {
+				flushBad("compacted_turn")
+			}
+		case "tool_call":
+			if p != nil && inRun {
+				p.sawTool = true
+			}
 		case "assistant_text":
-			if p != nil && !p.compact && str("text") != "" {
+			if p != nil && inRun && !runCompact && str("text") != "" {
 				p.parts = append(p.parts, str("text"))
 				p.sawText = true
 			}
@@ -280,40 +286,42 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 		// for recoverable tool outcomes too. The runner's stop_reason is the
 		// clean-completion test (ctl.go), so only run_finished decides.
 		case "run_finished":
-			if p == nil || p.compact {
-				if deferred != nil {
-					dropped["missing_run_finished"]++
-					deferred = nil
-				}
+			if runCompact {
 				p = nil
-				continue
-			}
-			reason := str("stop_reason")
-			if reason == "" {
-				reason = str("reason") // operator turns
-			}
-			switch {
-			case !p.sawText:
-				dropped["no_response"]++
-			case reason != "end_turn":
-				dropped["bad_stop_reason"]++
-			default:
-				out = append(out, trainingExample{
-					Messages: []trainingMessage{
-						{Role: "user", Content: p.prompt},
-						{Role: "assistant", Content: strings.Join(p.parts, "\n\n")},
-					},
-					Source: trainingSource{ConversationID: entry.ID, Model: p.model, SourceKind: p.kind},
-					convID: entry.ID, project: entry.Project,
-				})
+			} else if p == nil {
+				// a run with no stored prompt: nothing to pair
+			} else if !inRun {
+				dropped["missing_run_finished"]++
+			} else if payload["compact"] == true {
+				dropped["compacted_turn"]++
+			} else {
+				reason := str("stop_reason")
+				if reason == "" {
+					reason = str("reason") // operator turns
+				}
+				switch {
+				case p.sawTool:
+					dropped["tool_turn"]++
+				case !p.sawText:
+					dropped["no_response"]++
+				case reason != "end_turn":
+					dropped["bad_stop_reason"]++
+				default:
+					out = append(out, trainingExample{
+						Messages: []trainingMessage{
+							{Role: "user", Content: p.prompt},
+							{Role: "assistant", Content: strings.Join(p.parts, "\n\n")},
+						},
+						Source: trainingSource{ConversationID: entry.ID, Model: p.model, SourceKind: p.kind},
+						convID: entry.ID, project: entry.Project,
+					})
+				}
 			}
 			p = nil
+			inRun, runCompact = false, false
 		}
 	}
-	if p != nil && !p.compact {
-		dropped["missing_run_finished"]++
-	}
-	if deferred != nil {
+	if p != nil {
 		dropped["missing_run_finished"]++
 	}
 	return out
