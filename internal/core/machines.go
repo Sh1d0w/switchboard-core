@@ -146,12 +146,15 @@ type machineConn struct {
 	shown    bool      // online as the apps last heard
 	outdated *MachineOutdated
 	refused  time.Time // its last refused hello (outdated expires outdatedFor after it)
+	greeting int64     // counts its accepted hellos
+	rehello  bool      // its polls are refused until it says hello again (askHello)
 }
 
 // MachineOutdated: the machine said hello with another build or runner than this control
 // plane's, and was told to update itself (409). SelfUpdate is false for a machine on another
-// CPU: it can't run this control plane's binary, so it can't update itself, and someone has to
-// update it by hand (`swbctl setup machine` again, or a matching swbctl copied there). Cleared
+// CPU when this build has no release to get its swbctl from (machinerelease.go): someone has to
+// update it by hand. Reason says why, or why the last download of its swbctl failed (it asks
+// again every 5 minutes). Cleared
 // by its next hello that fits, and outdatedFor after its last refused hello (a machine that
 // can't update itself says hello again every 5 minutes: one silent for longer is gone, and is
 // shown offline again). Kept in memory only: after a restart of the control plane, the next
@@ -160,6 +163,7 @@ type MachineOutdated struct {
 	Build      string `json:"build"` // what it runs (core.Build, or core.Version without one)
 	Arch       string `json:"arch"`  // its CPU
 	SelfUpdate bool   `json:"self_update"`
+	Reason     string `json:"reason,omitempty"`
 	Since      int64  `json:"since"` // unix seconds of the first refused hello
 }
 
@@ -176,7 +180,7 @@ func (c *machineConn) setOutdated(o *MachineOutdated) bool {
 	case o == nil:
 		c.outdated = nil
 		return prev != nil
-	case prev != nil && prev.Build == o.Build && prev.Arch == o.Arch && prev.SelfUpdate == o.SelfUpdate:
+	case prev != nil && prev.Build == o.Build && prev.Arch == o.Arch && prev.SelfUpdate == o.SelfUpdate && prev.Reason == o.Reason:
 		c.refused = time.Now()
 		return false // (the same machine asking again: keep since)
 	}
@@ -245,13 +249,16 @@ func (c *machineConn) bootedLocked(boot string) {
 }
 
 // hello records the agent process saying hello (booted) and ends a goodbye's offline, saying
-// whether there was one. One step: a goodbye can't fall between the two.
-func (c *machineConn) hello(boot string) (wasLeaving bool) {
+// whether there was one. One step: a goodbye can't fall between the two. greeting is this
+// hello's number.
+func (c *machineConn) hello(boot string) (wasLeaving bool, greeting int64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.bootedLocked(boot)
 	wasLeaving, c.leaving = c.leaving, false
-	return wasLeaving
+	c.greeting++
+	c.rehello = false
+	return wasLeaving, c.greeting
 }
 
 // bye records the agent process saying it's stopping (a service stop or restart): offline at
@@ -639,7 +646,7 @@ type MachineView struct {
 	// Disk is the disk its images and chats go on, from a recent reading (absent until one)
 	Disk *MachineDisk `json:"disk,omitempty"`
 	// Outdated: it runs another build and was told to update itself; with self_update false
-	// (another CPU) it can't: "outdated: update it by hand" (absent while it fits)
+	// it can't: "outdated: update it by hand" (absent while it fits)
 	Outdated *MachineOutdated `json:"outdated,omitempty"`
 	// Capability: what it can run beside its chats (resources.go; an older machine: docker
 	// tier none, "update it"). Its presence is how apps know the server has chat resources.

@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 //go:embed assets/install-machine.sh
@@ -171,21 +174,31 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 	// hello and the rotation: an outdated machine updates first (its hello answers 409 before it
 	// says rotate), and its new build's hello rotates — refused here, an older agent couldn't do
 	// either and would die at 120 days. They serve the server's own public program.
-	machineOnly := func(w http.ResponseWriter, r *http.Request) (*http.Request, func(), bool) {
-		_, r, done, ok := core.MachineTokenGate(a.e, w, r, true)
-		return r, done, ok
+	machineOnly := func(w http.ResponseWriter, r *http.Request) (*store.Machine, *http.Request, func(), bool) {
+		return core.MachineTokenGate(a.e, w, r, true)
+	}
+	// forCPU: this build's release for a machine on another CPU, waiting a while for its download
+	forCPU := func(r *http.Request, arch string) (*release.Fetched, error) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+		defer cancel()
+		return a.e.MachineRelease(ctx, arch)
 	}
 	// the release's manifest and signature for the binary below (the swbctl.sig upload's form):
 	// a machine that isn't a development build runs the binary only when it checks out. 404 when
 	// the running build has none (a development build, or its swbctl.sig wasn't kept).
 	recordRegistered("GET /machine/v1/binary.sig")
 	root.HandleFunc("GET /machine/v1/binary.sig", func(w http.ResponseWriter, r *http.Request) {
-		_, done, ok := machineOnly(w, r)
+		m, r, done, ok := machineOnly(w, r)
 		if !ok {
 			return
 		}
 		defer done()
-		sig := a.up.runningSig()
+		sig := a.up.runningSig() // (its manifest names every CPU's binary)
+		if arch := a.e.RefusedMachineCPU(m.ID); sig == nil && arch != "" {
+			if got, err := forCPU(r, arch); err == nil {
+				sig, _ = os.ReadFile(got.UpdateSig)
+			}
+		}
 		if sig == nil {
 			http.Error(w, "this control plane's build ("+core.Build+") has no release signature", http.StatusNotFound)
 			return
@@ -195,12 +208,25 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 	})
 	recordRegistered("GET /machine/v1/binary")
 	root.HandleFunc("GET /machine/v1/binary", func(w http.ResponseWriter, r *http.Request) {
-		r, done, ok := machineOnly(w, r)
+		m, r, done, ok := machineOnly(w, r)
 		if !ok {
 			return
 		}
 		defer done()
-		f, err := runningBinary()
+		open := runningBinary
+		if arch := a.e.RefusedMachineCPU(m.ID); arch != "" {
+			got, err := forCPU(r, arch)
+			if err != nil {
+				code := http.StatusServiceUnavailable
+				if errors.As(err, new(core.NoMachineRelease)) {
+					code = http.StatusConflict
+				}
+				http.Error(w, err.Error(), code)
+				return
+			}
+			open = func() (*os.File, error) { return os.Open(got.Binary) }
+		}
+		f, err := open()
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
