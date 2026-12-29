@@ -39,7 +39,7 @@ cleanup() {
 }
 
 # first_subid <file>: the first of the user's 65535 or more subordinate ids (as subID, capability.go)
-first_subid() { awk -F: -v u="$(id -un)" '$1 == u && $3 >= 65535 { print $2; exit }' "$1" 2>/dev/null; }
+first_subid() { awk -F: -v u="$(id -un)" '$1 == u && $2 > 0 && $3 >= 65535 { print $2; exit }' "$1" 2>/dev/null; }
 
 make_guest() {
   mkdir -p "$W/initramfs" "$W/root"/{dev,proc,sys,run,tmp,work,usr/bin,usr/sbin,usr/lib} "$W/work" || return 1
@@ -220,11 +220,13 @@ fi
 [ "$(id -u)" != 0 ] || untested "run it as your own user, not root: it uses sudo where it needs to"
 command -v sudo >/dev/null || untested "sudo isn't installed"
 [ -f "$0" ] || untested "save the script to a file and run that"
+sudo -v || untested "sudo doesn't work for $(id -un)"
 
 say "This machine"
 uname -srvm
 grep -E '^PRETTY_NAME=' /etc/os-release
-echo "virtualisation: $(systemd-detect-virt 2>/dev/null)"
+echo "virtualisation: $(systemd-detect-virt 2>/dev/null), CPUs: $(nproc)"
+free -m
 
 say "KVM"
 ls -l /dev/kvm 2>&1
@@ -264,5 +266,5 @@ case $rc in
   130) untested "interrupted" ;;
 esac
 echo "kernel log (sudo):"
-sudo dmesg | grep -iE 'kvm|vhost|out of memory|oom' | tail -n 10
+sudo dmesg | grep -iE 'kvm|vhost|out of memory|oom-kill' | tail -n 10
 result 1 "FAIL: the test VM didn't work, the reason is above"
