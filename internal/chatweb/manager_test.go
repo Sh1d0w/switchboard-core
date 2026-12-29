@@ -569,22 +569,22 @@ func TestStopKeepsTheSocket(t *testing.T) {
 // after could be overtaken by it.
 func TestStartAnswersAfterItsChange(t *testing.T) {
 	m, _, _ := newTestManager(t, debian13)
-	var mu sync.Mutex
-	var told []string
+	var told, open bool
 	m.cfg.Changed = func(s Status) {
 		if s.State == Running {
-			time.Sleep(50 * time.Millisecond) // (a slow listener)
+			m.mu.Lock()
+			if !told { // (a later tick says it again)
+				told, open = true, m.webs["c1"].boot != nil
+			}
+			m.mu.Unlock()
 		}
-		mu.Lock()
-		told = append(told, s.State)
-		mu.Unlock()
 	}
 	if _, err := m.Start(context.Background(), "c1", "", StartOpts{}); err != nil {
 		t.Fatal(err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if len(told) == 0 || told[len(told)-1] != Running {
-		t.Fatalf("told when Start answered: %v", told)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !told || !open {
+		t.Fatalf("told that it runs: %v, before Start answered: %v", told, open)
 	}
 }

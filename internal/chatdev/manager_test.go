@@ -966,20 +966,20 @@ func TestDeviceStartKeeps(t *testing.T) {
 // could be overtaken by it.
 func TestStartAnswersAfterItsChange(t *testing.T) {
 	r := newRig(t)
-	var mu sync.Mutex
-	var told []string
+	var told, open bool
 	r.m.cfg.Changed = func(s Status) {
 		if s.State == Running {
-			time.Sleep(50 * time.Millisecond) // (a slow listener)
+			r.m.mu.Lock()
+			if !told { // (a later tick says it again)
+				told, open = true, r.m.devs["t1"].boot != nil
+			}
+			r.m.mu.Unlock()
 		}
-		mu.Lock()
-		told = append(told, s.State)
-		mu.Unlock()
 	}
 	r.chat("t1")
-	mu.Lock()
-	defer mu.Unlock()
-	if len(told) == 0 || told[len(told)-1] != Running {
-		t.Fatalf("told when Start answered: %v", told)
+	r.m.mu.Lock()
+	defer r.m.mu.Unlock()
+	if !told || !open {
+		t.Fatalf("told that it runs: %v, before Start answered: %v", told, open)
 	}
 }
