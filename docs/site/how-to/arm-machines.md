@@ -131,7 +131,7 @@ itself needs no access to GitHub for this.
   last update by hand: update the server to the first release with this and they come along.
 - **While the server downloads it**, the machine keeps running chats if the update left the chat
   runner and the machine protocol alone. Otherwise it shows "updating itself" and takes no chats
-  until it's done, usually under a minute.
+  until it's done.
 - **If the server can't download it**, **Settings → Machines** says why. The server tries again when
   the machine asks, every 5 minutes.
 
