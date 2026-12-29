@@ -239,8 +239,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		return nil
 	})
 	h("DELETE /api/v1/chatgpt-plan/auth/{state}", func(w http.ResponseWriter, r *http.Request) error {
-		a.e.CancelPlanAuth(r.PathValue("state"))
-		return ok(w, nil)
+		return ok(w, a.e.CancelPlanAuth(r.PathValue("state"), r.URL.Query().Get("declined") == "true"))
 	})
 	h("POST /api/v1/chatgpt-plan/connect", func(w http.ResponseWriter, r *http.Request) error {
 		var req core.PlanAuthReturn

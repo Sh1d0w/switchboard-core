@@ -327,11 +327,16 @@ func (e *Engine) beginPlanAuth(a planAuth) (authURL, state string, err error) {
 	return planAPI.authorize + "?" + q.Encode(), state, nil
 }
 
-// CancelPlanAuth forgets a sign-in the user gave up on.
-func (e *Engine) CancelPlanAuth(state string) {
+// CancelPlanAuth forgets a sign-in the user gave up on, or declined on OpenAI's page.
+func (e *Engine) CancelPlanAuth(state string, declined bool) error {
 	planAuths.Lock()
+	_, ok := planAuths.m[state]
 	delete(planAuths.m, state)
 	planAuths.Unlock()
+	if !ok || !declined {
+		return nil
+	}
+	return e.updatePlanState(func(s *planState) { s.AskAgain = true })
 }
 
 // PlanAuthReturn is what the browser came back to the app with, or the address it ended on.

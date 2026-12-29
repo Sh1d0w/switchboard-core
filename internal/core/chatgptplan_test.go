@@ -213,6 +213,19 @@ func TestPlanSignInRefused(t *testing.T) {
 	}
 }
 
+func TestPlanSignInDeclined(t *testing.T) {
+	e, _, _ := planEngine(t, chatgptstandin.Options{})
+	for _, declined := range []bool{false, true} { // (giving up isn't declining)
+		_, state, _ := e.StartPlanAuth(planCallback, false)
+		if err := e.CancelPlanAuth(state, declined); err != nil {
+			t.Fatal(err)
+		}
+		if page, _, _ := e.StartPlanAuth(planCallback, false); strings.Contains(page, "prompt=consent") != declined {
+			t.Errorf("declined %v: %s", declined, page)
+		}
+	}
+}
+
 func TestPlanRenewsOnce(t *testing.T) {
 	for _, text := range []bool{false, true} {
 		e, s, advance := planEngine(t, chatgptstandin.Options{TokenLife: 3600, Earliest: 3000, DateText: text})
@@ -429,6 +442,13 @@ func TestPlanStopsTheChat(t *testing.T) {
 			if evs, _ := e.st.RecentEvents(th.ID, []string{"rate_limited", "handoff"}, 5); len(evs) != 0 {
 				t.Errorf("also said: %v", evs)
 			}
+			// a compaction OpenCode ends without an error says it too
+			postEvents(t, rt, `{"type":"run_started","payload":{"compact":true}}`)
+			planSend(e, th.ID, planStep)
+			postEvents(t, rt, `{"type":"run_finished","payload":{"stop_reason":"end_turn","compact":true}}`)
+			if errs := errorPayloads(t, e, th.ID); len(errs) != 2 || errs[1]["kind"] != c.kind {
+				t.Errorf("after the compaction: %v", errs)
+			}
 			// the next turn asks again, and an answer clears the limit
 			s.Set(func(o *chatgptstandin.Options) { o.Fail = "" })
 			postEvents(t, rt, `{"type":"run_started","payload":{}}`)
@@ -522,8 +542,8 @@ func TestPlanDisconnect(t *testing.T) {
 			t.Errorf("state %+v", got)
 		}
 		s.Set(func(o *chatgptstandin.Options) { o.RevokeFail = false })
-		if _, err := planSignIn(t, e, s, false); err != nil || e.planState().ClientID != st.ClientID {
-			t.Errorf("signing in again: %v", err)
+		if again, err := planSignIn(t, e, s, false); err != nil || e.planState().ClientID != st.ClientID || again.ID != p.ID {
+			t.Errorf("signing in again: %+v, %v", again, err)
 		}
 	}
 }

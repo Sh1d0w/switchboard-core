@@ -72,7 +72,8 @@ hit a limit, and the requests and tokens this server counted.
   [report refusals](https://github.com/openai/sign-in-with-chatgpt-devkit/issues/5) after a few
   idle hours, so expect to reconnect now and then.
 - **Disconnect** ends the sign-in at OpenAI and removes it here. If OpenAI doesn't confirm, the
-  app says so: remove Switchboard in ChatGPT's settings too.
+  app says so: remove Switchboard in ChatGPT's settings too. Chats set to its models stop until
+  you sign in again or pick another model.
 
 ## Not checked yet
 

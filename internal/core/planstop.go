@@ -104,7 +104,7 @@ func planStopOf(status int, e planError) *planStop {
 	case code == "subscription_sharing_invalid_user", status == http.StatusUnauthorized:
 		return planStopSignIn(planSignInLost, e.code)
 	case status == http.StatusRequestEntityTooLarge:
-		return refused("This chat has grown larger than OpenAI takes at once on a ChatGPT plan. Compact it, or start a new one.")
+		return refused("This chat has grown larger than OpenAI takes at once on a ChatGPT plan. Clear its context, or start a new chat.")
 	case status == http.StatusForbidden:
 		why := "OpenAI refused this request"
 		if e.detail != "" {

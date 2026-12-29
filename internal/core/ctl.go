@@ -309,7 +309,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				held := rt.heldError
 				rt.heldError = nil
 				rt.mu.Unlock()
-				if stop := e.takePlanStop(t.ID); stop != nil && held != nil {
+				if stop := e.takePlanStop(t.ID); stop != nil { // (OpenCode ends a refused compaction without an error)
 					held = json.RawMessage(jsonString(stop))
 				}
 				if held != nil { // (a compaction doesn't wait for its model: its error shows)

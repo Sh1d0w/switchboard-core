@@ -10,6 +10,10 @@ import (
 // server has one at most (the index providers_one_chatgpt_plan).
 const ChatGPTPlanKind = "chatgpt-plan"
 
+// A server has one, always with this id: chats and projects set to its models find them again
+// once the user disconnected and signed in again.
+const chatGPTPlanID = "pv_c4a7000001"
+
 // ChatGPTPlan is what the apps show of the connected plan.
 type ChatGPTPlan struct {
 	Account     string `json:"account"`
