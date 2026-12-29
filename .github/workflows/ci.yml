@@ -249,12 +249,21 @@ jobs:
       # Update: the tag's digest from `docker buildx imagetools inspect ghcr.io/gitleaks/gitleaks:<tag>`.
       - name: gitleaks
         env:
+          EVENT: ${{ github.event_name }}
           IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
         run: |
           docker pull -q "$IMAGE"
           # --redact: a finding is reported by file, line and rule, never with the secret itself.
           # .gitleaksignore (read from the scanned repo) lists the tests' known fake secrets.
-          docker run --rm --network none -v "$PWD:/repo:ro" "$IMAGE" git --redact --no-banner --verbose /repo
+          # A pull request: only its own commits (HEAD is its merge commit: ^1 the base, ^2 its head),
+          # so another branch's finding can't fail it. By hand and in a release: every branch.
+          # Resolved here, as gitleaks passes ("no leaks found") when git doesn't know the range.
+          scope=()
+          if [ "$EVENT" = pull_request ]; then
+            range=$(git rev-parse --verify HEAD^1)..$(git rev-parse --verify HEAD^2)
+            scope=(--log-opts="$range")
+          fi
+          docker run --rm --network none -v "$PWD:/repo:ro" "$IMAGE" git --redact --no-banner --verbose "${scope[@]}" /repo
 
   # One check that says everything passed: the one to require before merging.
   full:

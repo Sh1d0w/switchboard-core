@@ -3,7 +3,8 @@
 # an export or a report must mask it, a canary must never leak, a PEM header wraps a key the
 # test generates at run time. Never add a real secret here: remove it and rotate it.
 #
-# Check (no network, the checkout read-only), as ci.yml's "Secret scan" job does:
+# Check (no network, the checkout read-only), as ci.yml's "Secret scan" job does; on a pull request
+# it scans only that request's commits (add --log-opts=origin/main..HEAD before /repo):
 #   docker run --rm --network none -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 git --redact --no-banner /repo
 #   docker run --rm --network none -w /src -v "$PWD:/src:ro" ghcr.io/gitleaks/gitleaks:v8.30.1 dir . --redact --no-banner
 # A line moved by an edit shows up in the second (the working tree) only: update its number here.
