@@ -217,6 +217,98 @@ func TestTrainingQueuedFilterAndAttachments(t *testing.T) {
 	}
 }
 
+func TestTrainingToolCallTextModelAndSeparatorJoin(t *testing.T) {
+	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "pv_0123456789/model-a"}
+	opts := DefaultTrainingOptions()
+	// a tool call written as text ends end_turn with no tool_call event (textcall.go)
+	evs := []store.Event{
+		ev("user_message", map[string]any{"text": words("prompt", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": `{"name":"bash","args":{"command":"go test ./internal/core/... -run TestExport -count=1 && git status --short"}}`}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, dropped := run(evs, entry, opts); len(kept) != 0 || dropped["tool_call_text"] != 1 {
+		t.Fatalf("tool-call text kept: kept %d dropped %v", len(kept), dropped)
+	}
+	fenced := "```json\n" + `{"name":"bash","arguments":{"command":"ls"}}` + "\n```"
+	evs[2] = ev("assistant_text", map[string]any{"text": fenced})
+	if kept, dropped := run(evs, entry, opts); len(kept) != 0 || dropped["tool_call_text"] != 1 {
+		t.Fatalf("fenced tool-call text kept: kept %d dropped %v", len(kept), dropped)
+	}
+
+	// source.model carries the model name without the internal pv_ provider id,
+	// and include/exclude match either form
+	turn := func(prompt, reply string) []store.Event {
+		return []store.Event{
+			ev("user_message", map[string]any{"text": prompt}),
+			ev("run_started", map[string]any{}),
+			ev("assistant_text", map[string]any{"text": reply}),
+			ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+		}
+	}
+	kept, _ := run(turn(words("m", 30), words("r", 30)), entry, opts)
+	if len(kept) != 1 || kept[0].Source.Model != "model-a" {
+		t.Fatalf("model provenance has provider id: %+v", kept)
+	}
+	for _, inc := range [][]string{{"model-a"}, {"pv_0123456789/model-a"}} {
+		o := opts
+		o.IncludeModels = inc
+		if got, _ := run(turn(words("m", 30), words("r", 30)), entry, o); len(got) != 1 {
+			t.Errorf("include_models %v filtered out the model", inc)
+		}
+	}
+
+	// a separator inside the user's own text must not confuse the run_started.queued unjoin
+	part1 := words("one", 20) + "\n\n---\n\n" + words("inner", 20)
+	part2 := words("two", 30)
+	sepEvs := func(queued []int64) []store.Event {
+		return []store.Event{
+			{ID: 1, Type: "user_message", Payload: trainingJSON(t, map[string]any{"text": part1})},
+			{ID: 2, Type: "user_message", Payload: trainingJSON(t, map[string]any{"text": part2})},
+			ev("run_started", map[string]any{"queued": queued}),
+			ev("assistant_text", map[string]any{"text": words("r", 30)}),
+			ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+		}
+	}
+	kept, _ = run(sepEvs([]int64{2}), entry, opts)
+	if len(kept) != 1 || kept[0].Messages[0].Content != part1 {
+		t.Fatalf("queued [2] with separator prompt: %+v", kept)
+	}
+	kept, _ = run(sepEvs([]int64{1}), entry, opts)
+	if len(kept) != 1 || kept[0].Messages[0].Content != part2 {
+		t.Fatalf("queued [1] with separator prompt: %+v", kept)
+	}
+
+	// an agent_message carrying handed files is not a text-only turn when internal is on
+	o := opts
+	o.IncludeInternal = true
+	ag := []store.Event{
+		ev("agent_message", map[string]any{"from": "other", "to": "c1", "kind": "task", "text": words("look", 30), "files": []any{"a.png"}}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, dropped := run(ag, entry, o); len(kept) != 0 || dropped["attachment_turn"] != 1 {
+		t.Fatalf("agent_message with files kept: kept %d dropped %v", len(kept), dropped)
+	}
+}
+
+func TestTrainingJSONSecretAssignment(t *testing.T) {
+	in := `config {"password": "hunter2secretpw", "api_key":"abcdef123456", "token": 'tokval123456'}`
+	out := redactText(in)
+	for _, leak := range []string{"hunter2secretpw", "abcdef123456", "tokval123456"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("JSON assignment leaked %q in %q", leak, out)
+		}
+	}
+	if !secretSurvives(in) {
+		t.Errorf("raw JSON assignment did not trip secretSurvives: %q", in)
+	}
+	if secretSurvives(out) {
+		t.Errorf("secretSurvives after redaction: %q", out)
+	}
+}
+
 func trainingJSON(t *testing.T, v any) json.RawMessage {
 	t.Helper()
 	b, err := json.Marshal(v)

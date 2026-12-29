@@ -92,7 +92,7 @@ type TrainingStats struct {
 var dropOrder = []string{
 	"internal_excluded", "not_this_chat", "held_note", "queued_dropped",
 	"compacted_turn", "attachment_turn", "tool_turn", "no_response", "bad_stop_reason",
-	"missing_run_finished", "empty_text", "model_excluded",
+	"missing_run_finished", "empty_text", "tool_call_text", "model_excluded",
 	"prompt_too_short", "prompt_too_long", "response_too_short",
 	"response_too_long", "secret_survived", "exact_duplicate", "near_duplicate",
 }
@@ -125,13 +125,14 @@ func tokenHist(t int) string {
 var (
 	rePrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)
 	reBearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{8,}`)
-	reAssignment = regexp.MustCompile(`(?i)\b(api[_-]?key|secret|password|passwd|token|access[_-]?key|auth[_-]?token|client[_-]?secret)(\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"']{4,})`)
+	reAssignment = regexp.MustCompile(`(?i)\b(api[_-]?key|secret|password|passwd|token|access[_-]?key|auth[_-]?token|client[_-]?secret)(["']?\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"']{4,})`)
 	reKeyShapes  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|ghr_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
 	reHomePath   = regexp.MustCompile(`(?i)(?:/home|/Users|/root)/[^\s"'` + "`" + `<>]+|C:\\Users\\[^\s"'` + "`" + `<>]+|\$HOME(?:/[^\s"'` + "`" + `<>]*)?`)
 	reUUID       = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
 	// store.NewID: a prefix plus 10 lowercase hex digits (threads: bare "t").
-	reInternalID = regexp.MustCompile(`\b(?:ap|ar|ba|cn|fi|ib|mc|ms|ng|op|opp|pj|ps|pv|rc|rr|rv|sc|tm)_[0-9a-f]{10}\b|\b(?:t|cf|dev)[0-9a-f]{10}\b`)
-	reHexHash    = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
+	reInternalID    = regexp.MustCompile(`\b(?:ap|ar|ba|cn|fi|ib|mc|ms|ng|op|opp|pj|ps|pv|rc|rr|rv|sc|tm)_[0-9a-f]{10}\b|\b(?:t|cf|dev)[0-9a-f]{10}\b`)
+	reHexHash       = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
+	reProviderModel = regexp.MustCompile(`^pv_[0-9a-f]{10}/`) // Model.ID is provider_id + "/" + name
 )
 
 // redactText replaces secrets, home paths and internal ids/hashes with
@@ -139,7 +140,7 @@ var (
 func redactText(s string) string {
 	s = rePrivateKey.ReplaceAllString(s, "<SECRET>")
 	s = reBearer.ReplaceAllString(s, "Bearer <SECRET>")
-	s = reAssignment.ReplaceAllString(s, "${1}${2}<SECRET>")
+	s = reAssignment.ReplaceAllString(s, `${1}${2}"<SECRET>"`)
 	s = reKeyShapes.ReplaceAllString(s, "<SECRET>")
 	s = reHomePath.ReplaceAllString(s, "<PATH>")
 	s = reUUID.ReplaceAllString(s, "<ID>")
@@ -178,15 +179,19 @@ func secretSurvives(s string) bool {
 // ---- reconstruction ----
 
 type pendingTurn struct {
-	prompt        string
 	kind          string // user_chat | agent_message
 	model         string
 	sawText       bool
 	sawTool       bool
 	sawAttachment bool
-	parts         []string
-	partIDs       []int64 // event id of each joined prompt part (run_started.queued filters them)
+	parts         []string // assistant_text chunks
+	partTexts     []string // joined prompt parts, parallel with partIDs
+	partIDs       []int64  // event id of each prompt part (run_started.queued filters them)
 }
+
+// cleanModelID drops the internal provider id (pv_<hex>/) from a model id, so
+// source.model and stats carry only the model name.
+func cleanModelID(s string) string { return reProviderModel.ReplaceAllString(s, "") }
 
 // reconstructTurns returns candidate single-turn examples (before filtering)
 // and drop counts for turns that never completed. evs must be in id order.
@@ -200,13 +205,13 @@ type pendingTurn struct {
 // answer.
 func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions, dropped map[string]int) []trainingExample {
 	var out []trainingExample
-	model := entry.ModelID
+	model := cleanModelID(entry.ModelID)
 	// the chat's current model is the final one; seed from the first handoff
 	for _, ev := range evs {
 		if ev.Type == "handoff" {
 			var payload struct{ From string }
 			if json.Unmarshal(ev.Payload, &payload) == nil && payload.From != "" {
-				model = payload.From
+				model = cleanModelID(payload.From)
 			}
 			break
 		}
@@ -253,31 +258,27 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 			if ev.Type == "agent_message" {
 				kind = "agent_message"
 			}
+			if p != nil && kind != p.kind {
+				flushBad("superseded_prompt")
+			}
+			if p == nil {
+				p = &pendingTurn{kind: kind, model: model}
+			}
+			// several prompts batched into one run: joined as the run receives them
+			p.partTexts = append(p.partTexts, str("text"))
+			p.partIDs = append(p.partIDs, ev.ID)
+			// a text-only example cannot show what the model saw (attachments or handed files)
 			if atts, ok := payload["attachments"].([]any); ok && len(atts) > 0 {
-				// a text-only example cannot show what the model saw
-				if p == nil {
-					p = &pendingTurn{kind: kind, model: model}
-				}
 				p.sawAttachment = true
-				continue
 			}
-			if p != nil {
-				if kind != p.kind {
-					flushBad("superseded_prompt")
-				} else {
-					// several prompts batched into one run: join them as the run
-					// receives them (ctl.go joins mail the same way)
-					p.prompt += "\n\n---\n\n" + str("text")
-					p.partIDs = append(p.partIDs, ev.ID)
-					continue
-				}
+			if files, ok := payload["files"].([]any); ok && len(files) > 0 {
+				p.sawAttachment = true
 			}
-			p = &pendingTurn{prompt: str("text"), kind: kind, model: model, partIDs: []int64{ev.ID}}
 		case "handoff":
 			if to := str("to"); to != "" {
-				model = to
+				model = cleanModelID(to)
 				if p != nil {
-					p.model = to
+					p.model = model
 				}
 			}
 		case "run_started":
@@ -299,26 +300,20 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 					}
 					var keepTexts []string
 					var keepIDs []int64
-					removed := 0
-					// the prompt was built by joining parts with the separator
-					textParts := strings.Split(p.prompt, "\n\n---\n\n")
 					for i, id := range p.partIDs {
 						if stillQueued[id] {
-							removed++
 							continue
 						}
-						if i < len(textParts) {
-							keepTexts = append(keepTexts, textParts[i])
-						}
+						keepTexts = append(keepTexts, p.partTexts[i])
 						keepIDs = append(keepIDs, id)
 					}
-					if removed > 0 {
+					if removed := len(p.partIDs) - len(keepIDs); removed > 0 {
 						dropped["queued_dropped"] += removed
 					}
 					if len(keepTexts) == 0 {
 						p = nil
 					} else {
-						p.prompt = strings.Join(keepTexts, "\n\n---\n\n")
+						p.partTexts = keepTexts
 						p.partIDs = keepIDs
 					}
 				}
@@ -361,7 +356,7 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 				default:
 					out = append(out, trainingExample{
 						Messages: []trainingMessage{
-							{Role: "user", Content: p.prompt},
+							{Role: "user", Content: strings.Join(p.partTexts, "\n\n---\n\n")},
 							{Role: "assistant", Content: strings.Join(p.parts, "\n\n")},
 						},
 						Source: trainingSource{ConversationID: entry.ID, Model: p.model, SourceKind: p.kind},
@@ -383,16 +378,19 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 
 func normalizeText(s string) string {
 	var b strings.Builder
+	lastSpace := true
 	for _, r := range strings.ToLower(s) {
 		if unicode.IsSpace(r) {
-			if b.Len() > 0 && !strings.HasSuffix(b.String(), " ") {
+			if !lastSpace {
 				b.WriteByte(' ')
+				lastSpace = true
 			}
 		} else {
 			b.WriteRune(r)
+			lastSpace = false
 		}
 	}
-	return strings.TrimSpace(b.String())
+	return strings.TrimSuffix(b.String(), " ")
 }
 
 func wordShingles(s string, n int) map[string]struct{} {
@@ -431,6 +429,11 @@ func filterExamples(cands []trainingExample, opts TrainingOptions, dropped map[s
 		prompt, resp := ex.Messages[0].Content, ex.Messages[1].Content
 		if strings.TrimSpace(prompt) == "" || strings.TrimSpace(resp) == "" {
 			dropped["empty_text"]++
+			continue
+		}
+		// a tool call written as text ends end_turn without a tool_call event (textcall.go)
+		if isToolCallJSON(prompt) || isToolCallJSON(resp) {
+			dropped["tool_call_text"]++
 			continue
 		}
 		prompt, resp = redactText(prompt), redactText(resp)
@@ -485,7 +488,7 @@ func filterExamples(cands []trainingExample, opts TrainingOptions, dropped map[s
 
 func modelInList(xs []string, v string) bool {
 	for _, x := range xs {
-		if x == v {
+		if x == v || cleanModelID(x) == v {
 			return true
 		}
 	}
@@ -703,6 +706,9 @@ func ValidateTrainingDataset(train, eval []byte) error {
 }
 
 func isToolCallJSON(s string) bool {
+	if _, ok := textToolCall(s); ok {
+		return true
+	}
 	t := strings.TrimSpace(s)
 	if !strings.HasPrefix(t, "{") {
 		return false
