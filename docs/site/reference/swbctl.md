@@ -1646,7 +1646,8 @@ update itself. Instead of the build, the line then says either `runs VERSION: up
 the server's` (it downloads the swbctl the server serves for its CPU and restarts), followed by the
 reason in brackets when the server couldn't download that CPU's release, or `runs VERSION on ARCH:
 update it by hand (REASON)` (another CPU than the server's, and the server runs a development build:
-put a swbctl built from its commit in the machine's `~/.local/bin`).
+put a swbctl built from its commit in the machine's `~/.local/bin`; or the machine runs a newer
+release than the server, and never goes back on its own: update the server).
 
 ### swbctl machine drain and swbctl machine resume
 

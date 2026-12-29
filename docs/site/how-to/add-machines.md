@@ -200,11 +200,12 @@ command to run on a signing device.
   server downloads its own release for that CPU from GitHub (once, checked against the
   release's signature, kept in its data directory) and serves that. Until it is there, a machine
   with the same runner and machine protocol keeps working on its older build; one without them
-  is outdated. If the download fails, the machine's row says why, and it is tried again. Only a
+  is outdated. If the download fails, the machine's row says why, and it is tried again. A
   server on a **development build** has no release to download: when the runner or the protocol
   changes, such a machine stays outdated ("update it by hand", with the build and CPU it runs
   and the reason) and runs no chats until you copy a `swbctl` built from the server's commit
-  into its `~/.local/bin` and restart `switchboard-machine`. The server keeps this state in memory, from
+  into its `~/.local/bin` and restart `switchboard-machine`. A machine **newer than the server**
+  (the server went back to an older release) never goes back on its own: update the server. The server keeps this state in memory, from
   the machine's refused hellos (one every 5 minutes): after 15 minutes without one (switched
   off, gone) it shows **offline** again, and after a restart of the server it is outdated again
   from its next hello.
