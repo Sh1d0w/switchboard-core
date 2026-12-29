@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Spike only (docs/macbook-spike.md): joins an arm64 Linux VM to a Switchboard server as a
 # machine, by hand, since the installers (internal/setup/setup-host.sh,
-# internal/api/assets/install-machine.sh) refuse arm64. It leaves what they leave, so removing
-# the machine in the app cleans it up too. Run it again to repair it, or after a server update.
+# internal/api/assets/install-machine.sh) refuse arm64. It installs to the same places, so removing
+# the machine in the app uninstalls it too. Run it again to repair it, or after a server update.
 #
 #   bash hand-install.sh [--dry-run] [--binary FILE] https://<server>.<tailnet>.ts.net
 #
@@ -76,6 +76,7 @@ if [ -z "$DRY" ]; then
     IFS= read -rs TOKEN </dev/tty
     echo >/dev/tty
   fi
+  TOKEN="${TOKEN//[[:space:]]/}" # (picked up in the copy)
   token_ok "$TOKEN" || die "that isn't a machine token (sbm_ and 64 hex digits): copy the whole of it"
   sudo -n true 2>/dev/null || sudo -v || die "$ME can't use sudo"
 fi
@@ -136,11 +137,11 @@ echo "$SERVER runs swbctl $VERSION"
 if [ -z "$DRY" ]; then
   # Any route behind the token's check would do; this one changes nothing. 404: no signature there.
   CODE="$(printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" |
-    curl -sS --max-time 30 -K - -o /dev/null -w '%{http_code}' "$SERVER/machine/v1/binary.sig")"
+    curl -sS --max-time 30 -K - -o /dev/null -w '%{http_code}' "$SERVER/machine/v1/binary.sig")" || CODE=""
   case "$CODE" in
     200|404) echo "It knows this machine's token" ;;
     401|403) die "the server refuses this token (HTTP $CODE): is the machine still in Settings > Machines? If so, rotate its token there, then run this again with the new one in SB_TOKEN" ;;
-    *) die "couldn't check the token with the server (HTTP $CODE)" ;;
+    *) die "couldn't check the token: the server's answer was ${CODE:-cut off}. Run this again" ;;
   esac
 fi
 

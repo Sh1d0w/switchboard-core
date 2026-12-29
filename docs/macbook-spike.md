@@ -48,8 +48,8 @@ limactl copy hand-install.sh switchboard:hand-install.sh
 
 - [ ] In the app: **Settings → Machines → Add a machine**, name `macbook`, label `macbook`, then
       **Install it by hand**. Confirm it on another Owner device or with the bootstrap secret.
-- [ ] Copy the **token** (`sbm_…`, shown once). Leave the command beside it: that installer
-      refuses arm64.
+- [ ] Copy the **token** (`sbm_…`, shown once) and keep it until step 4 says **Done**.
+      Leave the command beside it: that installer refuses arm64.
 
 ### 4. Run the hand install
 
@@ -65,7 +65,8 @@ bash ~/hand-install.sh https://<server>.<tailnet>.ts.net
 - [ ] Copy its last lines into the spike's notes: whether `/dev/kvm` is there, and whether
       Tailscale reaches the server directly or relayed (`via DERP`).
 
-If it stops, it says why. Run it again once that's fixed: it keeps the token and skips what is done.
+If it stops, it says why. Run it again once that's fixed: it skips what is done. It saves the token
+only near the end, so an earlier stop means pasting it again.
 
 ### 5. Keep other work off it
 
