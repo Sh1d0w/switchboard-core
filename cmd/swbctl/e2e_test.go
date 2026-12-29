@@ -56,13 +56,13 @@ type term struct {
 
 func start(t *testing.T, sb *setuptest.Sandbox, w, h int, args ...string) *term {
 	t.Helper()
+	sb.NativeCPU(t)
 	ptmx, tty, err := pty.Open()
 	if err != nil {
 		t.Skipf("no pty: %v", err)
 	}
 	pty.Setsize(ptmx, &pty.Winsize{Cols: uint16(w), Rows: uint16(h)})
 	tm := &term{t: t, ptmx: ptmx, tty: tty, done: make(chan struct{}), scr: tuitest.New(w, h)}
-	sb.NativeCPU(t)
 	cmd := exec.Command(swbctlBin, args...)
 	cmd.Env = append(sb.Env(), "TERM=xterm-256color", "COLORTERM=truecolor")
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = tty, tty, tty

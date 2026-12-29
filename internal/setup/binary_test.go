@@ -204,7 +204,11 @@ func TestBinaryFlagRefusesWhatIsntAProgram(t *testing.T) {
 		case <-time.After(10 * time.Second):
 			t.Fatalf("%s: hangs", p)
 		}
-		if code(err) != ui.ExitUsage || !strings.Contains(ev[len(ev)-1].Err.Message, "(--binary)") {
+		want := "isn't a Linux program (--binary)"
+		if p == fifo || p == d {
+			want = "isn't a file (--binary)"
+		}
+		if code(err) != ui.ExitUsage || !strings.Contains(ev[len(ev)-1].Err.Message, want) {
 			t.Fatalf("%s: exit %d %+v", p, code(err), ev[len(ev)-1].Err)
 		}
 	}
