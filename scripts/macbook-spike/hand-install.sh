@@ -196,12 +196,15 @@ say "The machine service"
 mkdir -p "$BIN" "$CONF" "$(dirname "$UNIT")"
 chmod 700 "$CONF"
 "$NEW" install-self "$BIN/swbctl" ${SIG:+--sig "$SIG"}
-[ "$TOKEN" = "$KEPT" ] || rm -f "$CONF/token.rotating" # (a rotation of the token before)
-(
-  umask 077
-  printf 'SB_SERVER=%s\nSB_TOKEN=%s\nSB_TOKEN_FILE=%s/token\n' "$SERVER" "$TOKEN" "$CONF" >"$CONF/env"
-  printf '%s\n' "$TOKEN" >"$CONF/token"
-)
+# A kept token stays as it is: the running machine may have rotated it since it was read above.
+if [ "$TOKEN" != "$KEPT" ]; then
+  rm -f "$CONF/token.rotating" # (a rotation of the token before)
+  (
+    umask 077
+    printf 'SB_SERVER=%s\nSB_TOKEN=%s\nSB_TOKEN_FILE=%s/token\n' "$SERVER" "$TOKEN" "$CONF" >"$CONF/env"
+    printf '%s\n' "$TOKEN" >"$CONF/token"
+  )
+fi
 # Always through sg: the user's systemd may have started before the docker group was theirs, and
 # with lingering on it keeps running without it until the VM restarts.
 cat >"$UNIT" <<EOF
