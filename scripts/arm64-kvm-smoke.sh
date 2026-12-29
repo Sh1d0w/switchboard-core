@@ -230,13 +230,13 @@ echo "/proc/misc: $(grep -w kvm /proc/misc || echo 'no kvm line')"
 ls -ld /sys/class/misc/kvm 2>&1
 echo "kernel log (sudo):"
 sudo dmesg | grep -iE 'kvm|started at EL|\bhyp\b' || echo "no kvm lines"
-[ -c /dev/kvm ] || result 1 "FAIL: no /dev/kvm: this VM has no nested virtualisation. Nothing was installed."
+[ -c /dev/kvm ] || result 1 "FAIL: no /dev/kvm (nested virtualisation is missing or off). Nothing was installed."
 
 # --- 2. What the VMs need ---
 
 say "Packages and vhost_vsock"
 command -v apt-get >/dev/null || untested "this needs Debian (apt-get)"
-sudo apt-get update -qq || untested "apt-get update failed"
+sudo apt-get update -qq || echo "apt-get update failed: trying with the package lists there are"
 echo "installing qemu-system-arm, virtiofsd and uidmap"
 if ! out=$(sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends qemu-system-arm virtiofsd uidmap 2>&1); then
   tail -n 20 <<<"$out"
@@ -254,7 +254,7 @@ for c in mkinitramfs mkfs.ext4 setpriv; do command -v "$c" >/dev/null || unteste
 say "Test VM (up to $BOOT_TIMEOUT s)"
 # (the devices' group for this run only: the user's own groups stay as they are)
 groups=$({ id -G | tr ' ' '\n'; stat -c %g /dev/kvm /dev/vhost-vsock | grep -vx 0; } | sort -un | paste -sd,)
-sudo setpriv --reuid "$(id -u)" --regid "$(id -g)" --groups "$groups" --inh-caps=-all env HOME=/ bash "$(realpath -- "$0")" --boot
+sudo setpriv --reuid "$(id -u)" --regid "$(id -g)" --groups "$groups" --inh-caps=-all bash "$(realpath -- "$0")" --boot
 rc=$?
 case $rc in
   0) result 0 "PASS: a VM with disks, shared folder and vsock ran under KVM" ;;
