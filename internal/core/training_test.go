@@ -1,0 +1,286 @@
+package core
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"github.com/Sh1d0w/switchboard-core/internal/store"
+)
+
+// words returns n distinct-looking words starting with tag, so texts are long
+// enough for the default token bounds and distinct from each other.
+func words(tag string, n int) string {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		if i > 0 {
+			b.WriteByte(' ')
+		}
+		b.WriteString(tag)
+		b.WriteString(string(rune('a' + i%26)))
+		b.WriteString(string(rune('0' + i%10)))
+	}
+	return b.String()
+}
+
+// ev builds one event; pairs are written explicitly in each test for clarity.
+func ev(typ string, payload map[string]any) store.Event {
+	b, _ := json.Marshal(payload)
+	return store.Event{Type: typ, Payload: b}
+}
+
+func run(evs []store.Event, entry ExportEntry, opts TrainingOptions) ([]trainingExample, map[string]int) {
+	st := newStats(opts)
+	return BuildTrainingDataset(evs, entry, opts, st)
+}
+
+func TestTrainingChunkJoiningAndExclusions(t *testing.T) {
+	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
+	evs := []store.Event{
+		ev("user_message", map[string]any{"text": words("prompt", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("reasoning", map[string]any{"text": "SECRET-THOUGHT " + words("thought", 30)}),
+		ev("tool_call", map[string]any{"title": "read", "status": "completed", "output": "TOOL-OUTPUT " + words("tool", 30)}),
+		ev("assistant_text", map[string]any{"text": words("reply", 15)}),
+		ev("tool_call", map[string]any{"title": "edit", "status": "completed", "output": "more"}),
+		ev("assistant_text", map[string]any{"text": words("reply", 15)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	kept, dropped := run(evs, entry, DefaultTrainingOptions())
+	if len(kept) != 1 {
+		t.Fatalf("kept %d, dropped %v", len(kept), dropped)
+	}
+	got := kept[0].Messages[1].Content
+	if !strings.Contains(got, "\n\n") || strings.Count(got, "reply") < 2 {
+		t.Errorf("chunks not joined: %q", got[:80])
+	}
+	if strings.Contains(got, "SECRET-THOUGHT") || strings.Contains(got, "TOOL-OUTPUT") {
+		t.Errorf("reasoning/tool output leaked into the response")
+	}
+	if kept[0].Source.Model != "m1" || kept[0].Source.SourceKind != "user_chat" {
+		t.Errorf("source: %+v", kept[0].Source)
+	}
+}
+
+func TestTrainingIncompleteTurnsDropped(t *testing.T) {
+	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
+	opts := DefaultTrainingOptions()
+	cases := []struct {
+		name string
+		evs  []store.Event
+		want string
+	}{
+		{"error", []store.Event{
+			ev("user_message", map[string]any{"text": words("p", 30)}),
+			ev("run_started", map[string]any{}),
+			ev("error", map[string]any{"message": "boom"}),
+			ev("assistant_text", map[string]any{"text": words("r", 30)}),
+			ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+		}, "error_in_turn"},
+		{"cancelled", []store.Event{
+			ev("user_message", map[string]any{"text": words("p", 30)}),
+			ev("run_started", map[string]any{}),
+			ev("assistant_text", map[string]any{"text": words("r", 30)}),
+			ev("run_finished", map[string]any{"stop_reason": "cancelled"}),
+		}, "bad_stop_reason"},
+		{"max_tokens", []store.Event{
+			ev("user_message", map[string]any{"text": words("p", 30)}),
+			ev("run_started", map[string]any{}),
+			ev("assistant_text", map[string]any{"text": words("r", 30)}),
+			ev("run_finished", map[string]any{"stop_reason": "max_tokens"}),
+		}, "bad_stop_reason"},
+		{"no finish", []store.Event{
+			ev("user_message", map[string]any{"text": words("p", 30)}),
+			ev("run_started", map[string]any{}),
+			ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		}, "missing_run_finished"},
+		{"no response", []store.Event{
+			ev("user_message", map[string]any{"text": words("p", 30)}),
+			ev("run_started", map[string]any{}),
+			ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+		}, "no_response"},
+		{"superseded", []store.Event{
+			ev("user_message", map[string]any{"text": words("p", 30)}),
+			ev("user_message", map[string]any{"text": words("q", 30)}),
+			ev("run_started", map[string]any{}),
+			ev("assistant_text", map[string]any{"text": words("r", 30)}),
+			ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+		}, "superseded_prompt"},
+	}
+	for _, c := range cases {
+		kept, dropped := run(c.evs, entry, opts)
+		if dropped[c.want] != 1 {
+			t.Errorf("%s: dropped %v, want %s:1", c.name, dropped, c.want)
+		}
+		if c.name == "superseded" && len(kept) != 1 {
+			t.Errorf("%s: kept %d, want the second prompt", c.name, len(kept))
+		}
+		if c.name != "superseded" && len(kept) != 0 {
+			t.Errorf("%s: kept %d, want 0", c.name, len(kept))
+		}
+	}
+}
+
+func TestTrainingInternalMessages(t *testing.T) {
+	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
+	evs := []store.Event{
+		ev("agent_message", map[string]any{"from": "other", "to": "c1", "kind": "task", "text": words("task", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, dropped := run(evs, entry, DefaultTrainingOptions()); len(kept) != 0 || dropped["internal_excluded"] != 1 {
+		t.Fatalf("internal by default: kept %d dropped %v", len(kept), dropped)
+	}
+	opts := DefaultTrainingOptions()
+	opts.IncludeInternal = true
+	kept, _ := run(evs, entry, opts)
+	if len(kept) != 1 || kept[0].Source.SourceKind != "agent_message" {
+		t.Fatalf("internal opted in: %+v", kept)
+	}
+}
+
+func TestTrainingRedaction(t *testing.T) {
+	in := "key api_key = \"sk-live-0123456789abcdef\" token: abcdefgh1234 Bearer tok-1234567890\n" +
+		"-----BEGIN RSA PRIVATE KEY-----\nMIIfake\n-----END RSA PRIVATE KEY-----\n" +
+		"file at /home/sb/work/secret.txt and /Users/alice/x and id ch_abcdefgh123456 " +
+		"hash 0123456789abcdef0123456789abcdef uuid 123e4567-e89b-12d3-a456-426614174000"
+	out := redactText(in)
+	for _, want := range []string{"<SECRET>", "<PATH>", "<ID>"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("redacted text lacks %s: %q", want, out)
+		}
+	}
+	for _, leak := range []string{"sk-live", "abcdefgh1234", "tok-1234567890", "/home/sb", "/Users/alice", "ch_abcdefgh", "0123456789abcdef"} {
+		if strings.Contains(out, leak) {
+			t.Errorf("redaction leaked %q in %q", leak, out)
+		}
+	}
+	if secretSurvives(out) {
+		t.Errorf("secretSurvives after redaction")
+	}
+	if !secretSurvives("api_key = hunter2value") {
+		t.Errorf("secretSurvives missed a raw assignment")
+	}
+}
+
+func TestTrainingLengthAndModelFilters(t *testing.T) {
+	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
+	opts := DefaultTrainingOptions()
+	evs := []store.Event{
+		ev("user_message", map[string]any{"text": words("p", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": "too short"}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if _, dropped := run(evs, entry, opts); dropped["response_too_short"] != 1 {
+		t.Errorf("short response: %v", dropped)
+	}
+	good := []store.Event{
+		ev("user_message", map[string]any{"text": words("p", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("handoff", map[string]any{"from": "m1", "to": "m2"}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, _ := run(good, entry, opts); len(kept) != 1 || kept[0].Source.Model != "m2" {
+		t.Fatalf("handoff model: %+v", kept)
+	}
+	opts.ExcludeModels = []string{"m2"}
+	if _, dropped := run(good, entry, opts); dropped["model_excluded"] != 1 {
+		t.Errorf("excluded model: %v", dropped)
+	}
+	opts.ExcludeModels, opts.IncludeModels = nil, []string{"m1"}
+	if _, dropped := run(good, entry, opts); dropped["model_excluded"] != 1 {
+		t.Errorf("included-only model: %v", dropped)
+	}
+}
+
+func TestTrainingDedup(t *testing.T) {
+	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
+	opts := DefaultTrainingOptions()
+	one := func(prompt, resp string) []store.Event {
+		return []store.Event{
+			ev("user_message", map[string]any{"text": prompt}),
+			ev("run_started", map[string]any{}),
+			ev("assistant_text", map[string]any{"text": resp}),
+			ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+		}
+	}
+	p, r := words("dup", 30), words("ans", 30)
+	var evs []store.Event
+	evs = append(evs, one(p, r)...)
+	evs = append(evs, one("  "+strings.ToUpper(p)+"  ", r)...) // same after normalisation
+	kept, dropped := run(evs, entry, opts)
+	if len(kept) != 1 || dropped["exact_duplicate"] != 1 {
+		t.Fatalf("exact dedup: kept %d dropped %v", len(kept), dropped)
+	}
+	// near-duplicate: 200-word prompts differing in one word
+	base := words("near", 200)
+	alt := strings.Replace(base, "nearx1", "changed1", 1)
+	var evs2 []store.Event
+	evs2 = append(evs2, one(base, words("a1", 30))...)
+	evs2 = append(evs2, one(alt, words("a2", 30))...)
+	kept, dropped = run(evs2, entry, opts)
+	if len(kept) != 1 || dropped["near_duplicate"] != 1 {
+		t.Fatalf("near dedup: kept %d dropped %v", len(kept), dropped)
+	}
+}
+
+func TestTrainingSplitDeterministicAndDisjoint(t *testing.T) {
+	var exs []trainingExample
+	for c := 0; c < 10; c++ {
+		for k := 0; k < 2; k++ {
+			exs = append(exs, trainingExample{
+				Messages: []trainingMessage{{Role: "user", Content: words("c"+string(rune('0'+c))+"k"+string(rune('0'+k)), 30)},
+					{Role: "assistant", Content: words("r", 30)}},
+				Source: trainingSource{ConversationID: "conv" + string(rune('0'+c)), Model: "m", SourceKind: "user_chat"},
+				convID: "conv" + string(rune('0'+c)), project: "P", promptTok: 30, respTok: 30,
+			})
+		}
+	}
+	opts := DefaultTrainingOptions()
+	tr1, ev1 := splitExamples(exs, opts)
+	tr2, ev2 := splitExamples(exs, opts)
+	if len(tr1) != len(tr2) || len(ev1) != len(ev2) || len(ev1) == 0 || len(ev1) >= len(exs) {
+		t.Fatalf("split sizes: %d/%d vs %d/%d", len(tr1), len(ev1), len(tr2), len(ev2))
+	}
+	for i := range tr1 {
+		if tr1[i].Messages[0].Content != tr2[i].Messages[0].Content {
+			t.Fatalf("split not deterministic")
+		}
+	}
+	inTrain := map[string]bool{}
+	for _, ex := range tr1 {
+		inTrain[ex.convID] = true
+	}
+	for _, ex := range ev1 {
+		if inTrain[ex.convID] {
+			t.Fatalf("conversation %s in both splits", ex.convID)
+		}
+	}
+}
+
+func TestValidateTrainingDataset(t *testing.T) {
+	mk := func(conv, prompt, resp string) string {
+		b, _ := json.Marshal(trainingExample{Messages: []trainingMessage{{Role: "user", Content: prompt}, {Role: "assistant", Content: resp}},
+			Source: trainingSource{ConversationID: conv, Model: "m", SourceKind: "user_chat"}})
+		return string(b) + "\n"
+	}
+	good := mk("c1", words("p", 30), words("r", 30))
+	if err := ValidateTrainingDataset([]byte(good), []byte(mk("c2", words("q", 30), words("s", 30)))); err != nil {
+		t.Fatalf("good files rejected: %v", err)
+	}
+	if err := ValidateTrainingDataset([]byte(good), []byte(good)); err == nil {
+		t.Fatal("duplicate prompt / same conversation accepted")
+	}
+	if err := ValidateTrainingDataset([]byte(mk("c1", words("p", 30), `{"name":"bash","args":{}}`)), nil); err == nil {
+		t.Fatal("tool-call JSON accepted")
+	}
+	if err := ValidateTrainingDataset([]byte(mk("c1", words("p", 30), "use api_key = hunter2value now")), nil); err == nil {
+		t.Fatal("secret accepted")
+	}
+	if err := ValidateTrainingDataset([]byte("not json\n"), nil); err == nil {
+		t.Fatal("invalid JSON accepted")
+	}
+}

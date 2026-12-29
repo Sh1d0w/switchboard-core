@@ -34,7 +34,15 @@ type ExportManifest struct {
 	Created  int64              `json:"created"`
 	Filter   store.ExportFilter `json:"filter"`
 	Chats    []ExportEntry      `json:"chats"`
+	Training *TrainingInfo      `json:"training,omitempty"`
 	Redacted string             `json:"redacted"`
+}
+
+// TrainingInfo names the training dataset's files in the zip (training.go).
+type TrainingInfo struct {
+	Train string `json:"train"`
+	Eval  string `json:"eval"`
+	Stats string `json:"stats"`
 }
 
 // ExportEntry is one chat in the manifest: what says what it was, not where it ran.
@@ -82,8 +90,10 @@ type exportChat struct {
 const exportPageSize = 5000
 
 // Export writes the chats the filter picks as a zip to w. Nothing is buffered beyond one
-// chat's page of events; an error after the first byte leaves the zip unfinished.
-func (e *Engine) Export(w io.Writer, f store.ExportFilter) error {
+// chat's page of events (the training dataset reads each chat a second time, one page at
+// a time, and holds only its surviving examples); an error after the first byte leaves
+// the zip unfinished.
+func (e *Engine) Export(w io.Writer, f store.ExportFilter, opts TrainingOptions) error {
 	chats, err := e.st.ExportChats(f)
 	if err != nil {
 		return err
@@ -97,6 +107,7 @@ func (e *Engine) Export(w io.Writer, f store.ExportFilter) error {
 	zw := zip.NewWriter(w)
 	m := ExportManifest{Format: ExportFormat, Server: Build, Created: time.Now().UnixMilli(), Filter: f, Chats: []ExportEntry{},
 		Redacted: "Secret values of each project were masked (•••) when the events were recorded; nothing else is removed."}
+	entries := []ExportEntry{}
 	for _, c := range chats {
 		project := names[c.ProjectID]
 		if project == "" {
@@ -118,6 +129,12 @@ func (e *Engine) Export(w io.Writer, f store.ExportFilter) error {
 		}
 		entry.Path = dir + "/events.jsonl"
 		m.Chats = append(m.Chats, entry)
+		entries = append(entries, entry)
+	}
+	if opts.Enabled {
+		if err := e.writeTraining(zw, entries, opts, &m); err != nil {
+			return err
+		}
 	}
 	fw, err := zw.Create("manifest.json")
 	if err != nil {
@@ -206,6 +223,71 @@ func (e *Engine) writeEvents(w io.Writer, c ExportEntry) error {
 			return nil
 		}
 	}
+}
+
+// writeTraining builds the training dataset from the exported chats' stored
+// events (a second read, one page at a time) and writes training/train.jsonl,
+// training/eval.jsonl and training/stats.json into the zip.
+func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts TrainingOptions, m *ExportManifest) error {
+	st := newStats(opts)
+	var kept []trainingExample
+	dropped := map[string]int{}
+	for _, entry := range entries {
+		st.Conversations++
+		var evs []store.Event
+		var since int64
+		for {
+			page, err := e.st.Events("", entry.ID, since, exportPageSize)
+			if err != nil {
+				return err
+			}
+			evs = append(evs, page...)
+			if len(page) < exportPageSize {
+				break
+			}
+			since = page[len(page)-1].ID
+		}
+		chatKept, chatDropped := BuildTrainingDataset(evs, entry, opts, st)
+		kept = append(kept, chatKept...)
+		for k, v := range chatDropped {
+			dropped[k] += v
+		}
+	}
+	train, eval := splitExamples(kept, opts)
+	st.finish(dropped, kept, train, eval)
+	write := func(name string, xs []trainingExample) error {
+		fw, err := zw.Create(name)
+		if err != nil {
+			return err
+		}
+		for _, ex := range xs {
+			b, err := marshalExample(ex)
+			if err != nil {
+				return err
+			}
+			if _, err := fw.Write(b); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+	if err := write("training/train.jsonl", train); err != nil {
+		return err
+	}
+	if err := write("training/eval.jsonl", eval); err != nil {
+		return err
+	}
+	fw, err := zw.Create("training/stats.json")
+	if err != nil {
+		return err
+	}
+	enc := json.NewEncoder(fw)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(st); err != nil {
+		return err
+	}
+	m.Training = &TrainingInfo{Train: "training/train.jsonl", Eval: "training/eval.jsonl", Stats: "training/stats.json"}
+	return nil
 }
 
 var slugBad = lazyRegexp(`[^a-z0-9]+`)
