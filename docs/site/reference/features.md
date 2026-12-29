@@ -2004,6 +2004,18 @@ The apps' PARITY.md lines for chat resources, by id: the chat's chip, sheet, •
 - **Android:** everywhere (`Tip`, `HelpIcon`); an agent card's long-press opens its menu, with the same line on top.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
+### SET-007 · Export chats
+
+- **Behaviour:** Settings → Export downloads a zip of the chats active in a picked range (whole days, either order), optionally filtered by project and model (none picked: all), counted first by a preview. The zip holds an `events.jsonl` per chat (every stored event, in id order, with usage merged in by time) and a manifest; alongside them, on by default, a training-ready single-turn dataset: `training/train.jsonl` and `training/eval.jsonl` (one `{"messages": [{"role": "user", …}, {"role": "assistant", …}], "source": {…}}` per line, for TRL SFTTrainer) and `training/stats.json` (the filter funnel). Only turns ending `end_turn` count; tool-call turns, queued mid-run messages, and internal agent-to-agent messages (unless `include_internal=1`) are left out, and secrets, home paths and internal ids are redacted. The dataset is split 90/10 by conversation, seeded, so no conversation appears in both files. The server takes the same query parameters (`training_dataset=0`, `eval_frac`, `seed`, `include_models` / `exclude_models`, length bounds); there is no CLI for the export.
+- **Acceptance:**
+  - the preview counts the same chats the export holds, for the range, projects and models picked;
+  - the raw `events.jsonl` files are unchanged when the dataset is on (the manifest gains a `training` field naming the dataset's paths), and `training/*` is absent when `training_dataset=0`;
+  - the dataset passes its validator: exactly user → assistant, non-empty, no tool-call JSON or secret patterns, no duplicate prompts, train and eval disjoint by prompt and conversation.
+- **API / events / tools:** `GET /export/preview`, `GET /export` (see [Export](rest-api.md#export)); stored events `user_message`, `assistant_text`, `agent_message`, `run_started`, `run_finished`, `handoff`.
+- **Desktop:** Settings → Export (`ExportPane.qml`): range presets and custom days, project and model chips, preview counts, save dialog.
+- **Android:** no export page yet.
+- **Parity:** Desktop ✅ · Android ☐ · swbctl n/a (server)
+
 ## BACK: backups
 
 ### BACK-001 · Encrypted backups to S3

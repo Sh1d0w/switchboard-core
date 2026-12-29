@@ -3,11 +3,13 @@ package api
 import (
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -28,6 +30,110 @@ func exportFilter(r *http.Request) (store.ExportFilter, error) {
 
 func nonEmpty(xs []string) []string {
 	return slices.DeleteFunc(slices.Clone(xs), func(s string) bool { return s == "" })
+}
+
+// trainingOptions reads the export's training-dataset parameters, mirroring
+// --no-training-dataset, --eval-frac, --seed, --include-internal,
+// --include-models/--exclude-models and --min/max-length (there is no CLI for
+// this export: it is a download, so the options are query parameters).
+// Defaults: dataset on, eval 0.1, seed 42, internal off, prompt 20-4000 and
+// response 20-8000 estimated tokens. min_length/max_length set both bounds
+// when the specific ones are absent.
+func trainingOptions(r *http.Request) (core.TrainingOptions, error) {
+	q := r.URL.Query()
+	opts := core.DefaultTrainingOptions()
+	boolParam := func(name string, def bool) (bool, error) {
+		v := q.Get(name)
+		if v == "" {
+			return def, nil
+		}
+		switch v {
+		case "1", "true":
+			return true, nil
+		case "0", "false":
+			return false, nil
+		}
+		return false, fmt.Errorf("%s: want 1 or 0", name)
+	}
+	if v, err := boolParam("no_training_dataset", false); err != nil {
+		return opts, err
+	} else if v {
+		opts.Enabled = false
+	}
+	// default to the current state, so no_training_dataset is not overwritten
+	if v, err := boolParam("training_dataset", opts.Enabled); err != nil {
+		return opts, err
+	} else {
+		opts.Enabled = v
+	}
+	if v := q.Get("eval_frac"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f >= 1 {
+			return opts, fmt.Errorf("eval_frac: want a number in [0, 1)")
+		}
+		opts.EvalFrac = f
+	}
+	if v := q.Get("seed"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return opts, fmt.Errorf("seed: want an integer")
+		}
+		opts.Seed = n
+	}
+	if v, err := boolParam("include_internal", false); err != nil {
+		return opts, err
+	} else {
+		opts.IncludeInternal = v
+	}
+	if _, ok := q["include_models"]; ok {
+		if ms := nonEmpty(q["include_models"]); len(ms) > 0 {
+			opts.IncludeModels = ms
+		}
+	}
+	if _, ok := q["exclude_models"]; ok {
+		if ms := nonEmpty(q["exclude_models"]); len(ms) > 0 {
+			opts.ExcludeModels = ms
+		}
+	}
+	intParam := func(name string) (int, bool, error) {
+		if v := q.Get(name); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 0 {
+				return 0, true, fmt.Errorf("%s: want a non-negative integer", name)
+			}
+			return n, true, nil
+		}
+		return 0, false, nil
+	}
+	if n, ok, err := intParam("min_length"); err != nil {
+		return opts, err
+	} else if ok {
+		opts.MinPromptTokens, opts.MinRespTokens = n, n
+	}
+	if n, ok, err := intParam("max_length"); err != nil {
+		return opts, err
+	} else if ok {
+		opts.MaxPromptTokens, opts.MaxRespTokens = n, n
+	}
+	for _, p := range []struct {
+		name string
+		dst  *int
+	}{
+		{"min_prompt_tokens", &opts.MinPromptTokens},
+		{"max_prompt_tokens", &opts.MaxPromptTokens},
+		{"min_response_tokens", &opts.MinRespTokens},
+		{"max_response_tokens", &opts.MaxRespTokens},
+	} {
+		if n, ok, err := intParam(p.name); err != nil {
+			return opts, err
+		} else if ok {
+			*p.dst = n
+		}
+	}
+	if opts.MinPromptTokens > opts.MaxPromptTokens || opts.MinRespTokens > opts.MaxRespTokens {
+		return opts, fmt.Errorf("min length is after max length")
+	}
+	return opts, nil
 }
 
 type exportCount struct {
@@ -84,13 +190,17 @@ func (a *API) exportRoutes(h func(string, func(http.ResponseWriter, *http.Reques
 		if err != nil {
 			return err
 		}
+		opts, err := trainingOptions(r)
+		if err != nil {
+			return err
+		}
 		name := fmt.Sprintf("switchboard-export-%s-%s.zip", time.UnixMilli(f.From).UTC().Format("20060102"), time.UnixMilli(f.To).UTC().Format("20060102"))
 		w.Header().Set("Content-Type", "application/zip")
 		w.Header().Set("Content-Disposition", `attachment; filename="`+name+`"`)
 		w.Header().Set("Cache-Control", "no-store")
 		_ = http.NewResponseController(w).SetWriteDeadline(time.Time{}) // (a big export takes a while)
 		w.WriteHeader(200)
-		if err := a.e.Export(w, f); err != nil {
+		if err := a.e.Export(w, f, opts); err != nil {
 			// Past the header the status can't change: the connection is cut instead, so the
 			// client sees a failed download, not a short zip it would keep.
 			log.Printf("export: %v", err)

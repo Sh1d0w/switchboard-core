@@ -1,0 +1,6 @@
+[extend]
+useDefault = true
+
+# training_test.go holds fake credentials for the exporter's redaction tests.
+[[allowlists]]
+paths = ['''(^|/)internal/core/training_test\.go$''']
