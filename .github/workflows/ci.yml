@@ -155,7 +155,7 @@ jobs:
       - name: shellcheck
         run: |
           # preinstalled on GitHub's Ubuntu images. setup-host.sh is embedded in the setup engine.
-          shellcheck scripts/*.sh internal/setup/setup-host.sh internal/api/assets/install-machine.sh
+          shellcheck scripts/*.sh scripts/macbook-spike/*.sh internal/setup/setup-host.sh internal/api/assets/install-machine.sh
 
   setup-shells:
     name: Setup tests under three shells
