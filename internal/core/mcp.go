@@ -1816,9 +1816,12 @@ func (e *Engine) resolveMcpApproval(it *store.InboxItem, approved, always bool, 
 		return
 	}
 	srvName := a["server_name"]
-	resolved := func(outcome string) {
-		e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", map[string]any{"id": it.ID, "approved": approved, "action": "mcp_call", "outcome": outcome,
-			"server_name": srvName, "tool": a["tool"]}, false)
+	resolved := func(outcome string) { // (outcome "": approved, the call still runs)
+		p := map[string]any{"id": it.ID, "approved": approved, "action": "mcp_call", "server_name": srvName, "tool": a["tool"]}
+		if outcome != "" {
+			p["outcome"] = outcome
+		}
+		e.Emit(it.ProjectID, it.ThreadID, "approval_resolved", p, false)
 	}
 	deliver := func(text, summary string) { // (the coordinator hears the outcome only, never the result)
 		e.tellOutcome(t.ID, text, fmt.Sprintf("its %s call %s was %s", srvName, a["tool"], summary), summary != "approved by the user and done")
@@ -1879,6 +1882,7 @@ func (e *Engine) resolveMcpApproval(it *store.InboxItem, approved, always bool, 
 		_ = e.st.SetMcpPolicies(it.ProjectID, srv.ID, map[string]store.McpPolicy{tool.Name: {Policy: "allow", DefHash: tool.Hash}})
 		e.Emit(it.ProjectID, "", "project_mcp", map[string]string{"server_id": srv.ID}, true)
 	}
+	resolved("") // (now, not when the call ends: the clients settle the card on it)
 	e.goBG(func() {
 		out, err := e.runMcpCall(e.bgCtx, t, srv, *tool, a["args"], "ask", it.ID)
 		if err != nil {
