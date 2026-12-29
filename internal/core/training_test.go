@@ -177,7 +177,7 @@ func TestTrainingInternalMessages(t *testing.T) {
 func TestTrainingRedaction(t *testing.T) {
 	// assembled and low-entropy: a literal fake key trips the secret scan
 	fakeKey := "sk-" + "test1234"
-	bareKey := "ghp_" + "testtesttesttesttesttest12"
+	bareKey := "ghp_" + strings.Repeat("a", 24) // (zero entropy: exercises the ghp_ shape, not a real key)
 	in := "key api_key = \"" + fakeKey + "\" bare " + bareKey + " token: abcdefgh1234 Bearer tok-1234567890\n" +
 		"-----BEGIN RSA PRIVATE KEY-----\nMIIfake\n-----END RSA PRIVATE KEY-----\n" +
 		"file at /home/sb/work/secret.txt and /Users/alice/x and ids t387d1c4b6d " +
