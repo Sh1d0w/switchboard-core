@@ -250,20 +250,21 @@ jobs:
       - name: gitleaks
         env:
           EVENT: ${{ github.event_name }}
+          MAIN: ${{ github.event.repository.default_branch }}
           IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
         run: |
           docker pull -q "$IMAGE"
           # --redact: a finding is reported by file, line and rule, never with the secret itself.
           # .gitleaksignore (read from the scanned repo) lists the tests' known fake secrets.
-          # A pull request: only its own commits (HEAD is its merge commit: ^1 the base, ^2 its head),
-          # so another branch's finding can't fail it. By hand and in a release: every branch.
-          # Resolved here, as gitleaks passes ("no leaks found") when git doesn't know the range.
+          # A pull request: only its own commits (HEAD^2 is its head, HEAD the merge), so another
+          # branch's finding can't fail it. By hand and in a release: every branch.
+          # Against main, not the request's base: changing the base starts no new run.
           scope=()
-          if [ "$EVENT" = pull_request ]; then
-            range=$(git rev-parse --verify HEAD^1)..$(git rev-parse --verify HEAD^2)
-            scope=(--log-opts="$range")
-          fi
-          docker run --rm --network none -v "$PWD:/repo:ro" "$IMAGE" git --redact --no-banner --verbose "${scope[@]}" /repo
+          [ "$EVENT" != pull_request ] || scope=(--log-opts="origin/$MAIN..HEAD^2")
+          docker run --rm --network none -v "$PWD:/repo:ro" "$IMAGE" git --redact --no-banner --no-color --verbose "${scope[@]}" /repo 2>&1 |
+            tee "$RUNNER_TEMP/gitleaks.log"
+          # gitleaks exits 0 ("no leaks found") when git fails, on an unknown range for one.
+          if grep -q ' ERR ' "$RUNNER_TEMP/gitleaks.log"; then echo "::error::The scan is incomplete"; exit 1; fi
 
   # One check that says everything passed: the one to require before merging.
   full:
