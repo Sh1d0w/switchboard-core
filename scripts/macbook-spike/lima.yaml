@@ -1,0 +1,37 @@
+# Spike only (docs/macbook-spike.md): an arm64 Debian 13 VM on an Apple Silicon Mac, to join a
+# Switchboard server as a machine.
+#   limactl create --name=switchboard --memory=<GiB> lima.yaml && limactl start switchboard
+minimumLimaVersion: 2.3.0 # networkOpts.hostLoopback
+
+base:
+- template:_images/debian-13
+
+vmType: vz
+arch: aarch64
+
+# One chat may use up to 8 GiB; the checklist says what to give for the Mac's memory.
+cpus: 6
+memory: 8GiB
+# Sparse: the Mac's disk fills only as the VM's does.
+disk: 150GiB
+
+# Needs an M3 or later and macOS 15 or later: below that Lima refuses to start the VM.
+nestedVirtualization: true
+
+# Agents run code of their own in here: none of the Mac's files, no ports published on the Mac,
+# and no way to what listens on the Mac's 127.0.0.1.
+mounts: []
+portForwards:
+- guestIP: 0.0.0.0
+  guestIPMustBeZero: false
+  proto: any
+  ignore: true
+networkOpts:
+  hostLoopback: false
+
+# Docker CE brings its own containerd.
+containerd:
+  system: false
+  user: false
+
+# No networks: Lima's default user-mode network. The machine and Tailscale only dial out.
