@@ -17,7 +17,8 @@ run more chats at once, or to give some projects bigger hardware.
 
 ## Before you start
 
-- The machine runs **Linux x86-64** with systemd. Docker and git are installed by the setup
+- The machine runs **Linux x86-64** with systemd (an arm64 one, for example a VM on an Apple
+  Silicon Mac, is set up by hand: [Add an arm64 machine](arm-machines.md)). Docker and git are installed by the setup
   if missing, and Tailscale too when the server is on Tailscale.
 - Agents never run as root. Where the machine agent runs as root, it makes the `sb-chat`
   system user (no login, no home, no sudo) at start, and chats run as it; otherwise they run
@@ -193,16 +194,19 @@ command to run on a signing device.
   update the server's own Tailscale last in a tailnet-wide round:
   [Keeping Tailscale up to date](networks.md#keeping-tailscale-up-to-date).
 - **Versions must match.** A machine whose build differs replaces itself with the control
-  plane's binary (`swbctl`, so the CLI there moves too) and restarts, when it has the server's
-  kind of CPU. Until it's back, it shows as **outdated**: "updating itself" in the app
+  plane's binary (`swbctl`, so the CLI there moves too) and restarts. Until it's back, it shows as **outdated**: "updating itself" in the app
   (Settings → Machines and the Dashboard, with the build it runs), "outdated" in
-  `swbctl machine list`. A machine on **another kind of CPU** can't run the server's binary. It only
-  needs the same runner and machine protocol, not the same build. When an update changes
-  those, it stays outdated (the app: "outdated: update it by hand", with the build and CPU
-  it runs; `swbctl machine list`: "update it by hand") and runs no chats:
-  set it up again, or copy a `swbctl` of the server's version built for its CPU into its
-  `~/.local/bin` and restart `switchboard-machine`. The server keeps this state in memory, from
-  the machine's refused hellos (one every 5 minutes): after 15 minutes without one (switched
+  `swbctl machine list`. A machine on **another kind of CPU** can't run the server's binary, so the
+  server downloads its own release for that CPU from GitHub (once, checked against the
+  release's signature, kept in its data directory) and serves that. Until it is there, a machine
+  with the same runner and machine protocol keeps working on its older build; one without them
+  is outdated. If the download fails, the machine's row says why, and it is tried again. A
+  server on a **development build** has no release to download: when the runner or the protocol
+  changes, such a machine stays outdated ("update it by hand", with the build and CPU it runs
+  and the reason) and runs no chats until you copy a `swbctl` built from the server's commit
+  into its `~/.local/bin` and restart `switchboard-machine`. A machine **newer than the server**
+  (the server went back to an older release) never goes back on its own: update the server. The
+  server keeps this state in memory, from the machine's refused hellos (one every 5 minutes): after 15 minutes without one (switched
   off, gone) it shows **offline** again, and after a restart of the server it is outdated again
   from its next hello.
 - **Keys never leave the control plane.** A machine forwards each chat's model calls to the
@@ -225,7 +229,7 @@ command to run on a signing device.
   later starts fetch only what's new.
 - **The network policy** is enforced on the machine and pushed to it when it changes.
 
-<!-- source: internal/core/machines.go:31-34; internal/core/machineapi.go:75-95; Sh1d0w/switchboard:src/MachinesPane.qml (outdatedText); Sh1d0w/switchboard:src/DashboardPage.qml (machineOffline); internal/core/imageshare.go (shareBase, machineSharesImages); internal/core/workerbuilds.go; internal/machine/images.go; internal/machine/agent.go (reconnects); internal/setup/setup-host.sh (Tailscale auto-update); docs/STATUS.md "Machines (a pool to run chats on)" -->
+<!-- source: internal/core/machines.go:31-34; internal/core/machineapi.go (hello); internal/core/machinerelease.go; Sh1d0w/switchboard:src/MachinesPane.qml (outdatedText); Sh1d0w/switchboard:src/DashboardPage.qml (machineOffline); internal/core/imageshare.go (shareBase, machineSharesImages); internal/core/workerbuilds.go; internal/machine/images.go; internal/machine/agent.go (reconnects); internal/setup/setup-host.sh (Tailscale auto-update); docs/STATUS.md "Machines (a pool to run chats on)" -->
 
 ## Where chats go
 
@@ -391,7 +395,9 @@ Turn **Runs chats** off on **This machine** to keep the server's CPU and memory 
 
 ## Known limits
 
-- Pool machines are Linux x86-64 only (no macOS or arm64 machines yet).
+- Pool machines run Linux. The setup and the installer take x86-64 only; an arm64 machine is
+  [set up by hand](arm-machines.md), without Docker for agents or Android devices. A Mac runs
+  chats in a Linux VM, not in macOS itself.
 - Branch deletions don't propagate between copies.
 - A machine removed before this release (its agent stopped) doesn't uninstall itself: run
   `~/.local/bin/switchboardd machine uninstall` on it (a machine from before the single

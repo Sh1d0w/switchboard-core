@@ -21,8 +21,9 @@ import (
 
 // update replaces this binary with the control plane's (they must match) and restarts. Both
 // are swbctl, the whole product in one file: the control plane serves the program it runs
-// (GET /machine/v1/binary), which is checked, renamed over this one and re-exec'd with the same
-// command line (os.Args: swbctl machine serve …), so the CLI on this computer moves with it.
+// (GET /machine/v1/binary; for another kind of CPU, its own release's for that CPU), which is
+// checked, renamed over this one and re-exec'd with the same command line (os.Args: swbctl
+// machine serve …), so the CLI on this computer moves with it.
 //
 // A machine that isn't a development build (release.IsDevBuild) runs it only as a signed
 // release: the control plane serves its release's manifest and signature too
@@ -127,6 +128,7 @@ func (a *Agent) download(ctx context.Context, path string, required bool) (io.Re
 		return nil, err
 	}
 	if resp.StatusCode != 200 {
+		why, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusForbidden && resp.Header.Get(core.MachineRotateHeader) == "1" {
 			return nil, errTokenRotate
@@ -134,7 +136,7 @@ func (a *Agent) download(ctx context.Context, path string, required bool) (io.Re
 		if !required && resp.StatusCode == http.StatusNotFound {
 			return nil, fmt.Errorf("%s: none", path)
 		}
-		return nil, fmt.Errorf("downloading the control plane's version (%s): HTTP %d", path, resp.StatusCode)
+		return nil, fmt.Errorf("downloading the control plane's version (%s): HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(why)))
 	}
 	return resp.Body, nil
 }

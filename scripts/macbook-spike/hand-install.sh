@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Spike only (docs/macbook-spike.md): joins an arm64 Linux VM to a Switchboard server as a
-# machine, by hand, since the installers (internal/setup/setup-host.sh,
+# Joins an arm64 Linux computer or VM to a Switchboard server as a machine, by hand
+# (docs/site/how-to/arm-machines.md), since the installers (internal/setup/setup-host.sh,
 # internal/api/assets/install-machine.sh) refuse arm64. It installs to the same places, so removing
-# the machine in the app uninstalls it too. Run it again to repair it, or after a server update.
+# the machine in the app uninstalls it too. Run it again to repair it; it follows server updates
+# by itself, except those of a server that runs a development build (--binary).
 #
 #   bash hand-install.sh [--dry-run] [--binary FILE] https://<server>.<tailnet>.ts.net
 #
@@ -42,7 +43,7 @@ TOKEN="${SB_TOKEN:-}"
 unset SB_TOKEN # (from here the token is in no child's environment)
 
 say "This computer"
-[ "$(uname -s)" = Linux ] || die "run this inside the Linux VM, not on $(uname -s) (limactl shell switchboard)"
+[ "$(uname -s)" = Linux ] || die "run this inside the Linux VM, not on $(uname -s)"
 case "$(uname -m)" in
   aarch64|arm64) ;;
   *) die "this is $(uname -m): only arm64 needs this script; use Settings > Machines > Add a machine" ;;
@@ -247,7 +248,7 @@ if [[ "$SERVER" == https://* ]]; then
   sudo tailscale set --auto-update || echo "Tailscale's auto-update couldn't be turned on: update it by hand (sudo tailscale update)"
 fi
 
-say "Done: the machine is online in Settings > Machines. For the spike's notes"
+say "Done: the machine is online in Settings > Machines"
 if [ -e /dev/kvm ]; then echo "/dev/kvm: there"; else echo "/dev/kvm: missing"; fi
 if [[ "$SERVER" == https://*.ts.net* ]]; then
   HOST="${SERVER#https://}"

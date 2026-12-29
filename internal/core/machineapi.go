@@ -13,7 +13,6 @@ import (
 	"net"
 	"net/http"
 	"path"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -270,28 +269,42 @@ func (e *Engine) MachineAPI() http.Handler {
 			http.Error(w, "bad hello", http.StatusBadRequest)
 			return
 		}
-		// a machine runs this very build: one that differs replaces itself with this binary (and
-		// restarts). A machine on another kind of CPU can't use it, so only the runner and
-		// protocol have to match there.
-		sameCPU := req.Info.Arch == "" || req.Info.Arch == runtime.GOARCH
+		// a machine runs this very build: one that differs replaces itself with the binary served
+		// here (and restarts). For a machine on another kind of CPU that one is downloaded first
+		// (machinerelease.go): while it isn't here, one with this runner and protocol is taken as
+		// it is, and updated once it is.
+		other := otherCPU(req.Info.Arch)
+		fits := req.Info.Version == Version && (other || SameBuild(req.Info.Build))
+		behind := fits && machineBehind(req.Info)
+		if behind && e.conn(m.ID).toUpdate() {
+			fits = false
+		}
 		// One nearing expiry (or in the grace) is told to rotate, so it does before its token
 		// dies rather than after. One on the token its rotation replaced (its answer was
 		// lost) is told to rotate too: its retry, with the rotation id it started with, gets
 		// the same token — the old one dies at the window's end, so it can't carry on with it.
 		rotateRequired := machineViaPrev(r) || machineTokenAgeOf(m) > MachineTokenLife-machineRotateHeadsUp
-		if req.Info.Version != Version || sameCPU && !SameBuild(req.Info.Build) {
+		if !fits {
 			if rotateRequired {
 				// an outdated machine that is also due rotates first (a newer agent reads the
 				// header on this 409), then updates; an older agent updates first — the
 				// binary routes serve a token in its grace — and its new build's hello rotates
 				w.Header().Set(MachineRotateHeader, "1")
 			}
-			// (shown in the Machines pane: a machine on another CPU can't update itself)
-			if e.conn(m.ID).setOutdated(&MachineOutdated{Build: clip(firstNonEmpty(req.Info.Build, req.Info.Version), 80),
-				Arch: clip(req.Info.Arch, 20), SelfUpdate: sameCPU, Since: time.Now().Unix()}) {
+			o := &MachineOutdated{Build: clip(firstNonEmpty(req.Info.Build, req.Info.Version), 80), Arch: clip(req.Info.Arch, 20), SelfUpdate: true, Since: time.Now().Unix()}
+			said := fmt.Sprintf("this machine runs a different Switchboard (%s; the control plane runs %s)", firstNonEmpty(req.Info.Build, req.Info.Version), firstNonEmpty(Build, Version))
+			if other {
+				if err := cantFollow(req.Info); err != nil {
+					o.SelfUpdate, o.Reason = false, clip(err.Error(), 300)
+					said += ": update it by hand: " + o.Reason
+				} else {
+					_, _ = e.machineReleaseJob(o.Arch) // (it asks for it next)
+				}
+			}
+			if e.conn(m.ID).setOutdated(o) { // (shown in the Machines pane)
 				e.machinesChanged()
 			}
-			http.Error(w, fmt.Sprintf("this machine runs a different Switchboard (%s; the control plane runs %s)", firstNonEmpty(req.Info.Build, req.Info.Version), firstNonEmpty(Build, Version)), http.StatusConflict)
+			http.Error(w, said, http.StatusConflict)
 			return
 		}
 		e.conn(m.ID).setOutdated(nil) // (machinesChanged below)
@@ -299,7 +312,11 @@ func (e *Engine) MachineAPI() http.Handler {
 		e.dockerSeen.Delete(m.ID) // (what it said now is newer)
 		_ = e.st.MachineSeen(m.ID, req.Info)
 		e.registryHello(m.ID) // (a new agent process holds no registry logins: its polls say what it holds)
-		if e.conn(m.ID).hello(clip(req.Boot, 64)) {
+		wasLeaving, greeted := e.conn(m.ID).hello(clip(req.Boot, 64))
+		if behind {
+			e.updateBehind(m.ID, req.Info.Arch, greeted)
+		}
+		if wasLeaving {
 			// back from a stop or restart it said. A quick one never read as gone quiet
 			// (machinePolled), so what waits for a machine coming online is started here
 			e.machineBack(m.ID)
@@ -500,6 +517,10 @@ func (e *Engine) MachineAPI() http.Handler {
 		deadline := time.NewTimer(pollWait)
 		defer deadline.Stop()
 		for {
+			if c.mustHello(req.Busy != nil && len(*req.Busy) > 0) {
+				http.Error(w, "an update for this machine is ready: say hello again", http.StatusConflict)
+				return
+			}
 			if q := c.take(); len(q) > 0 {
 				writeJSON(w, 200, q)
 				return

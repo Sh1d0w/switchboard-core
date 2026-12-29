@@ -1,5 +1,5 @@
-# Spike only (docs/macbook-spike.md): an arm64 Debian 13 VM on an Apple Silicon Mac, to join a
-# Switchboard server as a machine.
+# An arm64 Debian 13 VM on an Apple Silicon Mac, to join a Switchboard server as a machine
+# (docs/site/how-to/arm-machines.md).
 #   limactl create --name=switchboard --memory=<GiB> lima.yaml && limactl start switchboard
 minimumLimaVersion: 2.3.0 # networkOpts.hostLoopback
 

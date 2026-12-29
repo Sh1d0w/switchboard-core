@@ -97,7 +97,10 @@ func machineCmd(args []string) error {
 				if self, _ := o["self_update"].(bool); self {
 					build = fmt.Sprintf("  runs %v: updating itself to the server's", o["build"])
 				} else {
-					build = fmt.Sprintf("  runs %v on %v: update it by hand (it can't take this server's binary)", o["build"], o["arch"])
+					build = fmt.Sprintf("  runs %v on %v: update it by hand", o["build"], o["arch"])
+				}
+				if why, _ := o["reason"].(string); why != "" {
+					build += " (" + why + ")"
 				}
 			}
 			fmt.Fprintf(cmdOut, "%-*v %-*v %-8s %-9v %v/%v chats  %s%s\n", idW, m["id"], nameW, m["name"], status, m["state"], m["running"], m["capacity"], strings.Join(labels, ","), build)

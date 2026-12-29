@@ -561,7 +561,8 @@ Worth knowing:
 
 ## Known gaps vs. the plan (deliberate, for later phases)
 
-- Remote machines are Linux x86-64 only (no macOS chats yet). They are verified against a
+- Remote machines are Linux (no macOS chats yet): x86-64 by the setup, arm64 by hand
+  (`docs/site/how-to/arm-machines.md`). They are verified against a
   simulated second machine on the same computer (`SMOKE_MACHINE=1 scripts/smoke.sh`: every
   check passes with all chats placed there), not yet across two real hosts on a tailnet.
 - Android.

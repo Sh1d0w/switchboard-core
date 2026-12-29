@@ -10,8 +10,9 @@ import (
 )
 
 // A machine whose hello is refused (another build or runner) is served as outdated: one on
-// this CPU updates itself (self_update), one on another CPU can't ("update it by hand"). A
-// hello that fits clears it.
+// this CPU updates itself (self_update); one on another CPU can't here, since a development
+// build has no release for it ("update it by hand"; a release's: internal/api's
+// TestOtherCPU…). A hello that fits clears it.
 func TestMachineOutdated(t *testing.T) {
 	e := newTestEngine(t)
 	m, tok, err := e.st.CreateMachine("box", nil, 2)
@@ -57,7 +58,7 @@ func TestMachineOutdated(t *testing.T) {
 		t.Errorf("asked again: %+v", o)
 	}
 	b, _ := json.Marshal(MachineView{Outdated: o})
-	if !strings.Contains(string(b), `"outdated":{"build":"0.1.9","arch":"`+other+`","self_update":false,"since":`) {
+	if !strings.Contains(string(b), `"outdated":{"build":"0.1.9","arch":"`+other+`","self_update":false,"reason":"the server runs a development build (`+Build+`)`) {
 		t.Errorf("json: %s", b)
 	}
 	if c := hello("an-older-runner", "0.1.9", runtime.GOARCH); c != 409 {
@@ -108,5 +109,38 @@ func TestMachineOutdatedExpires(t *testing.T) {
 	// back after it expired: a change the apps hear, with a new since
 	if !c.setOutdated(o()) {
 		t.Error("a machine back outdated after expiry wasn't announced")
+	}
+}
+
+// A machine's update waits for the commands on their way there and, up to releaseBusyMax, for
+// its chats to end their turns; its hello after the refused poll is refused too, once.
+func TestMachineUpdateWaitsUntilIdle(t *testing.T) {
+	c := &machineConn{notify: make(chan struct{}, 1), inflight: map[string]MachineCommand{}, waiters: map[string]chan commandResult{}}
+	_, before := c.hello("b")
+	_, greeted := c.hello("b")
+	select {
+	case <-before:
+	default:
+		t.Fatal("a hello didn't end what the last one began")
+	}
+	c.askHello(before)
+	if c.mustHello(false) {
+		t.Fatal("asked for a hello it has said since")
+	}
+	c.askHello(greeted)
+	c.inflight["c"] = MachineCommand{ID: "c"}
+	if c.mustHello(false) {
+		t.Fatal("refused with a command on its way")
+	}
+	delete(c.inflight, "c")
+	if c.mustHello(true) || c.toUpdate() {
+		t.Fatal("refused with a chat mid-turn")
+	}
+	c.update = time.Now().Add(-releaseBusyMax)
+	if !c.mustHello(true) || !c.toUpdate() {
+		t.Fatal("still waiting after releaseBusyMax")
+	}
+	if c.hello("b2"); c.toUpdate() || c.mustHello(false) {
+		t.Fatal("still updating after an accepted hello")
 	}
 }

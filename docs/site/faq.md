@@ -139,7 +139,9 @@ keywords needs no model; search by meaning needs an embedding model, which can b
 
 ### Can chats run on macOS or arm64 machines?
 
-The control plane runs on Linux amd64 or arm64. Pool machines are Linux x86-64 for now.
+The control plane runs on Linux amd64 or arm64. Pool machines are Linux: x86-64 ones are set up
+from the app, arm64 ones by hand. An Apple Silicon Mac runs chats in a Linux VM (UTM or Lima), not
+in macOS itself: see [Add an arm64 machine](how-to/arm-machines.md).
 
 ### How do I back up?
 

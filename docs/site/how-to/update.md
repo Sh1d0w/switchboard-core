@@ -187,8 +187,8 @@ session), it refuses rather than guess; `--force` replaces it anyway.
 ## 3. Machines follow on their own
 
 A pool machine whose build differs from the control plane's downloads the control plane's
-binary (`swbctl`) when it reconnects and restarts into it, as long as it has the server's kind
-of CPU. The CLI on that computer moves with it. Nothing to do.
+binary (`swbctl`) when it reconnects and restarts into it. The CLI on that computer moves with it.
+Nothing to do.
 
 This holds for a machine set up before the single binary too: it runs
 `~/.local/bin/switchboardd machine` from `switchboard-machine.service`, takes the new binary over
@@ -223,10 +223,15 @@ place another way needs its release's `swbctl.sig` beside it
 (`~/.local/bin/swbctl.sig`), or its release machines won't follow it; it says so in its log when
 it starts. A signature put there later is found at the next request, no restart needed.
 
-A machine on another kind of CPU can't take the server's binary. When an update changes the
-runner or the machine protocol, `swbctl machine list` shows it as `outdated … update it by
-hand`: set it up again, or put a `swbctl` of the new version built for its CPU in its
-`~/.local/bin` and restart `switchboard-machine`.
+**A machine on another kind of CPU** (an arm64 VM on a Mac, say) gets the server's own release for
+its CPU: the server downloads it from GitHub, checks it against the release's signature, keeps it in
+`<data>/releases` and serves it. The machine checks it again. Machines set up before this follow too,
+with nothing to do on them. If the server can't reach GitHub, the machine's row in Settings →
+Machines and `swbctl machine list` say so, and it is tried again. A server on a **development build**
+has no release to download: when an update changes the runner or the machine protocol, such a
+machine shows `outdated … update it by hand`: put a `swbctl` built from the server's commit
+(`make dist ARCH=arm64`) in its `~/.local/bin` and restart `switchboard-machine`
+([Add an arm64 machine](arm-machines.md#after-a-server-update)).
 
 When the update brings a new base image, the server builds it (and the project images on
 next use); machines don't build anything (except one with another kind of CPU than the
@@ -235,7 +240,7 @@ once, with the first chat it starts after the update (or when it next needs the 
 for its own work), and then each project's new image as its chats start. Only the layers it
 lacks travel.
 
-<!-- source: internal/machine/update.go:19-70; internal/core/machineapi.go:75-95; internal/core/machineapi.go (GET /machine/v1/base); internal/machine/images.go (baseImage, chatImage) -->
+<!-- source: internal/machine/update.go:19-70; internal/core/machineapi.go (hello); internal/core/machinerelease.go; internal/core/machineapi.go (GET /machine/v1/base); internal/machine/images.go (baseImage, chatImage) -->
 
 ## By hand
 

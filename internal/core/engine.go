@@ -199,7 +199,8 @@ type Engine struct {
 	images          *ImageBuilder
 	instance        string // this control plane (labels its containers; DataDir/instance)
 
-	machineConns sync.Map // machine id -> *machineConn
+	machineConns sync.Map        // machine id -> *machineConn
+	releases     machineReleases // swbctl for machines on another CPU (machinerelease.go)
 	// midTurnDropped: chats a machine's death path took from mid-turn while its machine was
 	// away (machines.go): the agent process that said hello then, until the machine reports
 	// the chat running again — a machine that doesn't report its turns' state, or whose agent
