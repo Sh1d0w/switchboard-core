@@ -141,7 +141,7 @@ func TestTrainingInternalMessages(t *testing.T) {
 }
 
 func TestTrainingRedaction(t *testing.T) {
-	fakeKey := "sk-" + "live-0123456789abcdef" // (assembled: a literal fake key trips the secret scan)
+	fakeKey := "sk-" + "test1234" // (assembled and low-entropy: a literal fake key trips the secret scan)
 	in := "key api_key = \"" + fakeKey + "\" token: abcdefgh1234 Bearer tok-1234567890\n" +
 		"-----BEGIN RSA PRIVATE KEY-----\nMIIfake\n-----END RSA PRIVATE KEY-----\n" +
 		"file at /home/sb/work/secret.txt and /Users/alice/x and id ch_abcdefgh123456 " +
