@@ -137,7 +137,7 @@ func TestTrainingRecoverableErrorAndQueuedMessage(t *testing.T) {
 	if kept, _ := run(evs, entry, opts); len(kept) != 1 {
 		t.Fatalf("recoverable error dropped a complete turn: %+v", kept)
 	}
-	// a message queued while the turn runs must not steal its reply
+	// a message queued while the turn runs pairs with the next turn's reply
 	evs = []store.Event{
 		ev("user_message", map[string]any{"text": words("first", 30)}),
 		ev("run_started", map[string]any{}),
@@ -149,9 +149,38 @@ func TestTrainingRecoverableErrorAndQueuedMessage(t *testing.T) {
 		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
 	}
 	kept, _ := run(evs, entry, opts)
-	if len(kept) != 1 || !strings.HasPrefix(kept[0].Messages[0].Content, "first") ||
-		!strings.HasPrefix(kept[0].Messages[1].Content, "replyone") {
-		t.Fatalf("queued message mispaired the turn: %+v", kept)
+	if len(kept) != 2 ||
+		!strings.HasPrefix(kept[0].Messages[0].Content, "first") ||
+		!strings.HasPrefix(kept[0].Messages[1].Content, "replyone") ||
+		!strings.HasPrefix(kept[1].Messages[0].Content, "queued") ||
+		!strings.HasPrefix(kept[1].Messages[1].Content, "replytwo") {
+		t.Fatalf("queued message mispaired the turns: %+v", kept)
+	}
+}
+
+func TestTrainingAgentMessageRecipientOnly(t *testing.T) {
+	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
+	opts := DefaultTrainingOptions()
+	opts.IncludeInternal = true
+	// the sender-side copy (to != this chat) is not this chat's prompt
+	evs := []store.Event{
+		ev("agent_message", map[string]any{"from": "c1", "to": "other", "kind": "agent", "text": words("outbound", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, _ := run(evs, entry, opts); len(kept) != 0 {
+		t.Fatalf("sender-side agent_message paired: %+v", kept)
+	}
+	// a held note (starts_turn false) opens no prompt
+	evs = []store.Event{
+		ev("agent_message", map[string]any{"from": "other", "to": "c1", "kind": "agent", "starts_turn": false, "text": words("note", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, _ := run(evs, entry, opts); len(kept) != 0 {
+		t.Fatalf("held agent_message paired: %+v", kept)
 	}
 }
 

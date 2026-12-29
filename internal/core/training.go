@@ -25,8 +25,8 @@ import (
 // messages: one per streamed buffer (runner/main.ts closeBuf). A user_message
 // (or, with IncludeInternal, an agent_message) opens a prompt; following
 // assistant_text events accumulate until run_finished. Only a run_finished with
-// stop_reason "end_turn" and no error in the turn is a complete turn — the
-// codebase's own clean-completion test everywhere. Everything else (tool_call,
+// stop_reason "end_turn" is a complete turn — the codebase's own clean-completion
+// test everywhere. Everything else (tool_call,
 // reasoning, status, usage, container, handoff, todos, ...) is ignored, never
 // used as text. No event type stores a system prompt, so none is invented.
 
@@ -190,6 +190,7 @@ type pendingTurn struct {
 func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions, dropped map[string]int) []trainingExample {
 	var out []trainingExample
 	var p *pendingTurn
+	var deferred *pendingTurn // a prompt queued mid-turn: opened by the next run_started
 	model := entry.ModelID
 	flushBad := func(reason string) {
 		if p != nil {
@@ -205,21 +206,35 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 		str := func(k string) string { v, _ := payload[k].(string); return v }
 		switch ev.Type {
 		case "user_message", "agent_message":
-			if ev.Type == "agent_message" && !opts.IncludeInternal {
-				dropped["internal_excluded"]++
-				continue
-			}
-			if p != nil && p.started && !p.compact {
-				// a message queued while the turn runs (or an internal one
-				// delivered mid-turn): it belongs to a later run, not this one
-				continue
-			}
-			if p != nil && !p.compact {
-				flushBad("superseded_prompt")
+			if ev.Type == "agent_message" {
+				if !opts.IncludeInternal {
+					dropped["internal_excluded"]++
+					continue
+				}
+				// stored on both threads: only the recipient's copy is its prompt
+				if to := str("to"); to != "" && to != entry.ID {
+					continue
+				}
+				// a held note starts no turn (tools.go): it is not a prompt
+				if payload["starts_turn"] == false && (p == nil || p.compact) {
+					continue
+				}
 			}
 			kind := "user_chat"
 			if ev.Type == "agent_message" {
 				kind = "agent_message"
+			}
+			if p != nil && p.started && !p.compact {
+				// queued while the turn runs: it opens the next run instead
+				if deferred == nil {
+					deferred = &pendingTurn{prompt: str("text"), kind: kind, model: model}
+				} else {
+					dropped["superseded_prompt"]++
+				}
+				continue
+			}
+			if p != nil && !p.compact {
+				flushBad("superseded_prompt")
 			}
 			p = &pendingTurn{prompt: str("text"), kind: kind, model: model}
 		case "handoff":
@@ -235,8 +250,17 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 				if p != nil && !p.compact {
 					flushBad("compacted_turn")
 				}
+				if deferred != nil {
+					dropped["compacted_turn"]++
+					deferred = nil
+				}
 				p = &pendingTurn{compact: true}
 				continue
+			}
+			if p == nil && deferred != nil {
+				// the queued message's run: it takes over as this run's prompt
+				p = deferred
+				deferred = nil
 			}
 			if p == nil || p.compact {
 				continue // a run with no stored prompt before it: nothing to pair
@@ -257,6 +281,10 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 		// clean-completion test (ctl.go), so only run_finished decides.
 		case "run_finished":
 			if p == nil || p.compact {
+				if deferred != nil {
+					dropped["missing_run_finished"]++
+					deferred = nil
+				}
 				p = nil
 				continue
 			}
@@ -283,6 +311,9 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 		}
 	}
 	if p != nil && !p.compact {
+		dropped["missing_run_finished"]++
+	}
+	if deferred != nil {
 		dropped["missing_run_finished"]++
 	}
 	return out
@@ -628,7 +659,11 @@ func isToolCallJSON(s string) bool {
 	}
 	if calls, ok := v["tool_calls"].([]any); ok {
 		for _, c := range calls {
-			if fn, ok := c.(map[string]any)["function"].(map[string]any); ok {
+			call, ok := c.(map[string]any)
+			if !ok {
+				continue
+			}
+			if fn, ok := call["function"].(map[string]any); ok {
 				if _, ok := fn["name"]; ok {
 					return true
 				}

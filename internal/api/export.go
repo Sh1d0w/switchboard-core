@@ -86,10 +86,14 @@ func trainingOptions(r *http.Request) (core.TrainingOptions, error) {
 		opts.IncludeInternal = v
 	}
 	if _, ok := q["include_models"]; ok {
-		opts.IncludeModels = nonEmpty(q["include_models"])
+		if ms := nonEmpty(q["include_models"]); len(ms) > 0 {
+			opts.IncludeModels = ms
+		}
 	}
 	if _, ok := q["exclude_models"]; ok {
-		opts.ExcludeModels = nonEmpty(q["exclude_models"])
+		if ms := nonEmpty(q["exclude_models"]); len(ms) > 0 {
+			opts.ExcludeModels = ms
+		}
 	}
 	intParam := func(name string) (int, bool, error) {
 		if v := q.Get(name); v != "" {
