@@ -23,9 +23,10 @@ import (
 
 // machineRelease is the download of this build's release for one CPU.
 type machineRelease struct {
-	done chan struct{}
-	got  *release.Fetched // once done
-	err  error
+	done  chan struct{}
+	got   *release.Fetched // once done
+	err   error
+	ended time.Time
 }
 
 type machineReleases struct {
@@ -36,7 +37,18 @@ type machineReleases struct {
 const (
 	releaseFetchMax = 15 * time.Minute // (a stalled one ends sooner: release.DownloadStall)
 	releaseRetry    = 15 * time.Minute // for a machine that carries on meanwhile
+	releaseBusyMax  = 30 * time.Minute // how long an update waits for a machine's chats to end their turns
 )
+
+// releaseBackoff: a failed download is tried again after this at the soonest, whoever asks.
+var releaseBackoff = time.Minute
+
+// SetReleaseBackoffForTest sets releaseBackoff; the returned func puts it back.
+func SetReleaseBackoffForTest(d time.Duration) func() {
+	old := releaseBackoff
+	releaseBackoff = d
+	return func() { releaseBackoff = old }
+}
 
 // NoMachineRelease is why this build has no swbctl for another CPU to download: nothing to wait
 // for, the machine is updated by hand.
@@ -56,12 +68,18 @@ func noMachineRelease(arch string) error {
 }
 
 // cantFollow is why a machine on another CPU doesn't get to this build on its own, or nil: no
-// release for its CPU, or it runs a newer one (release.CheckFollow: it never goes back).
+// release for its CPU, or not one it takes (release.CheckFollow: it never goes back).
 func cantFollow(info store.MachineInfo) error {
 	if err := noMachineRelease(info.Arch); err != nil {
 		return err
 	}
-	if c, ok := release.Compare(Build, info.Build); ok && c < 0 && !release.IsDevBuild(info.Build) {
+	if release.IsDevBuild(info.Build) {
+		return nil
+	}
+	switch c, ok := release.Compare(Build, info.Build); {
+	case !ok:
+		return errors.New("its version can't be ordered against the server's (" + Build + ")")
+	case c < 0:
 		return errors.New("it runs a newer release than the server (" + Build + ") and never goes back on its own")
 	}
 	return nil
@@ -87,18 +105,20 @@ func (e *Engine) MachineRelease(ctx context.Context, arch string) (*release.Fetc
 	}
 }
 
-// machineReleaseJob is the download under way or finished; a new one when the last failed or
-// its file is gone.
+// machineReleaseJob is the download under way or finished; a new one when the last failed (more
+// than releaseBackoff ago) or its file is gone.
 func (e *Engine) machineReleaseJob(arch string) (*machineRelease, error) {
 	e.releases.mu.Lock()
 	defer e.releases.mu.Unlock()
 	if j := e.releases.jobs[arch]; j != nil {
 		select {
 		case <-j.done:
-			if j.err == nil {
-				if _, err := os.Stat(j.got.Binary); err == nil {
+			if j.err != nil {
+				if time.Since(j.ended) < releaseBackoff {
 					return j, nil
 				}
+			} else if _, err := os.Stat(j.got.Binary); err == nil {
+				return j, nil
 			}
 		default:
 			return j, nil
@@ -109,6 +129,7 @@ func (e *Engine) machineReleaseJob(arch string) (*machineRelease, error) {
 		defer e.machinesChanged() // (why it failed shows with the machine)
 		defer close(j.done)
 		j.got, j.err = e.fetchMachineRelease(arch)
+		j.ended = time.Now()
 		if j.err != nil {
 			j.err = fmt.Errorf("the server couldn't download release %s for %s: %w", Build, arch, j.err)
 			log.Printf("machines: %v", j.err)
@@ -152,26 +173,26 @@ func (e *Engine) fetchMachineRelease(arch string) (*release.Fetched, error) {
 func (e *Engine) outdatedShown(machineID string) *MachineOutdated {
 	o := e.conn(machineID).outdatedState()
 	if o != nil && o.SelfUpdate && otherCPU(o.Arch) {
-		if _, err := e.machineReleaseState(o.Arch); err != nil {
+		if err := e.machineReleaseError(o.Arch); err != nil {
 			o.Reason = clip(err.Error(), 300)
 		}
 	}
 	return o
 }
 
-// machineReleaseState: the release for arch is here; err is why the last download failed.
-func (e *Engine) machineReleaseState(arch string) (ready bool, err error) {
+// machineReleaseError is why the last download for arch failed (nil: it didn't, or one is under way).
+func (e *Engine) machineReleaseError(arch string) error {
 	e.releases.mu.Lock()
 	defer e.releases.mu.Unlock()
 	j := e.releases.jobs[arch]
 	if j == nil {
-		return false, nil
+		return nil
 	}
 	select {
 	case <-j.done:
-		return j.err == nil, j.err
+		return j.err
 	default:
-		return false, nil
+		return nil
 	}
 }
 
@@ -189,23 +210,25 @@ func machineBehind(info store.MachineInfo) bool {
 }
 
 // updateBehind gets the release for a machine that was taken as it is (machineBehind), then has
-// it say hello again, which is refused now, so it updates. It keeps working until then, also when
-// the release can't be downloaded. Another hello (greeting) ends it.
-func (e *Engine) updateBehind(machineID, arch string, greeting int64) {
+// it say hello again, which is refused, so it updates. It keeps working until then, also when
+// the release can't be downloaded. Its next hello (greeted closes) ends this.
+func (e *Engine) updateBehind(machineID, arch string, greeted <-chan struct{}) {
 	c := e.conn(machineID)
 	e.goBG(func() {
 		for {
 			_, err := e.MachineRelease(e.bgCtx, arch)
 			if err == nil {
-				c.askHello(greeting)
+				c.askHello(greeted)
 				return
 			}
 			select {
 			case <-e.bgCtx.Done():
 				return
+			case <-greeted:
+				return
 			case <-time.After(releaseRetry):
 			}
-			if v, ok := e.machineConns.Load(machineID); !ok || v != c || !c.greetedAs(greeting) {
+			if v, ok := e.machineConns.Load(machineID); !ok || v != c { // (removed)
 				return
 			}
 		}
@@ -221,31 +244,36 @@ func (e *Engine) RefusedMachineCPU(machineID string) string {
 	return ""
 }
 
-// askHello has the machine's next poll refused, so it says hello again, unless it has since
-// greeting.
-func (c *machineConn) askHello(greeting int64) {
+// askHello has a poll of the machine refused (mustHello), so it says hello again, unless it has
+// since (greeted is closed).
+func (c *machineConn) askHello(greeted <-chan struct{}) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.greeting != greeting {
+	if c.greeted != greeted {
 		return
 	}
-	c.rehello = true
+	c.update = time.Now()
 	select {
 	case c.notify <- struct{}{}:
 	default:
 	}
 }
 
-// mustHello: refuse this poll. Not while work is on its way there: the update restarts the agent,
-// which would fail it.
-func (c *machineConn) mustHello() bool {
+// mustHello: refuse this poll, and the hello after it (updating). Not while work is on its way
+// there, which the update's restart would fail, nor for releaseBusyMax while its chats are mid-turn.
+func (c *machineConn) mustHello(busy bool) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.rehello && len(c.queue) == 0 && len(c.inflight) == 0 && len(c.waiters) == 0
+	if c.update.IsZero() || len(c.queue) > 0 || len(c.inflight) > 0 || len(c.waiters) > 0 || busy && time.Since(c.update) < releaseBusyMax {
+		return false
+	}
+	c.updating = true
+	return true
 }
 
-func (c *machineConn) greetedAs(greeting int64) bool {
+// toUpdate: its poll was refused for its update, so its hello is too.
+func (c *machineConn) toUpdate() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.greeting == greeting
+	return c.updating
 }

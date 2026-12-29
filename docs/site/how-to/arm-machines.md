@@ -130,10 +130,13 @@ itself needs no access to GitHub for this.
 - **Machines set up earlier follow too.** The part that changed is in the server, so there is no
   last update by hand: update the server to the first release with this and they come along.
 - **While the server downloads it**, the machine keeps running chats if the update left the chat
-  runner and the machine protocol alone. Otherwise it shows "updating itself" and takes no chats
+  runner and the machine protocol alone. Once the download is there, the update waits for the chats
+  to end their turns, 30 minutes at most; running chats carry on after it. Otherwise it shows "updating itself" and takes no chats
   until it's done.
-- **If the server can't download it**, **Settings → Machines** says why. The server tries again when
-  the machine asks, every 5 minutes.
+- **If the server can't download it**, **Settings → Machines** says why. The server tries again
+  every 5 minutes, or every 15 for a machine that keeps running chats meanwhile.
+- **It stays on "updating itself"**: the machine couldn't put the update in place. Its log says why:
+  `journalctl --user -u switchboard-machine` on the machine.
 
 **A server that runs a development build** has no release to download, so its machine says "update it
 by hand" when an update changes the runner or the protocol. In a checkout of the server's own

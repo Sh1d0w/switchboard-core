@@ -205,8 +205,8 @@ command to run on a signing device.
   changes, such a machine stays outdated ("update it by hand", with the build and CPU it runs
   and the reason) and runs no chats until you copy a `swbctl` built from the server's commit
   into its `~/.local/bin` and restart `switchboard-machine`. A machine **newer than the server**
-  (the server went back to an older release) never goes back on its own: update the server. The server keeps this state in memory, from
-  the machine's refused hellos (one every 5 minutes): after 15 minutes without one (switched
+  (the server went back to an older release) never goes back on its own: update the server. The
+  server keeps this state in memory, from the machine's refused hellos (one every 5 minutes): after 15 minutes without one (switched
   off, gone) it shows **offline** again, and after a restart of the server it is outdated again
   from its next hello.
 - **Keys never leave the control plane.** A machine forwards each chat's model calls to the

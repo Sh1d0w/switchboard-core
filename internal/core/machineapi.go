@@ -276,10 +276,8 @@ func (e *Engine) MachineAPI() http.Handler {
 		other := otherCPU(req.Info.Arch)
 		fits := req.Info.Version == Version && (other || SameBuild(req.Info.Build))
 		behind := fits && machineBehind(req.Info)
-		if behind {
-			if ready, _ := e.machineReleaseState(req.Info.Arch); ready {
-				fits = false
-			}
+		if behind && e.conn(m.ID).toUpdate() {
+			fits = false
 		}
 		// One nearing expiry (or in the grace) is told to rotate, so it does before its token
 		// dies rather than after. One on the token its rotation replaced (its answer was
@@ -314,9 +312,9 @@ func (e *Engine) MachineAPI() http.Handler {
 		e.dockerSeen.Delete(m.ID) // (what it said now is newer)
 		_ = e.st.MachineSeen(m.ID, req.Info)
 		e.registryHello(m.ID) // (a new agent process holds no registry logins: its polls say what it holds)
-		wasLeaving, greeting := e.conn(m.ID).hello(clip(req.Boot, 64))
+		wasLeaving, greeted := e.conn(m.ID).hello(clip(req.Boot, 64))
 		if behind {
-			e.updateBehind(m.ID, req.Info.Arch, greeting)
+			e.updateBehind(m.ID, req.Info.Arch, greeted)
 		}
 		if wasLeaving {
 			// back from a stop or restart it said. A quick one never read as gone quiet
@@ -519,7 +517,7 @@ func (e *Engine) MachineAPI() http.Handler {
 		deadline := time.NewTimer(pollWait)
 		defer deadline.Stop()
 		for {
-			if c.mustHello() {
+			if c.mustHello(req.Busy != nil && len(*req.Busy) > 0) {
 				http.Error(w, "an update for this machine is ready: say hello again", http.StatusConflict)
 				return
 			}

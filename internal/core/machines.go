@@ -145,20 +145,19 @@ type machineConn struct {
 	leaving  bool      // that process said it's stopping (POST /machine/v1/bye): offline until a hello
 	shown    bool      // online as the apps last heard
 	outdated *MachineOutdated
-	refused  time.Time // its last refused hello (outdated expires outdatedFor after it)
-	greeting int64     // counts its accepted hellos
-	rehello  bool      // its polls are refused until it says hello again (askHello)
+	refused  time.Time     // its last refused hello (outdated expires outdatedFor after it)
+	greeted  chan struct{} // closed by its next accepted hello
+	update   time.Time     // since when its update waits for it to be idle (askHello)
+	updating bool          // it was told to say hello again, to update (mustHello)
 }
 
 // MachineOutdated: the machine said hello with another build or runner than this control
-// plane's, and was told to update itself (409). SelfUpdate is false for a machine on another
-// CPU when this build has no release to get its swbctl from, or an older one than it runs
-// (machinerelease.go): someone has to update it by hand. Reason says why, or why the last download of its swbctl failed (it asks
-// again every 5 minutes). Cleared
-// by its next hello that fits, and outdatedFor after its last refused hello (a machine that
-// can't update itself says hello again every 5 minutes: one silent for longer is gone, and is
-// shown offline again). Kept in memory only: after a restart of the control plane, the next
-// refused hello records it again.
+// plane's, and was told to update itself (409). SelfUpdate is false for a machine on another CPU
+// that can't (cantFollow): someone updates it by hand. Reason says why, or why the last download
+// of its swbctl failed. Cleared by its next hello that fits, and outdatedFor after its last
+// refused one (a machine that can't update itself says hello again every 5 minutes: one silent
+// for longer is gone, and is shown offline again). Kept in memory only: after a restart of the
+// control plane, the next refused hello records it again.
 type MachineOutdated struct {
 	Build      string `json:"build"` // what it runs (core.Build, or core.Version without one)
 	Arch       string `json:"arch"`  // its CPU
@@ -249,16 +248,18 @@ func (c *machineConn) bootedLocked(boot string) {
 }
 
 // hello records the agent process saying hello (booted) and ends a goodbye's offline, saying
-// whether there was one. One step: a goodbye can't fall between the two. greeting is this
-// hello's number.
-func (c *machineConn) hello(boot string) (wasLeaving bool, greeting int64) {
+// whether there was one. One step: a goodbye can't fall between the two. greeted closes at
+// its next hello.
+func (c *machineConn) hello(boot string) (wasLeaving bool, greeted <-chan struct{}) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.bootedLocked(boot)
 	wasLeaving, c.leaving = c.leaving, false
-	c.greeting++
-	c.rehello = false
-	return wasLeaving, c.greeting
+	if c.greeted != nil {
+		close(c.greeted)
+	}
+	c.greeted, c.update, c.updating = make(chan struct{}), time.Time{}, false
+	return wasLeaving, c.greeted
 }
 
 // bye records the agent process saying it's stopping (a service stop or restart): offline at

@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
@@ -33,6 +34,7 @@ type otherCPUPool struct {
 	arch, bin string       // the machine's CPU, and release 1.1.0's swbctl for it
 	down      atomic.Bool  // GitHub answers 500
 	downloads atomic.Int32 // of the binary
+	asked     atomic.Int32 // requests to GitHub
 }
 
 func newOtherCPUPool(t *testing.T, build string) *otherCPUPool {
@@ -47,6 +49,7 @@ func newOtherCPUPool(t *testing.T, build string) *otherCPUPool {
 		release.BinaryAsset(p.arch), hex.EncodeToString(sum[:]), len(p.bin)))
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, manifest))
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		p.asked.Add(1)
 		if p.down.Load() {
 			http.Error(w, "down", 500)
 			return
@@ -65,6 +68,7 @@ func newOtherCPUPool(t *testing.T, build string) *otherCPUPool {
 	}))
 	t.Cleanup(gh.Close)
 	t.Setenv(release.TestURLEnv, gh.URL)
+	t.Cleanup(core.SetReleaseBackoffForTest(0))
 	old := core.Build
 	core.Build = build
 	t.Cleanup(func() { core.Build = old })
@@ -154,7 +158,7 @@ func TestOtherCPUMachineIsServedItsOwnBinary(t *testing.T) {
 }
 
 // One that still fits keeps working while its update is downloaded, then is told to say hello
-// again (its poll is refused) and updates. A newer one is left alone.
+// again (its poll is refused, once no chat is mid-turn) and updates. A newer one is left alone.
 func TestOtherCPUMachineThatFitsUpdatesWhenReady(t *testing.T) {
 	p := newOtherCPUPool(t, "1.1.0")
 	if w := p.hello(core.Version, "1.2.0"); w.Code != 200 {
@@ -168,6 +172,13 @@ func TestOtherCPUMachineThatFitsUpdatesWhenReady(t *testing.T) {
 	}
 	if w := p.hello(core.Version, "1.0.0"); w.Code != 200 {
 		t.Fatalf("an older build, before its update is here: %d %s", w.Code, w.Body)
+	}
+	if _, err := p.e.MachineRelease(t.Context(), p.arch); err != nil {
+		t.Fatal(err)
+	}
+	// a reconnect doesn't end its work: only its refused poll does
+	if w := p.hello(core.Version, "1.0.0"); w.Code != 200 {
+		t.Fatalf("a hello of its own: %d %s", w.Code, w.Body)
 	}
 	// (polls carry its commands until none is on its way, then one is refused)
 	var acked []string
@@ -217,6 +228,13 @@ func TestOtherCPUReleaseCantBeDownloaded(t *testing.T) {
 		t.Fatalf("one that still fits is kept waiting: %d %s", w.Code, w.Body)
 	}
 	p.hello("an-older-runner", "1.0.0")
+	_, _ = p.e.MachineRelease(t.Context(), p.arch) // (a try that hello may have begun has ended)
+	restore := core.SetReleaseBackoffForTest(time.Hour)
+	n := p.asked.Load()
+	if w := p.send("GET", "/machine/v1/binary", ""); w.Code != 503 || !strings.Contains(w.Body.String(), "HTTP 500") || p.asked.Load() != n {
+		t.Fatalf("asked GitHub again at once (%d requests): %d %s", p.asked.Load()-n, w.Code, w.Body)
+	}
+	restore()
 	p.down.Store(false)
 	// (a try begun while it was down may still be ending)
 	for i := 0; ; i++ {
@@ -231,7 +249,7 @@ func TestOtherCPUReleaseCantBeDownloaded(t *testing.T) {
 }
 
 // One newer than the server that doesn't fit it (the server went back) never takes the server's
-// older release: updated by hand, and nothing is downloaded for it.
+// older release: updated by hand, and its hello starts no download.
 func TestOtherCPUMachineNewerThanTheServer(t *testing.T) {
 	p := newOtherCPUPool(t, "1.1.0")
 	if w := p.hello("a-newer-runner", "1.2.0"); w.Code != 409 || !strings.Contains(w.Body.String(), "update it by hand: it runs a newer release than the server (1.1.0)") {

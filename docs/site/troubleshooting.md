@@ -291,6 +291,10 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 - **`Machines in the pool are x86-64 for now`** (or `Switchboard machines are Linux x86-64 for now`): the setup and the
   installer take x86-64 only. An arm64 Linux machine is set up by hand: [Add an arm64 machine](how-to/arm-machines.md).
 
+- **A machine stays on "updating itself"**: it couldn't put the server's version in place (its folder isn't writable, the
+  signature doesn't check out). Its log says why: `journalctl --user -u switchboard-machine` on the machine. It tries again
+  every 5 minutes.
+
 - **`pulling the image from the control plane: …`** (a chat on a machine doesn't start): the machine pulls each chat's
   image from the server's image registry. Check that the machine reaches the server (it's online in **Settings →
   Machines**), that the server has disk space left (the registry is in `~/.local/share/switchboard/registry`), and that
