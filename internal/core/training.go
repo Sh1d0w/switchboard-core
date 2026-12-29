@@ -91,7 +91,7 @@ type TrainingStats struct {
 
 var dropOrder = []string{
 	"internal_excluded", "not_this_chat", "held_note", "queued_dropped",
-	"compacted_turn", "attachment_turn", "tool_turn", "no_response", "bad_stop_reason",
+	"superseded_prompt", "compacted_turn", "attachment_turn", "tool_turn", "no_response", "bad_stop_reason",
 	"missing_run_finished", "empty_text", "tool_call_text", "model_excluded",
 	"prompt_too_short", "prompt_too_long", "response_too_short",
 	"response_too_long", "secret_survived", "exact_duplicate", "near_duplicate",
@@ -123,11 +123,13 @@ func tokenHist(t int) string {
 // ---- redaction ----
 
 var (
-	rePrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----`)
+	rePrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|.*)`)
 	reBearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{8,}`)
-	reAssignment = regexp.MustCompile(`(?i)\b(api[_-]?key|secret|password|passwd|token|access[_-]?key|auth[_-]?token|client[_-]?secret)(["']?\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"']{4,})`)
-	reKeyShapes  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|ghr_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
-	reHomePath   = regexp.MustCompile(`(?i)(?:/home|/Users|/root)/[^\s"'` + "`" + `<>]+|C:\\Users\\[^\s"'` + "`" + `<>]+|\$HOME(?:/[^\s"'` + "`" + `<>]*)?`)
+	reAuth       = regexp.MustCompile(`(?i)\b(authorization["']?\s*[:=]\s*["']?(?:basic|token|bot|digest)\s+)([^\s"',;]{4,})`)
+	reURLPass    = regexp.MustCompile(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s/@]+)@`)
+	reAssignment = regexp.MustCompile(`(?i)\b([a-z0-9_.\-]*(?:password|passwd|passphrase|secret|token|(?:api|access|private|secret|signing|encryption)[_-]?key))(["']?\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|[^\s"']+)`)
+	reKeyShapes  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|SBO-[0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3}|(?:sbd_|sbm_)[0-9a-f]{64}|(?i:sbvk1-)[A-Z2-7]{5}(?:-[A-Z2-7]{5}){10}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
+	reHomePath   = regexp.MustCompile(`(?i)(?:/home|/Users|/root)/[^\s"'` + "`" + `<>]+|C:[\\/]Users[\\/][^\s"'` + "`" + `<>]+|\$HOME(?:/[^\s"'` + "`" + `<>]*)?`)
 	reUUID       = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
 	// store.NewID: a prefix plus 10 lowercase hex digits (threads: bare "t").
 	reInternalID    = regexp.MustCompile(`\b(?:ap|ar|ba|cn|fi|ib|mc|ms|ng|op|opp|pj|ps|pv|rc|rr|rv|sc|tm)_[0-9a-f]{10}\b|\b(?:t|cf|dev)[0-9a-f]{10}\b`)
@@ -140,6 +142,8 @@ var (
 func redactText(s string) string {
 	s = rePrivateKey.ReplaceAllString(s, "<SECRET>")
 	s = reBearer.ReplaceAllString(s, "Bearer <SECRET>")
+	s = reAuth.ReplaceAllString(s, `${1}<SECRET>`)
+	s = reURLPass.ReplaceAllString(s, `${1}<SECRET>@`)
 	s = reAssignment.ReplaceAllString(s, `${1}${2}"<SECRET>"`)
 	s = reKeyShapes.ReplaceAllString(s, "<SECRET>")
 	s = reHomePath.ReplaceAllString(s, "<PATH>")
@@ -162,6 +166,16 @@ func secretSurvives(s string) bool {
 	for _, m := range reBearer.FindAllStringSubmatch(s, -1) {
 		fields := strings.Fields(m[0])
 		if len(fields) > 1 && !isPlaceholder(fields[len(fields)-1]) {
+			return true
+		}
+	}
+	for _, m := range reAuth.FindAllStringSubmatch(s, -1) {
+		if len(m) > 2 && !isPlaceholder(strings.Trim(m[2], `"'`)) {
+			return true
+		}
+	}
+	for _, m := range reURLPass.FindAllStringSubmatch(s, -1) {
+		if len(m) > 2 && !isPlaceholder(m[2]) {
 			return true
 		}
 	}
@@ -421,69 +435,81 @@ func jaccard(a, b map[string]struct{}) float64 {
 	return float64(inter) / float64(len(a)+len(b)-inter)
 }
 
-func filterExamples(cands []trainingExample, opts TrainingOptions, dropped map[string]int) []trainingExample {
-	seenExact := map[string]struct{}{}
-	var kept []trainingExample
-	var keptShingles []map[string]struct{}
-	for _, ex := range cands {
-		prompt, resp := ex.Messages[0].Content, ex.Messages[1].Content
-		if strings.TrimSpace(prompt) == "" || strings.TrimSpace(resp) == "" {
-			dropped["empty_text"]++
-			continue
-		}
-		// a tool call written as text ends end_turn without a tool_call event (textcall.go)
-		if isToolCallJSON(prompt) || isToolCallJSON(resp) {
-			dropped["tool_call_text"]++
-			continue
-		}
-		prompt, resp = redactText(prompt), redactText(resp)
-		if secretSurvives(prompt) || secretSurvives(resp) {
-			dropped["secret_survived"]++
-			continue
-		}
-		ex.Messages[0].Content, ex.Messages[1].Content = prompt, resp
-		ex.promptTok, ex.respTok = trainingTokens(prompt), trainingTokens(resp)
-		if opts.IncludeModels != nil && !modelInList(opts.IncludeModels, ex.Source.Model) {
-			dropped["model_excluded"]++
-			continue
-		}
-		if modelInList(opts.ExcludeModels, ex.Source.Model) {
-			dropped["model_excluded"]++
-			continue
-		}
-		switch {
-		case ex.promptTok < opts.MinPromptTokens:
-			dropped["prompt_too_short"]++
-		case ex.promptTok > opts.MaxPromptTokens:
-			dropped["prompt_too_long"]++
-		case ex.respTok < opts.MinRespTokens:
-			dropped["response_too_short"]++
-		case ex.respTok > opts.MaxRespTokens:
-			dropped["response_too_long"]++
-		default:
-			key := normalizeText(prompt) + "\x00" + normalizeText(resp)
-			if _, dup := seenExact[key]; dup {
-				dropped["exact_duplicate"]++
-				continue
-			}
-			sh := wordShingles(prompt, 5)
-			dup := false
-			for _, prev := range keptShingles {
-				if jaccard(sh, prev) >= 0.9 {
-					dup = true
-					break
-				}
-			}
-			if dup {
-				dropped["near_duplicate"]++
-				continue
-			}
-			seenExact[key] = struct{}{}
-			keptShingles = append(keptShingles, sh)
-			kept = append(kept, ex)
-		}
+// exampleFilter keeps the dataset-wide dedup state, so chats can be filtered as
+// they are read instead of holding every chat's candidates at once.
+type exampleFilter struct {
+	opts        TrainingOptions
+	dropped     map[string]int
+	seenExact   map[string]struct{}
+	keptShingle []map[string]struct{}
+	kept        []trainingExample
+}
+
+func newExampleFilter(opts TrainingOptions, dropped map[string]int) *exampleFilter {
+	return &exampleFilter{opts: opts, dropped: dropped, seenExact: map[string]struct{}{}}
+}
+
+func (f *exampleFilter) add(ex trainingExample) {
+	opts, dropped := f.opts, f.dropped
+	prompt, resp := ex.Messages[0].Content, ex.Messages[1].Content
+	if strings.TrimSpace(prompt) == "" || strings.TrimSpace(resp) == "" {
+		dropped["empty_text"]++
+		return
 	}
-	return kept
+	// a tool call written as text ends end_turn without a tool_call event (textcall.go)
+	if isToolCallJSON(prompt) || isToolCallJSON(resp) {
+		dropped["tool_call_text"]++
+		return
+	}
+	prompt, resp = redactText(prompt), redactText(resp)
+	if secretSurvives(prompt) || secretSurvives(resp) {
+		dropped["secret_survived"]++
+		return
+	}
+	ex.Messages[0].Content, ex.Messages[1].Content = prompt, resp
+	ex.promptTok, ex.respTok = trainingTokens(prompt), trainingTokens(resp)
+	if opts.IncludeModels != nil && !modelInList(opts.IncludeModels, ex.Source.Model) {
+		dropped["model_excluded"]++
+		return
+	}
+	if modelInList(opts.ExcludeModels, ex.Source.Model) {
+		dropped["model_excluded"]++
+		return
+	}
+	switch {
+	case ex.promptTok < opts.MinPromptTokens:
+		dropped["prompt_too_short"]++
+	case ex.promptTok > opts.MaxPromptTokens:
+		dropped["prompt_too_long"]++
+	case ex.respTok < opts.MinRespTokens:
+		dropped["response_too_short"]++
+	case ex.respTok > opts.MaxRespTokens:
+		dropped["response_too_long"]++
+	default:
+		key := normalizeText(prompt) + "\x00" + normalizeText(resp)
+		if _, dup := f.seenExact[key]; dup {
+			dropped["exact_duplicate"]++
+			return
+		}
+		sh := wordShingles(prompt, 5)
+		for _, prev := range f.keptShingle {
+			if jaccard(sh, prev) >= 0.9 {
+				dropped["near_duplicate"]++
+				return
+			}
+		}
+		f.seenExact[key] = struct{}{}
+		f.keptShingle = append(f.keptShingle, sh)
+		f.kept = append(f.kept, ex)
+	}
+}
+
+func filterExamples(cands []trainingExample, opts TrainingOptions, dropped map[string]int) []trainingExample {
+	f := newExampleFilter(opts, dropped)
+	for _, ex := range cands {
+		f.add(ex)
+	}
+	return f.kept
 }
 
 func modelInList(xs []string, v string) bool {
@@ -705,18 +731,26 @@ func ValidateTrainingDataset(train, eval []byte) error {
 	return validate(eval, "eval")
 }
 
-func isToolCallJSON(s string) bool {
-	if _, ok := textToolCall(s); ok {
-		return true
+// stripFence unwraps a reply that is only a Markdown code fence (single- or
+// multi-line, with or without a language tag).
+func stripFence(s string) string {
+	rest, ok := strings.CutPrefix(s, "```")
+	if !ok {
+		return s
 	}
-	t := strings.TrimSpace(s)
-	if !strings.HasPrefix(t, "{") {
-		return false
+	if i := strings.IndexByte(rest, '\n'); i >= 0 {
+		rest = rest[i+1:]
+	} else if i := strings.IndexAny(rest, "{["); i >= 0 {
+		rest = rest[i:]
 	}
-	var v map[string]any
-	if json.Unmarshal([]byte(t), &v) != nil {
-		return false
+	rest = strings.TrimSpace(rest)
+	if strings.HasSuffix(rest, "```") {
+		rest = strings.TrimSpace(strings.TrimSuffix(rest, "```"))
 	}
+	return rest
+}
+
+func isToolCallObject(v map[string]any) bool {
 	_, hasName := v["name"]
 	_, hasArgs := v["args"]
 	_, hasInput := v["input"]
@@ -737,4 +771,31 @@ func isToolCallJSON(s string) bool {
 		}
 	}
 	return false
+}
+
+func isToolCallJSON(s string) bool {
+	t := stripFence(strings.TrimSpace(s))
+	if _, ok := textToolCall(t); ok {
+		return true
+	}
+	if strings.HasPrefix(t, "[") {
+		var arr []any
+		if json.Unmarshal([]byte(t), &arr) != nil {
+			return false
+		}
+		for _, c := range arr {
+			if v, ok := c.(map[string]any); ok && isToolCallObject(v) {
+				return true
+			}
+		}
+		return false
+	}
+	if !strings.HasPrefix(t, "{") {
+		return false
+	}
+	var v map[string]any
+	if json.Unmarshal([]byte(t), &v) != nil {
+		return false
+	}
+	return isToolCallObject(v)
 }

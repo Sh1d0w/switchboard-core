@@ -42,7 +42,7 @@ func (s *Store) ExportChats(f ExportFilter) ([]ExportChat, error) {
 			` OR EXISTS (SELECT 1 FROM usage u WHERE u.thread_id=threads.id AND ` + colIn("u.model_id", f.Models, &args) + `)` +
 			` OR EXISTS (SELECT 1 FROM usage_models u WHERE u.thread_id=threads.id AND ` + colIn("u.model_id", f.Models, &args) + `))`
 	}
-	rows, err := s.db.Query(q+` ORDER BY created`, args...)
+	rows, err := s.db.Query(q+` ORDER BY created, id`, args...)
 	if err != nil {
 		return nil, err
 	}

@@ -318,12 +318,21 @@ func TestExportTrainingDataset(t *testing.T) {
 	if files["training/eval.jsonl"] != "" {
 		t.Errorf("eval holds a turn of the only conversation")
 	}
+	var man core.ExportManifest
+	if err := json.Unmarshal([]byte(files["manifest.json"]), &man); err != nil || man.Training == nil ||
+		man.Training.Train != "training/train.jsonl" || man.Training.Eval != "training/eval.jsonl" || man.Training.Stats != "training/stats.json" {
+		t.Errorf("manifest training: %v %s", err, files["manifest.json"])
+	}
 	for _, qs := range []string{"&training_dataset=0", "&no_training_dataset=1"} {
 		off := download(qs)
 		for name := range off {
 			if strings.HasPrefix(name, "training/") {
 				t.Errorf("%s still wrote %s", qs, name)
 			}
+		}
+		var offMan core.ExportManifest
+		if err := json.Unmarshal([]byte(off["manifest.json"]), &offMan); err != nil || offMan.Training != nil {
+			t.Errorf("%s manifest training: %v %s", qs, err, off["manifest.json"])
 		}
 	}
 	for _, qs := range []string{"eval_frac=2", "eval_frac=NaN", "eval_frac=Inf"} {

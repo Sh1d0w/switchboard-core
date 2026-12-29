@@ -235,6 +235,16 @@ func TestTrainingToolCallTextModelAndSeparatorJoin(t *testing.T) {
 	if kept, dropped := run(evs, entry, opts); len(kept) != 0 || dropped["tool_call_text"] != 1 {
 		t.Fatalf("fenced tool-call text kept: kept %d dropped %v", len(kept), dropped)
 	}
+	inline := "```json " + `{"name":"bash","args":{"command":"ls"}}` + " ```"
+	evs[2] = ev("assistant_text", map[string]any{"text": inline})
+	if kept, dropped := run(evs, entry, opts); len(kept) != 0 || dropped["tool_call_text"] != 1 {
+		t.Fatalf("inline fenced tool-call text kept: kept %d dropped %v", len(kept), dropped)
+	}
+	array := `[{"name":"bash","args":{"command":"ls"}}]`
+	evs[2] = ev("assistant_text", map[string]any{"text": array})
+	if kept, dropped := run(evs, entry, opts); len(kept) != 0 || dropped["tool_call_text"] != 1 {
+		t.Fatalf("array tool-call text kept: kept %d dropped %v", len(kept), dropped)
+	}
 
 	// source.model carries the model name without the internal pv_ provider id,
 	// and include/exclude match either form
@@ -393,6 +403,40 @@ func TestTrainingRedaction(t *testing.T) {
 	}
 	if !secretSurvives("api_key = hunter2value") {
 		t.Errorf("secretSurvives missed a raw assignment")
+	}
+}
+
+func TestTrainingRedactionShapesAndAssignments(t *testing.T) {
+	val := "abcdef" + "123456"
+	cases := []string{
+		"OPENAI_API_KEY=" + val,
+		`{"access_token": "` + val + `"}`,
+		"refresh_token=" + val,
+		"secret_key = " + val,
+		"password=abc",
+		"glpat-" + val,
+		"-----BEGIN OPENSSH PRIVATE KEY-----\nMIIfake\n",
+		"-----BEGIN PGP PRIVATE KEY BLOCK-----\nMIIfake\n-----END PGP PRIVATE KEY BLOCK-----",
+		"Authorization: Basic " + val,
+		"https://user:" + val + "@example.com/path",
+	}
+	for _, in := range cases {
+		if !secretSurvives(in) {
+			t.Errorf("secretSurvives missed %q", in)
+		}
+		out := redactText(in)
+		if !strings.Contains(out, "<SECRET>") {
+			t.Errorf("no placeholder for %q: %q", in, out)
+		}
+		if secretSurvives(out) {
+			t.Errorf("secretSurvives after redaction of %q: %q", in, out)
+		}
+		if strings.Contains(out, val) || strings.Contains(out, "MIIfake") || strings.Contains(out, "password=abc") {
+			t.Errorf("redaction leaked %q: %q", in, out)
+		}
+	}
+	if out := redactText("max_tokens = 5000"); out != "max_tokens = 5000" {
+		t.Errorf("over-redacted a non-secret: %q", out)
 	}
 }
 

@@ -232,8 +232,8 @@ func (e *Engine) writeEvents(w io.Writer, c ExportEntry) error {
 // dataset-wide.
 func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts TrainingOptions, m *ExportManifest) error {
 	st := newStats(opts)
-	var cands []trainingExample
 	dropped := map[string]int{}
+	flt := newExampleFilter(opts, dropped)
 	for _, entry := range entries {
 		st.Conversations++
 		var evs []store.Event
@@ -250,12 +250,14 @@ func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts Train
 			since = page[len(page)-1].ID
 		}
 		chatCands, chatDropped := trainingCandidates(evs, entry, opts, st)
-		cands = append(cands, chatCands...)
 		for k, v := range chatDropped {
 			dropped[k] += v
 		}
+		for _, ex := range chatCands {
+			flt.add(ex)
+		}
 	}
-	kept := filterExamples(cands, opts, dropped)
+	kept := flt.kept
 	train, eval := splitExamples(kept, opts)
 	st.finish(dropped, kept, train, eval)
 	write := func(name string, xs []trainingExample) error {
