@@ -106,7 +106,7 @@ func (e *Engine) Export(w io.Writer, f store.ExportFilter, opts TrainingOptions)
 	}
 	zw := zip.NewWriter(w)
 	m := ExportManifest{Format: ExportFormat, Server: Build, Created: time.Now().UnixMilli(), Filter: f, Chats: []ExportEntry{},
-		Redacted: "Secret values of each project were masked (•••) when the events were recorded; nothing else is removed."}
+		Redacted: "Secret values of each project were masked (•••) when the events were recorded; nothing else is removed from the events.jsonl files. The training dataset, when present, is redacted further (secrets, home paths and internal ids in the text)."}
 	entries := []ExportEntry{}
 	for _, c := range chats {
 		project := names[c.ProjectID]

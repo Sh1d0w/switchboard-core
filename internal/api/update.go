@@ -218,9 +218,11 @@ func (u *updater) info() map[string]any {
 	// merge (pullpreview.go), gated the same way; pull_review: its diff, conversation and
 	// commenting; usage_report: usage over time (GET /usage/report); chat_usage: a
 	// chat's use per model, its agents included (GET /threads/{id}/usage/summary); work: Work cards (work.go);
-	// work_all: GET /work; archived: GET /archived, and a bulk delete that keeps held work.
+	// work_all: GET /work; archived: GET /archived, and a bulk delete that keeps held work;
+	// export_training: GET /export also writes the training dataset (training/); a server
+	// without the key exports the raw events only, and clients gate the mention on it.
 	return map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH,
-		"updatable": can, "restartable": u.restart != nil, "feed": true, "work": true, "log": true, "pull_preview": true, "pull_review": true, "usage_report": true, "chat_usage": true,
+		"updatable": can, "restartable": u.restart != nil, "feed": true, "work": true, "log": true, "pull_preview": true, "pull_review": true, "usage_report": true, "chat_usage": true, "export_training": true,
 		"work_all": true, "archived": true, "update_one_confirm": true} // (the uploads are staging; the POST naming them is confirmed)
 }
 
