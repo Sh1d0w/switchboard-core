@@ -39,7 +39,7 @@ BASE=https://raw.githubusercontent.com/Sh1d0w/switchboard-core/$REF/scripts/macb
 curl -fsSLO "$BASE/lima.yaml" && curl -fsSLO "$BASE/hand-install.sh"
 limactl create -y --name=switchboard --memory=8 lima.yaml
 limactl start switchboard
-limactl copy hand-install.sh switchboard:
+limactl copy hand-install.sh switchboard:hand-install.sh
 ```
 
 - [ ] `limactl shell switchboard uname -m` says `aarch64`
@@ -120,7 +120,7 @@ server's version and keeps the token.
 
 If the server runs a development build, there is no release to download. Build one from the
 server's commit (`make dist ARCH=arm64`), copy it in with
-`limactl copy dist/swbctl-linux-arm64 switchboard:`, and add `--binary ~/swbctl-linux-arm64`.
+`limactl copy dist/swbctl-linux-arm64 switchboard:swbctl-linux-arm64`, and add `--binary ~/swbctl-linux-arm64`.
 
 ## Take it away again
 
