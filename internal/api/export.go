@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"slices"
 	"strconv"
@@ -59,14 +60,15 @@ func trainingOptions(r *http.Request) (core.TrainingOptions, error) {
 	} else if v {
 		opts.Enabled = false
 	}
-	if v, err := boolParam("training_dataset", true); err != nil {
+	// default to the current state, so no_training_dataset is not overwritten
+	if v, err := boolParam("training_dataset", opts.Enabled); err != nil {
 		return opts, err
 	} else {
 		opts.Enabled = v
 	}
 	if v := q.Get("eval_frac"); v != "" {
 		f, err := strconv.ParseFloat(v, 64)
-		if err != nil || f < 0 || f >= 1 {
+		if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f < 0 || f >= 1 {
 			return opts, fmt.Errorf("eval_frac: want a number in [0, 1)")
 		}
 		opts.EvalFrac = f

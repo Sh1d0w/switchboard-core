@@ -90,9 +90,9 @@ type exportChat struct {
 const exportPageSize = 5000
 
 // Export writes the chats the filter picks as a zip to w. Nothing is buffered beyond one
-// chat's page of events (the training dataset reads each chat a second time, one page at
-// a time, and holds only its surviving examples); an error after the first byte leaves
-// the zip unfinished.
+// chat's page of events (the training dataset reads each chat a second time and holds one
+// chat's events at a time, plus its surviving examples); an error after the first byte
+// leaves the zip unfinished.
 func (e *Engine) Export(w io.Writer, f store.ExportFilter, opts TrainingOptions) error {
 	chats, err := e.st.ExportChats(f)
 	if err != nil {
@@ -226,11 +226,13 @@ func (e *Engine) writeEvents(w io.Writer, c ExportEntry) error {
 }
 
 // writeTraining builds the training dataset from the exported chats' stored
-// events (a second read, one page at a time) and writes training/train.jsonl,
-// training/eval.jsonl and training/stats.json into the zip.
+// events (a second read per chat, holding one chat's events at a time) and
+// writes training/train.jsonl, training/eval.jsonl and training/stats.json
+// into the zip. Candidates from every chat are filtered together, so dedup is
+// dataset-wide.
 func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts TrainingOptions, m *ExportManifest) error {
 	st := newStats(opts)
-	var kept []trainingExample
+	var cands []trainingExample
 	dropped := map[string]int{}
 	for _, entry := range entries {
 		st.Conversations++
@@ -247,12 +249,13 @@ func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts Train
 			}
 			since = page[len(page)-1].ID
 		}
-		chatKept, chatDropped := BuildTrainingDataset(evs, entry, opts, st)
-		kept = append(kept, chatKept...)
+		chatCands, chatDropped := trainingCandidates(evs, entry, opts, st)
+		cands = append(cands, chatCands...)
 		for k, v := range chatDropped {
 			dropped[k] += v
 		}
 	}
+	kept := filterExamples(cands, opts, dropped)
 	train, eval := splitExamples(kept, opts)
 	st.finish(dropped, kept, train, eval)
 	write := func(name string, xs []trainingExample) error {

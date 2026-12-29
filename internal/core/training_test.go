@@ -31,7 +31,8 @@ func ev(typ string, payload map[string]any) store.Event {
 
 func run(evs []store.Event, entry ExportEntry, opts TrainingOptions) ([]trainingExample, map[string]int) {
 	st := newStats(opts)
-	return BuildTrainingDataset(evs, entry, opts, st)
+	cands, dropped := trainingCandidates(evs, entry, opts, st)
+	return filterExamples(cands, opts, dropped), dropped
 }
 
 func TestTrainingChunkJoiningAndExclusions(t *testing.T) {
@@ -70,13 +71,13 @@ func TestTrainingIncompleteTurnsDropped(t *testing.T) {
 		evs  []store.Event
 		want string
 	}{
-		{"error", []store.Event{
+		{"error then error stop", []store.Event{
 			ev("user_message", map[string]any{"text": words("p", 30)}),
 			ev("run_started", map[string]any{}),
 			ev("error", map[string]any{"message": "boom"}),
 			ev("assistant_text", map[string]any{"text": words("r", 30)}),
-			ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
-		}, "error_in_turn"},
+			ev("run_finished", map[string]any{"stop_reason": "error"}),
+		}, "bad_stop_reason"},
 		{"cancelled", []store.Event{
 			ev("user_message", map[string]any{"text": words("p", 30)}),
 			ev("run_started", map[string]any{}),
@@ -121,6 +122,39 @@ func TestTrainingIncompleteTurnsDropped(t *testing.T) {
 	}
 }
 
+func TestTrainingRecoverableErrorAndQueuedMessage(t *testing.T) {
+	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
+	opts := DefaultTrainingOptions()
+	// an error event for a recoverable tool outcome does not taint a turn
+	// that still finishes end_turn (stop_reason is the clean-completion test)
+	evs := []store.Event{
+		ev("user_message", map[string]any{"text": words("p", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("error", map[string]any{"message": "tool timed out, retrying"}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, _ := run(evs, entry, opts); len(kept) != 1 {
+		t.Fatalf("recoverable error dropped a complete turn: %+v", kept)
+	}
+	// a message queued while the turn runs must not steal its reply
+	evs = []store.Event{
+		ev("user_message", map[string]any{"text": words("first", 30)}),
+		ev("run_started", map[string]any{}),
+		ev("user_message", map[string]any{"text": words("queued", 30), "queued": true}),
+		ev("assistant_text", map[string]any{"text": words("replyone", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": words("replytwo", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	kept, _ := run(evs, entry, opts)
+	if len(kept) != 1 || !strings.HasPrefix(kept[0].Messages[0].Content, "first") ||
+		!strings.HasPrefix(kept[0].Messages[1].Content, "replyone") {
+		t.Fatalf("queued message mispaired the turn: %+v", kept)
+	}
+}
+
 func TestTrainingInternalMessages(t *testing.T) {
 	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
 	evs := []store.Event{
@@ -141,10 +175,13 @@ func TestTrainingInternalMessages(t *testing.T) {
 }
 
 func TestTrainingRedaction(t *testing.T) {
-	fakeKey := "sk-" + "test1234" // (assembled and low-entropy: a literal fake key trips the secret scan)
-	in := "key api_key = \"" + fakeKey + "\" token: abcdefgh1234 Bearer tok-1234567890\n" +
+	// assembled and low-entropy: a literal fake key trips the secret scan
+	fakeKey := "sk-" + "test1234"
+	bareKey := "ghp_" + "testtesttesttesttesttest12"
+	in := "key api_key = \"" + fakeKey + "\" bare " + bareKey + " token: abcdefgh1234 Bearer tok-1234567890\n" +
 		"-----BEGIN RSA PRIVATE KEY-----\nMIIfake\n-----END RSA PRIVATE KEY-----\n" +
-		"file at /home/sb/work/secret.txt and /Users/alice/x and id ch_abcdefgh123456 " +
+		"file at /home/sb/work/secret.txt and /Users/alice/x and ids t387d1c4b6d " +
+		"pv_0123abcd45 pj_89abcdef01 " +
 		"hash 0123456789abcdef0123456789abcdef uuid 123e4567-e89b-12d3-a456-426614174000"
 	out := redactText(in)
 	for _, want := range []string{"<SECRET>", "<PATH>", "<ID>"} {
@@ -152,7 +189,7 @@ func TestTrainingRedaction(t *testing.T) {
 			t.Errorf("redacted text lacks %s: %q", want, out)
 		}
 	}
-	for _, leak := range []string{"sk-live", "abcdefgh1234", "tok-1234567890", "/home/sb", "/Users/alice", "ch_abcdefgh", "0123456789abcdef"} {
+	for _, leak := range []string{"sk-test1234", bareKey, "abcdefgh1234", "tok-1234567890", "/home/sb", "/Users/alice", "t387d1c4b6d", "pv_0123abcd45", "pj_89abcdef01", "0123456789abcdef"} {
 		if strings.Contains(out, leak) {
 			t.Errorf("redaction leaked %q in %q", leak, out)
 		}
@@ -262,6 +299,45 @@ func TestTrainingSplitDeterministicAndDisjoint(t *testing.T) {
 	}
 }
 
+// dedup is dataset-wide: the same prompt in two chats survives only once,
+// so a duplicate can never be split into train and eval
+func TestTrainingDedupAcrossChats(t *testing.T) {
+	opts := DefaultTrainingOptions()
+	one := func(id, prompt, resp string) []trainingExample {
+		st := newStats(opts)
+		cands, _ := trainingCandidates([]store.Event{
+			ev("user_message", map[string]any{"text": prompt}),
+			ev("run_started", map[string]any{}),
+			ev("assistant_text", map[string]any{"text": resp}),
+			ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+		}, ExportEntry{ID: id, Project: "P", ModelID: "m"}, opts, st)
+		return cands
+	}
+	var all []trainingExample
+	for i, id := range []string{"c1", "c2", "c3"} {
+		all = append(all, one(id, words("same", 30), words("ans", 30)+string(rune('0'+i)))...)
+	}
+	if kept := filterExamples(all, opts, map[string]int{}); len(kept) != 1 {
+		t.Fatalf("kept %d, want 1 across chats", len(kept))
+	}
+}
+
+func TestTrainingSplitMixedKindConversationStaysWhole(t *testing.T) {
+	mk := func(kind string) trainingExample {
+		return trainingExample{
+			Messages: []trainingMessage{{Role: "user", Content: words("x"+kind, 30)}, {Role: "assistant", Content: words("y", 30)}},
+			Source:   trainingSource{ConversationID: "mixed", Model: "m", SourceKind: kind},
+			convID:   "mixed", project: "P", promptTok: 30, respTok: 30,
+		}
+	}
+	opts := DefaultTrainingOptions()
+	opts.EvalFrac = 0.5
+	tr, ev := splitExamples([]trainingExample{mk("user_chat"), mk("agent_message")}, opts)
+	if len(tr) != 2 || len(ev) != 0 {
+		t.Fatalf("mixed conversation split: train %d eval %d", len(tr), len(ev))
+	}
+}
+
 func TestValidateTrainingDataset(t *testing.T) {
 	mk := func(conv, prompt, resp string) string {
 		b, _ := json.Marshal(trainingExample{Messages: []trainingMessage{{Role: "user", Content: prompt}, {Role: "assistant", Content: resp}},
@@ -283,5 +359,13 @@ func TestValidateTrainingDataset(t *testing.T) {
 	}
 	if err := ValidateTrainingDataset([]byte("not json\n"), nil); err == nil {
 		t.Fatal("invalid JSON accepted")
+	}
+	base := words("near", 200)
+	alt := strings.Replace(base, "nearx1", "changed1", 1)
+	if err := ValidateTrainingDataset([]byte(mk("c1", base, words("a", 30))), []byte(mk("c2", alt, words("b", 30)))); err == nil {
+		t.Fatal("near-duplicate prompt across files accepted")
+	}
+	if err := ValidateTrainingDataset([]byte(mk("c1", words("p", 30), `{"tool_calls":[{"function":{"name":"bash","arguments":"{}"}}]}`)), nil); err == nil {
+		t.Fatal("OpenAI-style tool_calls accepted")
 	}
 }

@@ -90,7 +90,7 @@ type TrainingStats struct {
 
 var dropOrder = []string{
 	"internal_excluded", "superseded_prompt", "compacted_turn", "no_response",
-	"error_in_turn", "bad_stop_reason", "missing_run_finished", "empty_text",
+	"bad_stop_reason", "missing_run_finished", "empty_text",
 	"model_excluded", "prompt_too_short", "prompt_too_long", "response_too_short",
 	"response_too_long", "secret_survived", "exact_duplicate", "near_duplicate",
 }
@@ -127,7 +127,8 @@ var (
 	reKeyShapes  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|ghp_[A-Za-z0-9]{20,}|gho_[A-Za-z0-9]{20,}|ghu_[A-Za-z0-9]{20,}|ghs_[A-Za-z0-9]{20,}|ghr_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
 	reHomePath   = regexp.MustCompile(`(?i)(?:/home|/Users|/root)/[^\s"'` + "`" + `<>]+|C:\\Users\\[^\s"'` + "`" + `<>]+|\$HOME(?:/[^\s"'` + "`" + `<>]*)?`)
 	reUUID       = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
-	reInternalID = regexp.MustCompile(`\b(?:ch|th|pj|ar|ses|msg|evt|sb|conv|mail|ib|rc)_[A-Za-z0-9_\-]{6,}\b`)
+	// store.NewID: a prefix plus 10 lowercase hex digits (threads: bare "t").
+	reInternalID = regexp.MustCompile(`\b(?:ap|ar|ba|cn|fi|ib|mc|ms|ng|op|opp|pj|ps|pv|rc|rr|rv|sc|tm)_[0-9a-f]{10}\b|\b(?:t|cf|dev)[0-9a-f]{10}\b`)
 	reHexHash    = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
 )
 
@@ -175,14 +176,13 @@ func secretSurvives(s string) bool {
 // ---- reconstruction ----
 
 type pendingTurn struct {
-	prompt   string
-	kind     string // user_chat | agent_message
-	model    string
-	sawError bool
-	sawText  bool
-	started  bool // a run_started has opened its turn
-	compact  bool // a compaction turn: answers "/compact", never a stored prompt
-	parts    []string
+	prompt  string
+	kind    string // user_chat | agent_message
+	model   string
+	sawText bool
+	started bool // a run_started has opened its turn
+	compact bool // a compaction turn: answers "/compact", never a stored prompt
+	parts   []string
 }
 
 // reconstructTurns returns candidate single-turn examples (before filtering)
@@ -207,6 +207,11 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 		case "user_message", "agent_message":
 			if ev.Type == "agent_message" && !opts.IncludeInternal {
 				dropped["internal_excluded"]++
+				continue
+			}
+			if p != nil && p.started && !p.compact {
+				// a message queued while the turn runs (or an internal one
+				// delivered mid-turn): it belongs to a later run, not this one
 				continue
 			}
 			if p != nil && !p.compact {
@@ -247,10 +252,9 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 				p.parts = append(p.parts, str("text"))
 				p.sawText = true
 			}
-		case "error":
-			if p != nil && !p.compact {
-				p.sawError = true
-			}
+		// an "error" event alone does not taint a turn: the server emits them
+		// for recoverable tool outcomes too. The runner's stop_reason is the
+		// clean-completion test (ctl.go), so only run_finished decides.
 		case "run_finished":
 			if p == nil || p.compact {
 				p = nil
@@ -261,8 +265,6 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 				reason = str("reason") // operator turns
 			}
 			switch {
-			case p.sawError:
-				dropped["error_in_turn"]++
 			case !p.sawText:
 				dropped["no_response"]++
 			case reason != "end_turn":
@@ -402,13 +404,22 @@ func modelInList(xs []string, v string) bool {
 // ---- split ----
 
 // splitExamples assigns whole conversations to train/eval, stratified by
-// (source_kind, project). Deterministic: conversations are sorted first and
-// each stratum shuffles with a seed derived from opts.Seed.
+// (source_kind, project). A conversation's stratum is decided once (a mixed
+// conversation goes by its user_chat examples), so it can never land in both
+// splits. Deterministic: conversations are sorted first and each stratum
+// shuffles with a seed derived from opts.Seed.
 func splitExamples(exs []trainingExample, opts TrainingOptions) (train, eval []trainingExample) {
 	type stratumKey struct{ kind, project string }
-	byConv := map[stratumKey]map[string][]trainingExample{}
+	convStratum := map[string]stratumKey{}
 	for _, ex := range exs {
 		k := stratumKey{ex.Source.SourceKind, ex.project}
+		if cur, ok := convStratum[ex.convID]; !ok || (k.kind == "user_chat" && cur.kind != "user_chat") {
+			convStratum[ex.convID] = k
+		}
+	}
+	byConv := map[stratumKey]map[string][]trainingExample{}
+	for _, ex := range exs {
+		k := convStratum[ex.convID]
 		if byConv[k] == nil {
 			byConv[k] = map[string][]trainingExample{}
 		}
@@ -483,9 +494,23 @@ func newStats(opts TrainingOptions) *TrainingStats {
 
 func (s *TrainingStats) finish(dropped map[string]int, kept []trainingExample, train, eval []trainingExample) {
 	s.Dropped = map[string]int{}
+	known := map[string]bool{}
 	for _, k := range dropOrder {
+		known[k] = true
 		if v, ok := dropped[k]; ok && v > 0 {
 			s.Dropped[k] = v
+		}
+	}
+	unknown := []string{}
+	for k := range dropped {
+		if !known[k] {
+			unknown = append(unknown, k)
+		}
+	}
+	sort.Strings(unknown)
+	for _, k := range unknown {
+		if dropped[k] > 0 {
+			s.Dropped[k] = dropped[k]
 		}
 	}
 	s.Surviving = len(kept)
@@ -499,22 +524,19 @@ func (s *TrainingStats) finish(dropped map[string]int, kept []trainingExample, t
 	}
 }
 
-// BuildTrainingDataset runs the whole pipeline over one chat's events (id order)
-// and returns its candidate examples plus drop counts. Callers aggregate.
-func BuildTrainingDataset(evs []store.Event, entry ExportEntry, opts TrainingOptions, st *TrainingStats) ([]trainingExample, map[string]int) {
+// trainingCandidates reconstructs one chat's candidate examples (id order).
+// Filtering runs once over all chats' candidates (writeTraining), so dedup is
+// dataset-wide and a duplicate can never land in both splits.
+func trainingCandidates(evs []store.Event, entry ExportEntry, opts TrainingOptions, st *TrainingStats) ([]trainingExample, map[string]int) {
 	dropped := map[string]int{}
 	st.Events += len(evs)
 	for _, ev := range evs {
 		st.EventCensus[ev.Type]++
-	}
-	for _, ev := range evs {
 		if ev.Type == "user_message" || ev.Type == "agent_message" {
 			st.PromptsSeen++
 		}
 	}
-	cands := reconstructTurns(evs, entry, opts, dropped)
-	kept := filterExamples(cands, opts, dropped)
-	return kept, dropped
+	return reconstructTurns(evs, entry, opts, dropped), dropped
 }
 
 func marshalExample(ex trainingExample) ([]byte, error) {
@@ -531,6 +553,7 @@ func marshalExample(ex trainingExample) ([]byte, error) {
 // conversation. It reports the first problem found.
 func ValidateTrainingDataset(train, eval []byte) error {
 	seenPrompt := map[string]struct{}{}
+	var seenShingles []map[string]struct{}
 	validate := func(data []byte, name string) error {
 		for i, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 			if strings.TrimSpace(line) == "" {
@@ -559,6 +582,13 @@ func ValidateTrainingDataset(train, eval []byte) error {
 				return fmt.Errorf("%s line %d: duplicate prompt", name, i+1)
 			}
 			seenPrompt[key] = struct{}{}
+			sh := wordShingles(ex.Messages[0].Content, 5)
+			for _, prev := range seenShingles {
+				if jaccard(sh, prev) >= 0.9 {
+					return fmt.Errorf("%s line %d: near-duplicate prompt", name, i+1)
+				}
+			}
+			seenShingles = append(seenShingles, sh)
 		}
 		return nil
 	}
@@ -593,5 +623,17 @@ func isToolCallJSON(s string) bool {
 	_, hasName := v["name"]
 	_, hasArgs := v["args"]
 	_, hasInput := v["input"]
-	return (hasName && hasArgs) || v["type"] == "tool_call" || (hasInput && hasName)
+	if (hasName && hasArgs) || v["type"] == "tool_call" || (hasInput && hasName) {
+		return true
+	}
+	if calls, ok := v["tool_calls"].([]any); ok {
+		for _, c := range calls {
+			if fn, ok := c.(map[string]any)["function"].(map[string]any); ok {
+				if _, ok := fn["name"]; ok {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }

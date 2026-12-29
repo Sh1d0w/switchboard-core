@@ -281,7 +281,7 @@ func TestExportTrainingDataset(t *testing.T) {
 	add("run_started", map[string]any{})
 	add("error", map[string]any{"message": "boom"})
 	add("assistant_text", map[string]any{"text": long("badreply")})
-	add("run_finished", map[string]any{"stop_reason": "end_turn"})
+	add("run_finished", map[string]any{"stop_reason": "error"})
 
 	now := time.Now().UnixMilli()
 	download := func(qs string) map[string]string {
@@ -309,7 +309,7 @@ func TestExportTrainingDataset(t *testing.T) {
 	if err := json.Unmarshal([]byte(files["training/stats.json"]), &tst); err != nil {
 		t.Fatal(err)
 	}
-	if tst.Surviving != 4 || tst.Train+tst.Eval != 4 || tst.Dropped["error_in_turn"] != 1 || tst.ByModel["m-good"] != 4 {
+	if tst.Surviving != 4 || tst.Train+tst.Eval != 4 || tst.Dropped["bad_stop_reason"] != 1 || tst.ByModel["m-good"] != 4 {
 		t.Fatalf("stats funnel: %+v", tst)
 	}
 	if err := core.ValidateTrainingDataset([]byte(files["training/train.jsonl"]), []byte(files["training/eval.jsonl"])); err != nil {
@@ -319,14 +319,18 @@ func TestExportTrainingDataset(t *testing.T) {
 	if files["training/eval.jsonl"] != "" {
 		t.Errorf("eval holds a turn of the only conversation")
 	}
-	off := download("&training_dataset=0")
-	for name := range off {
-		if strings.HasPrefix(name, "training/") {
-			t.Errorf("training_dataset=0 still wrote %s", name)
+	for _, qs := range []string{"&training_dataset=0", "&no_training_dataset=1"} {
+		off := download(qs)
+		for name := range off {
+			if strings.HasPrefix(name, "training/") {
+				t.Errorf("%s still wrote %s", qs, name)
+			}
 		}
 	}
-	if code, _ := do(t, h, "GET", "/api/v1/export?from=0&to=999&eval_frac=2", "", ""); code != 400 {
-		t.Errorf("eval_frac=2: %d, want 400", code)
+	for _, qs := range []string{"eval_frac=2", "eval_frac=NaN", "eval_frac=Inf"} {
+		if code, _ := do(t, h, "GET", "/api/v1/export?from=0&to=999&"+qs, "", ""); code != 400 {
+			t.Errorf("%s: %d, want 400", qs, code)
+		}
 	}
 }
 
