@@ -1077,6 +1077,56 @@ func mcpWait(t *testing.T, cond func() bool) {
 	t.Fatal("timed out waiting")
 }
 
+// An approved call is announced as it starts, not when the tool ends: the clients settle the
+// card on it.
+func TestMcpApprovalResolvedBeforeTheCallEnds(t *testing.T) {
+	m := newMcpEnv(t)
+	f := newFakeMCP(t)
+	m.addKeyServer(t, f, "")
+	end := make(chan struct{})
+	var once sync.Once
+	finish := func() { once.Do(func() { close(end) }) }
+	t.Cleanup(finish) // (before the fake server's close, which waits for its calls)
+	f.result = func(fakeCall) any {
+		<-end
+		return map[string]any{"content": []map[string]any{{"type": "text", "text": "ok"}}}
+	}
+	if _, err := m.call(t, "mcp_call", `{"server":"tracker","tool":"create_issue","arguments":{"title":"a"}}`); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := m.e.st.PendingMcpApprovals(m.th.ID)
+	if len(items) != 1 {
+		t.Fatalf("approvals: %d", len(items))
+	}
+	outcomes := func() (got []string) {
+		evs, err := m.e.st.RecentEvents(m.th.ID, []string{"approval_resolved"}, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, ev := range evs {
+			var p map[string]any
+			_ = json.Unmarshal(ev.Payload, &p)
+			if p["id"] != items[0].ID || p["approved"] != true || p["action"] != "mcp_call" || p["tool"] != "create_issue" {
+				t.Errorf("approval_resolved %v", p)
+			}
+			o, has := p["outcome"]
+			got = append(got, fmt.Sprint(has, " ", o))
+		}
+		return got
+	}
+	if err := m.e.AnswerInbox(items[0].ID, "approve"); err != nil {
+		t.Fatal(err)
+	}
+	if got := outcomes(); len(got) != 1 || got[0] != "false <nil>" {
+		t.Fatalf("while the call runs: %v", got)
+	}
+	finish()
+	mcpWait(t, func() bool { return len(outcomes()) == 2 })
+	if got := outcomes(); !has(got, "true done") {
+		t.Errorf("after the call: %v", got)
+	}
+}
+
 func TestMcpDefHashChangeDemotesAndStales(t *testing.T) {
 	m := newMcpEnv(t)
 	f := newFakeMCP(t)

@@ -564,3 +564,27 @@ func TestStopKeepsTheSocket(t *testing.T) {
 		t.Fatalf("the socket after a release: %v", err)
 	}
 }
+
+// Start answers once the server was told that the browser runs: told later, a stop right
+// after could be overtaken by it.
+func TestStartAnswersAfterItsChange(t *testing.T) {
+	m, _, _ := newTestManager(t, debian13)
+	var told, open bool
+	m.cfg.Changed = func(s Status) {
+		if s.State == Running {
+			m.mu.Lock()
+			if !told { // (a later tick says it again)
+				told, open = true, m.webs["c1"].boot != nil
+			}
+			m.mu.Unlock()
+		}
+	}
+	if _, err := m.Start(context.Background(), "c1", "", StartOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !told || !open {
+		t.Fatalf("told that it runs: %v, before Start answered: %v", told, open)
+	}
+}

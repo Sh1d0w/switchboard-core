@@ -1953,7 +1953,7 @@ prefix. Events not listed here aren't printed.
 | `artifact`, `artifacts_deleted` | `▤ artifact ...`, `▤ deleted N artifact(s) ...` |
 | `media` | `▣ attached` with name, type and size; an agent's file in the main chat adds `by <agent id> (<role>)` |
 | `approval` | `? wants to push REPO — swbctl approve ID (or deny)` (or `open a PR for`, or `run:` a command). For a skill: `? wants to save the skill /NAME (description) — read it, then swbctl approve ID (or deny)`, then the skill's text, each line after `│`. For a bootstrap script: `? wants to set|change|remove the bootstrap script (REASON) — read it, then swbctl approve ID (or deny)`, the names of the build secrets it can read, then the diff, each line after `│`. `approval_resolved` for it shows how the build went: `… building the image`, then `saved`, or why it wasn't saved. Invisible and control characters are removed first, so what you read is what's there. For a connected tool's call: `? wants to call SERVER TOOL with ARGS — swbctl approve ID [--always] (or deny)`, the arguments as one line of JSON, at most 300 characters. |
-| `approval_resolved` | `✓ approved` or `✗ declined`; a connected tool's call adds how it ended (`· done`, `· failed`, `· stale`) |
+| `approval_resolved` | `✓ approved` or `✗ declined`; a connected tool's call shows it again as it ends, with how (`· done`, `· failed`), or once with `· stale` |
 | `mcp_call` | `⌁ SERVER · TOOL · N ms`, plus the outcome when it isn't `ok`, and "ran without asking: this automation may" when an automation's switch let it run |
 | `pushed`, `pull_request` | `⇡ pushed BRANCH to REPO URL`, `⇡ pull request #N: URL` (or `merge request` on GitLab) |
 | `question` | `? asks you (ID):` and the question |
