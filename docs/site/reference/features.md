@@ -1561,7 +1561,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** online state and load update while the screen is open.
 - **API / events / tools:** API: `GET /machines`; events: `machines`.
 - **Desktop:** Settings → Machines.
-- **Parity:** Desktop ✅ (Settings → Machines: "updating itself" or "outdated" with the build and CPU it runs; the Dashboard: "updating itself" / "outdated: update it by hand") · Android ◐ · swbctl ✅ (`machine list`: `build`, `outdated`)
+- **Parity:** Desktop ✅ (Settings → Machines: "updating itself" or "outdated" with the build it runs and the server's reason; the sidebar: "updating itself" / "waiting for its update" / "outdated") · Android ✅ (the same) · swbctl ✅ (`machine list`: `build`, `outdated`)
 
 ### MACH-002 · Add a machine
 
