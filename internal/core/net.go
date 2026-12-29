@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core/llm"
+	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
 // Containers run with --network none. Their only ways out are two unix sockets the
@@ -636,6 +637,10 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	m, err := g.e.st.Model(t.ModelID)
 	if err != nil {
+		if strings.HasPrefix(t.ModelID, store.ChatGPTPlanID+"/") {
+			g.e.refusePlan(w, t.ID, planStopSignIn(planDisconnected, ""))
+			return
+		}
 		http.Error(w, "chat has no model selected", http.StatusBadGateway)
 		return
 	}

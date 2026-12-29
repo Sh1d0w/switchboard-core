@@ -97,7 +97,7 @@ func TestShapeChatGPTPlan(t *testing.T) {
 			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
 		}
 	}
-	for _, in := range []string{`{"model":"m","input":[]}`, `{"model":"m","stream":false,"input":[]}`, `{"stream":true,"previous_response_id":"r","input":[]}`, `{"stream":true,"input":7}`, `[]`} {
+	for _, in := range []string{`{"model":"m","input":[]}`, `{"model":"m","stream":false,"input":[]}`, `{"stream":true,"previous_response_id":"r","input":[]}`, `{"stream":true,"input":7}`, `{"stream":true}`, `[]`} {
 		if _, err := ShapeChatGPTPlan([]byte(in), true, ""); err == nil {
 			t.Errorf("%s was taken", in)
 		}

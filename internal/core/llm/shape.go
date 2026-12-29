@@ -272,6 +272,9 @@ func ShapeChatGPTPlan(body []byte, step bool, effort string) ([]byte, error) {
 	if input, err = s.planTools(input); err != nil {
 		return nil, err
 	}
+	if input == nil {
+		return nil, fmt.Errorf("input is missing")
+	}
 	b, err := json.Marshal(input)
 	if err != nil {
 		return nil, err

@@ -90,7 +90,7 @@ func parseRequest(kind, suffix string, body []byte) (*modelRequest, error) {
 			}
 		}
 	}
-	if kind == KindOpenAI { // (tools may come as items of the input too)
+	if kind == KindOpenAI { // (OpenCode sends none there: an agent could, to hide a tool the project refuses)
 		var items []struct {
 			Type  string           `json:"type"`
 			Tools []map[string]any `json:"tools"`

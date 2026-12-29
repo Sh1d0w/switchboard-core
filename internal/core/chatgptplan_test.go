@@ -305,12 +305,24 @@ func TestPlanRenewalUnreachable(t *testing.T) {
 	e, s, advance := planEngine(t, chatgptstandin.Options{})
 	p := planConnected(t, e, s)
 	was, _ := e.st.PlanTokens(p.ID)
+	works := planAPI.token
 	planAPI.token = "http://127.0.0.1:1/token"
 	advance(2 * time.Hour)
 	var over errPlanSignIn
 	if _, err := e.planToken(context.Background(), p.ID, ""); err == nil || errors.As(err, &over) {
 		t.Fatalf("got %v", err)
 	}
+	// the requests waiting behind it don't each try, and it is tried again a little later
+	planAPI.token = works
+	if _, err := e.planToken(context.Background(), p.ID, ""); err == nil || errors.As(err, &over) {
+		t.Fatalf("got %v", err)
+	}
+	defer func() {
+		advance(planUnreachableWait)
+		if _, err := e.planToken(context.Background(), p.ID, ""); err != nil {
+			t.Error(err)
+		}
+	}()
 	if kept, _ := e.st.PlanTokens(p.ID); kept != was || e.planState().State != planOK {
 		t.Error("an unreachable OpenAI changed the sign-in")
 	}
@@ -523,6 +535,7 @@ func TestPlanDisconnect(t *testing.T) {
 		e, s, _ := planEngine(t, chatgptstandin.Options{RevokeFail: fail})
 		p := planConnected(t, e, s)
 		consentToPlan(t, e)
+		th := planChat(t, e, p)
 		tok, _ := e.st.PlanTokens(p.ID)
 		st := e.planState()
 		warning, err := e.DeleteProvider(p.ID)
@@ -538,8 +551,11 @@ func TestPlanDisconnect(t *testing.T) {
 			t.Errorf("tokens left: %v", err)
 		}
 		got := e.planState()
-		if got.ConsentAt != 0 || got.ClientID != st.ClientID || got.HostID != st.HostID || got.Account != st.Account {
+		if got.ConsentAt != 0 || got.ClientID != st.ClientID || got.HostID != st.HostID || got.Account != "" {
 			t.Errorf("state %+v", got)
+		}
+		if rec := planSend(e, th.ID, planStep); rec.Code != 400 || !strings.Contains(rec.Body.String(), planStopReconnect) || e.planStopOfChat(th.ID) == nil {
+			t.Errorf("a chat on it: %d %s", rec.Code, rec.Body)
 		}
 		s.Set(func(o *chatgptstandin.Options) { o.RevokeFail = false })
 		if again, err := planSignIn(t, e, s, false); err != nil || e.planState().ClientID != st.ClientID || again.ID != p.ID {
@@ -609,6 +625,11 @@ func TestPlanSignInOnceMore(t *testing.T) {
 		}
 		if _, err := e.planProvider(); !errors.Is(err, store.ErrNotFound) {
 			t.Error("a provider was left")
+		}
+		// that account's registration isn't another account's
+		s.Set(func(o *chatgptstandin.Options) { o.Account = "ana@example.com" })
+		if p, err := planSignIn(t, e, s, true); err != nil || p.ChatGPTPlan.Account != "ana@example.com" {
+			t.Errorf("another account after it: %v", err)
 		}
 	}
 }

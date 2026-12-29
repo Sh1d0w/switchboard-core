@@ -67,6 +67,14 @@ type Engine struct {
 	claudeFails sync.Map
 	// planStops: why the ChatGPT plan stopped a chat's turn (*planStop, by chat; planstop.go)
 	planStops sync.Map
+	// The ChatGPT plan (chatgptplan.go): the lock over its state's changes, the sign-ins under
+	// way (by state), and when OpenAI's sign-in was last out of reach (under planLock)
+	planStateMu sync.Mutex
+	planAuths   struct {
+		sync.Mutex
+		m map[string]planAuth
+	}
+	planUnreachable time.Time
 	// androidSwitching: projects whose Android switch-off is under way; androidOffDone: chats
 	// whose device that switch-off (or a machine's report after it) turned off and told
 	androidSwitching, androidOffDone sync.Map

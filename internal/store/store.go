@@ -756,7 +756,7 @@ func (s *Store) CreateProvider(name, kind, baseURL, key string) (*Provider, erro
 	}
 	p := &Provider{ID: NewID("pv_"), Name: name, Kind: kind, BaseURL: strings.TrimRight(baseURL, "/"), APIKey: key, Created: now()}
 	if kind == ChatGPTPlanKind {
-		p.ID = chatGPTPlanID
+		p.ID = ChatGPTPlanID
 	}
 	p.KeySet = p.Created
 	_, err := s.db.Exec(`INSERT INTO providers(id,name,kind,base_url,api_key,created,key_set) VALUES(?,?,?,?,?,?,?)`, p.ID, p.Name, p.Kind, p.BaseURL, s.seal("providers.api_key", p.APIKey), p.Created, p.KeySet)

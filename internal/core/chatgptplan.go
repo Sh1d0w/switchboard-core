@@ -18,7 +18,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -52,6 +51,8 @@ const (
 	planRenewBefore = time.Minute
 	// a refused renewal isn't tried again before this, and then only for a chat that asks
 	planRefusedWait = 10 * time.Minute
+	// OpenAI's sign-in out of reach: nor before this
+	planUnreachableWait = 30 * time.Second
 )
 
 // planEndpoints are where the plan's requests go, fixed here: no stored address is ever used.
@@ -121,8 +122,6 @@ const (
 	planReconnect = "reconnect"
 )
 
-var planStateMu sync.Mutex
-
 func (e *Engine) planState() planState {
 	var s planState
 	_ = json.Unmarshal([]byte(e.st.Setting(planSetting)), &s)
@@ -132,16 +131,16 @@ func (e *Engine) planState() planState {
 
 // updatePlanState changes the state; every app hears of it when it changed.
 func (e *Engine) updatePlanState(change func(*planState)) error {
-	planStateMu.Lock()
+	e.planStateMu.Lock()
 	was := e.planState()
 	s := was
 	change(&s)
 	if s == was {
-		planStateMu.Unlock()
+		e.planStateMu.Unlock()
 		return nil
 	}
 	err := e.st.SetSetting(planSetting, jsonString(s))
-	planStateMu.Unlock()
+	e.planStateMu.Unlock()
 	if err == nil {
 		e.emitPlan()
 	}
@@ -193,6 +192,9 @@ func (e *Engine) fillPlan(p *store.Provider) {
 // SetPlanConsent records what the user allows the plan to be used for: use (their chats) can
 // only be taken back by disconnecting, automations at any time.
 func (e *Engine) SetPlanConsent(use, automations *bool) (*store.Provider, error) {
+	l := e.lock(planLock) // (a disconnect resets it)
+	l.Lock()
+	defer l.Unlock()
 	if _, err := e.planProvider(); err != nil {
 		return nil, err
 	}
@@ -232,11 +234,6 @@ type planAuth struct {
 	again                     bool   // the second try, after OpenAI refused the first one's code
 	started                   time.Time
 }
-
-var planAuths = struct {
-	sync.Mutex
-	m map[string]planAuth // state -> pending sign-in
-}{m: map[string]planAuth{}}
 
 func randomURLText() (string, error) {
 	b := make([]byte, 32)
@@ -279,7 +276,7 @@ func (e *Engine) StartPlanAuth(callback string, other bool) (authURL, state stri
 	switch {
 	case s.ClientID != "" && !other:
 		a.client, a.subject = s.ClientID, s.Subject
-	case s.PendingClient != "":
+	case s.PendingClient != "" && !other: // (it is the account's that was signing in)
 		a.client = s.PendingClient
 	}
 	return e.beginPlanAuth(a)
@@ -310,29 +307,32 @@ func (e *Engine) beginPlanAuth(a planAuth) (authURL, state string, err error) {
 	if s.AskAgain {
 		q.Set("prompt", "consent")
 	}
-	planAuths.Lock()
+	e.planAuths.Lock()
 	oldest := ""
-	for k, p := range planAuths.m {
+	for k, p := range e.planAuths.m {
 		if time.Since(p.started) > planAuthTTL {
-			delete(planAuths.m, k)
-		} else if oldest == "" || p.started.Before(planAuths.m[oldest].started) {
+			delete(e.planAuths.m, k)
+		} else if oldest == "" || p.started.Before(e.planAuths.m[oldest].started) {
 			oldest = k
 		}
 	}
-	if len(planAuths.m) >= maxPlanAuths {
-		delete(planAuths.m, oldest)
+	if len(e.planAuths.m) >= maxPlanAuths {
+		delete(e.planAuths.m, oldest)
 	}
-	planAuths.m[state] = a
-	planAuths.Unlock()
+	if e.planAuths.m == nil {
+		e.planAuths.m = map[string]planAuth{}
+	}
+	e.planAuths.m[state] = a
+	e.planAuths.Unlock()
 	return planAPI.authorize + "?" + q.Encode(), state, nil
 }
 
 // CancelPlanAuth forgets a sign-in the user gave up on, or declined on OpenAI's page.
 func (e *Engine) CancelPlanAuth(state string, declined bool) error {
-	planAuths.Lock()
-	_, ok := planAuths.m[state]
-	delete(planAuths.m, state)
-	planAuths.Unlock()
+	e.planAuths.Lock()
+	_, ok := e.planAuths.m[state]
+	delete(e.planAuths.m, state)
+	e.planAuths.Unlock()
 	if !ok || !declined {
 		return nil
 	}
@@ -373,10 +373,10 @@ func (e *Engine) CompletePlanAuth(ctx context.Context, in PlanAuthReturn) (*stor
 		u, _ := url.Parse(strings.TrimSpace(in.Redirect))
 		in = PlanAuthReturn{State: r.State, Code: r.Code, Error: r.Error, Iss: r.Iss, ClientID: u.Query().Get("client_id")}
 	}
-	planAuths.Lock()
-	a, ok := planAuths.m[in.State]
-	delete(planAuths.m, in.State)
-	planAuths.Unlock()
+	e.planAuths.Lock()
+	a, ok := e.planAuths.m[in.State]
+	delete(e.planAuths.m, in.State)
+	e.planAuths.Unlock()
 	if in.State == "" || !ok || time.Since(a.started) > planAuthTTL {
 		return nil, errors.New("this sign-in expired or was already used; sign in again")
 	}
@@ -477,6 +477,9 @@ func (e *Engine) keepPlanSignIn(ctx context.Context, a planAuth, client string, 
 		s.PendingClient, s.AskAgain = "", false
 		s.State, s.Detail, s.RefusedAt = planOK, "", 0
 	}); err != nil {
+		if rerr := e.st.SetPlanTokens(p.ID, old, true); rerr != nil { // (the caller ends the new ones)
+			log.Printf("ChatGPT plan: putting the last sign-in back: %v", rerr)
+		}
 		return nil, err
 	}
 	if old.Refresh != "" && old.Refresh != tok.Refresh {
@@ -618,7 +621,7 @@ func (e *Engine) disconnectPlan(id string) (confirmed bool, err error) {
 	}
 	return rerr == nil, e.updatePlanState(func(s *planState) {
 		s.ConsentAt, s.AutomationsAt, s.LastLimitAt, s.RefusedAt = 0, 0, 0, 0
-		s.State, s.Detail = planOK, ""
+		s.State, s.Detail, s.Account = planOK, "", ""
 	})
 }
 
@@ -629,7 +632,10 @@ type errPlanSignIn struct{ why string }
 
 func (e errPlanSignIn) Error() string { return e.why }
 
-const planSignInLost = "OpenAI no longer accepts this ChatGPT sign-in."
+const (
+	planSignInLost   = "OpenAI no longer accepts this ChatGPT sign-in."
+	planDisconnected = "This server's ChatGPT plan is disconnected."
+)
 
 // planRenewalOver are the refusals that end a refresh token (OpenAI's list).
 var planRenewalOver = []string{"invalid_grant", "invalid_refresh_token", "token_expired", "refresh_token_expired",
@@ -646,6 +652,9 @@ func (e *Engine) planToken(ctx context.Context, id, failed string) (string, erro
 	l.Lock()
 	defer l.Unlock()
 	t, err := e.st.PlanTokens(id)
+	if errors.Is(err, store.ErrNotFound) {
+		return "", errPlanSignIn{planDisconnected}
+	}
 	if err != nil {
 		return "", err
 	}
@@ -666,6 +675,11 @@ func (e *Engine) planToken(ctx context.Context, id, failed string) (string, erro
 			return t.Access, nil
 		}
 		return "", errPlanSignIn{cmp.Or(s.Detail, planSignInLost)}
+	case now.Sub(e.planUnreachable) < planUnreachableWait: // (every chat's request waits here: one try serves them all)
+		if alive {
+			return t.Access, nil
+		}
+		return "", errors.New("OpenAI's sign-in service can't be reached")
 	}
 	// (its own time: a rotated token must not be lost because the chat that asked went away)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 45*time.Second)
@@ -687,6 +701,7 @@ func (e *Engine) planToken(ctx context.Context, id, failed string) (string, erro
 		}
 		return "", errPlanSignIn{why}
 	case err != nil:
+		e.planUnreachable = e.now()
 		if alive {
 			return t.Access, nil
 		}
