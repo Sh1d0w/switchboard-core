@@ -22,6 +22,7 @@ containers reach models only through the gateway, which adds the key.
 | **OpenAI** | `openai` | `https://api.openai.com/v1` | required |
 | **Google** (Gemini) | `google` | `https://generativelanguage.googleapis.com/v1beta` | required |
 | **Claude subscription** (Pro or Max, through Claude Code) | `claude-subscription` | `https://api.anthropic.com/v1` (fixed) | the token `claude setup-token` prints |
+| **ChatGPT plan** | `chatgpt-plan` | `https://api.openai.com/v1` (fixed) | none: [you sign in](chatgpt-plan.md), in the desktop or Android app |
 
 For a vendor, the base URL is filled in for you; a custom one must end in the same path
 (`/v1` or `/v1beta`). OpenAI's list is filtered to models an agent can work with (no
@@ -214,5 +215,4 @@ search by meaning: **Settings → Models → Memory search → pick the model �
 A **Claude** subscription (Pro or Max) can run your agents, through the official Claude Code:
 see [Use your Claude subscription](claude-subscription.md), and read its warning first:
 Anthropic's terms may not allow a plan's token to be stored and used this way, and the risk
-to your account is yours. A ChatGPT subscription (Codex sign-in) is not supported: use an
-OpenAI API key.
+to your account is yours. A **ChatGPT** plan can too, by signing in with ChatGPT: see [Use your ChatGPT plan](chatgpt-plan.md).

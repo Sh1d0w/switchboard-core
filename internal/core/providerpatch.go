@@ -95,6 +95,7 @@ func (e *Engine) PatchProvider(ctx context.Context, id string, req ProviderPatch
 	if err != nil {
 		return nil, nil, err
 	}
+	e.fillPlan(p)
 	e.Emit("", "", "provider", p, true)
 	if c.key != "" {
 		models, _ := e.RefreshModels(ctx, p.ID)

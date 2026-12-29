@@ -440,8 +440,9 @@ the image another machine runs: each builds and runs its own, and none pushes an
   the tokens. See [Open-by-design decisions](./access-decisions.md).
 - **Start hooks run in `/work`.** A hook that runs tools there reads config an agent could
   have left. Keep hooks to what they need.
-- **Subscription sign-in (Claude, ChatGPT) is not supported on purpose:** it would put a login
-  token within reach of agents. Use API keys or your own model.
+- **Subscription sign-ins (Claude, ChatGPT) stay on the server.** Agents' containers hold a
+  placeholder, and the chat's gateway puts the real token in, for the vendor's own address only.
+  A ChatGPT sign-in is left out of backups too.
 
 - **No accounts yet, on purpose.** Everything that's open to any paired device because
   of that, why, and the permission it should need once accounts exist, is listed in

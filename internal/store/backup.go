@@ -78,13 +78,15 @@ func (s *Store) PutBackupConfig(c *BackupConfig) error {
 }
 
 // SnapshotTo writes a consistent copy of the database to path (which must not exist),
-// while the server runs on.
+// while the server runs on. The ChatGPT plan's tokens aren't in it (dropPlanTokens).
 func (s *Store) SnapshotTo(path string) error {
 	if _, err := os.Stat(path); err == nil {
 		return errors.New("snapshot: the file exists")
 	}
-	_, err := s.db.Exec(`VACUUM INTO ?`, path)
-	return err
+	if _, err := s.db.Exec(`VACUUM INTO ?`, path); err != nil {
+		return err
+	}
+	return dropPlanTokens(path)
 }
 
 // Counts are how many of each thing the database holds (a new, empty control plane has

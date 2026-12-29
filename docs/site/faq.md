@@ -74,8 +74,11 @@ stays on the server, out of the agents' containers. See
 [Use your Claude subscription](how-to/claude-subscription.md). Read its warning first:
 Anthropic's terms say plan sign-ins are for ordinary use of its own apps, and that third
 parties may not store or intermediate plan tokens, which is what Switchboard's server does.
-The risk to your account is yours. A ChatGPT plan, no: use an OpenAI API key or your own
-model server.
+The risk to your account is yours.
+
+A ChatGPT plan, yes: you sign in with ChatGPT, through OpenAI's own programme for open-source
+apps. It hasn't been checked with a real account yet. See
+[Use your ChatGPT plan](how-to/chatgpt-plan.md).
 
 ### Which models work?
 

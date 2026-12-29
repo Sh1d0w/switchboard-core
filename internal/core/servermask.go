@@ -190,6 +190,13 @@ func (e *Engine) serverCredentialForms() ([]string, error) {
 	}
 	for _, p := range ps {
 		add(p.APIKey)
+		if p.Kind == KindChatGPTPlan {
+			t, err := e.st.PlanTokens(p.ID)
+			if err != nil {
+				return nil, err
+			}
+			add(t.Refresh)
+		}
 	}
 	cs, err := e.st.Connections()
 	if err != nil {

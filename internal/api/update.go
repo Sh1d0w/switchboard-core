@@ -222,7 +222,7 @@ func (u *updater) info() map[string]any {
 	// export_training: GET /export also writes the training dataset (training/); a server
 	// without the key exports the raw events only, and clients gate the mention on it.
 	return map[string]any{"version": core.Build, "api": core.APIVersion, "api_min": core.APIMin, "arch": runtime.GOARCH,
-		"updatable": can, "restartable": u.restart != nil, "feed": true, "work": true, "log": true, "pull_preview": true, "pull_review": true, "usage_report": true, "chat_usage": true, "export_training": true,
+		"updatable": can, "restartable": u.restart != nil, "feed": true, "work": true, "log": true, "pull_preview": true, "pull_review": true, "usage_report": true, "chat_usage": true, "export_training": true, "chatgpt_plan": true,
 		"work_all": true, "archived": true, "update_one_confirm": true} // (the uploads are staging; the POST naming them is confirmed)
 }
 

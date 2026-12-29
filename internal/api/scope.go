@@ -35,6 +35,7 @@ func classifyRoute(pattern string) string {
 		"POST /api/v1/mcp/servers",
 		"DELETE /api/v1/mcp/servers/{id}",
 		"PATCH /api/v1/mcp/servers/{id}",
+		"POST /api/v1/chatgpt-plan/connect",
 		"POST /api/v1/openrouter/connect",
 		"DELETE /api/v1/projects/{id}",
 		"DELETE /api/v1/projects/{id}/registry-logins/{host}",
@@ -98,7 +99,7 @@ func ownerRoute(pattern string) bool {
 			"/api/v1/mcp/servers/{id}/disconnect", "/api/v1/mcp/servers/{id}/refresh-tools",
 			"/api/v1/models/test", "/api/v1/operator/conversations", "/api/v1/operator/conversations/{id}/messages",
 			"/api/v1/operator/conversations/{id}/attachments", "/api/v1/operator/conversations/{id}/uploads", "/api/v1/operator/conversations/{id}/stop", "/api/v1/operator/proposals/{id}/answer",
-			"/api/v1/openrouter/auth", "/api/v1/projects", "/api/v1/projects/{id}/build", "/api/v1/projects/{id}/archive/delete", "/api/v1/projects/{id}/artifacts/delete",
+			"/api/v1/chatgpt-plan/auth", "/api/v1/openrouter/auth", "/api/v1/projects", "/api/v1/projects/{id}/build", "/api/v1/projects/{id}/archive/delete", "/api/v1/projects/{id}/artifacts/delete",
 			"/api/v1/projects/{id}/memory-tidy", "/api/v1/projects/{id}/memory/revert",
 			// a merge from the Ready to merge lane: the user's click, gated (core/prpreview.go)
 			"/api/v1/projects/{id}/pulls/{repo}/{n}/merge",
@@ -122,7 +123,7 @@ func ownerRoute(pattern string) bool {
 		}
 	case "PUT":
 		switch p {
-		case "/api/v1/artifacts/{id}", "/api/v1/backup/schedule",
+		case "/api/v1/artifacts/{id}", "/api/v1/backup/schedule", "/api/v1/chatgpt-plan/consent",
 			"/api/v1/machines/{id}/resources/android-limit", "/api/v1/machines/{id}/resources/browser-limit",
 			"/api/v1/memory-search", "/api/v1/operator/settings",
 			"/api/v1/projects/{id}/mcp/{server}", "/api/v1/projects/{id}/memory-tidy",
@@ -150,7 +151,7 @@ func ownerRoute(pattern string) bool {
 	case "DELETE":
 		switch p {
 		case "/api/v1/artifacts/{id}", "/api/v1/automations/{id}", "/api/v1/mcp/auth/{state}",
-			"/api/v1/openrouter/auth/{state}",
+			"/api/v1/chatgpt-plan/auth/{state}", "/api/v1/openrouter/auth/{state}",
 			"/api/v1/operator/conversations", "/api/v1/operator/conversations/{id}", "/api/v1/operator/conversations/{id}/following/{chat}", "/api/v1/operator/conversations/{id}/attachments/{sha}",
 			"/api/v1/projects/{id}/cache", "/api/v1/projects/{id}/mcp/{server}",
 			"/api/v1/projects/{id}/memory/{path...}", "/api/v1/projects/{id}/skill-imports/{iid}",

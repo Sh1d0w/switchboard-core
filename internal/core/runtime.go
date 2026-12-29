@@ -1738,6 +1738,9 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 		if n%8 == 0 { // every 2 minutes: how the open pull requests stand (pulls.go)
 			e.watchPulls()
 		}
+		if n%4 == 0 {
+			e.goBG(func() { e.keepPlanFresh(ctx) })
+		}
 		if n%240 == 0 { // every hour: images no project needs any more, caches grown too big
 			e.opPruneEvents() // (and Operator's old events of no conversation: operator.go)
 			e.sweepImages()

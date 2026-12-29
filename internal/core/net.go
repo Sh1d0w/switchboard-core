@@ -654,7 +654,11 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	target, err := url.Parse(pv.BaseURL)
+	address := pv.BaseURL
+	if pv.Kind == KindChatGPTPlan { // (likewise the plan's token: OpenAI only, whatever address is stored)
+		address = planAPI.api
+	}
+	target, err := url.Parse(address)
 	if err != nil {
 		http.Error(w, "bad provider URL", http.StatusBadGateway)
 		return
@@ -671,6 +675,29 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	in := r.URL.Query()
 	query := url.Values{}
+	if pv.Kind == KindChatGPTPlan {
+		stop := g.e.planStopOfChat(t.ID) // (refused already this turn: OpenAI isn't asked again)
+		if stop == nil {
+			stop = g.e.planGate(t)
+		}
+		if stop != nil {
+			g.e.refusePlan(w, t.ID, stop)
+			return
+		}
+		token, err := g.e.planToken(r.Context(), pv.ID, "")
+		if over := (errPlanSignIn{}); errors.As(err, &over) {
+			g.e.refusePlan(w, t.ID, planStopSignIn(over.why, ""))
+			return
+		} else if err != nil {
+			log.Printf("gateway %s: %v", g.threadID, err)
+			if r.Context().Err() == nil {
+				g.e.modelUnreachable(g.threadID, pv.ID, unreachableText(err))
+			}
+			http.Error(w, "model endpoint unreachable: "+err.Error(), http.StatusBadGateway)
+			return
+		}
+		pv.APIKey = token // (this request's copy: renewed, maybe)
+	}
 	for _, q := range forwardQuery {
 		if v, ok := in[q]; ok {
 			query[q] = v
@@ -751,6 +778,17 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if agentStep {
 			estimate = classifyAsync(wire, body)
 		}
+		if pv.Kind == KindChatGPTPlan { // (last: the breakdown reads the tools where OpenCode put them)
+			if body, err = llm.ShapeChatGPTPlan(body, step, effortFor(t, m, p)); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			base := g.base
+			if base == nil {
+				base = http.DefaultTransport
+			}
+			transport = &planTransport{e: g.e, base: base, chat: t.ID, provider: pv.ID, token: pv.APIKey, side: !main}
+		}
 		held := &heldBody{b: body}
 		r.Body, _ = held.open()
 		r.GetBody = held.open // (the proxy's clone keeps it)
@@ -780,6 +818,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Switchboard's own (generic) attribution, never the chat's, and the key
 			if k.auth != nil {
 				k.auth(pr.Out.Header, pv.APIKey)
+				if pv.Kind == KindChatGPTPlan {
+					planSession(pr.Out.Header, r.Header, t.ID)
+				}
 			} else {
 				llm.SetHeaders(pr.Out.Header, pv.Kind, pv.APIKey)
 			}
@@ -821,6 +862,10 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				// Usage straight from the vendor's response, for every request and the
 				// model it actually went to.
 				mt := &meter{ReadCloser: resp.Body, sse: strings.Contains(resp.Header.Get("Content-Type"), "event-stream"), t: timing{start: start}, captureText: compaction}
+				if pv.Kind == KindChatGPTPlan {
+					mt.sse = true // (this route may leave the content type out)
+					mt.onEvent = func(ev map[string]any) { g.e.planEvent(t.ID, ev) }
+				}
 				mt.done = func(u tokenUsage, tm timing) {
 					switch mt.errCode { // a limit that arrived inside the stream counts like a 429
 					case http.StatusTooManyRequests, 529:

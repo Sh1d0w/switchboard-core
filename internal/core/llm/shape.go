@@ -205,3 +205,122 @@ func TopLevel(body []byte) (Fields, error) {
 	}
 	return out, nil
 }
+
+// planUnsupported are the fields OpenAI refuses on a ChatGPT plan, and service_tier, whose
+// override it refuses too (developers.openai.com/siwc/token-sharing-open-source/preview-limitations).
+var planUnsupported = strings.Fields(`background max_output_tokens max_tool_calls metadata moderation multi_agent
+	prompt prompt_cache_retention safety_identifier temperature top_logprobs top_p truncation user service_tier`)
+
+// ShapeChatGPTPlan makes a Responses request one a ChatGPT plan takes: never stored, always
+// streamed, without the fields OpenAI refuses there, the history as a list without system
+// items, and the agent's tools where OpenAI wants them (planTools). step and effort are as
+// for Shape.
+func ShapeChatGPTPlan(body []byte, step bool, effort string) ([]byte, error) {
+	fields, err := TopLevel(body)
+	if err != nil {
+		return nil, err
+	}
+	s := &shaper{fields: fields}
+	if i := s.fields.Find("stream"); i < 0 || string(s.fields[i].Raw) != "true" {
+		return nil, fmt.Errorf("a ChatGPT plan only answers as a stream")
+	}
+	for _, k := range []string{"previous_response_id", "conversation"} { // (dropped, the model would answer without its history)
+		if i := s.fields.Find(k); i >= 0 && string(s.fields[i].Raw) != "null" {
+			return nil, fmt.Errorf("a ChatGPT plan keeps no conversation at OpenAI (%s)", k)
+		}
+		s.dropTop(k)
+	}
+	for _, k := range planUnsupported {
+		s.dropTop(k)
+	}
+	if step {
+		s.edit("reasoning", func(o fieldMap) {
+			if effort != "" {
+				s.set(o, "effort", effort)
+			} else {
+				s.drop(o, "effort")
+			}
+		})
+	}
+	s.put(s.fields.Find("store"), "store", json.RawMessage("false"))
+
+	var input []json.RawMessage
+	at := s.fields.Find("input")
+	if at >= 0 {
+		var text string
+		if json.Unmarshal(s.fields[at].Raw, &text) == nil {
+			b, _ := json.Marshal(map[string]string{"role": "user", "content": text})
+			input = []json.RawMessage{b}
+		} else if err := json.Unmarshal(s.fields[at].Raw, &input); err != nil {
+			return nil, fmt.Errorf("input isn't a list")
+		}
+	}
+	for i, raw := range input {
+		var item struct {
+			Role string `json:"role"`
+		}
+		if json.Unmarshal(raw, &item) != nil || item.Role != "system" {
+			continue
+		}
+		o, err := TopLevel(raw)
+		if err != nil {
+			return nil, err
+		}
+		o[o.Find("role")].Raw = json.RawMessage(`"developer"`)
+		input[i] = o.JSON(len(raw))
+	}
+	if input, err = s.planTools(input); err != nil {
+		return nil, err
+	}
+	b, err := json.Marshal(input)
+	if err != nil {
+		return nil, err
+	}
+	s.put(at, "input", b)
+	return s.fields.JSON(len(body)), nil
+}
+
+// planTools moves the agent's own (function and custom) tools from the top of the request to a
+// leading additional_tools item: on a plan OpenAI takes them there or in namespaces, and calls
+// to them come back unchanged. Tools OpenAI runs itself stay where they are.
+func (s *shaper) planTools(input []json.RawMessage) ([]json.RawMessage, error) {
+	i := s.fields.Find("tools")
+	if i < 0 {
+		return input, nil
+	}
+	var tools, own, hosted []json.RawMessage
+	if err := json.Unmarshal(s.fields[i].Raw, &tools); err != nil {
+		return nil, fmt.Errorf("tools isn't a list")
+	}
+	for _, raw := range tools {
+		var t struct {
+			Type string `json:"type"`
+		}
+		if json.Unmarshal(raw, &t) == nil && (t.Type == "function" || t.Type == "custom") {
+			own = append(own, raw)
+		} else {
+			hosted = append(hosted, raw)
+		}
+	}
+	if len(hosted) == 0 {
+		s.dropTop("tools")
+	} else {
+		b, err := json.Marshal(hosted)
+		if err != nil {
+			return nil, err
+		}
+		s.put(i, "tools", b)
+	}
+	if len(own) == 0 {
+		return input, nil
+	}
+	item, err := json.Marshal(struct {
+		Type  string            `json:"type"`
+		Role  string            `json:"role"`
+		Tools []json.RawMessage `json:"tools"`
+	}{"additional_tools", "developer", own})
+	if err != nil {
+		return nil, err
+	}
+	return append([]json.RawMessage{item}, input...), nil
+}

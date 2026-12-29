@@ -65,6 +65,8 @@ type Engine struct {
 	// claudeFails: when each machine last started a chat without it (noteClaudeStart)
 	claude      *claudecode.Installer
 	claudeFails sync.Map
+	// planStops: why the ChatGPT plan stopped a chat's turn (*planStop, by chat; planstop.go)
+	planStops sync.Map
 	// androidSwitching: projects whose Android switch-off is under way; androidOffDone: chats
 	// whose device that switch-off (or a machine's report after it) turned off and told
 	androidSwitching, androidOffDone sync.Map

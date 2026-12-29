@@ -114,7 +114,12 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 	h("GET /api/v1/providers", a.listProviders)
 	h("POST /api/v1/providers", a.createProvider)
 	h("DELETE /api/v1/providers/{id}", func(w http.ResponseWriter, r *http.Request) error {
-		return ok(w, a.e.DeleteProvider(r.PathValue("id")))
+		warning, err := a.e.DeleteProvider(r.PathValue("id"))
+		if err != nil || warning == "" {
+			return ok(w, err)
+		}
+		writeJSON(w, 200, map[string]any{"ok": true, "warning": warning})
+		return nil
 	})
 	h("POST /api/v1/providers/{id}/refresh", func(w http.ResponseWriter, r *http.Request) error {
 		ms, err := a.e.RefreshModels(r.Context(), r.PathValue("id"))
@@ -214,6 +219,63 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 			resp["warning"] = "connected, but could not list models: " + err.Error()
 		}
 		writeJSON(w, 201, resp)
+		return nil
+	})
+	// Signing in with ChatGPT, to use the user's plan: the app listens on 127.0.0.1 and hands
+	// over what the browser brought back; the exchange and the tokens stay here.
+	h("POST /api/v1/chatgpt-plan/auth", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			Callback     string `json:"callback"`
+			OtherAccount bool   `json:"other_account"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		u, state, err := a.e.StartPlanAuth(req.Callback, req.OtherAccount)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, map[string]string{"url": u, "state": state})
+		return nil
+	})
+	h("DELETE /api/v1/chatgpt-plan/auth/{state}", func(w http.ResponseWriter, r *http.Request) error {
+		a.e.CancelPlanAuth(r.PathValue("state"))
+		return ok(w, nil)
+	})
+	h("POST /api/v1/chatgpt-plan/connect", func(w http.ResponseWriter, r *http.Request) error {
+		var req core.PlanAuthReturn
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		p, err := a.e.CompletePlanAuth(r.Context(), req)
+		if again := (*core.PlanAuthAgain)(nil); errors.As(err, &again) {
+			writeJSON(w, 202, map[string]string{"url": again.URL, "state": again.State})
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		models, err := a.e.RefreshModels(r.Context(), p.ID)
+		resp := map[string]any{"provider": p, "models": nonNil(models)}
+		if err != nil {
+			resp["warning"] = "connected, but could not list models: " + err.Error()
+		}
+		writeJSON(w, 201, resp)
+		return nil
+	})
+	h("PUT /api/v1/chatgpt-plan/consent", func(w http.ResponseWriter, r *http.Request) error {
+		var req struct {
+			Use         *bool `json:"use"`
+			Automations *bool `json:"automations"`
+		}
+		if err := decode(r, &req); err != nil {
+			return err
+		}
+		p, err := a.e.SetPlanConsent(req.Use, req.Automations)
+		if err != nil {
+			return err
+		}
+		writeJSON(w, 200, p)
 		return nil
 	})
 	// What a model name ("opus 5.5") resolves to, by the rules spawn_agent uses.
@@ -1325,7 +1387,7 @@ func (a *API) guard(next http.Handler) http.Handler {
 // ---------- handlers ----------
 
 func (a *API) listProviders(w http.ResponseWriter, r *http.Request) error {
-	ps, err := a.st.Providers()
+	ps, err := a.e.Providers()
 	if err != nil {
 		return err
 	}

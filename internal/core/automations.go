@@ -526,6 +526,9 @@ func (e *Engine) startRun(x *store.Automation) (*store.Thread, error) {
 		if model == "" {
 			return nil, broken("pick a default model for the project first")
 		}
+		if e.planAutomationRefused(model) {
+			return nil, broken("%s", planNoAutomations)
+		}
 		t := &store.Thread{ProjectID: p.ID, Kind: "chat", ModelID: model}
 		prep(t)
 		if err := e.st.CreateThread(t); err != nil {
@@ -550,6 +553,9 @@ func (e *Engine) startRun(x *store.Automation) (*store.Thread, error) {
 	main, err := e.MainThread(x.ProjectID)
 	if err != nil {
 		return nil, err
+	}
+	if resolved, err := e.spawnModel(main, model); err == nil && e.planAutomationRefused(resolved) {
+		return nil, broken("%s", planNoAutomations)
 	}
 	return e.spawnPrepared(main, "scheduled", x.Task, model, "", store.Grant{}, prep, nil, false)
 }

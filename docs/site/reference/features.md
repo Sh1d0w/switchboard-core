@@ -1382,6 +1382,14 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Desktop:** Settings → Models → Add a provider → Anthropic → Claude subscription (the token field and how to get it); the provider card shows the token's end and **Replace token**.
 - **Parity:** Desktop ✅ (no terms caveat on the add form, by the user's decision of 2026-12-18) · Android ☐ (switchboard-android#61, open: Settings → Models: Anthropic → Connect with → Claude subscription, the row's token end, Replace token, no Test, not an advisor) · swbctl ✅ (`provider add --kind claude-subscription --key-stdin`, `provider list` shows `expires`)
 
+### MODEL-012 · ChatGPT plan
+
+- **Behaviour:** a provider kind (`chatgpt-plan`) connected by signing in with ChatGPT, beside the OpenAI API key and never merged with it; one account per server. The server exchanges and renews the tokens (sealed, left out of backups, one renewal at a time, not before OpenAI's `earliest_refresh_at`); the gateway signs the chats' requests, sends them only to `api.openai.com` and reshapes them for the plan's rules. No chat uses it before the user's consent, and no automation before a second one. A limit, an account OpenAI refuses or a lost sign-in stops the chat with one row: no retry, fallback or API key. Switchboard's own calls never use it. See [Use your ChatGPT plan](../how-to/chatgpt-plan.md).
+- **Acceptance:** declining plan use, another registration's answer or an ID token that doesn't verify connects nothing and leaves a working sign-in alone; a code OpenAI refuses is tried once more with the same registration, then says that Plus or Pro is needed; a refused renewal keeps the tokens and says **Reconnect**; a limit before or inside an answer makes one `plan_limit` row and one request to OpenAI; a backup holds no token; disconnecting revokes at OpenAI and says when that wasn't confirmed. Checked against a stand-in, not with a real account.
+- **API / events / tools:** API level 6: `POST /chatgpt-plan/auth`, `DELETE /chatgpt-plan/auth/{state}`, `POST /chatgpt-plan/connect`, `PUT /chatgpt-plan/consent`, `GET /providers` and `GET /usage/report` (`chatgpt_plan`); events: `provider`, `error` (`plan_limit`, `plan_reconnect`, `plan_consent`, `plan_refused`).
+- **Desktop:** Settings → Models → Add a provider → OpenAI → ChatGPT plan (being built).
+- **Parity:** Desktop ☐ (being built) · Android ☐ (being built) · swbctl ☐ (signing in needs an app; `provider list` and `provider rm` work)
+
 ---
 
 ## GIT: Git hosts, pushes and PRs

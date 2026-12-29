@@ -35,6 +35,8 @@ type meter struct {
 	// errCode is the code of an error the vendor sent inside a response that had already
 	// started (OpenRouter streams {"error": {"code": 429, …}} with HTTP 200), 0 when none
 	errCode int
+	// onEvent sees each event before it is passed on (nil: nobody asks)
+	onEvent func(map[string]any)
 }
 
 // timing is when a stream's request started and its first and last output tokens arrived
@@ -101,6 +103,9 @@ func (m *meter) parse(b []byte) {
 	var v any
 	if json.Unmarshal(b, &v) == nil {
 		m.walk(v)
+		if ev, ok := v.(map[string]any); ok && m.onEvent != nil {
+			m.onEvent(ev)
+		}
 		if m.captureText && m.text.Len() < 256<<10 {
 			m.text.WriteString(modelText(v, m.sse))
 		}

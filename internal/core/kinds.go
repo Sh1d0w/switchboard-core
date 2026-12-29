@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -77,6 +78,13 @@ var kinds = map[string]providerKind{
 		// (its betas pass on every network: Claude Code needs its own with the token, as
 		// measured; vendor-side tools are refused from the body off open networks all the same)
 		forward: []string{"Anthropic-Beta", "X-App", "X-Claude-Code-Session-Id"},
+	},
+	// The ChatGPT plan: OpenAI's Responses API, signed with the plan's access token
+	// (chatgptplan.go). The key's entry is KindOpenAI; the two share nothing but the wire.
+	KindChatGPTPlan: {
+		npm: "@ai-sdk/openai", baseURL: planResource, prefix: "/v1",
+		routes: regexp.MustCompile(`^POST /responses$`),
+		auth:   planHeaders, wire: KindOpenAI,
 	},
 	// OpenRouter: an OpenAI-style API in front of many vendors' models. OpenCode's own
 	// OpenRouter package (bundled) passes reasoning settings the way OpenRouter reads them
@@ -156,6 +164,9 @@ func NormalizeProvider(kind, baseURL, key string) (string, string, error) {
 	if !ok {
 		return "", "", fmt.Errorf("unknown provider kind %q", kind)
 	}
+	if kind == KindChatGPTPlan {
+		return "", "", errors.New("a ChatGPT plan is connected by signing in, from Settings → Models in the desktop or Android app")
+	}
 	if baseURL == "" {
 		baseURL = k.baseURL
 	}
@@ -203,6 +214,14 @@ func AtVendor(pv *store.Provider) error {
 }
 
 // ---------- Switchboard's own calls ----------
+
+// listModels lists the provider's models: a ChatGPT plan's with its sign-in.
+func (e *Engine) listModels(ctx context.Context, pv *store.Provider) ([]string, map[string]store.Caps, error) {
+	if pv.Kind == KindChatGPTPlan {
+		return e.planModels(ctx, pv.ID)
+	}
+	return listModels(ctx, pv)
+}
 
 // listModels returns the provider's models with what the vendor says about them.
 func listModels(ctx context.Context, pv *store.Provider) ([]string, map[string]store.Caps, error) {
@@ -375,8 +394,8 @@ func completeWith(ctx context.Context, pv *store.Provider, model, effort, system
 		return short
 	}
 	switch pv.Kind {
-	case KindClaudeSub:
-		return "", tokenUsage{}, errClaudeSubOwnCalls
+	case KindClaudeSub, KindChatGPTPlan:
+		return "", tokenUsage{}, ownCallsRefused(pv.Kind)
 	case KindAnthropic:
 		c := llm.AnthropicClient(providerOf(pv), clientFor(ctx))
 		msg, err := c.Messages.New(ctx, anthropic.MessageNewParams{

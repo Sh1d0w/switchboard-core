@@ -38,8 +38,8 @@ func CheckAdvisor(st *store.Store, id string) error {
 	if err != nil {
 		return nil // (the callers tell an unknown model themselves)
 	}
-	if !CanRunAgents(*m) && isClaudeSub(st, id) {
-		return errors.New("this Claude subscription model can't run agents, and a subscription's models advise only as an agent")
+	if !CanRunAgents(*m) && ownCallsRefused(modelKind(st, id)) != nil {
+		return errors.New("this subscription's model can't run agents, and a subscription's models advise only as an agent")
 	}
 	return nil
 }
@@ -66,7 +66,7 @@ func (e *Engine) advisorFor(t *store.Thread) (*store.Model, *store.Provider, boo
 	if err != nil || CheckAdvisor(e.st, m.ID) != nil {
 		return nil, nil, false
 	}
-	if pv.Kind == KindClaudeSub && !e.guestCanAdvise(t, m) { // (a subscription's model advises only as a guest)
+	if ownCallsRefused(pv.Kind) != nil && !e.guestCanAdvise(t, m) { // (a subscription's model advises only as a guest)
 		return nil, nil, false
 	}
 	return m, pv, true
@@ -296,7 +296,7 @@ func (e *Engine) consult(ctx context.Context, rt *threadRT, t *store.Thread, raw
 	if e.guestCanAdvise(t, m) { // a read-only guest in the chat's container: metered by its own gateway (advisorguest.go)
 		ans, err = e.adviseByGuest(ctx, t, m, a.Question, brief)
 	}
-	if errors.Is(err, errNoGuest) && pv.Kind != KindClaudeSub {
+	if errors.Is(err, errNoGuest) && ownCallsRefused(pv.Kind) == nil {
 		// no guest (a model without tools, a chat one can't start from): Switchboard's own call
 		// (never a subscription's)
 		var used tokenUsage
