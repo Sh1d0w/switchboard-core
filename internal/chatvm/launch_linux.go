@@ -50,10 +50,7 @@ func virtiofsdPath() string {
 }
 
 func qemuPath() string {
-	name := "qemu-system-x86_64"
-	if runtime.GOARCH == "arm64" {
-		name = "qemu-system-aarch64"
-	}
+	name := qemuProgram(runtime.GOARCH)
 	if p, err := exec.LookPath(name); err == nil {
 		return p
 	}
@@ -65,11 +62,16 @@ func qemuPath() string {
 	return ""
 }
 
-// qemuArgs is the VM: a microvm with no network device, its disks named by serial, the
+// qemuArgs is the VM: a microvm (arm64, which has none: QEMU's virt board, with the interrupt
+// controller this machine's KVM offers) with no network device, its disks named by serial, the
 // workspace over virtiofs, a vsock device and free page reporting (memory the guest frees
 // goes back to the host). QEMU's own seccomp sandbox denies it new privileges, processes and
 // obsolete calls.
-func qemuArgs(s LaunchSpec) []string {
+func qemuArgs(s LaunchSpec, arch string) []string {
+	board, console := "microvm,isa-serial=on,rtc=on,pit=off,pic=off,acpi=on,pcie=off", "ttyS0"
+	if arch == "arm64" {
+		board, console = "virt,gic-version=max", "ttyAMA0"
+	}
 	data := fmt.Sprintf(`{"driver":"qcow2","node-name":"data","discard":"unmap","file":{"driver":"file","filename":%s}`, jsonString(s.Data))
 	if s.Backing != "" {
 		data += fmt.Sprintf(`,"backing":{"driver":"raw","read-only":true,"file":{"driver":"file","filename":%s,"read-only":true}}`, jsonString(s.Backing))
@@ -78,12 +80,12 @@ func qemuArgs(s LaunchSpec) []string {
 	}
 	data += "}"
 	return []string{
-		"-M", "microvm,isa-serial=on,rtc=on,pit=off,pic=off,acpi=on,pcie=off",
+		"-M", board,
 		"-enable-kvm", "-cpu", "host", "-smp", strconv.Itoa(s.CPUs), "-m", strconv.Itoa(s.MemMB),
 		"-nodefaults", "-no-user-config", "-nographic", "-display", "none",
 		"-object", fmt.Sprintf("memory-backend-memfd,id=mem,size=%dM,share=on", s.MemMB), "-numa", "node,memdev=mem",
 		"-kernel", s.Kernel, "-initrd", s.Initrd,
-		"-append", "console=ttyS0 root=LABEL=sbroot rw rootfstype=ext4 noresume quiet systemd.show_status=0 panic=-1",
+		"-append", "console=" + console + " root=LABEL=sbroot rw rootfstype=ext4 noresume quiet systemd.show_status=0 panic=-1",
 		"-chardev", "stdio,id=con,signal=off", "-serial", "chardev:con",
 		"-drive", "id=root,file=" + s.Root + ",format=raw,if=none,snapshot=on",
 		"-device", "virtio-blk-device,drive=root,serial=sbroot",
@@ -150,7 +152,7 @@ func Launch(specPath string) error {
 	// QEMU as a child, its console (the guest's serial port) kept in run/console.log within
 	// consoleMax (the guest writes it: it mustn't fill the disk), the previous half in
 	// console.log.1. The unit's control group ends virtiofsd and QEMU with this process.
-	q := exec.Command(qemu, qemuArgs(s)...)
+	q := exec.Command(qemu, qemuArgs(s, runtime.GOARCH)...)
 	q.Env = append(slices.DeleteFunc(os.Environ(), func(e string) bool { return strings.HasPrefix(e, "TMPDIR=") }),
 		"TMPDIR="+s.Run) // (the root disk's snapshot file: on disk, not in memory)
 	out, err := q.StdoutPipe()

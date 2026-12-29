@@ -21,7 +21,8 @@ itself like any other machine ([After a server update](#after-a-server-update)).
 |---|---|
 | Chats, repositories, project images | ✅ The machine builds the base image and the projects' images itself, so its first chat takes longer. |
 | [Browser for agents](browser-for-agents.md) | ✅ |
-| [Docker for agents](docker-for-agents.md), [Android devices](android-devices.md) | ❌ x86-64 only |
+| [Docker for agents](docker-for-agents.md) | ✅ With hardware virtualisation in the VM: a Mac with an M3 or later and macOS 15 or later ([step 5](#5-docker-for-agents)). ❌ Otherwise. |
+| [Android devices](android-devices.md) | ❌ Google has no Android emulator for Linux on ARM. |
 
 A project's [bootstrap script](bootstrap-script.md) must install arm64 builds there: check what
 it downloads by name (`linux-amd64`, `x86_64`). Until it does, keep the project off this machine
@@ -34,7 +35,8 @@ closed hasn't been confirmed yet.
 ## 1. Create the VM
 
 Give it **Debian 13 (arm64)**, 4 or more CPU cores, 60 GB or more of disk, and memory for the
-chats you want at once. One chat may use up to 8 GB, and macOS needs its share:
+chats you want at once. One chat may use up to 8 GB, its Docker takes more beside that
+([step 5](#5-docker-for-agents)), and macOS needs its share:
 
 | Mac's memory | VM | Chats at once, roughly |
 |---|---|---|
@@ -51,7 +53,9 @@ Don't turn on Rosetta or other x86 emulation in the VM: Switchboard doesn't use 
 1. Download the **netinst** image for **arm64** from
    [debian.org](https://cdimage.debian.org/debian-cd/current/arm64/iso-cd/).
 2. In UTM: **+** → **Virtualize** → **Linux**. Set memory and CPU cores, choose the image as the
-   boot ISO, set the disk size, and share no folder. Keep the default network.
+   boot ISO, set the disk size, and share no folder. Keep the default network. For Docker for
+   agents, tick **Use Apple Virtualization** (UTM 4.6 or later): UTM turns nested virtualisation on
+   for such a VM where the Mac can.
 3. Start the VM and install Debian. **Leave the root password empty**, so your user can use `sudo`.
    Under **Software selection**, **standard system utilities** is enough (a desktop isn't needed).
 4. When it restarts, remove the ISO from the VM if the installer comes up again. Sign in as your
@@ -75,11 +79,14 @@ brew install lima
 MEM=8
 BASE=https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/scripts/macbook-spike
 curl -fsSLO "$BASE/lima.yaml" && curl -fsSLO "$BASE/hand-install.sh"
-limactl create -y --name=switchboard --memory="$MEM" --set '.nestedVirtualization=false' lima.yaml
+limactl create -y --name=switchboard --memory="$MEM" lima.yaml
 limactl start switchboard
 limactl copy hand-install.sh switchboard:hand-install.sh
 limactl shell switchboard
 ```
+
+On an M1 or M2, or before macOS 15, Lima refuses to start that VM: add
+`--set '.nestedVirtualization=false'` before `lima.yaml` (it then has no Docker for agents).
 
 The last command opens a shell inside the VM, where step 3 runs. The VM's network only dials out,
 and none of the Mac's files are shared with it.
@@ -120,6 +127,35 @@ As soon as it is online, any project without **Runs on** labels can start chats 
   machine's label for those that can't run on arm64.
 - Set its capacity (the pencil button) to the number in the table. It is a preference, not a limit.
 - Turn **Runs chats** off while you need the Mac for yourself.
+
+## 5. Docker for agents
+
+Each chat's Docker runs in a small VM inside yours, so yours needs `/dev/kvm`:
+
+```sh
+ls -l /dev/kvm
+```
+
+**It's there:** install what those VMs need:
+
+```sh
+sudo ~/.local/bin/swbctl machine setup --kvm --user "$USER"
+```
+
+Restart your VM, so your user's new `kvm` group takes effect, and press **Check again** in
+**Settings → Machines**: the machine says "Docker (VM)". The first `docker` command there builds the VM's image, which
+takes a few minutes, once.
+
+**"No such file or directory":** the Mac needs an M3 or later and macOS 15 or later, and the VM needs
+nested virtualisation: in UTM **Use Apple Virtualization** with UTM 4.6 or later (a VM made before
+that may have to be made again), in Lima `nestedVirtualization: true`. Chats run without Docker
+meanwhile.
+
+- **Images:** one made only for x86-64 fails there with "exec format error". Use one that has arm64
+  too; agents are told so.
+- **Memory:** a chat's Docker may take up to three quarters of the VM's memory (20 GB at most),
+  beside the chat's own 8 GB. It gives back what its containers free. Set a lower limit under
+  **Settings → Docker & devices**.
 
 ## After a server update
 

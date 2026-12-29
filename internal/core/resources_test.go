@@ -304,6 +304,25 @@ func TestDockerPreamble(t *testing.T) {
 	}
 }
 
+// An agent on an arm64 machine is told that images made only for x86-64 don't run there.
+func TestDockerPreambleArm(t *testing.T) {
+	e := newTestEngine(t)
+	for arch, told := range map[string]bool{"arm64": true, "amd64": false} {
+		m, _, err := e.st.CreateMachine("box-"+arch, nil, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.st.MachineSeen(m.ID, store.MachineInfo{Arch: arch}); err != nil {
+			t.Fatal(err)
+		}
+		e.capabilityChanged(m.ID, Capability{Docker: &DockerCapability{Tier: chatvm.TierVM}})
+		p := e.dockerPreamble(&store.Project{}, &store.Thread{ID: "tpreamble-" + arch, Kind: "chat", MachineID: m.ID})
+		if !strings.Contains(p, "small VM of your own") || strings.Contains(p, "exec format error") != told {
+			t.Errorf("%s: %q", arch, p)
+		}
+	}
+}
+
 // Turning Docker off: a running chat's socket goes and its VM stops, disk kept.
 func TestDockerSwitchedOff(t *testing.T) {
 	e := newTestEngine(t)

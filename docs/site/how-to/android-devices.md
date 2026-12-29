@@ -21,8 +21,8 @@ in Settings.
 The server's computer and each [pool machine](add-machines.md) decide for themselves. A
 machine can run Android devices when it has:
 
-- Linux on **x86-64** with hardware virtualisation (`/dev/kvm`; Switchboard's user in the
-  `kvm` group when it doesn't run as root);
+- Linux on **x86-64** (Google has no Android emulator for Linux on ARM) with hardware
+  virtualisation (`/dev/kvm`; Switchboard's user in the `kvm` group when it doesn't run as root);
 - systemd;
 - the emulator's host libraries. Debian and Ubuntu:
   `sudo apt install --no-install-recommends libpulse0 libdrm2 libxi6 libxkbfile1 libsndfile1 libasyncns0 libx11-xcb1`.

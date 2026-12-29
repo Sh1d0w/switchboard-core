@@ -81,7 +81,7 @@ COPY sb-guest-start /usr/local/sbin/sb-guest-start
 COPY daemon.json /etc/docker/daemon.json
 COPY hosts.toml /etc/docker/certs.d/_default/hosts.toml
 RUN chmod 0755 /usr/local/sbin/sb-guest-start \
- && systemctl mask getty@tty1.service console-getty.service serial-getty@ttyS0.service systemd-timesyncd.service \
+ && systemctl mask getty@tty1.service console-getty.service serial-getty@ttyS0.service serial-getty@ttyAMA0.service systemd-timesyncd.service \
       apt-daily.timer apt-daily-upgrade.timer e2scrub_all.timer fstrim.timer systemd-networkd-wait-online.service \
  && systemctl enable sb-guest.service \
  && echo sbvm > /etc/hostname && mkdir -p /work /var/lib/docker /var/lib/containerd \
