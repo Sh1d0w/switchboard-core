@@ -91,7 +91,7 @@ type TrainingStats struct {
 
 var dropOrder = []string{
 	"internal_excluded", "not_this_chat", "held_note", "queued_dropped",
-	"compacted_turn", "tool_turn", "no_response", "bad_stop_reason",
+	"compacted_turn", "attachment_turn", "tool_turn", "no_response", "bad_stop_reason",
 	"missing_run_finished", "empty_text", "model_excluded",
 	"prompt_too_short", "prompt_too_long", "response_too_short",
 	"response_too_long", "secret_survived", "exact_duplicate", "near_duplicate",
@@ -178,12 +178,14 @@ func secretSurvives(s string) bool {
 // ---- reconstruction ----
 
 type pendingTurn struct {
-	prompt  string
-	kind    string // user_chat | agent_message
-	model   string
-	sawText bool
-	sawTool bool
-	parts   []string
+	prompt        string
+	kind          string // user_chat | agent_message
+	model         string
+	sawText       bool
+	sawTool       bool
+	sawAttachment bool
+	parts         []string
+	partIDs       []int64 // event id of each joined prompt part (run_started.queued filters them)
 }
 
 // reconstructTurns returns candidate single-turn examples (before filtering)
@@ -226,10 +228,6 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 		switch ev.Type {
 		case "user_message", "agent_message":
 			if ev.Type == "agent_message" {
-				if !opts.IncludeInternal {
-					dropped["internal_excluded"]++
-					continue
-				}
 				// stored on both threads: only the recipient's copy is its prompt
 				if to := str("to"); to != "" && to != entry.ID {
 					dropped["not_this_chat"]++
@@ -237,6 +235,10 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 				}
 				if payload["starts_turn"] == false {
 					dropped["held_note"]++
+					continue
+				}
+				if !opts.IncludeInternal {
+					dropped["internal_excluded"]++
 					continue
 				}
 			}
@@ -251,13 +253,26 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 			if ev.Type == "agent_message" {
 				kind = "agent_message"
 			}
-			if p != nil {
-				// several prompts batched into one run: join them as the run
-				// receives them (ctl.go joins mail the same way)
-				p.prompt += "\n\n---\n\n" + str("text")
+			if atts, ok := payload["attachments"].([]any); ok && len(atts) > 0 {
+				// a text-only example cannot show what the model saw
+				if p == nil {
+					p = &pendingTurn{kind: kind, model: model}
+				}
+				p.sawAttachment = true
 				continue
 			}
-			p = &pendingTurn{prompt: str("text"), kind: kind, model: model}
+			if p != nil {
+				if kind != p.kind {
+					flushBad("superseded_prompt")
+				} else {
+					// several prompts batched into one run: join them as the run
+					// receives them (ctl.go joins mail the same way)
+					p.prompt += "\n\n---\n\n" + str("text")
+					p.partIDs = append(p.partIDs, ev.ID)
+					continue
+				}
+			}
+			p = &pendingTurn{prompt: str("text"), kind: kind, model: model, partIDs: []int64{ev.ID}}
 		case "handoff":
 			if to := str("to"); to != "" {
 				model = to
@@ -272,6 +287,41 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 			inRun, runCompact = true, payload["compact"] == true
 			if runCompact {
 				flushBad("compacted_turn")
+			} else if p != nil {
+				// prompts still queued when this run started were not
+				// delivered to it (withQueued, interrupt.go): unjoin them
+				if queued, ok := payload["queued"].([]any); ok && len(queued) > 0 {
+					stillQueued := map[int64]bool{}
+					for _, q := range queued {
+						if id, ok := q.(float64); ok {
+							stillQueued[int64(id)] = true
+						}
+					}
+					var keepTexts []string
+					var keepIDs []int64
+					removed := 0
+					// the prompt was built by joining parts with the separator
+					textParts := strings.Split(p.prompt, "\n\n---\n\n")
+					for i, id := range p.partIDs {
+						if stillQueued[id] {
+							removed++
+							continue
+						}
+						if i < len(textParts) {
+							keepTexts = append(keepTexts, textParts[i])
+						}
+						keepIDs = append(keepIDs, id)
+					}
+					if removed > 0 {
+						dropped["queued_dropped"] += removed
+					}
+					if len(keepTexts) == 0 {
+						p = nil
+					} else {
+						p.prompt = strings.Join(keepTexts, "\n\n---\n\n")
+						p.partIDs = keepIDs
+					}
+				}
 			}
 		case "tool_call":
 			if p != nil && inRun {
@@ -300,6 +350,8 @@ func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions
 					reason = str("reason") // operator turns
 				}
 				switch {
+				case p.sawAttachment:
+					dropped["attachment_turn"]++
 				case p.sawTool:
 					dropped["tool_turn"]++
 				case !p.sawText:

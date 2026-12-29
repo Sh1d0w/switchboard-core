@@ -189,6 +189,43 @@ func TestTrainingRecoverableErrorAndQueuedMessage(t *testing.T) {
 	}
 }
 
+func TestTrainingQueuedFilterAndAttachments(t *testing.T) {
+	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
+	opts := DefaultTrainingOptions()
+	// M2 was still queued when the run started (run_started.queued): it is
+	// not part of this run's prompt, and its own turn never comes
+	evs := []store.Event{
+		{ID: 1, Type: "user_message", Payload: trainingJSON(t, map[string]any{"text": words("one", 30)})},
+		{ID: 2, Type: "user_message", Payload: trainingJSON(t, map[string]any{"text": words("two", 30)})},
+		ev("run_started", map[string]any{"queued": []int64{2}}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	kept, dropped := run(evs, entry, opts)
+	if len(kept) != 1 || !strings.HasPrefix(kept[0].Messages[0].Content, "one") || dropped["queued_dropped"] != 1 {
+		t.Fatalf("queued filter: kept %+v dropped %v", kept, dropped)
+	}
+	// a turn with attachments is not a text-only example
+	evs = []store.Event{
+		ev("user_message", map[string]any{"text": words("look", 30), "attachments": []any{map[string]any{"name": "shot.png"}}}),
+		ev("run_started", map[string]any{}),
+		ev("assistant_text", map[string]any{"text": words("r", 30)}),
+		ev("run_finished", map[string]any{"stop_reason": "end_turn"}),
+	}
+	if kept, dropped := run(evs, entry, opts); len(kept) != 0 || dropped["attachment_turn"] != 1 {
+		t.Fatalf("attachment turn: kept %d dropped %v", len(kept), dropped)
+	}
+}
+
+func trainingJSON(t *testing.T, v any) json.RawMessage {
+	t.Helper()
+	b, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
 func TestTrainingAgentMessageRecipientOnly(t *testing.T) {
 	entry := ExportEntry{ID: "c1", Project: "P", ModelID: "m1"}
 	opts := DefaultTrainingOptions()
