@@ -212,6 +212,13 @@ const DESIGN_RE = () => /<style\b((?:"[^"]*"|'[^']*'|[^>"'])*?(?<![\w-])id\s*=\s
 const KEPT_NOTE_RE = /\/\*\s*The design's CSS \(\d+ KB\) is kept as it is:[\s\S]*?\*\//g;
 const OWN_MARK = "/* the canvas's own */";
 
+// mostlyIn: more than half of css's lines are lines of whole
+function mostlyIn(css: string, whole: string): boolean {
+  const have = new Set(whole.split("\n").map((l) => l.trim()));
+  const lines = css.split("\n").map((l) => l.trim()).filter((l) => l.length > 3); // (not a lone brace)
+  return lines.filter((l) => have.has(l)).length * 2 > lines.length;
+}
+
 // designTags: the source's design tags outside HTML comments (as the server reads it: a
 // commented-out one is none), where they are and what they hold, read from the source itself
 function designTags(html: string): { start: number; end: number; attrs: string; body: string }[] {
@@ -907,14 +914,23 @@ async function build(root: string, file: string): Promise<Result> {
   const f = await fonts(root, css, cssBase, notes, parts.join("\n\n"));
   const cut: string[] = [];
   css = offline(f.css + "\n" + css.replace(/@font-face\s*\{[^}]*\}/g, ""), cut);
-  const own = offline(f.own, cut).trim();
+  let own = offline(f.own, cut).trim();
+  // a canvas built before the mark was always written gives the repository's CSS back as its own:
+  // the same CSS goes (it's in already); changed since, only the agent can tell which rules are whose
+  const repoCSS = css.trim();
+  if (repoCSS && own.startsWith(repoCSS)) own = own.slice(repoCSS.length).trim();
+  else if (mostlyIn(own, repoCSS))
+    notes.push(
+      `most of your CSS in <style id="design"> is the repository's too, from an older build: it is in twice, and the old rules win. Keep only the rules you wrote in that tag and build again`,
+    );
   if (cut.length) notes.push(`left out of the CSS (the canvas loads nothing from the network): ${[...new Set(cut)].slice(0, 4).map((c) => c.slice(0, 80)).join(", ")}${cut.length > 4 ? ", …" : ""}`);
   const fontCSS = f.css;
   html = inlineIcons(root, html, notes);
   const size = { images: 0 };
   html = inlineAssets(root, html, notes, size);
   if (own) notes.push(`your CSS in <style id="design"> kept (${(own.length / 1024).toFixed(0)} KB)${css.trim() ? ", after the repository's" : ""}`);
-  const style = `<style id="design">\n${[css.trim(), own && `${OWN_MARK}\n${own}`].filter(Boolean).join("\n")}\n</style>`;
+  // (the mark also with nothing after it: read back, all of it would pass for the source's own)
+  const style = `<style id="design">\n${css.trim() || own ? [css.trim(), OWN_MARK, own].filter(Boolean).join("\n") : ""}\n</style>`;
   if (html.includes(slot)) html = html.replace(slot, () => style);
   else if (/<\/head>/i.test(html)) html = html.replace(/<\/head>/i, () => style + "\n</head>");
   else html = style + "\n" + html;

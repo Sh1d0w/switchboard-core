@@ -240,6 +240,37 @@ func TestMCPArtifactSave(t *testing.T) {
 		t.Errorf("the source grew: %v", sizes)
 	}
 
+	// a canvas with no CSS of its own: the repository's is there once, as it is now
+	sheet := filepath.Join(work, "app", "src", "app.css")
+	teal := ".app-btn { color: teal }\n" + strings.Repeat(".app-pad > a { margin: 1px }\n", 400)
+	_ = os.WriteFile(sheet, []byte(teal), 0o644)
+	_ = os.WriteFile(filepath.Join(work, ".scratch", "plain.html"), []byte(`<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>P</title><style id="design">/* design_kit fills this in */</style></head><body>
+<section class="artboard" data-artboard="A" data-title="A · One"><div class="app-btn" data-region="A1" data-label="Button">Go</div></section></body></html>`), 0o644)
+	must("design_kit", map[string]any{"repo": "app", "html": "/work/.scratch/plain.html"})
+	plain := strings.Fields(must("artifact_create", map[string]any{"kind": "html", "title": "P", "file": "/work/.scratch/plain.built.html"}))[2]
+	pf, source := save(map[string]any{"id": plain})
+	_ = os.WriteFile(sheet, []byte(strings.Replace(teal, "teal", "red", 1)), 0o644)
+	must("design_kit", map[string]any{"repo": "app", "html": pf})
+	must("artifact_update", map[string]any{"id": plain, "base_version": 1, "file": strings.TrimSuffix(pf, ".html") + ".built.html"})
+	if _, again := save(map[string]any{"id": plain}); strings.Count(again, ".app-btn") != 1 || !strings.Contains(again, "color: red") {
+		t.Errorf("no CSS of its own: the repository's is there %d times", strings.Count(again, ".app-btn"))
+	}
+	// one built before the mark was always written: the same CSS isn't put in again, one changed
+	// since is kept and said
+	_ = os.WriteFile(filepath.Join(work, ".scratch", "old.html"), []byte(strings.Replace(source, "/* the canvas's own */", "", 1)), 0o644)
+	built := func() (string, int) {
+		text := must("design_kit", map[string]any{"repo": "app", "html": "/work/.scratch/old.html"})
+		b, _ := os.ReadFile(filepath.Join(work, ".scratch", "old.built.html"))
+		return text, strings.Count(string(b), ".app-btn")
+	}
+	if text, n := built(); n != 2 || !strings.Contains(text, "from an older build") {
+		t.Errorf("an older build's changed CSS (%d times) isn't said: %s", n, text)
+	}
+	_ = os.WriteFile(sheet, []byte(teal), 0o644)
+	if text, n := built(); n != 1 || strings.Contains(text, "from an older build") {
+		t.Errorf("an older build's same CSS is there %d times: %s", n, text)
+	}
+
 	// an older version again: the same file; edited since: another one, the edit left alone
 	first, content := save(map[string]any{"id": art, "version": 1})
 	if strings.Contains(content, ".app-btn") || first != "/work/.scratch/artifacts/"+art+"-v1.html" {
