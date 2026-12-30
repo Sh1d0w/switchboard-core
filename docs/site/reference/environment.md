@@ -256,7 +256,7 @@ The desktop package from before the single binary shipped `switchboardd.service`
 
 ### The server (setup-host.sh server)
 
-The desktop app runs `swbctl setup server <target> --network … --yes --json --schema 1` when you choose **On a server**, and swbctl runs `setup-host.sh` over SSH. You can also run it on the server by hand: `swbctl setup server --here [--network …]` ([Install](../getting-started/install.md#by-hand-on-the-server)). It installs git, curl, Docker (and Tailscale, for the Tailscale and Headscale networks) when they're missing, gives your user Docker access, turns on lingering so the service keeps running after you log out, then:
+The desktop app runs `swbctl setup server <target> --network … --yes --json --schema 1` when you choose **On a server**, and swbctl runs `setup-host.sh` over SSH. You can also run it on the server by hand: `swbctl setup server --here [--network …]` ([Install](../getting-started/install.md#by-hand-on-the-server)). It installs git, curl, Docker (and Tailscale, for the Tailscale and Headscale networks) when they're missing, moves DNS to `systemd-resolved` where `dhcpcd` overwrites Tailscale's ([DNS on Debian](../how-to/networks.md#dns-on-debian); `setup-host.sh dns` does only that), gives your user Docker access, turns on lingering so the service keeps running after you log out, then:
 
 - installs `swbctl` in `~/.local/bin`, keeping an installed version that is newer (`swbctl version --compare`),
 - writes `switchboard.service` (`swbctl serve` with the flags on its `ExecStart` line). No environment file is written. If your user has just been added to the `docker` group, the command runs through `sg docker` until your next login,
@@ -297,7 +297,7 @@ systemctl --user edit switchboard
 
 ### A machine (setup-host.sh machine, or install.sh)
 
-`setup-host.sh machine [tailscale|none]` prepares the computer the same way (Tailscale only with `tailscale`, the default; `none` when it's on the server's mesh already), then runs the control plane's `/machine/install.sh` with `SB_TOKEN` (and `SB_SG`, the path of `sg` when Docker access is new, and `SB_PLAIN_OK=1` when the app passed the server's `plain_ok`) in its environment. Its stdin carries the sudo password, the server's address, the token and `1` or nothing for plain http, one per line. By hand, run the command Settings → Machines → Add a machine shows:
+`setup-host.sh machine [tailscale|none]` prepares the computer the same way (Tailscale only with `tailscale`, the default; `none` when it's on the server's mesh already; the DNS move wherever Tailscale runs), then runs the control plane's `/machine/install.sh` with `SB_TOKEN` (and `SB_SG`, the path of `sg` when Docker access is new, and `SB_PLAIN_OK=1` when the app passed the server's `plain_ok`) in its environment. Its stdin carries the sudo password, the server's address, the token and `1` or nothing for plain http, one per line. By hand, run the command Settings → Machines → Add a machine shows:
 
 ```bash
 curl -fsSL https://box.your-tailnet.ts.net/machine/install.sh | sh -s -- https://box.your-tailnet.ts.net

@@ -9,6 +9,7 @@
 #                                     and the machine token come on stdin)
 #   setup-host.sh docker              only this computer's Docker (the Docker step, then stop):
 #                                     `swbctl docker-config update`, as root
+#   setup-host.sh dns                 only this computer's DNS (dns_for_tailscale, then stop)
 # The network (default tailscale; never a LAN or the internet: the server speaks plain HTTP):
 #   tailscale                         Tailscale (installed and signed in if needed); tailscale serve
 #   headscale <https://login.server>  the same with your Headscale server; serve's HTTPS when it
@@ -39,6 +40,7 @@ NET="${2:-tailscale}" NETARG="${3:-}" NETCIDR="${4:-}"
 HERE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ME="$(id -un)"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" # systemctl --user over ssh
+ETC="${SB_TEST_ETC:-/etc}" # (the tests' own /etc)
 TMP="" # (made below, once its cleanup is in place)
 # this run's process id (its process group under setsid): a stopped `swbctl setup` ends it
 # with a second connection (setup.StopCommand). swbctl's command wrote it already, before this
@@ -83,7 +85,7 @@ valid_net() {
   case "$NET$NETARG$NETCIDR" in *"
 "*) return 1 ;; esac # (grep checks line by line)
   case "$MODE/$NET" in
-    server/tailscale|machine/tailscale|server/local|machine/none|docker/tailscale) [ -z "$NETARG" ] ;;
+    server/tailscale|machine/tailscale|server/local|machine/none|docker/tailscale|dns/tailscale) [ -z "$NETARG" ] ;;
     server/headscale|machine/headscale) printf '%s' "$NETARG" | grep -Eq '^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?/?$' ;;
     server/mesh) printf '%s' "$NETARG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$' &&
       { [ -z "$NETCIDR" ] || printf '%s' "$NETCIDR" | grep -Eq '^[0-9a-fA-F.:]+/[0-9]{1,3}$'; } ;;
@@ -208,6 +210,106 @@ pkg_install() { # git, curl…
 # ranges, no nexthop-object routes. (The same line as the machine installer's.)
 sbmesh() { d=$(ip route get "$1" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p;q'); case "$d" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*|docker*|br-*|veth*|virbr*|cni*|podman*|flannel*|cali*|kube*|vnet*|lxc*|lxd*) return 1 ;; esac; s=/sys/class/net/$d; e=$(printf '%s' "$d" | sed 's/[.]/\\./g'); r='10\.[0-9.]+(/([89]|[12][0-9]|3[0-2]))?|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+(/(1[2-9]|2[0-9]|3[0-2]))?|192\.168\.[0-9.]+(/(1[6-9]|2[0-9]|3[0-2]))?|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9.]+(/(1[0-9]|2[0-9]|3[0-2]))?|169\.254\.[0-9.]+(/(1[6-9]|2[0-9]|3[0-2]))?|2(2[4-9]|3[0-9])\.[0-9.]+(/([4-9]|[12][0-9]|3[0-2]))?|f[cd][0-9a-f]*:[0-9a-f:]*(/([7-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?|fe[89ab][0-9a-f]*:[0-9a-f:]*(/(1[0-9]|[2-9][0-9]|1[01][0-9]|12[0-8]))?|ff[0-9a-f]*:[0-9a-f:]*(/([89]|[1-9][0-9]|1[01][0-9]|12[0-8]))?'; a='(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|169\.254\.)[0-9.]+|(f[cd]|fe[89ab])[0-9a-f]*:[0-9a-f:]*'; [ -d "$s" ] && [ ! -e "$s/device" ] && [ ! -e "$s/bridge" ] && [ ! -e "$s/brport" ] && { [ -e "$s/tun_flags" ] || grep -qx DEVTYPE=wireguard "$s/uevent" 2>/dev/null; } || return 1; t=$({ ip -o route show table all && ip -o -6 route show table all; } 2>/dev/null) || return 1; u=$(printf '%s\n' "$t" | grep -vE '^(local|broadcast|multicast|anycast|unreachable|prohibit|blackhole|throw|nat) '); printf '%s\n' "$u" | grep -qE " dev $e( |\$)" || return 1; printf '%s\n' "$t" | grep -q nhid && return 1; printf '%s\n' "$u" | grep -qv ' dev ' && return 1; printf '%s\n' "$u" | grep -E " dev $e( |\$)" | grep -qvE "^($r)( |\$)" && return 1; m=$(ip -o addr show dev "$d" 2>/dev/null | sed -n 's/.* inet6* \([^/ ]*\).*/\1/p'); printf '%s\n' "$m" | grep -qvE "^($a)\$" && return 1; printf '%s\n' "$m" | grep -qvE '^(169\.254\.|fe[89ab])' || return 1; printf '%s\n' "$d"; }
 
+# dns_conflict: dhcpcd and tailscaled both write /etc/resolv.conf here (a Debian with ifupdown
+# and no DNS manager). tailscaled gives up after a few rounds, and the tailnet's names are gone.
+dns_conflict() {
+  command -v apt-get >/dev/null 2>&1 && command -v systemd-run >/dev/null 2>&1 && pgrep -x dhcpcd >/dev/null 2>&1 || return 1
+  [ ! -L "$ETC/resolv.conf" ] && ! command -v resolvconf >/dev/null 2>&1 || return 1
+  ! systemctl is-active --quiet systemd-resolved && ! systemctl is-active --quiet NetworkManager || return 1
+  ! tailscale debug prefs 2>/dev/null | grep -Eq '"CorpDNS": *false' # (told to leave DNS alone)
+}
+# The move to systemd-resolved, which both work with. It runs as a unit of its own: tailscaled
+# stops meanwhile, which can end the SSH session this setup came in on.
+dns_script() {
+  cat <<'EOF'
+ETC="$1" RUN="$2"
+R="$ETC/resolv.conf" OLD="$ETC/resolv.conf.before-switchboard" FAILED="$ETC/resolv.conf.switchboard-failed"
+export DEBIAN_FRONTEND=noninteractive
+said() { printf '%s\n' "$1" >"$RUN/switchboard-dns.result"; }
+resolves() { getent ahosts deb.debian.org >/dev/null 2>&1; }
+ts_running() { tailscale status --peers=false --json 2>/dev/null | tr -d ' \n' | grep -q '"BackendState":"Running"'; }
+apt() { apt-get -o DPkg::Lock::Timeout=60 "$@" >/dev/null 2>&1; } # (unattended upgrades may hold the lock)
+said "it was interrupted"
+rm -f "$0"
+apt update -qq
+apt install -y -qq --download-only systemd-resolved || { said "systemd-resolved couldn't be downloaded"; exit 1; }
+DID="" TS="" TS_UP="" SAVED=""
+resolves && DID=1
+if systemctl is-active --quiet tailscaled; then
+  TS=1
+  ts_running && TS_UP=1
+  # (stopped first: running, it would replace the link below and keep writing the file)
+  systemctl stop tailscaled
+fi
+move() {
+  cp "$R" "$OLD" && SAVED=1 && apt install -y -qq systemd-resolved &&
+    ln -sf ../run/systemd/resolve/stub-resolv.conf "$R" || return 1
+  # (dbus read its policy before the package's user existed: without this, no lookup works)
+  systemctl reload dbus
+  systemctl enable systemd-resolved >/dev/null 2>&1
+  systemctl restart systemd-resolved || return 1
+  # dhcpcd hands over the router's DNS servers at its next lease: now
+  for i in $({ ip -o route show default; ip -o -6 route show default; } 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | sort -u); do
+    dhcpcd -n "$i" >/dev/null 2>&1
+  done
+  end=$(($(date +%s) + 20))
+  until resolvectl dns 2>/dev/null | grep -Eq '^(Link [^:]*|Global): *[0-9a-fA-F]' && { [ -z "$DID" ] || resolves; }; do
+    [ "$(date +%s)" -lt "$end" ] || return 1
+    sleep 1
+  done
+}
+OK=1
+move || {
+  OK=""
+  systemctl stop systemd-resolved 2>/dev/null
+  # (removed: its resolvconf would keep dhcpcd from writing the file)
+  apt remove -y -qq systemd-resolved
+  [ -z "$SAVED" ] || { rm -f "$R"; cp "$OLD" "$R"; }
+}
+if [ -n "$TS" ]; then
+  systemctl start tailscaled
+  n=0
+  while [ -n "$TS_UP" ] && ! ts_running && [ "$n" -lt 30 ]; do n=$((n + 1)); sleep 1; done
+fi
+[ -n "$OK" ] || { : >"$FAILED"; said "systemd-resolved got no working DNS server, so it was put back as it was"; exit 1; }
+rm -f "$FAILED"
+TEXT="DNS goes through systemd-resolved now"
+# Docker looks for systemd-resolved only when it starts. Restarted only when that stops no
+# container for certain: a docker that doesn't answer is left alone.
+if systemctl is-active --quiet docker; then
+  LR="$(docker info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" || LR=""
+  if [ "$LR" = true ] || { [ "$LR" = false ] && C="$(docker ps -q 2>/dev/null)" && [ -z "$C" ]; }; then
+    systemctl restart docker || TEXT="$TEXT; Docker didn't start again (sudo systemctl status docker)"
+  else TEXT="$TEXT; restart Docker when its containers may stop, so new ones use it too"; fi
+fi
+said "$TEXT"
+EOF
+}
+# dns_for_tailscale STEP: that move, where it's needed. DNS_TEXT is what came of it ("" when
+# there was nothing to do); it fails when the DNS was left as it was. A move that failed once is
+# tried again only by `setup-host.sh dns`: each try stops Tailscale.
+dns_for_tailscale() {
+  DNS_TEXT="" n=0
+  while systemctl is-active --quiet switchboard-dns && [ "$n" -lt 180 ]; do n=$((n + 1)); sleep 1; done # (an earlier run's)
+  dns_conflict || return 0
+  if [ "$1" != dns ] && [ -e "$ETC/resolv.conf.switchboard-failed" ]; then
+    DNS_TEXT="DNS left as it is, moving it to systemd-resolved failed before (to try again: setup-host.sh dns)"
+    return 1
+  fi
+  as_root true || { DNS_TEXT="DNS left as it is: sudo refused"; return 1; }
+  step "$1" run "Moving DNS to systemd-resolved: dhcpcd and Tailscale overwrite each other's settings. If the connection drops, wait a minute and set up again"
+  RUND="${SB_TEST_ETC:+$SB_TEST_ETC/../run}" && RUND="${RUND:-/run}"
+  dns_script >"$TMP/dns.sh"
+  as_root rm -f "$RUND/switchboard-dns.result"
+  if as_root install -m 700 "$TMP/dns.sh" "$RUND/switchboard-dns.sh" &&
+    as_root systemd-run --quiet --collect --wait --unit=switchboard-dns sh "$RUND/switchboard-dns.sh" "$ETC" "$RUND" >/dev/null 2>&1; then
+    DNS_TEXT="$(cat "$RUND/switchboard-dns.result")"
+  else
+    DNS_TEXT="DNS left as it is, names on the tailnet may stop working: $(cat "$RUND/switchboard-dns.result" 2>/dev/null || echo "systemd-run failed")"
+    return 1
+  fi
+}
+
 # ---- this computer ----
 step os run "Checking the system"
 valid_net || fail os "Unknown network for $MODE: $NET $NETARG (see the top of setup-host.sh)."
@@ -220,6 +322,11 @@ case "$(uname -m)" in x86_64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) fail
 # before anything is installed. Kept for the migration from pre-1.0 builds.
 if [ "$MODE" = server ] && { systemctl --user is-active --quiet switchboardd 2>/dev/null || systemctl --user is-enabled --quiet switchboardd 2>/dev/null; }; then fail os "An older Switchboard server (switchboardd.service) is set up here: stop it first (systemctl --user disable --now switchboardd), then run this again. Its data stays."; fi
 step os ok "Linux, $(uname -m)"
+if [ "$MODE" = dns ]; then
+  dns_for_tailscale dns || fail dns "$DNS_TEXT"
+  if [ -n "$DNS_TEXT" ]; then step dns ok "$DNS_TEXT"; else step dns skip "Nothing to change"; fi
+  exit 0
+fi
 
 step git run "git"
 if command -v git >/dev/null && command -v curl >/dev/null; then step git skip "git and curl are there"
@@ -233,7 +340,6 @@ else pkg_install git curl ca-certificates >/dev/null 2>&1 || fail git "Couldn't 
 # is updated, only while no chat runs: that restarts Docker. Images, volumes and containers
 # stay (/var/lib/docker). Then live-restore is turned on: chats keep running while Docker
 # restarts or updates (switchboard-core: docs/site/how-to/add-machines.md, "Docker").
-ETC="${SB_TEST_ETC:-/etc}" # (the tests' own /etc)
 DJ="$ETC/docker/daemon.json"
 CE_PKGS="docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
 # what a distribution's Docker comes as (Docker's own uninstall lists): removed before Docker CE
@@ -533,6 +639,7 @@ NAME=""
 if uses_tailscale; then
   WHAT=Tailscale; [ "$NET" = headscale ] && WHAT="Headscale ($LOGIN_HOST)"
   step tailscale run "$WHAT"
+  dns_for_tailscale tailscale || true # (before the sign-in, and before anything needs a tailnet name)
   if ! command -v tailscale >/dev/null; then
     curl -fsSL https://tailscale.com/install.sh -o "$TMP/ts-install.sh" || fail tailscale "Couldn't download Tailscale's installer."
     as_root sh "$TMP/ts-install.sh" >/dev/null 2>&1 || fail tailscale "Tailscale's installer failed."
@@ -563,7 +670,7 @@ if uses_tailscale; then
     wait_until 600 still_locked || fail tailscale "This computer wasn't signed within 30 minutes. On a signing device run: tailscale lock sign ${sign:-<its node key>} (Tailscale's admin console gives the command too: Machines, this computer, Sign machine), then try again."
   fi
   NAME="$(tailscale status --peers=false --json 2>/dev/null | sed -n 's/.*"DNSName": *"\([^"]*\)\.".*/\1/p' | head -1)"
-  step tailscale ok "On the $( [ "$NET" = headscale ] && echo "Headscale network" || echo tailnet) as ${NAME:-this computer}"
+  step tailscale ok "On the $( [ "$NET" = headscale ] && echo "Headscale network" || echo tailnet) as ${NAME:-this computer}${DNS_TEXT:+. $DNS_TEXT}"
 elif [ "$NET" = mesh ]; then
   step tailscale run "The mesh ($NETARG)"
   # ZeroTier's interfaces are taps (as a VM's are), accepted only for a private network: on a
@@ -591,7 +698,13 @@ elif [ "$NET" = mesh ]; then
   [ -n "$MESHURL" ] || fail tailscale "$NETARG has no address yet: bring the mesh up first."
   step tailscale ok "$NETARG ($(mesh_kind "$NETARG")): open to every device in $SOURCES. These must all be your own devices."
 else
-  step tailscale skip "$( [ "$NET" = local ] && echo "This computer only: reach it over an SSH tunnel" || echo "On your network already")"
+  DNS_TEXT=""
+  # (a Tailscale or Headscale network the computer was already on)
+  if [ "$NET" = none ] && command -v tailscale >/dev/null && tailscale status >/dev/null 2>&1; then
+    step tailscale run "The network"
+    dns_for_tailscale tailscale || true
+  fi
+  step tailscale skip "$( [ "$NET" = local ] && echo "This computer only: reach it over an SSH tunnel" || echo "On your network already")${DNS_TEXT:+. $DNS_TEXT}"
 fi
 
 step linger run "Staying up after logout"

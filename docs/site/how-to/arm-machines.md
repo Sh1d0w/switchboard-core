@@ -113,7 +113,8 @@ bash ~/hand-install.sh https://<server>.<tailnet>.ts.net
    Where Docker for agents can run, it also prints the command for [step 5](#5-docker-for-agents).
 
 It installs git, Tailscale, Docker CE, the server's version of `swbctl` (from its GitHub release,
-its signature checked) and the machine service. If it stops, it says why: fix that and run it
+its signature checked) and the machine service. On a Debian where Tailscale's DNS would be
+overwritten, it also [moves DNS to `systemd-resolved`](networks.md#dns-on-debian). If it stops, it says why: fix that and run it
 again. What is done is skipped, and a token it saved is kept. `--dry-run` checks everything and
 installs nothing.
 
