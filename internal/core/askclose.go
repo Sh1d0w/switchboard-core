@@ -92,9 +92,10 @@ const (
 	closedByEnd         = "ended"       // its consult agent ended
 )
 
-// closeReason: an agent's reason as one short line, the project's secrets masked.
+// closeReason: an agent's reason as one short line that can't pass for Switchboard's own, the
+// project's secrets masked.
 func (e *Engine) closeReason(projectID, reason string) string {
-	return cut(e.maskText(projectID, strings.Join(strings.Fields(reason), " ")), 200)
+	return unframed(agentFrames.Replace(cut(e.maskText(projectID, strings.Join(strings.Fields(reason), " ")), 200)))
 }
 
 // emitQuestionClosed tells the apps a question was closed without an answer: stored in its
@@ -150,8 +151,11 @@ func (e *Engine) takeBackDone(t *store.Thread, r *doneRequest) {
 	if e.SetArchived(t.ID, false) != nil || r.By == "merged" { // (Switchboard's own: it comes back to it)
 		return
 	}
-	_ = e.st.PutMail(&store.Mail{ThreadID: r.By, FromThread: "", Kind: store.NoteMail, Body: fmt.Sprintf(
-		"[Switchboard] %s isn't marked done after all: it has a question open to the user. Mark it done again once that's answered or closed.", e.agentLabel(t.ID))})
+	body := "You aren't marked done after all: you have a question open to the user. Mark yourself done again once that's answered or closed."
+	if r.By != t.ID {
+		body = e.agentLabel(t.ID) + " isn't marked done after all: it has a question open to the user. Mark it done again once that's answered or closed."
+	}
+	_ = e.st.PutMail(&store.Mail{ThreadID: r.By, FromThread: "", Kind: store.NoteMail, Body: "[Switchboard] " + body})
 }
 
 // nothingAskedNow: a waiting agent's question was closed for it, so no turn follows whose end

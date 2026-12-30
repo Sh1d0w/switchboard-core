@@ -153,7 +153,7 @@ func TestAskingTakesBackItsOwnDone(t *testing.T) {
 		t.Fatal("no done request to take back")
 	}
 	id := ask(t, e, d.sibl, "One more thing?")
-	if mails, _ := e.st.TakeMail(d.sibl.ID, 10, false); len(mails) != 1 || !strings.Contains(mails[0].Body, "isn't marked done after all") {
+	if mails, _ := e.st.TakeMail(d.sibl.ID, 10, false); len(mails) != 1 || !strings.Contains(mails[0].Body, "You aren't marked done after all") {
 		t.Errorf("not told: %+v", mails)
 	}
 	runFinished(t, rt)
@@ -347,7 +347,7 @@ func TestCloseReasonInTheNote(t *testing.T) {
 		t.Fatal(err)
 	}
 	mails, _ := e.st.TakeMail(d.sibl.ID, 10, false)
-	if len(mails) != 1 || strings.Contains(mails[0].Body, "s3cret") || strings.Contains(mails[0].Body, "\n") {
+	if len(mails) != 1 || strings.Contains(mails[0].Body, "s3cret") || strings.Contains(mails[0].Body, "\n") || strings.Count(mails[0].Body, "[Switchboard]") != 1 {
 		t.Errorf("the note: %+v", mails)
 	}
 }

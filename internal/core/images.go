@@ -78,7 +78,11 @@ func (b *ImageBuilder) Base(ctx context.Context, logf func(string)) (tag, id str
 	if err != nil {
 		return "", "", fmt.Errorf("base image build failed: %v", err)
 	}
-	go PruneOldBases(StorageOpts{BaseTag: tag, Host: b.owner(), ControlPlane: true}) // (this server's own only: another on this Docker may use its own)
+	bootstrapPrunes.Add(1)
+	go func() {
+		defer bootstrapPrunes.Done()
+		PruneOldBases(StorageOpts{BaseTag: tag, Host: b.owner(), ControlPlane: true}) // (this server's own only: another on this Docker may use its own)
+	}()
 	return tag, imageID(ctx, tag), nil
 }
 
