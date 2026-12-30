@@ -414,7 +414,7 @@ func DockerBuild(ctx context.Context, spec BuildSpec, progress func(string)) err
 	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
-	var tail []string
+	out := sidecar.BuildLog{Keep: 8}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -425,9 +425,7 @@ func DockerBuild(ctx context.Context, spec BuildSpec, progress func(string)) err
 			if progress != nil {
 				progress(line)
 			}
-			if tail = append(tail, line); len(tail) > 8 {
-				tail = tail[1:]
-			}
+			out.Add(line)
 		}
 		_, _ = io.Copy(io.Discard, pr)
 	}()
@@ -435,7 +433,7 @@ func DockerBuild(ctx context.Context, spec BuildSpec, progress func(string)) err
 	pw.Close()
 	<-done
 	if err != nil {
-		return fmt.Errorf("%v: %s", err, clip(strings.Join(tail, " | "), 600))
+		return fmt.Errorf("%v: %s", err, clip(out.Join(" | "), 600))
 	}
 	return nil
 }
