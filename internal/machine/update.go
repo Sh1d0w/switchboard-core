@@ -38,14 +38,8 @@ func (a *Agent) update(ctx context.Context) error {
 	exe, _ = filepath.EvalSymlinks(exe)
 	// the signature first: a release machine whose control plane serves none can't take its
 	// binary, so it isn't downloaded (every check, every 5 minutes) only to be refused
-	var sig []byte
-	if sb, err := a.download(ctx, "/machine/v1/binary.sig", false); err == nil {
-		sig, err = io.ReadAll(io.LimitReader(sb, release.MaxUpdateSig+1))
-		sb.Close()
-		if err != nil || len(sig) > release.MaxUpdateSig {
-			sig = nil
-		}
-	} else if errors.Is(err, errTokenRotate) || !errors.Is(err, errNotServed) && !release.IsDevBuild(core.Build) {
+	sig, err := a.signature(ctx)
+	if errors.Is(err, errTokenRotate) || err != nil && !release.IsDevBuild(core.Build) {
 		return err // (the token must rotate first: Run does, then updates; or it couldn't be asked)
 	}
 	if sig == nil && !release.IsDevBuild(core.Build) {
@@ -112,6 +106,26 @@ var (
 	runningSelf = release.RunningBinary
 	execSelf    = syscall.Exec
 )
+
+// signature is the release's manifest and signature the control plane serves for its binary (nil:
+// it serves none).
+func (a *Agent) signature(ctx context.Context) ([]byte, error) {
+	body, err := a.download(ctx, "/machine/v1/binary.sig", false)
+	if errors.Is(err, errNotServed) {
+		return nil, nil
+	} else if err != nil {
+		return nil, err
+	}
+	defer body.Close()
+	sig, err := io.ReadAll(io.LimitReader(body, release.MaxUpdateSig+1))
+	if err != nil {
+		return nil, fmt.Errorf("downloading the control plane's signature: %v", err)
+	}
+	if len(sig) > release.MaxUpdateSig {
+		return nil, nil
+	}
+	return sig, nil
+}
 
 // answerMax is how long the control plane may take to begin an answer: it holds the binary's for
 // two minutes while it downloads the release for this CPU (internal/api forCPU).
