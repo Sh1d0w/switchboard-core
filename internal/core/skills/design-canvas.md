@@ -144,7 +144,7 @@ also the `<head>` lines).
    by region, run `switchboard_design_kit` again on the folder (it rebuilds the CSS for the
    classes you use now), then `switchboard_artifact_update` with `file` set to the built copy and
    the version you last saw. Without the folder, `switchboard_artifact_read` with `save: true`
-   writes the source to a file, your own CSS and the images in it: edit that file (its answer
+   writes the whole source to a file: edit that file (its answer
    says where your rules go), run design_kit on it and update from the built copy. Without
    `save` you get placeholders, `<style id="design" data-kept>` for the CSS and `data:kept/…,`
    for each image: enough for a change of text. Leave them, don't run design_kit, and the save
@@ -172,8 +172,7 @@ also the `<head>` lines).
 Take exact values from the canvas; never guess.
 
 1. `switchboard_artifact_read` with `save: true` (and `version` for an older approved
-   one) names the file it wrote. If it wrote none, ask the user to download the canvas from the
-   app and attach it.
+   one). If it wrote no file, ask the user to download the canvas from the app and attach it.
 2. In the file, read the approved artboard's markup, then search `<style id="design">` for its
    classes. The design's own rules follow `/* the canvas's own */`; what's before it is the
    repository's CSS (no such line: read it all).

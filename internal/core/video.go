@@ -484,9 +484,12 @@ func (e *Engine) runnerTool(t *store.Thread, name string, raw json.RawMessage) (
 		out, err := e.attachStreamed(t, s("sha"), s("path"), s("caption"), s("preview_b64"), int(max(0, min(pages, 1e6))), s("poster_sha"))
 		return out, true, err
 	case "artifact_read":
-		ar, newest, err := e.artifactToRead(t, a)
-		if err != nil || ar.Kind != store.VideoKind || !e.offers(t, name) {
+		if info, err := e.st.ArtifactInfo(s("id")); err != nil || info.Kind != store.VideoKind || !e.offers(t, name) {
 			return "", false, nil
+		}
+		ar, newest, err := e.artifactToRead(t, a)
+		if err != nil {
+			return "", false, nil // (callTool says what's wrong)
 		}
 		return videoReadBack(ar, newest), true, nil
 	}

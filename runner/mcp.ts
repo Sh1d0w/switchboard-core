@@ -1,6 +1,7 @@
 // Switchboard MCP server (stdio), started by the agent harness for each session.
 // Tool definitions and execution live in the server (swbctl serve); this only bridges them,
 // plus reads files for `attach` (the server cannot see inside the container).
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -68,25 +69,22 @@ function saveArtifact(name: string, content: string): string {
   const rel = path.join(".scratch", "artifacts"), dir = path.join(process.env.SB_WORK_DIR || "/work", rel);
   const { name: base, ext } = path.parse(path.basename(name));
   fs.mkdirSync(dir, { recursive: true });
-  for (let i = 1; ; i++) {
-    const file = `${base}${i > 1 ? `-${i}` : ""}${ext}`, f = path.join(dir, file);
-    let fd: number;
-    try {
-      fd = fs.openSync(f, "wx");
-    } catch (e: any) {
-      if (e?.code !== "EEXIST") throw e;
-      if (fs.lstatSync(f).isFile() && fs.readFileSync(f, "utf8") === content) return path.join("/work", rel, file);
-      continue;
+  // (written aside, then linked under its name: never half a file there)
+  const tmp = path.join(dir, `.${crypto.randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(tmp, content, { flag: "wx" });
+    for (let i = 1; ; i++) {
+      const file = `${base}${i > 1 ? `-${i}` : ""}${ext}`, f = path.join(dir, file);
+      try {
+        fs.linkSync(tmp, f);
+      } catch (e: any) {
+        if (e?.code !== "EEXIST") throw e;
+        if (!fs.lstatSync(f).isFile() || fs.readFileSync(f, "utf8") !== content) continue;
+      }
+      return path.join("/work", rel, file);
     }
-    try {
-      fs.writeFileSync(fd, content);
-    } catch (e) {
-      fs.rmSync(f, { force: true }); // (never half a file)
-      throw e;
-    } finally {
-      fs.closeSync(fd);
-    }
-    return path.join("/work", rel, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
   }
 }
 

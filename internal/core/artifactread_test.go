@@ -291,6 +291,10 @@ func TestMCPArtifactSave(t *testing.T) {
 		t.Errorf("a normal read: %.400s", text)
 	}
 
+	if left, _ := filepath.Glob(filepath.Join(work, ".scratch", "artifacts", ".*.tmp")); len(left) > 0 {
+		t.Errorf("temporary files stayed: %v", left)
+	}
+
 	// nowhere to write
 	_ = os.RemoveAll(filepath.Join(work, ".scratch", "artifacts"))
 	_ = os.WriteFile(filepath.Join(work, ".scratch", "artifacts"), nil, 0o644)
