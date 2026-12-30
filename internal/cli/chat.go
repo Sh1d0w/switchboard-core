@@ -558,6 +558,13 @@ func render(e event, live bool) {
 		fmt.Fprintf(cmdOut, "%s   %swarning: %s%s\n", who, amber, s("message"), reset)
 	case "question":
 		fmt.Fprintf(cmdOut, "%s   %s? asks you (%s): %s%s\n", who, amber, s("id"), s("text"), reset)
+	case "question_closed":
+		why := map[string]string{"agent": "withdrawn by the agent", "coordinator": "closed by its coordinator", "stopped": "the chat was stopped",
+			"done": "the chat was marked done", "ended": "the agent ended"}[s("by")]
+		if s("reason") != "" {
+			why += ": " + s("reason")
+		}
+		fmt.Fprintf(cmdOut, "%s   %s? question %s closed without an answer (%s)%s\n", who, dim, s("id"), why, reset)
 	case "error":
 		fmt.Fprintf(cmdOut, "%s   %serror: %s%s\n", who, red, s("message"), reset)
 	case "egress_blocked":

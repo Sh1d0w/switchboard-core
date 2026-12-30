@@ -167,6 +167,7 @@ func (e *Engine) networkAsk(t *store.Thread, host string) (string, error) {
 		}
 		return "", err
 	}
+	e.askingAgain(t.ID)
 	e.Emit(t.ProjectID, t.ID, "question", map[string]any{"id": it.ID, "text": it.Body, "ask": ask}, false)
 	return "Question sent to the user (" + it.ID + "): it shows in this chat as a card with its options, so don't repeat or announce it. " +
 		"Their answer will arrive as a message; continue with anything that doesn't depend on it, or end your turn.", nil

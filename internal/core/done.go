@@ -173,8 +173,8 @@ func (e *Engine) keepWork(t *store.Thread, mark int64, why string, parent bool, 
 }
 
 // MarkDone marks a chat and its helpers done. by is "user" or the id of the agent's chat
-// (itself, or an ancestor: the tool checks). discard (the user's choice) frees workspaces
-// even with unsaved work in them.
+// (itself, or an ancestor: the tool checks), or "merged". discard (the user's choice) frees
+// workspaces even with unsaved work in them. Only the user's Done closes open questions.
 func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*DoneResult, error) {
 	defer e.recallForgetChat(id) // (harmless if it isn't done after all: it's given passages again)
 	t, err := e.st.Thread(id)
@@ -221,6 +221,11 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 			later = append(later, c)
 		} else {
 			now = append(now, c)
+		}
+	}
+	if by != "user" && !discard {
+		if err := e.questionsHoldDone(all); err != nil {
+			return nil, err
 		}
 	}
 	endConsults := func() {
@@ -363,8 +368,8 @@ func (e *Engine) completeDone(ctx context.Context, id string, mark int64) bool {
 		return false // brought back as it was freed: it starts fresh from its branch
 	}
 	t.DoneBy, t.Disk = req.By, diskFreed
-	e.closeOpenQuestions(t.ID) // no one waits for their answer now (askclose.go)
-	e.dropApprovals(t)         // nothing more goes out from it
+	e.closeOpenQuestions(t.ID, closedByDone) // the user's own Done (askclose.go: another waits for the answer)
+	e.dropApprovals(t)                       // nothing more goes out from it
 	if !working(t) {
 		e.setStatus(t, "done")
 	}
