@@ -763,8 +763,8 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			return
 		}
 		var files []PromptFile // files in the messages a tool hands over, for the runner to write
+		var save *fileToSave   // (artifact_read's save)
 		// (the runner's file I/O first: video.go)
-		var save *fileToSave
 		idle := false
 		out, done, err := e.runnerTool(t, req.Name, req.Args)
 		if !done {
