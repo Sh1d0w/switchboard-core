@@ -87,8 +87,9 @@ swbctl artifact rm <id> <id>             # delete for good
   image's steps' once unused for a day, every hour, on the server and on machines. (On the
   containerd image store a build's cache is a full copy of the layer it built, so a project's
   image would otherwise take twice its size on the server.)
-  Other build cache on the same Docker is left alone (`docker builder prune` clears all of
-  it).
+  Every step of Switchboard's images carries a mark in Docker's list, so what an earlier
+  version built goes too. Other build cache on the same Docker is left alone (`docker builder
+  prune` clears all of it).
 - On Docker 29 fresh installs (the containerd image store), Docker keeps an image's
   compressed layers as well as its unpacked ones, so an image takes about its compressed
   size more on disk (the base image: about 950 MB plus 2.5 GB).

@@ -157,16 +157,26 @@ func pruneAllButNewest(repo, owner string) {
 const buildCacheAge = 24 * time.Hour
 
 // switchboardBuildSteps matches the build cache records of Switchboard's own build steps (Docker
-// describes each by its command): a project's bootstrap script, the base image's steps,
-// this Dockerfile's and earlier ones' (its first layer with Debian's chromium and without; its
-// renderer's stage and copy), the Docker for agents VM image's (images/vm: its
-// RUN steps under `env SBVM_IMAGE=1`, its stages named sbvm-…) and the agents' browser's root
-// (images/browser: SBWEB_IMAGE=1, sbweb-…). Docker's build cache has no owner label: this is how a
-// prune leaves other work's cache on a shared Docker alone. (No spaces: newer Dockerd's filter
-// parser refuses them, so "." stands for each; no braces or commas either, which it splits on.)
-// A step's number is padded to its stage's count ("[sbvm-rootfs  6/10]": up to two spaces of
-// padding before a stage reaches 1000 steps), hence "..?.?" before it.
-const switchboardBuildSteps = `(/sb/bootstrap\.sh|npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|ffmpeg.imagemagick.scrot.xvfb|RENDER_SHA256_AMD64|/usr/lib/switchboard/render|mkdir.-p./home/sb./sb|/out/opencode|/out/gh|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out|engine-pack|engine)..?.?[0-9]+/[0-9]|SBWEB_IMAGE=1|sbweb-(root|out)..?.?[0-9]+/[0-9])`
+// describes each by its command): a project's bootstrap script, and the images' (images/base, vm,
+// browser) by their marks: every RUN runs under `env SBBASE_IMAGE=1` (SBVM_, SBWEB_), every stage
+// is named sbbase-… (sbvm-, sbweb-). Marks, not the steps' text: Docker keeps a record another one
+// builds on, so one step missed at an image's end keeps nearly all of its cache, and what goes
+// stale is the previous version's, whose text this version no longer has. Docker's build cache has
+// no owner label: this is how a prune leaves other work's cache on a shared Docker alone. (No
+// spaces: newer Dockerd's filter parser refuses them, so "." stands for each; no braces or commas
+// either, which it splits on.) A step's number is padded to its stage's count ("[sbvm-rootfs
+// 6/10]": up to two spaces of padding before a stage reaches 1000 steps), hence "..?.?" before it.
+const switchboardBuildSteps = `(/sb/bootstrap\.sh|SBBASE_IMAGE=1|\[sbbase-[a-z-]+..?.?[0-9]+/[0-9]|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out|engine-pack|engine)..?.?[0-9]+/[0-9]|SBWEB_IMAGE=1|sbweb-(root|out)..?.?[0-9]+/[0-9]|` + unmarkedBaseSteps + `)`
+
+// unmarkedBaseSteps matches the base image's steps as versions before its marks (2026-12-30)
+// built them, whose cache is still on disks. It is history: a new step needs its mark, not a line
+// here. (One step is left out: those versions' "apt-get install ca-certificates curl", too common
+// a line to tell from another project's. Nothing of Switchboard's is held by it.)
+const unmarkedBaseSteps = `npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|ffmpeg.imagemagick.scrot.xvfb|RENDER_SHA256_AMD64|/usr/lib/switchboard/render|mkdir.-p./home/sb./sb|/out/opencode|/out/gh|` +
+	`--error-on=any.update..?&&.apt-get.install.-y.--no-install-recommends.ca-certificates.curl|update..&&.apt-get.install.-y.--no-install-recommends.ca-certificates.curl.cmake.g...make..&&.rm|` +
+	`-o./tmp/whisper\.tgz|-o./out/ggml-large-v3-turbo|/out/whisper-cli./usr/local/bin|/out/./opt/whisper/models/|ls.-l./opt/whisper/models|` +
+	`/etc/fonts/conf\.d/60-switchboard-weights|fonts-inter.fonts-montserrat.fonts-lato|libreoffice-writer-nogui.libreoffice-impress-nogui|/tmp/pptx\.whl|apt\.conf\.d/00switchboard|test...OPENCODE_DISABLE_MODELS_FETCH..=..1|` +
+	`\[stage-(1.9/9|1.10/10|1.11/11|3.14/14|4.15/15|5.17/17|5.18/18)\].WORKDIR./work$`
 
 var pruneFailed atomic.Bool
 

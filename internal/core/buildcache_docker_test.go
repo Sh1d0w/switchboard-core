@@ -73,18 +73,34 @@ func TestPruneBuildCacheOnDocker(t *testing.T) {
 	}
 }
 
-// The VM image's marks (images/vm: RUN under `env SBVM_IMAGE=1`, stages named sbvm-…) are in
-// the descriptions this Docker's buildx lists, so switchboardBuildSteps finds its records, by
-// the filter or the listing. (Only this test's records are pruned: the pattern is narrowed to
-// its token.)
-func TestVMImageMarksOnDocker(t *testing.T) {
+// The images' marks (RUN under `env SBVM_IMAGE=1`, stages named sbvm-…; the base image's
+// SBBASE_IMAGE=1, sbbase-…) are in the descriptions this Docker's buildx lists, so
+// switchboardBuildSteps finds their records, by the filter or the listing. (Only this test's
+// records are pruned: the pattern is narrowed to its token.)
+func TestImageMarksOnDocker(t *testing.T) {
 	needDocker(t)
+	t.Run("vm", func(t *testing.T) {
+		testImageMarks(t, "(SBVM_IMAGE=1|sbvm-out).*", func(tok string) string {
+			return "FROM busybox:1.37 AS sbvm-pack\nSHELL [\"/bin/env\", \"SBVM_IMAGE=1\", \"/bin/sh\", \"-c\"]\nRUN echo " + tok + " > /out\n" +
+				"FROM scratch AS sbvm-out\nCOPY --from=sbvm-pack /out /" + tok + "\n"
+		})
+	})
+	// (as the base image ends: a RUN, then a WORKDIR, which holds all of the stage's cache)
+	t.Run("base", func(t *testing.T) {
+		testImageMarks(t, "(SBBASE_IMAGE=1|sbbase-image).*", func(tok string) string {
+			return "FROM busybox:1.37 AS sbbase-image\nSHELL [\"/bin/env\", \"SBBASE_IMAGE=1\", \"/bin/sh\", \"-c\"]\nRUN echo " + tok + " > /out\n" +
+				"RUN test " + tok + " = " + tok + "\nWORKDIR /" + tok + "\nSHELL [\"/bin/sh\", \"-c\"]\n"
+		})
+	})
+}
+
+func testImageMarks(t *testing.T, own string, dockerfile func(tok string) string) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	tok := fmt.Sprintf("sbmark%d", time.Now().UnixNano())
 	dir := t.TempDir()
-	df := "FROM busybox:1.37 AS sbvm-pack\nSHELL [\"/bin/env\", \"SBVM_IMAGE=1\", \"/bin/sh\", \"-c\"]\nRUN echo " + tok + " > /out\n" +
-		"FROM scratch AS sbvm-out\nCOPY --from=sbvm-pack /out /" + tok + "\n"
+	df := dockerfile(tok)
 	if err := os.WriteFile(filepath.Join(dir, "Dockerfile"), []byte(df), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -111,7 +127,7 @@ func TestVMImageMarksOnDocker(t *testing.T) {
 		t.Fatalf("the build's records: %q", mine)
 	}
 	t.Logf("described as %q", mine)
-	if _, err := pruneMatching(ctx, "(SBVM_IMAGE=1|sbvm-out).*"+tok, 0); err != nil {
+	if _, err := pruneMatching(ctx, own+tok, 0); err != nil {
 		t.Fatal(err)
 	}
 	if out, _ := docker(ctx, "buildx", "du", "--verbose"); strings.Contains(out, tok) {
