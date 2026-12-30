@@ -17,6 +17,7 @@
 set -Eeuo pipefail
 
 RELEASES=https://github.com/Sh1d0w/switchboard-core/releases/download
+SETUP=https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/internal/setup/setup-host.sh
 
 say() { printf '\n== %s\n' "$*"; }
 die() { printf '\nhand-install: %s\n' "$*" >&2; exit 1; }
@@ -104,6 +105,14 @@ say "Tailscale"
 if [[ "$SERVER" == http://* ]]; then echo "Not needed: the server is on this computer's own 127.0.0.1"
 elif [ -n "$DRY" ]; then echo "Would install it if missing, sign in, and wait for approval (now: $(ts_state || true))"
 else
+  # setup-host.sh's own DNS step, from GitHub like this script: the server's name may not resolve
+  # until it ran.
+  if curl -fsSL --retry 3 "$SETUP" -o "$TMP/setup-host.sh"; then
+    sudo sh "$TMP/setup-host.sh" dns </dev/null | sed -n 's/^@step dns [a-z]* /DNS: /p' ||
+      echo "The DNS was left as it is"
+  else
+    echo "Couldn't download the DNS check: going on without it"
+  fi
   if ! command -v tailscale >/dev/null; then
     curl -fsSL https://tailscale.com/install.sh -o "$TMP/tailscale.sh"
     sudo sh "$TMP/tailscale.sh"
