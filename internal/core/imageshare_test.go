@@ -262,6 +262,8 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"mount / from exec /bin/sh -c apt-get update && apt-get install -y cmake g++ make",
 		"mount / from exec /bin/sh -c apt-get install -y libreoffice-writer-nogui fonts-inter",
 		"[stage-2 4/8] COPY models /opt/whisper/models",
+		"mount / from exec /bin/sh -c echo x > /out/ghost",
+		"mount / from exec /bin/sh -c curl -o /tmp/whisper.tgz https://example.com/whisper.tgz",
 	} {
 		if re.MatchString(d) {
 			t.Errorf("another build's step is pruned: %q", d)

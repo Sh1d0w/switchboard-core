@@ -172,9 +172,9 @@ const switchboardBuildSteps = `(/sb/bootstrap\.sh|SBBASE_IMAGE=1|\[sbbase-[a-z-]
 // built them, whose cache is still on disks. It is history: a new step needs its mark, not a line
 // here. (One step is left out: those versions' "apt-get install ca-certificates curl", too common
 // a line to tell from another project's. Nothing of Switchboard's is held by it.)
-const unmarkedBaseSteps = `npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|ffmpeg.imagemagick.scrot.xvfb|RENDER_SHA256_AMD64|/usr/lib/switchboard/render|mkdir.-p./home/sb./sb|/out/opencode|/out/gh|` +
+const unmarkedBaseSteps = `npm.install.-g.opencode-ai@|ripgrep.procps.less.jq|ffmpeg.imagemagick.scrot.xvfb|RENDER_SHA256_AMD64|/usr/lib/switchboard/render|mkdir.-p./home/sb./sb|/out/opencode[^a-z]|/out/gh[^a-z]|` +
 	`--error-on=any.update..?&&.apt-get.install.-y.--no-install-recommends.ca-certificates.curl|update..&&.apt-get.install.-y.--no-install-recommends.ca-certificates.curl.cmake.g...make..&&.rm|` +
-	`-o./tmp/whisper\.tgz|-o./out/ggml-large-v3-turbo|/out/whisper-cli./usr/local/bin|/out/./opt/whisper/models/|ls.-l./opt/whisper/models|` +
+	`-o./tmp/whisper\.tgz..https.//github\.com/ggml-org/whisper\.cpp/|-o./out/ggml-large-v3-turbo|/out/whisper-cli./usr/local/bin|/out/./opt/whisper/models/|ls.-l./opt/whisper/models|` +
 	`/etc/fonts/conf\.d/60-switchboard-weights|fonts-inter.fonts-montserrat.fonts-lato|libreoffice-writer-nogui.libreoffice-impress-nogui|/tmp/pptx\.whl|apt\.conf\.d/00switchboard|test...OPENCODE_DISABLE_MODELS_FETCH..=..1|` +
 	`\[stage-(1.9/9|1.10/10|1.11/11|3.14/14|4.15/15|5.17/17|5.18/18)\].WORKDIR./work$`
 
