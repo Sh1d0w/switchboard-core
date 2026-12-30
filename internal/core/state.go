@@ -24,8 +24,8 @@ import (
 //
 // It goes into the context every turn and stays in its history, so it's kept to a few hundred
 // tokens: one line per item, text clipped, rows capped (each cap says how many it left out).
-// A realistic project (6 agents, 3 pull requests, a question, a pending spawn) measures about
-// 1,700 characters, some 430 tokens (TestStateBlockSize; it fails past 2,400). Finished
+// A realistic project (6 agents, 3 pull requests, a consult, a question, a pending spawn) measures about
+// 1,900 characters, some 470 tokens (TestStateBlockSize; it fails past 2,400). Finished
 // agents stay listed for finishedFull (an hour, as in team status) so a report that just came
 // in reads as done; older ones are only counted, and an agent with an open request is listed
 // whatever its age.
@@ -43,6 +43,8 @@ const (
 	stateSiblingRepos = 4   // repositories listed, the rest counted
 	stateClosedRows   = 6   // requests merged or closed lately listed, the rest counted
 	stateClosedLately = 24 * time.Hour
+	stateConsults     = 2  // consult agents named on an agent's line, the rest counted
+	stateConsultClip  = 60 // the first line of what one was asked
 	// how many of the coordinator's newest subagent_started and agent_message events are
 	// read, in one query, for the agents' tasks and reports (a listed agent is recent)
 	stateEventScan = 400
@@ -77,13 +79,18 @@ func (e *Engine) activeAgents(projectID string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return e.activeAmong(threads), nil
+}
+
+// activeAmong is activeAgents over the project's chats, already read.
+func (e *Engine) activeAmong(threads []store.Thread) int {
 	n := 0
 	for _, x := range threads {
 		if x.Kind == "sub" && x.Consult == "" && (x.Status == "running" || x.Status == "starting" || e.ModelWaitOf(x.ID) != nil) && e.endingTurnAs(x.ID) == "" { // (consult agents don't count: D11, consult.go; one waiting for its model does: modelwait.go)
 			n++
 		}
 	}
-	return n, nil
+	return n
 }
 
 // endingTurnAs: the status a chat reported its way to during the turn it's still in (done, or
@@ -143,6 +150,7 @@ type stateAgent struct {
 	runBrief string             // ... in short, verdict first
 	pr       *store.PullRequest // its newest request
 	timer    *store.Timer       // its next timer (timers.go)
+	consults []stateConsult     // its consult agents at work
 }
 
 // stateBlock is the coordinator's state note for the turn about to start, framed. When the
@@ -164,10 +172,11 @@ func (e *Engine) stateNote(t *store.Thread) (string, error) {
 	b.WriteString("[Switchboard] Project state now, from Switchboard's records (it replaces earlier state notes; trust it over your memory).\n")
 
 	// slots: the same count the limit refuses by
-	active, err := e.activeAgents(t.ProjectID)
+	threads, err := e.st.Threads(t.ProjectID)
 	if err != nil {
 		return "", err
 	}
+	active := e.activeAmong(threads)
 	free := max(e.cfg.MaxActive-active, 0)
 	fmt.Fprintf(&b, "Agents at work in the project: %d of %d (%d free).\n", active, e.cfg.MaxActive, free)
 
@@ -222,6 +231,10 @@ func (e *Engine) stateNote(t *store.Thread) (string, error) {
 			timers[tms[i].ThreadID] = &tms[i]
 		}
 	}
+	consults, err := e.stateConsultsOf(threads)
+	if err != nil {
+		return "", err
+	}
 	recent := time.Now().Add(-finishedFull).UnixMilli()
 	var listed []stateAgent
 	oldFinished := 0
@@ -240,7 +253,7 @@ func (e *Engine) stateNote(t *store.Thread) (string, error) {
 				task = p.Task
 			}
 		}
-		a := stateAgent{t: k, task: firstNonEmpty(firstLine(task), k.Title), pr: prs[k.ID], timer: timers[k.ID], wrote: wrote[k.ID]}
+		a := stateAgent{t: k, task: firstNonEmpty(firstLine(task), k.Title), pr: prs[k.ID], timer: timers[k.ID], wrote: wrote[k.ID], consults: consults[k.ID]}
 		if r, ok := reports[k.ID]; ok {
 			a.reported, a.runLine, a.runBrief = r.ts, r.runLine, r.brief
 		} else if !full {
@@ -260,7 +273,7 @@ func (e *Engine) stateNote(t *store.Thread) (string, error) {
 		openPR := a.pr != nil && a.pr.State == "open"
 		finished := k.Archived || k.Status == "done"
 		switch {
-		case k.Status == "running" || k.Status == "starting":
+		case k.Status == "running" || k.Status == "starting" || len(a.consults) > 0: // (its consult is at work: never cut by the cap for waiting ones)
 			a.rank = 0
 		case openPR:
 			a.rank = 1
@@ -425,6 +438,9 @@ func (e *Engine) stateAgentRow(a stateAgent) string {
 		status += ", " + followUpHint
 	}
 	parts = append(parts, status)
+	if s := e.stateConsultPart(k.ProjectID, a.consults); s != "" {
+		parts = append(parts, s)
+	}
 	if pr := a.pr; pr != nil {
 		s := fmt.Sprintf("PR #%d %s", pr.Number, pr.State)
 		if pr.State == "open" {
@@ -461,6 +477,57 @@ func (e *Engine) stateAgentRow(a stateAgent) string {
 	}
 	if a.task != "" {
 		parts = append(parts, "asked: "+stateLine(a.task, stateTaskClip))
+	}
+	return strings.Join(parts, "; ")
+}
+
+// stateConsult is a consult agent at work, as its asker's line names it.
+type stateConsult struct {
+	t    store.Thread
+	task string
+}
+
+// stateConsultsOf: the consult agents at work among a project's chats, by the chat that asked
+// them. Not an advisor's call (its asker waits for the answer), nor one that has reported: its
+// asker has the report.
+func (e *Engine) stateConsultsOf(threads []store.Thread) (map[string][]stateConsult, error) {
+	out := map[string][]stateConsult{}
+	for _, c := range threads {
+		if !openConsult(&c) {
+			continue
+		}
+		rec, err := e.consultRecErr(c.ID)
+		if err != nil {
+			return nil, err
+		}
+		if rec.Asked == 0 || rec.Report != 0 || rec.Initiator == advisorInitiator || rec.Initiator == workflowInitiator { // (Asked 0: being created)
+			continue
+		}
+		out[c.ParentID] = append(out[c.ParentID], stateConsult{t: c, task: rec.Task})
+	}
+	return out, nil
+}
+
+// consultLabelRe: the label a user's @model leaves in the consult's task (rewriteMentions); the
+// line names the model already.
+var consultLabelRe = lazyRegexp(`\[consult agent on model "(?:[^"\\]|\\.)*", account "(?:[^"\\]|\\.)*"\]`)
+
+// stateConsultPart: an agent's consults on its line ("" none).
+func (e *Engine) stateConsultPart(projectID string, cs []stateConsult) string {
+	var parts []string
+	for _, c := range cs[:min(len(cs), stateConsults)] {
+		s := "its consult agent " + c.t.ID + roleTag(consultStage(&c.t))
+		if m := e.shortModel(c.t.ModelID); m != "" {
+			s += " [" + stateLine(m, 40) + "]"
+		}
+		what := "this agent's work"
+		if task := firstLine(consultLabelRe.get().ReplaceAllString(c.task, "")); task != "" {
+			what = stateLine(e.maskText(projectID, task), stateConsultClip)
+		}
+		parts = append(parts, s+" is working on: "+what)
+	}
+	if n := len(cs) - len(parts); n > 0 {
+		parts = append(parts, fmt.Sprintf("+%d more of its consult agents at work", n))
 	}
 	return strings.Join(parts, "; ")
 }

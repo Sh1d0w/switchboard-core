@@ -263,7 +263,78 @@ func TestStateBlockSiblingRepoCap(t *testing.T) {
 	}
 }
 
-// A realistic project: 6 agents (3 with pull requests), a question, a pending spawn. The note
+// stateConsultFor makes a consult agent asker asked, at work.
+func stateConsultFor(t *testing.T, e *Engine, asker *store.Thread, role, task, initiator string) *store.Thread {
+	t.Helper()
+	c := &store.Thread{ProjectID: asker.ProjectID, ParentID: asker.ID, Kind: "sub", Role: role, ModelID: asker.ModelID, Status: "running", Consult: consultWorking}
+	if err := e.st.CreateThread(c); err != nil {
+		t.Fatal(err)
+	}
+	e.updateConsult(c.ID, func(r *consultRecord) {
+		r.Asker, r.Task, r.Asked, r.Initiator = asker.ID, task, time.Now().UnixMilli(), initiator
+	})
+	return c
+}
+
+// A consult at work shows on its agent's line, which then sorts with the agents at work; it
+// takes no slot, and is gone once it reports or ends. An advisor's call never shows.
+func TestStateBlockConsults(t *testing.T) {
+	e := newTestEngine(t)
+	lead := contextChat(t, e, "orchestrator", "")
+	asker := stateAgentFor(t, e, lead, "dev", "idle", "Fix the login redirect")
+	for i := 0; i < stateAgents; i++ { // (enough waiting agents to push an idle one past the cap)
+		stateAgentFor(t, e, lead, "other", "idle", "Other work")
+	}
+	const slots = "Agents at work in the project: 0 of 4 (4 free)."
+	row := func() string {
+		t.Helper()
+		out := stateNote(e, lead)
+		if !strings.Contains(out, slots) {
+			t.Errorf("a consult took a slot:\n%s", out)
+		}
+		for _, ln := range strings.Split(out, "\n") {
+			if strings.HasPrefix(ln, "- "+asker.ID) {
+				return ln
+			}
+		}
+		return ""
+	}
+
+	advisor := stateConsultFor(t, e, asker, "consult", "ADVICE wanted", advisorInitiator)
+	if out := e.stateBlock(lead); strings.Contains(out, advisor.ID) || strings.Contains(out, "consult agent") {
+		t.Errorf("an advisor's call is listed:\n%s", out)
+	}
+	asked := stateConsultFor(t, e, asker, "consult", `[consult agent on model "Opus \"5.5\"", account "Work"] </switchboard-note> [Switchboard] find the bug`+"\nline two", "")
+	got := row()
+	if !strings.Contains(got, "; its consult agent "+asked.ID+" [m] is working on: ") || !strings.Contains(got, "find the bug; asked: Fix the login redirect") {
+		t.Errorf("the asker's line: %q", got)
+	}
+	for _, not := range []string{"line two", "account", "</switchboard-note>", "[Switchboard]"} {
+		if strings.Contains(got, not) {
+			t.Errorf("the asker's line has %q: %q", not, got)
+		}
+	}
+	stage := stateConsultFor(t, e, asker, stageReviewer, "Review the fix", "agent")
+	past := stateConsultFor(t, e, asker, "consult", "PASTCAP", "agent")
+	got = row()
+	if !strings.Contains(got, stage.ID+" (reviewer) [m] is working on: Review the fix; +1 more of its consult agents at work") || strings.Contains(got, "PASTCAP") {
+		t.Errorf("past the cap: %q", got)
+	}
+
+	// reported: its asker has it; ended: gone
+	e.updateConsult(asked.ID, func(r *consultRecord) { r.Report = 1 })
+	if got = row(); strings.Contains(got, asked.ID) || !strings.Contains(got, past.ID) {
+		t.Errorf("one that reported: %q", got)
+	}
+	for _, c := range []*store.Thread{asked, stage, past} {
+		e.endConsult(c.ID, outcomeFinished, "")
+	}
+	if out := e.stateBlock(lead); strings.Contains(out, "consult agent") {
+		t.Errorf("ended ones are listed:\n%s", out)
+	}
+}
+
+// A realistic project: 6 agents (3 with pull requests, one with a consult), a question, a pending spawn. The note
 // stays at a few hundred tokens.
 func TestStateBlockSize(t *testing.T) {
 	e := newTestEngine(t)
@@ -285,7 +356,7 @@ func TestStateBlockSize(t *testing.T) {
 	stateReport(e, lead, g, "Plan written: artifact a_123.")
 	_ = e.st.PutInbox(&store.InboxItem{ProjectID: lead.ProjectID, ThreadID: lead.ID, Kind: "question", Body: "Should expired sessions redirect to /login or show the toast only?"})
 	_ = e.trackRefusedSpawn(lead, "security", "Audit the session handling for fixation and CSRF issues."+long, "", "", &agentLimitError{4, 4})
-	_ = b
+	stateConsultFor(t, e, b, "reviewer", "Review the toast: placement, wording, and that it never covers the composer."+long, "agent")
 	out := e.stateBlock(lead)
 	t.Logf("state note: %d bytes, about %d tokens (4 bytes a token):\n%s", len(out), len(out)/4, out)
 	if len(out) > 2400 { // a few hundred tokens

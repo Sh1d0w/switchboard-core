@@ -1,6 +1,8 @@
 package core
 
 import (
+	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -234,5 +236,57 @@ func TestOwnWordsMarkedAmongRelays(t *testing.T) {
 	// a fresh relay carries no age
 	if got := relayAge(time.Now().UnixMilli()); got != "" {
 		t.Errorf("fresh relay age: %q", got)
+	}
+}
+
+// The user asks a model in an agent's chat (@model), and the coordinator's next turn starts for
+// something else: the copy of those words names the consult that has them, and so does the state
+// note. With neither, a coordinator started a second agent for work already under way.
+func TestRelayedConsultIsNamedInTheNextTurn(t *testing.T) {
+	e, opus, lead, agent := consultSetup(t)
+	e.consultSeams = &consultSeams{start: func(string) {}} // (no container here: a real start would fail and end the consult mid-test)
+	_ = e.st.SetThreadStatus(lead.ID, "stopped")
+	ask := "look into the flaky test with @Claude Opus 5.5 " + strings.Repeat("y", maxRelay) // (longer than a copy may be: the line survives the cut)
+	if err := e.PostUserMessageWith(agent.ID, ask, store.Grant{}, nil, []Mention{{ModelID: opus, Text: "@Claude Opus 5.5"}}); err != nil {
+		t.Fatal(err)
+	}
+	c := e.openConsultsOf(agent.ID)
+	if len(c) != 1 {
+		t.Fatalf("consults: %+v", c)
+	}
+	id := c[0].ID
+	if _, err := e.callTool(context.Background(), nil, agent, "hand_over", json.RawMessage(`{"consult":"`+id+`","summary":"suspect cache.go:40"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if n, _ := e.st.StartingMail(lead.ID); n != 0 {
+		t.Errorf("the copy starts a turn: %d", n)
+	}
+	if th, _ := e.st.Thread(lead.ID); th.Status != "stopped" {
+		t.Errorf("the coordinator was woken: %s", th.Status)
+	}
+
+	_ = e.st.PutMail(&store.Mail{ThreadID: lead.ID, FromThread: "user", Kind: "answer", Body: "PostgreSQL"})
+	if n, _ := e.st.StartingMail(lead.ID); n != 1 {
+		t.Fatalf("starting mail: %d", n)
+	}
+	mails, _ := e.st.TakeMail(lead.ID, 20, true)
+	note, words, ok := strings.Cut(e.turnPrompt(lead, mails, e.formatMail(mails, nil)), "</switchboard-note>")
+	if !ok || !strings.Contains(note, "its consult agent "+id+" [Claude Opus 5.5] is working on: look into the flaky test") {
+		t.Errorf("the state note:\n%s", note)
+	}
+	if !strings.Contains(words, "the agent has all of it)\n\n[Switchboard] Consult agent "+id+" was asked to do this in that chat. Don't start an agent for it.") ||
+		!strings.Contains(words, "PostgreSQL") {
+		t.Errorf("the messages:\n%s", words)
+	}
+
+	tasks := 0
+	ms, _ := e.st.TakeMail(id, 20, false)
+	for _, m := range ms {
+		if m.Kind == "task" {
+			tasks++
+		}
+	}
+	if tasks != 1 {
+		t.Errorf("the consult got its task %d times", tasks)
 	}
 }
