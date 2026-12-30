@@ -259,6 +259,7 @@ move() {
 OK=1
 move || {
   OK=""
+  systemctl stop systemd-resolved 2>/dev/null
   # (removed: its resolvconf would keep dhcpcd from writing the file)
   apt-get remove -y -qq systemd-resolved >/dev/null 2>&1
   [ ! -f "$OLD" ] || { rm -f "$R"; cp "$OLD" "$R"; }

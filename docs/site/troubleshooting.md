@@ -266,6 +266,12 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 - **A machine stays offline**: On the machine: `systemctl --user status` for the agent's service and its log. It needs to
   reach the control plane's public URL over HTTPS, or over plain http to its mesh address (with `SB_PLAIN_OK=1` in its env file).
 
+- **`tailscale status` says "/etc/resolv.conf overwritten", or a machine can't resolve the server's `*.ts.net` name**
+  (Debian with `dhcpcd`): set the machine up again, or run only the DNS part on it:
+  `curl -fsSLO https://raw.githubusercontent.com/Sh1d0w/switchboard-core/main/internal/setup/setup-host.sh && sh setup-host.sh dns`.
+  It moves DNS to `systemd-resolved` ([why](how-to/networks.md#dns-on-debian)); the file from before stays as
+  `/etc/resolv.conf.before-switchboard`.
+
 - **`the route to 10.8.0.1 goes through eth0, not a mesh this computer can trust`** / **`The route to … isn't through a mesh
   interface`** (a machine, its installer or the install command): plain http to the server's mesh address would leave
   through the LAN (the mesh is down, or the LAN uses the same range). Bring the mesh up on the machine (`ip route get <address>`
