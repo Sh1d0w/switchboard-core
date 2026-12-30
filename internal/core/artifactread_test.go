@@ -97,7 +97,7 @@ func TestArtifactReadSave(t *testing.T) {
 	}
 
 	// a blank design tag has no CSS to say anything of
-	blank := strings.Replace(src("red"), css("red"), "\n\n", 1)
+	blank := strings.Replace(strings.Replace(src("red"), css("red"), "\n\n", 1), `class="card"`, `style="color:red"`, 1)
 	if out, isErr := ctlTool(t, e, th, "artifact_update", map[string]any{"id": id, "base_version": 2, "content": blank}); isErr {
 		t.Fatal(out)
 	}
