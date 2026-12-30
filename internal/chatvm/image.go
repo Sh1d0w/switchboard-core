@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/images"
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // The guest image: built on each machine from images/vm (Docker's build, as the base image
@@ -675,7 +676,7 @@ func DockerBuild(ctx context.Context, spec BuildSpec, progress func(string)) err
 	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
 	pr, pw := io.Pipe()
 	cmd.Stdout, cmd.Stderr = pw, pw
-	var tail []string
+	out := sidecar.BuildLog{Keep: 15}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -684,10 +685,7 @@ func DockerBuild(ctx context.Context, spec BuildSpec, progress func(string)) err
 		for sc.Scan() {
 			l := sc.Text()
 			progress(l)
-			tail = append(tail, l)
-			if len(tail) > 15 {
-				tail = tail[1:]
-			}
+			out.Add(l)
 		}
 		_, _ = io.Copy(io.Discard, pr) // (a line too long ended the scan: the build still writes)
 	}()
@@ -695,7 +693,7 @@ func DockerBuild(ctx context.Context, spec BuildSpec, progress func(string)) err
 	pw.Close()
 	<-done
 	if err != nil {
-		return fmt.Errorf("%v: %s", err, strings.Join(tail, "\n"))
+		return fmt.Errorf("%v: %s", err, out.Join("\n"))
 	}
 	return nil
 }

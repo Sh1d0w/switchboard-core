@@ -152,6 +152,7 @@ case "$1 $3" in
   "info {{.LiveRestoreEnabled}}") grep -q '"live-restore": true' "$SB_TEST_ETC/docker/daemon.json" 2>/dev/null && echo true || echo false ;;
   "info {{.Swarm.LocalNodeState}}") cat "$SB_FAKE/swarm" 2>/dev/null || echo inactive ;;
   "info {{.SecurityOptions}}") echo "[name=seccomp,profile=builtin]" ;;
+  "network bridge") cat "$SB_FAKE/docker-ipv6" 2>/dev/null ;; # (inspect: the default network has IPv6)
   "version {{.Server.Version}}") cat "$SB_FAKE/docker-version" 2>/dev/null || echo 29.1.0 ;;
   "ps "*) cat "$SB_FAKE/docker-ps" 2>/dev/null ;;
 esac

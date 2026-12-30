@@ -23,11 +23,14 @@ ARG DEBIAN=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8
 # 6/9] COPY …") and every RUN runs under `env SBVM_IMAGE=1` ("… exec /usr/bin/env
 # SBVM_IMAGE=1 /bin/sh -c …"), the marks internal/core's switchboardBuildSteps matches.
 ARG DOCKER=29.10.2
+#
+# --error-on=any: without it apt-get update succeeds when the mirror can't be reached, and the
+# install then fails with "Unable to locate package".
 
 FROM ${DEBIAN} AS sbvm-docker
 SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]
 ARG DOCKER COMPOSE=5.8.1 BUILDX=0.39.1
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get --error-on=any update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
 RUN set -e; case "$(uname -m)" in \
       x86_64) d=x86_64 ds=6813af07af22b513006ef8c5a06ce9de8e19342274fdd300999ebd11ef5501d9 \
               c=x86_64 cs=cf2713394ca63900da5d00e0be12045634cea93a504e1ab2f2ae24eed7f2d359 \
@@ -71,7 +74,7 @@ SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]
 RUN mkdir -p /etc/initramfs-tools/conf.d \
  && printf '%s\n' virtio_mmio virtio_pci virtio_blk virtiofs vmw_vsock_virtio_transport virtio_balloon ext4 > /etc/initramfs-tools/modules \
  && echo RESUME=none > /etc/initramfs-tools/conf.d/resume
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+RUN apt-get --error-on=any update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       "linux-image-$(dpkg --print-architecture)" initramfs-tools systemd systemd-sysv udev kmod \
       iptables ca-certificates e2fsprogs iproute2 procps \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
@@ -89,7 +92,7 @@ RUN chmod 0755 /usr/local/sbin/sb-guest-start \
 
 FROM ${DEBIAN} AS sbvm-pack
 SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]
-RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs tar && rm -rf /var/lib/apt/lists/*
+RUN apt-get --error-on=any update && apt-get install -y --no-install-recommends e2fsprogs tar && rm -rf /var/lib/apt/lists/*
 COPY --from=sbvm-rootfs / /rootfs
 COPY --from=sbvm-docker /client /img/client
 RUN mkdir -p /out /img && cp -L /rootfs/vmlinuz /img/vmlinuz && cp -L /rootfs/initrd.img /img/initrd.img \

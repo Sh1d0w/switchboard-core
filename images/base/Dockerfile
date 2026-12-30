@@ -38,7 +38,7 @@ RUN case "$(uname -m)" in \
 FROM ${NODE} AS whisper
 ARG WHISPER=1.8.2
 ARG WHISPER_SHA256=bcee25589bb8052d9e155369f6759a05729a2022d2a8085c1aa4345108523077
-RUN apt-get update \
+RUN apt-get --error-on=any update \
  && apt-get install -y --no-install-recommends ca-certificates curl cmake g++ make \
  && rm -rf /var/lib/apt/lists/*
 RUN curl -fsSL -o /tmp/whisper.tgz "https://github.com/ggml-org/whisper.cpp/archive/refs/tags/v${WHISPER}.tar.gz" \
@@ -56,7 +56,7 @@ RUN curl -fsSL -o /tmp/whisper.tgz "https://github.com/ggml-org/whisper.cpp/arch
 FROM ${NODE} AS speech-models
 ARG MODELS_REV=5359861c739e955e79d9a303bcbc70fb988958b1
 ARG VAD_REV=9ffd54a1e1ee413ddf265af9913beaf518d1639b
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
+RUN apt-get --error-on=any update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
 RUN mkdir -p /out \
  && curl -fsSL -o /out/ggml-large-v3-turbo-q5_0.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/${MODELS_REV}/ggml-large-v3-turbo-q5_0.bin" \
  && curl -fsSL -o /out/ggml-small-q5_1.bin "https://huggingface.co/ggerganov/whisper.cpp/resolve/${MODELS_REV}/ggml-small-q5_1.bin" \
@@ -103,7 +103,7 @@ RUN case "$(uname -m)" in \
       x86_64) p=linux64 sum="$RENDER_SHA256_AMD64" ;; \
       aarch64) p=linux-arm64 sum="$RENDER_SHA256_ARM64" ;; \
       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
- && apt-get update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/* \
+ && apt-get --error-on=any update && apt-get install -y --no-install-recommends unzip && rm -rf /var/lib/apt/lists/* \
  && NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/render.zip", Buffer.from(b)))' \
       "https://storage.googleapis.com/chrome-for-testing-public/${RENDER_CHROME}/$p/chrome-headless-shell-$p.zip" \
  && echo "$sum  /tmp/render.zip" | sha256sum -c - \
@@ -127,13 +127,13 @@ LABEL org.opencontainers.image.title="switchboard-base" \
 # 32 MB), and the URW faces
 # (Nimbus Sans, URW Gothic, P052, C059: motion's themes name them) are named, not left to come
 # with ImageMagick's Ghostscript.
-RUN apt-get update \
+RUN apt-get --error-on=any update \
  && apt-get install -y --no-install-recommends \
       ffmpeg imagemagick scrot xvfb xauth x11-apps dbus-x11 fonts-dejavu fonts-urw-base35 \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libdbus-1-3 libexpat1 libgbm1 libglib2.0-0t64 \
       libnspr4 libnss3 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 libgtk-3-0t64 \
  && rm -rf /var/lib/apt/lists/*
-RUN apt-get update \
+RUN apt-get --error-on=any update \
  && apt-get install -y --no-install-recommends \
       git ca-certificates curl ripgrep procps less jq unzip xz-utils python3 make g++ iproute2 net-tools \
       xdotool x11-utils x11-xserver-utils matchbox-window-manager fonts-liberation \
@@ -164,7 +164,7 @@ EOF
 # a layer of their own: Inter (UI and titles), Montserrat, Lato, Open Sans, Manrope and Sora
 # (geometric and humanist sans), Bebas Neue and League Spartan (display), Comfortaa (rounded),
 # JetBrains Mono and Courier Prime (code, typewriter), and colour emoji. About 85 MB.
-RUN apt-get update \
+RUN apt-get --error-on=any update \
  && apt-get install -y --no-install-recommends \
       fonts-inter fonts-montserrat fonts-lato fonts-open-sans fonts-manrope fonts-sora fonts-bebas-neue \
       fonts-league-spartan fonts-comfortaa fonts-jetbrains-mono fonts-courier-prime fonts-noto-color-emoji \
@@ -179,7 +179,7 @@ RUN apt-get update \
 # typing_extensions), and Carlito and Caladea, metric-compatible with Calibri and Cambria
 # (Office's default fonts): without them a document's lines and pages break elsewhere than in
 # Office. This layer is 396 MB unpacked (docker history on GitHub's runner).
-RUN apt-get update \
+RUN apt-get --error-on=any update \
  && apt-get install -y --no-install-recommends \
       libreoffice-writer-nogui libreoffice-impress-nogui poppler-utils qpdf \
       python3-docx python3-pypdf python3-lxml python3-pil python3-xlsxwriter python3-typing-extensions \

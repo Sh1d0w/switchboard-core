@@ -258,6 +258,8 @@ swbctl network check [serve's network flags]        whether serve would start wi
 		{"docker-config", "The server (on its own computer)", `swbctl docker-config live-restore [<daemon.json>]   Docker's settings (default /etc/docker/daemon.json)
                                                        with live-restore on, on stdout, the rest kept
                                                        (how the setup turns it on)
+  swbctl docker-config dns [<daemon.json>]            the same with dns set to 8.8.8.8 and 8.8.4.4
+                                                       (where image builds have no DNS server they can reach)
   swbctl docker-config update [--move-docker-anyway]   as root: the setup's Docker step on this computer
                                                        (Docker CE, kept up to date, live-restore on;
                                                        --move-docker-anyway: though containers that

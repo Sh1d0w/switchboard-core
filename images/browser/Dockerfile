@@ -26,7 +26,7 @@ ARG DEBIAN=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8
 
 FROM ${DEBIAN} AS sbweb-root
 SHELL ["/usr/bin/env", "SBWEB_IMAGE=1", "/bin/sh", "-c"]
-RUN apt-get update \
+RUN apt-get --error-on=any update \
  && apt-get install -y --no-install-recommends \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 \
       libdrm2 libexpat1 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libpango-1.0-0 libx11-6 libxcb1 \
