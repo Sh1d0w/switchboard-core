@@ -2,6 +2,7 @@ package setup_test
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -39,6 +40,8 @@ func TestScriptDockerDNS(t *testing.T) {
 		{name: "loopback only: Docker has its own", etc: "nameserver 127.0.0.1\nnameserver ::1\n"},
 		{name: "no resolv.conf"},
 		{name: "dns set already", etc: "nameserver fe80::1%2\n", daemon: "{\n  \"live-restore\": true,\n  \"dns\": [\"10.0.0.1\"]\n}\n"},
+		{name: "an empty dns list", etc: "nameserver fe80::1%2\n", daemon: "{\n  \"live-restore\": true,\n  \"dns\": [\n  ]\n}\n", want: gives, restarts: true},
+		{name: "a dns list over several lines", etc: "nameserver fe80::1%2\n", daemon: "{\n  \"live-restore\": true,\n  \"dns\": [\n    \"8.8.8.8\"\n  ]\n}\n"},
 		{name: "a chat the restart would stop", etc: "nameserver fe80::1%2\n", daemon: "{}\n", swarm: true, ps: "abc\n", want: lacks},
 		{name: "no live-restore, nothing runs", etc: "nameserver fe80::1%2\n", daemon: "{}\n", swarm: true, want: gives, restarts: true},
 		{name: "an older swbctl", etc: "nameserver fe80::1%2\n", old: true, want: lacks},
@@ -154,5 +157,59 @@ func TestScriptDockerDNSWaitsForOthers(t *testing.T) {
 	}
 	if s := stepTexts(ev)["docker"]; !strings.HasPrefix(s, "ok ") || !strings.HasSuffix(s, "; stopped by the restart: web") {
 		t.Errorf("docker, anyway: %q", s)
+	}
+}
+
+// Docker doesn't come back with the setting: its file is put back, it is started again and the
+// setup goes on.
+func TestScriptDockerDNSRestartFails(t *testing.T) {
+	const on = "{\n  \"live-restore\": true\n}\n"
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	h.sb.Switch(t, "nopasswd", "")
+	h.sb.Switch(t, "merged-dns", "{\"live-restore\": true, \"dns\": [\"8.8.8.8\"]}\n")
+	if err := os.WriteFile(filepath.Join(h.sb.Dir, "etc/resolv.conf"), []byte("nameserver fe80::1%2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	h.sb.WriteBin(t, "systemctl", `#!/bin/sh
+printf '%s\n' "$*" >> "$SB_FAKE/systemctl.log"
+case "$*" in
+  *is-active*|*is-enabled*) exit 3 ;;
+  "restart docker.service") ! grep -q '"dns"' "$SB_TEST_ETC/docker/daemon.json" ;;
+esac
+`)
+	if s := h.dockerStep(t); !strings.HasPrefix(s, "skip ") || !strings.Contains(s, "was put back as it was") {
+		t.Errorf("docker: %q", s)
+	}
+	if got := h.sb.Read("etc/docker/daemon.json"); got != on {
+		t.Errorf("daemon.json: %q", got)
+	}
+	if n := strings.Count(h.sb.Log("systemctl"), "restart docker.service"); n != 2 {
+		t.Errorf("Docker restarted %d times", n)
+	}
+}
+
+// `swbctl docker-config update` (the script as "docker") does it too, in the one step.
+func TestScriptDockerDNSDockerMode(t *testing.T) {
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	h.sb.Switch(t, "nopasswd", "")
+	h.sb.Switch(t, "merged-dns", "{\"live-restore\": true, \"dns\": [\"8.8.8.8\"]}\n")
+	if err := os.WriteFile(filepath.Join(h.sb.Dir, "etc/resolv.conf"), []byte("nameserver fe80::1%2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(t.TempDir(), "setup-host.sh")
+	if err := os.WriteFile(script, setup.Script, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", script, "docker")
+	cmd.Env = append(h.sb.Env(), "SB_SWBCTL="+filepath.Join(h.sb.Dir, "swbctl-self"))
+	cmd.Stdin = strings.NewReader("\n")
+	out, err := cmd.CombinedOutput()
+	if err != nil || !strings.Contains(string(out), "@step docker ok ") || !strings.Contains(string(out), "image builds use 8.8.8.8 and 8.8.4.4 for DNS") {
+		t.Errorf("%v\n%s", err, out)
+	}
+	if n := strings.Count(h.sb.Log("systemctl"), "restart docker.service"); n != 1 {
+		t.Errorf("Docker restarted %d times", n)
 	}
 }

@@ -445,8 +445,11 @@ docker_restart() {
 }
 dockerd_restart() {
   as_root systemctl restart docker.service >/dev/null 2>&1 || fail docker "Docker didn't start again (sudo systemctl status docker)."
+  docker_answers || fail docker "Docker doesn't answer after its restart (sudo systemctl status docker)."
+}
+docker_answers() {
   n=0
-  until dk info >/dev/null 2>&1; do n=$((n + 1)); [ $n -ge 30 ] && fail docker "Docker doesn't answer after its restart (sudo systemctl status docker)."; sleep 1; done
+  until dk info >/dev/null 2>&1; do n=$((n + 1)); [ $n -lt 30 ] || return 1; sleep 1; done
 }
 # Docker's script (its repository, then Docker CE), in two parts: fetched before anything on
 # this computer changes, run after
@@ -643,9 +646,13 @@ builds_lack_dns() {
 docker_dns() {
   DD="" DD_LATER=""
   builds_lack_dns || return 0
-  ! as_root grep -q '"dns" *:' "$DJ" 2>/dev/null && ! pgrep -a -x dockerd 2>/dev/null | grep -q -- ' --dns[ =]' || return 0 # (set already)
+  : >"$TMP/dns.in"
+  ! as_root test -s "$DJ" || as_root cat "$DJ" >"$TMP/dns.in" 2>/dev/null || true
+  # (set already; an empty list is none)
+  ! tr -d ' \t\r\n' <"$TMP/dns.in" | grep -q '"dns":\["' && ! pgrep -a -x dockerd 2>/dev/null | grep -q -- ' --dns[ =]' || return 0
   LACK="image builds can't resolve names here"
   W="$(not_ours)"
+  [ -n "$W" ] || systemctl cat docker >/dev/null 2>&1 || W="this Docker isn't the system's service" # (nothing to restart)
   [ -z "$W" ] || { DD="$LACK, Docker's DNS is left to you: $W"; return 0; }
   [ -z "$LR_LATER" ] || { DD_LATER=1; return 0; } # (live-restore first: it decides whether the restart stops anything)
   GONE="" O="$(others_running)" OA="$(others_names)"
@@ -666,7 +673,14 @@ docker_dns() {
   rc=0
   merge_daemon dns || rc=$?
   case "$rc" in 1) DD="$LACK: $WHY"; return 0 ;; 2) DD_LATER=1; return 0 ;; esac
-  dockerd_restart
+  step docker run "Restarting Docker with a DNS server for image builds"
+  if ! as_root systemctl restart docker.service >/dev/null 2>&1 || ! docker_answers; then
+    as_root cp "$TMP/daemon.in" "$DJ"
+    as_root systemctl reset-failed docker.service >/dev/null 2>&1 || true
+    dockerd_restart
+    DD="$LACK: Docker didn't start with a DNS server set, so $DJ was put back as it was"
+    return 0
+  fi
   [ -z "$OA" ] || GONE="$(others_gone "$OA")"
   DD="image builds use 8.8.8.8 and 8.8.4.4 for DNS (they can't reach this network's own server)${GONE:+; stopped by the restart: $GONE}" CHANGED=1
 }
@@ -930,7 +944,7 @@ if [ -n "${LR_LATER:-}${DD_LATER:-}" ]; then
   fi
   if [ -n "$DD_LATER" ]; then
     docker_dns
-    [ -z "$DD_LATER" ] || DD="image builds can't resolve names here: no swbctl here that can give Docker a DNS server (Set up again)"
+    [ -z "$DD_LATER" ] || DD="image builds can't resolve names here: this computer's swbctl can't give Docker a DNS server yet: update the server, then Set up again"
   fi
   docker_said
 fi

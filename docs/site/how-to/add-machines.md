@@ -103,6 +103,8 @@ link-local `fe80::…`, or IPv6 ones while Docker has no IPv6), the setup also a
 `"dns": ["8.8.8.8", "8.8.4.4"]` to that file, Google's public servers, which `docker run` uses there
 anyway. That takes a restart of Docker: with live-restore on, containers run on, and an image build
 under way is stopped; without it, it waits while containers run. A `dns` you set yourself is kept.
+The setting stays when the computer moves to another network: to undo it, remove `dns` from the file and
+restart Docker.
 
 To run only this step on a computer, as root: `sudo swbctl docker-config update` (the same
 waits and reasons, `--move-docker-anyway` as above; nothing else is changed).

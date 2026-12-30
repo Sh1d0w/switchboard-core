@@ -14,7 +14,7 @@ func TestImagesStopWhenPackageListsFail(t *testing.T) {
 	if len(files) < 3 {
 		t.Fatalf("Dockerfiles: %v", files)
 	}
-	update := regexp.MustCompile(`(?m)^[^#\n]*?\bapt(?:-get)?\b[^&|;\n]*\bupdate\b`)
+	update := regexp.MustCompile(`(?m)^[^#\n]*?\bapt(?:-get)?\b[^&|;\n]*\bupdate\b[^&|;\\\n]*`)
 	strict := regexp.MustCompile(`--error-on=any\b`)
 	for _, f := range files {
 		b, err := os.ReadFile(f)
