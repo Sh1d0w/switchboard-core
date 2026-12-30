@@ -40,9 +40,10 @@ const (
 // leadNoteDelay: changes the user makes with less than this between them go in one note
 // (deleting three agents in a row costs the coordinator one turn, not three), held for at
 // most leadNoteMax.
-var leadNoteDelay = 2 * time.Second
-
-const leadNoteMax = 10 * time.Second
+var (
+	leadNoteDelay = 2 * time.Second
+	leadNoteMax   = 10 * time.Second
+)
 
 // removedFor: how long a deleted agent is remembered (state note, messages to it).
 const removedFor = time.Hour
