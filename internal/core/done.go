@@ -322,6 +322,10 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 			res.Later = append(res.Later, c.ID)
 		}
 	}
+	res.Later = slices.DeleteFunc(res.Later, func(id string) bool { // (brought back meanwhile: it asks the user something, or got more work)
+		c, err := e.st.Thread(id)
+		return err == nil && !c.Archived
+	})
 	return res, nil
 }
 
