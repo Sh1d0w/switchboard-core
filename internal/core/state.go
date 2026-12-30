@@ -24,8 +24,8 @@ import (
 //
 // It goes into the context every turn and stays in its history, so it's kept to a few hundred
 // tokens: one line per item, text clipped, rows capped (each cap says how many it left out).
-// A realistic project (6 agents, 3 pull requests, a question, a pending spawn) measures about
-// 1,700 characters, some 430 tokens (TestStateBlockSize; it fails past 2,400). Finished
+// A realistic project (6 agents, 3 pull requests, a consult, a question, a pending spawn) measures about
+// 1,900 characters, some 470 tokens (TestStateBlockSize; it fails past 2,400). Finished
 // agents stay listed for finishedFull (an hour, as in team status) so a report that just came
 // in reads as done; older ones are only counted, and an agent with an open request is listed
 // whatever its age.
