@@ -585,6 +585,7 @@ Marks a chat done once its job is finished. It is archived, and its container, w
 - Without `chat`, only an agent can mark itself. The main chat and plain chats must name one of their agents.
 - With `chat`, the target must be one of the caller's own agents. (An agent from before the two-level rule may have agents of its own: they are marked with it.)
 - The project's main chat can never be marked done.
+- It is refused while a chat in the tree has a question open to you: the agent waits for the answer, or closes it with `close_question` first. An agent that asks you something after marking itself done, in the same turn, isn't done after all. Only your own **Mark done** closes open questions.
 - It is refused while an agent in the tree is still working, and while any workspace holds work that isn't committed and published. The refusal lists the files and commits.
 - The prompts tell agents to call it only after you have confirmed the job is delivered and finished.
 
@@ -1082,7 +1083,7 @@ When the request is one of the project's (an agent opened it), the question also
 
 ### `switchboard_close_question`
 
-Closes an open question without an answer: when you answered it in a plain chat message instead of on its card, or it no longer matters, even if you haven't reacted to it yet. An agent that still needs the answer leaves it open instead of closing it to ask again: a closed card never reopens, and asking again makes a new one. Its card then shows **No longer waiting for an answer.** and it leaves **Needs you**.
+Closes an open question without an answer: when you answered it in a plain chat message instead of on its card, or it no longer matters, even if you haven't reacted to it yet. An agent that still needs the answer leaves it open instead of closing it to ask again: a closed card never reopens, and asking again makes a new one. Its card then says it was withdrawn, with the reason, and it leaves **Needs you**.
 
 | Parameter | Type | Required | Description |
 |---|---|---|---|
@@ -1091,7 +1092,7 @@ Closes an open question without an answer: when you answered it in a plain chat 
 
 An agent closes its own questions. A coordinator may also close a question asked by one of the agents it started (or theirs), once you answered it in the main chat; that agent gets a note saying so with its next messages. A question asking your **Yes** for a pull request action isn't settled by a plain message (it never gives that permission): the agent is told to ask you to answer on its card, and to close it only when it no longer matters. A memory tidy's question about one of your rules can't be closed: only you answer it.
 
-**Returns** `Closed question <id>; its card now says it's no longer waiting for an answer.` When you answered on the card first, it returns your answer instead (`The user already answered <id> on its card: …`). The server sends `inbox_resolved` with the id, so the apps reload the inbox.
+**Returns** `Closed question <id>; its card now says it's no longer waiting for an answer.` When you answered on the card first, it returns your answer instead (`The user already answered <id> on its card: …`). The server stores `question_closed` in the chat (who closed it, and the reason) and sends `inbox_resolved` with the id, so the apps reload the inbox.
 
 **Reminder.** While a question is open, every message you write to that chat (and, for a coordinator, to the main chat while one of its agents has a question open) reaches the agent with a line such as `[Switchboard] You still have an open question to the user (ib_…: "…"). Its card still waits for an answer. If this message answers it or makes it moot, call switchboard_close_question with id "ib_…" before you reply; if it doesn't, leave it open.` (at most three). The line comes last, after anything else your message carries (memory Switchboard recalled for it), where a small model still reads it before replying. A question asking your **Yes** to take a pull request out of draft or merge it is different: only that Yes on its card permits the action, so for it the agent is told to ask you to answer on the card if your message agrees, and to close it only if your message makes it moot.
 
