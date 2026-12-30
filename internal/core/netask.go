@@ -161,12 +161,14 @@ func (e *Engine) networkAsk(t *store.Thread, host string) (string, error) {
 	q := host + " " + netAllowlistWord + ", and this chat asked for access to it."
 	askJSON, _ := json.Marshal(ask)
 	it := &store.InboxItem{ProjectID: t.ProjectID, ThreadID: t.ID, Kind: "question", Body: q, Ask: askJSON}
+	defer e.lockAsks([]*store.Thread{t})()
 	if err := e.st.PutNetworkQuestion(it); err != nil { // (the pre-check above spent the block record; this is the race it can't close)
 		if errors.Is(err, store.ErrPendingNetworkQuestion) {
 			return "", fmt.Errorf("this chat already has a network request waiting for the user; wait for its answer before asking again")
 		}
 		return "", err
 	}
+	e.askingAgain(t.ID)
 	e.Emit(t.ProjectID, t.ID, "question", map[string]any{"id": it.ID, "text": it.Body, "ask": ask}, false)
 	return "Question sent to the user (" + it.ID + "): it shows in this chat as a card with its options, so don't repeat or announce it. " +
 		"Their answer will arrive as a message; continue with anything that doesn't depend on it, or end your turn.", nil

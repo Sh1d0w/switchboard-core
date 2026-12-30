@@ -347,17 +347,21 @@ to tick, yes/no, or free text. Unless the agent turned it off, you can always an
 own words.
 
 The card stays open until it's answered or closed, also when you write about something else or
-use **Send now**. An agent that asks exactly the same question while it's open gets the card you
+use **Send now**, and when the agent's turn ends. Until then the agent stays: Switchboard doesn't
+archive it or mark it done, even when its pull request is merged meanwhile, and agents can't
+either. An agent that asks exactly the same question while it's open gets the card you
 already have, not a second one.
 
 You can also just answer in the chat. The agent then closes the question
-(`switchboard_close_question`): its card says **No longer waiting for an answer.** and it leaves
+(`switchboard_close_question`): its card says it was withdrawn, and why, and it leaves
 **Needs you**. Switchboard reminds the agent of its open questions with your message, and checks
 again when its turn ends. The exception is a question asking your **Yes** to take a pull request
 out of draft or merge it: only the Yes on its card permits that, so answer it there.
 
 An agent may also withdraw a question that no longer matters, before you react to it. A closed
-card doesn't reopen: asked again, the question is a new card.
+card doesn't reopen: asked again, the question is a new card. Stopping an agent or marking it done
+yourself closes its questions too. A closed card shows its options as plain text, with a line saying
+who closed it and why.
 
 ![A question card with options to tick](../assets/ask-card.png)
 

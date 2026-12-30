@@ -155,11 +155,12 @@ func firstNonEmpty(s ...string) string {
 // backToArchive files a helper away again after a turn another agent woke it for: one that
 // has reported is finished, and a question from its coordinator, or a stray message, would
 // otherwise leave it open in the sidebar for good. A turn the user spoke in keeps it open:
-// they're working with it. More work from its parent that ended with neither a new report nor
-// a word to the parent (told) isn't finished: it stays, and endedSilently tells the parent.
+// they're working with it; so does a question it has open to them. More work from its parent
+// that ended with neither a new report nor a word to the parent (told) isn't finished: it
+// stays, and endedSilently tells the parent.
 // (A message brought it out of the archive: deliver.)
 func (e *Engine) backToArchive(t *store.Thread, userTurn, told bool) {
-	if t.Kind != "sub" || t.ParentID == "" || userTurn || t.Archived || e.keepRunOpen(t) || !e.reported(t) || e.hasOpenPR(t) {
+	if t.Kind != "sub" || t.ParentID == "" || userTurn || t.Archived || e.keepRunOpen(t) || !e.reported(t) || e.hasOpenPR(t) || len(e.stoppableQuestions(t.ID)) > 0 {
 		return
 	}
 	if !told && !e.reportedSinceTask(t) {

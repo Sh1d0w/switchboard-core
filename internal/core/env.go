@@ -226,10 +226,28 @@ const bootstrapSteps = `(/sb/bootstrap\.sh)`
 // pruneBootstrapCache removes the build cache of bootstrap builds right after one, built or
 // failed: they run without the cache, so it is never used again, and the next build (a retry)
 // needs the room. A build still running keeps its own (Docker doesn't remove what's in use).
-// bootstrapPrunes counts a build's prunes in the background (pruneBootstrapCache, and a
-// project build's pruneImages and pruneDangling): tests wait for them
+// bootstrapPrunes counts a build's prunes in the background (pruneBootstrapCache, a project
+// build's pruneImages and pruneDangling, and a base build's PruneOldBases): tests wait for them
 // before their Docker goes away.
-var bootstrapPrunes sync.WaitGroup
+var bootstrapPrunes pruneGroup
+
+// pruneGroup is a sync.WaitGroup whose Go may come during a Wait (it then starts after it).
+type pruneGroup struct {
+	mu sync.Mutex
+	wg sync.WaitGroup
+}
+
+func (g *pruneGroup) Go(f func()) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.wg.Go(f)
+}
+
+func (g *pruneGroup) Wait() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.wg.Wait()
+}
 
 func pruneBootstrapCache() {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

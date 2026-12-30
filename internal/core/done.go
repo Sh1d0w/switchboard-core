@@ -78,6 +78,9 @@ func (r doneRequest) disk() string {
 	return "done:" + r.By
 }
 
+// closesQuestions: the user's own Done closes what the chats still ask; any other waits for the answer.
+func (r doneRequest) closesQuestions() bool { return r.By == "user" || r.Discard }
+
 func doneRequestOf(t *store.Thread) *doneRequest {
 	if by, ok := strings.CutPrefix(t.Disk, "done:"); ok && by != "" {
 		return &doneRequest{By: by}
@@ -173,8 +176,8 @@ func (e *Engine) keepWork(t *store.Thread, mark int64, why string, parent bool, 
 }
 
 // MarkDone marks a chat and its helpers done. by is "user" or the id of the agent's chat
-// (itself, or an ancestor: the tool checks). discard (the user's choice) frees workspaces
-// even with unsaved work in them.
+// (itself, or an ancestor: the tool checks), or "merged". discard (the user's choice) frees
+// workspaces even with unsaved work in them. Only the user's Done closes open questions.
 func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*DoneResult, error) {
 	defer e.recallForgetChat(id) // (harmless if it isn't done after all: it's given passages again)
 	t, err := e.st.Thread(id)
@@ -223,6 +226,11 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 			now = append(now, c)
 		}
 	}
+	if !(doneRequest{By: by, Discard: discard}).closesQuestions() {
+		if err := e.questionsHoldDone(all); err != nil {
+			return nil, err
+		}
+	}
 	endConsults := func() {
 		for _, c := range consults {
 			e.endConsult(c.ID, outcomeCancelled, whyAskerDone)
@@ -244,6 +252,10 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 			}
 		}
 	}()
+	now = slices.DeleteFunc(slices.Clone(now), func(c *store.Thread) bool { // (another Done finished it before this one had the locks)
+		cur, err := e.st.Thread(c.ID)
+		return err == nil && cur.DoneBy != ""
+	})
 	nowIDs := make([]string, len(now))
 	for i, c := range now {
 		nowIDs[i] = c.ID
@@ -270,15 +282,27 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 	if len(work) > 0 {
 		return nil, &DoneRefusal{Reason: unsavedReason(work), Uncommitted: work}
 	}
-	endConsults()
 	req := doneRequest{By: by, Discard: discard}
 	res := &DoneResult{Done: []string{}, Later: []string{}}
-	for _, c := range append(later, now...) {
-		if err := e.SetArchived(c.ID, true); err != nil {
-			return nil, err
+	marked := append(later, now...)
+	if err := func() error {
+		defer e.lockAsks(all)()
+		if !req.closesQuestions() { // (the check took a while: one may have asked meanwhile)
+			if err := e.questionsHoldDone(all); err != nil {
+				return err
+			}
 		}
-		e.setDisk(c.ID, req.disk())
+		for _, c := range marked {
+			if err := e.SetArchived(c.ID, true); err != nil {
+				return err
+			}
+			e.setDisk(c.ID, req.disk())
+		}
+		return nil
+	}(); err != nil {
+		return nil, err
 	}
+	endConsults()
 	for _, c := range later { // freed by finishDone when the turn ends (run_finished)
 		res.Later = append(res.Later, c.ID)
 		if c == t && by == "user" && working(c) {
@@ -298,6 +322,10 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 			res.Later = append(res.Later, c.ID)
 		}
 	}
+	res.Later = slices.DeleteFunc(res.Later, func(id string) bool { // (brought back meanwhile: it asks the user something, or got more work)
+		c, err := e.st.Thread(id)
+		return err == nil && !c.Archived
+	})
 	return res, nil
 }
 
@@ -355,6 +383,11 @@ func (e *Engine) completeDone(ctx context.Context, id string, mark int64) bool {
 		}
 	}
 	same := func(x *store.Thread) bool { r := doneRequestOf(x); return r != nil && *r == *req }
+	defer e.lockAsks([]*store.Thread{t})() // (no question comes between this look and done)
+	if !req.closesQuestions() && len(e.stoppableQuestions(id)) > 0 {
+		e.takeBackDone(t, req)
+		return false
+	}
 	t, ok := e.freeIfUnchanged(id, mark, same)
 	if !ok {
 		return false
@@ -363,8 +396,8 @@ func (e *Engine) completeDone(ctx context.Context, id string, mark int64) bool {
 		return false // brought back as it was freed: it starts fresh from its branch
 	}
 	t.DoneBy, t.Disk = req.By, diskFreed
-	e.closeOpenQuestions(t.ID) // no one waits for their answer now (askclose.go)
-	e.dropApprovals(t)         // nothing more goes out from it
+	e.closeOpenQuestions(t.ID, closedByDone) // the user's own Done (askclose.go: another waits for the answer)
+	e.dropApprovals(t)                       // nothing more goes out from it
 	if !working(t) {
 		e.setStatus(t, "done")
 	}

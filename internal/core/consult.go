@@ -1633,7 +1633,7 @@ func (e *Engine) finishEnd(c *store.Thread, outcome, why string, gone, cut bool)
 	e.st.EndGrant(id)
 	e.denyPermissions(id)
 	e.declineMcpApprovals(id)
-	e.closeOpenQuestions(id)
+	e.closeOpenQuestions(id, closedByEnd)
 	e.dropTimers(id)
 	left := 0
 	host, herr := e.hostOf(c)

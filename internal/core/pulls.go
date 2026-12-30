@@ -472,7 +472,7 @@ func (e *Engine) tellAboutPull(t *store.Thread, pr *store.PullRequest, news, rea
 	case "closed":
 		todo = "Tell your coordinator (switchboard_send_message), then stop: the user decides what happens to the work. Don't reopen it yourself."
 	case "merged":
-		todo = "Commit anything left that should be kept, tell your coordinator in a line, and end your turn: Switchboard marks you done once your turn has ended."
+		todo = "Commit anything left that should be kept, tell your coordinator in a line, and end your turn: Switchboard marks you done once your turn has ended (a question you have open to the user keeps you until it's answered or closed)."
 	case "conflict":
 		todo = "Bring " + pr.Base + " in: " + merge + ", resolve the conflicts, run the tests, commit, and update the request (switchboard_push_branch). Tell your coordinator in a line."
 	case "failing":
@@ -510,8 +510,9 @@ func (e *Engine) tellAboutPull(t *store.Thread, pr *store.PullRequest, news, rea
 }
 
 // pullMerged: the work landed. Its coordinator hears of it, and the helper is marked done (by
-// Switchboard, not left to a turn) once none of its requests is still open; mid-turn, or with
-// unsaved work, it's told to wrap up and marked done when that turn ends (finishMerged).
+// Switchboard, not left to a turn) once none of its requests is still open and it waits for no
+// answer of the user's; mid-turn, or with unsaved work, it's told to wrap up and marked done
+// when that turn ends (finishMerged).
 func (e *Engine) pullMerged(ctx context.Context, t *store.Thread, pr *store.PullRequest) bool {
 	if !e.tellParentMerged(t, pr) {
 		return false
@@ -519,6 +520,11 @@ func (e *Engine) pullMerged(ctx context.Context, t *store.Thread, pr *store.Pull
 	word := prWord(pr)
 	if others, err := e.st.OpenPullRequests(t.ID); err == nil && len(others) > 1 { // (this one's row still says open)
 		return true // another repository's request is still open
+	}
+	if len(e.stoppableQuestions(t.ID)) > 0 && !working(t) && !e.busy(t.ID) {
+		// it waits for the user's answer: no turn for this, which finds it with the answer
+		return e.st.PutMail(&store.Mail{ThreadID: t.ID, FromThread: "", Kind: store.NoteMail, Body: fmt.Sprintf(
+			"[Switchboard] Your %s #%d was merged: %s\nYou stay until your question to the user is answered or closed; more work goes in a new request.", word, pr.Number, pr.URL)}) == nil
 	}
 	if _, err := e.MarkDone(ctx, t.ID, "merged", false); err != nil {
 		e.tellAboutPull(t, pr, fmt.Sprintf("Your %s #%d was merged.", word, pr.Number), "merged", nil, nil)
@@ -562,32 +568,39 @@ func prWord(pr *store.PullRequest) string {
 }
 
 // finishMerged marks a helper done when a turn ends and its work is in: it has a merged
-// request and none still open (a merge that came mid-turn, or with unsaved work then).
+// request and none still open (a merge that came mid-turn, or with unsaved work then). With a
+// question open to the user MarkDone refuses, and the end of the turn their answer starts does it.
 func (e *Engine) finishMerged(t *store.Thread) {
+	if e.workMerged(t) {
+		e.goBG(func() { e.markMerged(t.ID) })
+	}
+}
+
+func (e *Engine) markMerged(id string) {
+	ctx, cancel := context.WithTimeout(e.bgCtx, 3*time.Minute)
+	defer cancel()
+	_, _ = e.MarkDone(ctx, id, "merged", false)
+}
+
+// workMerged: a helper not done yet, with a merged request and none still open.
+func (e *Engine) workMerged(t *store.Thread) bool {
 	if t.Kind != "sub" || t.DoneBy != "" || doneRequestOf(t) != nil {
-		return
+		return false
 	}
 	prs, err := e.st.PullRequests("", t.ID)
-	if err != nil || len(prs) == 0 {
-		return
+	if err != nil {
+		return false
 	}
 	merged := false
 	for _, pr := range prs {
 		switch pr.State {
 		case "open":
-			return
+			return false
 		case "merged":
 			merged = true
 		}
 	}
-	if !merged {
-		return
-	}
-	e.goBG(func() {
-		ctx, cancel := context.WithTimeout(e.bgCtx, 3*time.Minute)
-		defer cancel()
-		_, _ = e.MarkDone(ctx, t.ID, "merged", false)
-	})
+	return merged
 }
 
 // ---------- reading a request's state from its host ----------

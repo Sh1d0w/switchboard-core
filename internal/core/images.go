@@ -78,7 +78,9 @@ func (b *ImageBuilder) Base(ctx context.Context, logf func(string)) (tag, id str
 	if err != nil {
 		return "", "", fmt.Errorf("base image build failed: %v", err)
 	}
-	go PruneOldBases(StorageOpts{BaseTag: tag, Host: b.owner(), ControlPlane: true}) // (this server's own only: another on this Docker may use its own)
+	bootstrapPrunes.Go(func() {
+		PruneOldBases(StorageOpts{BaseTag: tag, Host: b.owner(), ControlPlane: true}) // (this server's own only: another on this Docker may use its own)
+	})
 	return tag, imageID(ctx, tag), nil
 }
 
@@ -189,11 +191,7 @@ func (b *ImageBuilder) Project(ctx context.Context, req ImageRequest, logf func(
 	start := time.Now()
 	err = cmd.Run()
 	lw.Flush()
-	bootstrapPrunes.Add(1) // (the image has its own copy of what it needs)
-	go func() {
-		defer bootstrapPrunes.Done()
-		pruneBootstrapCache()
-	}()
+	bootstrapPrunes.Go(pruneBootstrapCache) // (the image has its own copy of what it needs)
 	if err != nil {
 		return ImageResult{}, fmt.Errorf("bootstrap build failed (see build log): %v", err)
 	}
@@ -206,12 +204,10 @@ func (b *ImageBuilder) Project(ctx context.Context, req ImageRequest, logf func(
 	}
 	if b.owner() != "" { // (a builder without an owner can't tell its images from another server's)
 		owner := b.owner()
-		bootstrapPrunes.Add(1)
-		go func() {
-			defer bootstrapPrunes.Done()
+		bootstrapPrunes.Go(func() {
 			pruneImages("switchboard/p-"+req.ProjectID, tag, owner) // its earlier scripts
 			pruneDangling(owner)                                    // what a rebuild under the same tag left untagged
-		}()
+		})
 	}
 	return ImageResult{Tag: tag, Hash: hash, Took: time.Since(start)}, nil
 }
