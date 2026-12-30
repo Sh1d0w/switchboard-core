@@ -171,8 +171,9 @@ also the `<head>` lines).
 
 Take the exact values from the canvas; never guess them.
 
-1. `switchboard_artifact_read` with `save: true` (and `version` for an older approved one) names the file it wrote. If it wrote none, ask the user to download the canvas from
-   the app and attach it.
+1. `switchboard_artifact_read` with `save: true` (and `version` for an older approved
+   one) names the file it wrote. If it wrote none, ask the user to download the canvas from the
+   app and attach it.
 2. In the file, read the approved artboard's markup, then search `<style id="design">` for its
    classes. The design's own rules follow `/* the canvas's own */`; what's before it is the
    repository's CSS (no such line: all is the design's).
