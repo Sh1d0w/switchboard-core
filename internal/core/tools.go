@@ -182,7 +182,9 @@ var allTools = []ToolDef{
 		"With html (your canvas source: a folder of one file per artboard, or one file): writes a built copy beside it (canvas/ gives canvas.built.html) with the repository's own CSS, fonts, icons and images put in; " +
 		"save that copy with artifact_create (kind html, file). Install the repository's dependencies first.",
 		obj(map[string]any{"repo": str("The repository (a folder of /work)"), "html": str("Optional: the canvas source to build, e.g. /work/.scratch/canvas (a folder of A.html, B.html…) or /work/.scratch/canvas.html")}, "repo")},
-	{"artifact_read", "Read an artifact's current content and version.", obj(map[string]any{"id": str("Artifact id")}, "id")},
+	{"artifact_read", "Read an artifact's content and version: the newest, or an older one. A design canvas comes back with its long CSS and images as placeholders: to get them (to implement the design, or change its CSS), pass save: true, which writes the whole content to a file in your workspace and answers with its path.",
+		obj(map[string]any{"id": str("Artifact id"), "version": map[string]any{"type": "integer", "description": "Optional: an older version (default: the newest)"},
+			"save": map[string]any{"type": "boolean", "description": "Optional: write the exact, whole content to a new file under /work/.scratch/artifacts instead of answering with it (a canvas: its source, all CSS and images in)"}}, "id")},
 	{"artifact_list", "List this project's artifacts (newest first by default), with id, version, kind, title, dates, the chat that made it, versions, size and a link. Filter and page with the optional arguments. When you mention an artifact to the user, write its link, [Title](artifact:<id>): the app opens it.",
 		obj(map[string]any{"kind": str("Only these kinds (comma separated): markdown, plan, mermaid, html, code"), "query": str("Only artifacts whose title or content has all these words"),
 			"older_than_days": map[string]any{"type": "integer", "description": "Only artifacts not updated for this many days"},
@@ -909,11 +911,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		e.Emit(t.ProjectID, t.ID, "artifact", map[string]any{"id": ar.ID, "title": ar.Title, "kind": ar.Kind, "version": ar.Version, "action": "updated", "by": t.ID}, false)
 		return fmt.Sprintf("Updated %s to version %d.", ar.ID, ar.Version), nil
 	case "artifact_read":
-		ar, err := e.st.Artifact(s("id"), 0)
-		if err != nil || ar.ProjectID != t.ProjectID {
-			return "", fmt.Errorf("no artifact %q", s("id"))
-		}
-		return fmt.Sprintf("id: %s\ntitle: %s\nkind: %s\nversion: %d\nlast edited by: %s\n\n%s", ar.ID, ar.Title, ar.Kind, ar.Version, ar.Author, readBack(ar)), nil
+		return e.toolArtifactRead(ctx, t, a)
 	case "artifact_list":
 		return e.toolArtifactList(t, a)
 	case "artifact_search":
@@ -1885,13 +1883,4 @@ func fileUnread(t *store.Thread, a map[string]any, content string) error {
 		return fmt.Errorf("file works in an agent's workspace, and this chat has none: give the content")
 	}
 	return fmt.Errorf("this chat's runner is older and doesn't read file: give the content (a new chat gets the newer runner)")
-}
-
-// readBack is an artifact's content as artifact_read gives it: an html canvas as its source,
-// with long CSS and images as placeholders (compactCanvas); any other kind as it is.
-func readBack(ar *store.Artifact) string {
-	if ar.Kind != "html" {
-		return ar.Content
-	}
-	return compactCanvas(ar.Content)
 }

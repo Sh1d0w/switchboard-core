@@ -255,7 +255,7 @@ function designCSS(html: string, notes: string[]): string[] {
   if (kept && !notes.some((n) => n.includes("data-kept>")))
     notes.push(
       `the source's <style id="design" data-kept> is the saved canvas's placeholder: left out (the CSS it stands for, your own rules in it too, isn't in the source: this build makes only the repository's again${beside ? `, and the ${beside} characters written in the tag beside it are left out too` : ""}). ` +
-        `To keep the saved canvas's CSS, save the source as it is, without design_kit; or write your rules in a <style id="design"> without data-kept and build again`,
+        `To keep the saved canvas's CSS, start from the file artifact_read with save: true writes (it holds the CSS), or save the source as it is, without design_kit; or write your rules in a <style id="design"> without data-kept and build again`,
     );
   return out;
 }
@@ -914,7 +914,8 @@ async function build(root: string, file: string): Promise<Result> {
   const size = { images: 0 };
   html = inlineAssets(root, html, notes, size);
   if (own) notes.push(`your CSS in <style id="design"> kept (${(own.length / 1024).toFixed(0)} KB)${css.trim() ? ", after the repository's" : ""}`);
-  const style = `<style id="design">\n${[css.trim(), own && `${OWN_MARK}\n${own}`].filter(Boolean).join("\n")}\n</style>`;
+  // (the mark also with nothing after it: read back, all of it would pass for the source's own)
+  const style = `<style id="design">\n${css.trim() || own ? [css.trim(), OWN_MARK, own].filter(Boolean).join("\n") : ""}\n</style>`;
   if (html.includes(slot)) html = html.replace(slot, () => style);
   else if (/<\/head>/i.test(html)) html = html.replace(/<\/head>/i, () => style + "\n</head>");
   else html = style + "\n" + html;

@@ -434,7 +434,7 @@ func TestVideoDeliverAndRetention(t *testing.T) {
 		strings.Contains(out, rev2) || !strings.Contains(out, "1. done at 0:19.6: Circle on the button.") {
 		t.Errorf("artifact_read: %s", out)
 	}
-	if v1 := videoReadBack(v1); !strings.Contains(v1, "File: removed") {
+	if v1 := videoReadBack(v1, 3); !strings.Contains(v1, "File: removed") {
 		t.Errorf("an older version read: %s", v1)
 	}
 	if out, isErr := ctlTool(t, e, a, "artifact_update", map[string]any{"id": v.ID, "base_version": 3, "content": "{}"}); !isErr || !strings.Contains(out, "switchboard_video deliver") {

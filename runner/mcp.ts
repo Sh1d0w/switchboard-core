@@ -1,6 +1,7 @@
 // Switchboard MCP server (stdio), started by the agent harness for each session.
 // Tool definitions and execution live in the server (swbctl serve); this only bridges them,
 // plus reads files for `attach` (the server cannot see inside the container).
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -60,6 +61,31 @@ function attachable(p: string): string {
   const st = fs.statSync(real);
   if (!st.isFile()) throw new Error(`${p} is not a file`);
   return real;
+}
+
+// saveArtifact writes what artifact_read hands over to a file of its own and gives its path: the
+// same content is written once, and a file edited since is never overwritten (the next gets -2).
+function saveArtifact(name: string, content: string): string {
+  const rel = path.join(".scratch", "artifacts"), dir = path.join(process.env.SB_WORK_DIR || "/work", rel);
+  const { name: base, ext } = path.parse(path.basename(name));
+  fs.mkdirSync(dir, { recursive: true });
+  // (written aside, then linked under its name: never half a file there)
+  const tmp = path.join(dir, `.${crypto.randomUUID()}.tmp`);
+  try {
+    fs.writeFileSync(tmp, content, { flag: "wx" });
+    for (let i = 1; ; i++) {
+      const file = `${base}${i > 1 ? `-${i}` : ""}${ext}`, f = path.join(dir, file);
+      try {
+        fs.linkSync(tmp, f);
+      } catch (e: any) {
+        if (e?.code !== "EEXIST") throw e;
+        if (!fs.lstatSync(f).isFile() || fs.readFileSync(f, "utf8") !== content) continue;
+      }
+      return path.join("/work", rel, file);
+    }
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
 }
 
 // A tool's answer, with a picture the model sees when there is one (OpenCode hands it over).
@@ -296,6 +322,17 @@ async function handle(msg: any) {
             fs.writeFileSync(f, r.json.bootstrap, { flag: "wx" });
             text += `\nThe script above is also in /work/.scratch/bootstrap.sh, exactly as saved. To change it, edit that file and propose it with project_bootstrap_save(file: "/work/.scratch/bootstrap.sh", reason): don't copy it into the call.`;
           } catch {}
+        }
+        // artifact_read with save: the server's own text says no file was written (what an older
+        // runner passes on), so only a file that is there changes it
+        const save = name === "artifact_read" && r.status === 200 && !r.json?.is_error ? r.json?.save : null;
+        if (typeof save?.content === "string" && typeof save.name === "string") {
+          try {
+            const f = saveArtifact(save.name, save.content);
+            text = `${save.head}saved to a file: ${f} (${(Buffer.byteLength(save.content) / 1024).toFixed(1)} KB)\n\n${save.note}`;
+          } catch (e: any) {
+            return refuse(`nothing was saved: couldn't write the file (${e?.message ?? e})`);
+          }
         }
         if (r.status === 200) text += await saveFiles(r.json?.files); // files in messages it hands over
         const ok = r.status === 200 && !r.json?.is_error;
