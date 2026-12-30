@@ -97,7 +97,13 @@ func TestDockerReadingFollowsAChange(t *testing.T) {
 	marks := dockerChangeMarks
 	dockerChangeMarks = []string{filepath.Join(dir, "missing"), conf}
 	c := &dockerHostCache
+	// a reading an earlier test started would land on this test's: it ends first (10 s at most)
 	c.Lock()
+	for c.reading {
+		c.Unlock()
+		time.Sleep(5 * time.Millisecond)
+		c.Lock()
+	}
 	keep, keepAt := c.h, c.at
 	c.Unlock()
 	t.Cleanup(func() {
@@ -114,8 +120,7 @@ func TestDockerReadingFollowsAChange(t *testing.T) {
 	c.Lock()
 	c.h, c.at = &DockerHost{Version: "29.10.2", Source: "ce", LiveRestore: false}, read
 	c.Unlock()
-	_ = ReadDockerHost()
-	time.Sleep(50 * time.Millisecond)
+	_ = ReadDockerHost() // (a new reading is marked before it returns)
 	c.Lock()
 	reading, at := c.reading, c.at
 	c.Unlock()

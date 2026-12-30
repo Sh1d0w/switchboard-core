@@ -96,6 +96,15 @@ func TestArtifactReadSave(t *testing.T) {
 		}
 	}
 
+	// a blank design tag has no CSS to say anything of
+	blank := strings.Replace(src("red"), css("red"), "\n\n", 1)
+	if out, isErr := ctlTool(t, e, th, "artifact_update", map[string]any{"id": id, "base_version": 2, "content": blank}); isErr {
+		t.Fatal(out)
+	}
+	if _, save := read(map[string]any{"save": true}); save == nil || strings.Contains(save.Note, "canvas's own") {
+		t.Errorf("a blank design tag: %+v", save)
+	}
+
 	// another kind: exactly as stored
 	md := &store.Artifact{ProjectID: th.ProjectID, ThreadID: th.ID, Kind: "markdown", Title: "N", Content: "# N\n\n  text\n\n", Author: th.ID}
 	if err := e.st.CreateArtifact(md); err != nil {

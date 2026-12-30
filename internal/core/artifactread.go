@@ -120,7 +120,7 @@ func (e *Engine) toolArtifactRead(ctx context.Context, t *store.Thread, a map[st
 		f.Note = `The file is the canvas's source, whole: its CSS in <style id="design">, its images in place.`
 		if design := pageDesign(ar.Content); strings.Contains(design, canvasOwnMark) {
 			f.Note += " Write your rules after the last " + canvasOwnMark + " line: design_kit replaces the CSS before it with the repository's as it is now."
-		} else if design != "" {
+		} else if strings.TrimSpace(design) != "" {
 			f.Note += " The CSS has no " + canvasOwnMark + " line, so design_kit takes all of it for your own. If an older design_kit put the repository's CSS there, take that out before you build again (keep the rules written for the design), or it is in twice and the old one wins."
 		}
 	}

@@ -144,10 +144,11 @@ also the `<head>` lines).
    by region, run `switchboard_design_kit` again on the folder (it rebuilds the CSS for the
    classes you use now), then `switchboard_artifact_update` with `file` set to the built copy and
    the version you last saw. Without the folder, `switchboard_artifact_read` with `save: true`
-   writes the source to a file, your own CSS and the images in it: edit that file (its
-   answer says where your rules go), run design_kit on it and update from the built copy. Without `save` you get placeholders,
-   `<style id="design" data-kept>` for the CSS and `data:kept/…,` for each image: enough for a
-   change of text. Leave them, don't run design_kit, and the save puts the real ones back.
+   writes the source to a file, your own CSS and the images in it: edit that file (its answer
+   says where your rules go), run design_kit on it and update from the built copy. Without
+   `save` you get placeholders, `<style id="design" data-kept>` for the CSS and `data:kept/…,`
+   for each image: enough for a change of text. Leave them, don't run design_kit, and the save
+   puts the real ones back.
 3. Iterate until the user approves a direction. **Record the approval** where it outlives the
    chat: the version and the chosen artboard in the artifact title (e.g. `Pricing · approved v3 ·
    B`) or a line in the implementation notes. Then ask what next: implement it in the repository (its own
