@@ -126,7 +126,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 5, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "work": true, "log": true, "operator": true, "operator_global": true, "operator_files": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 6, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "work": true, "log": true, "operator": true, "operator_global": true, "operator_files": true, "url": "http://127.0.0.1:7777",
  "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false,
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
@@ -145,7 +145,7 @@ and little else until it pairs.
 
 `updatable` is true when the server can restart itself and may write the folder its binary is in. A server installed by a package can't replace its own binary, so it reports `false`. `restartable` is true when it can restart itself at all.
 
-`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "api": 5, "api_min": 1, "time": "<RFC 3339 time, UTC>"}`.
+`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "api": 6, "api_min": 1, "time": "<RFC 3339 time, UTC>"}`.
 
 `api` is the client API level this server speaks, `api_min` the oldest it still serves (the same two numbers as the `Switchboard-Api` header).
 

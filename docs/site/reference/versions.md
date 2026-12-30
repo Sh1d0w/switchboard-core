@@ -16,7 +16,7 @@ Each kind has one job.
 | Kind | Example | Says | Compared by |
 |---|---|---|---|
 | **Build version** (`core.Build`) | `1.0.0`, `1.0.1-dev.5+g1a2b3c4`; before 1.0.0, `0.1.0.r976.g97a78e4` | which build this is, and orders builds of **one** repository | the server and its machines (equality), the desktop's update offer, `setup-host.sh` ("a newer install is kept") |
-| **Levels** | `api` 5, `api_min` 1, `protocol` 8, `setup_schema` 1 | what two programs can say to each other | every client and server, machines |
+| **Levels** | `api` 6, `api_min` 1, `protocol` 8, `setup_schema` 1 | what two programs can say to each other | every client and server, machines |
 | **Hashes** | `core.Version`, `RunnerVersion` | exactly these embedded files (runner, base image, protocol) | the server and its machines, chat containers |
 
 No program decides compatibility from another repository's build version. The Android app never reads it.
@@ -34,7 +34,7 @@ Only those two shapes count as development builds: a development machine takes i
 | `protocol` | `core.ProtocolVersion` | inside `core.Version`, which a machine sends on hello | the control plane and its machines stop understanding each other |
 | `setup_schema` | `core.SetupSchema` | the `hello` line of `swbctl setup … --json` | an existing event of that stream changes meaning |
 
-Today: `api` 5, `api_min` 1, `protocol` 8, `setup_schema` 1.
+Today: `api` 6, `api_min` 1, `protocol` 8, `setup_schema` 1.
 
 `swbctl version --json` prints them for a binary:
 
@@ -53,6 +53,7 @@ Today: `api` 5, `api_min` 1, `protocol` 8, `setup_schema` 1.
 | 3 | 1.19.0 | A project's [stage agents](../concepts/stage-agents.md): `stages` on projects and `PATCH /projects/{id}` (a client shows its Stage agents section from this level on). `advisor` stays as the advisor stage's model: `"off"` for none, and `""` now sets none. The server's default advisor is gone: `GET /settings/advisor` answers none, `PUT` refuses a model, and the `advisor` event isn't sent |
 | 4 | 1.20.0 | The agent model's effort: `default_agent_effort` on projects, `POST /projects` and `PATCH /projects/{id}`, a level the project's `default_agent_model` takes (a client shows it from this level on; an older server ignores the field). A `PATCH` of `default_agent_model` alone keeps the effort when the new model takes it, else clears it, so older apps need no change |
 | 5 | 1.23.0 | A plan page's [answer buttons](../concepts/artifacts.md#plans): the page writes `sb-plan {"t":"answer","q":0,"a":1}` to the console and the app sends it with `POST /artifacts/{id}/answer`. The page has buttons only for a client that declares 5 or more; an older app shows the answers as text |
+| 6 | 1.26.0 | The user's [ChatGPT plan](../how-to/chatgpt-plan.md): the provider kind `chatgpt-plan` with its `chatgpt_plan` object, `POST /chatgpt-plan/auth` and `/connect`, `DELETE /chatgpt-plan/auth/{state}`, `PUT /chatgpt-plan/consent`, the error kinds `plan_limit`, `plan_reconnect`, `plan_consent` and `plan_refused`, and `chatgpt_plan` in the usage report. An app from before this level can't connect a plan and shows its errors as plain ones |
 
 Version 1.0.0 adds `api_min` and the two headers below. They are additive, so they raise nothing.
 
@@ -145,12 +146,12 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 ## compat.json
 
 ```json
-{"api": 5, "api_min": 1, "protocol": 8, "setup_schema": 1,
- "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}, {"api": 3, "since": "1.19.0", "what": "…"}, {"api": 4, "since": "1.20.0", "what": "…"}, {"api": 5, "since": "1.23.0", "what": "…"}],
+{"api": 6, "api_min": 1, "protocol": 8, "setup_schema": 1,
+ "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}, {"api": 3, "since": "1.19.0", "what": "…"}, {"api": 4, "since": "1.20.0", "what": "…"}, {"api": 5, "since": "1.23.0", "what": "…"}, {"api": 6, "since": "1.26.0", "what": "…"}],
  "clients": {"desktop": {"released_api": 5, "range_since": "1.0.0"},
              "android": {"released_api": 5, "range_since": "1.0.0"}},
  "keys": {"health": ["api", "api_min", "mode", "ok", "time", "version"],
-          "whoami": ["api", "api_min", "arch", "archived", "chat_usage", "feed", "log", "network", "operator", "operator_files", "operator_global", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version", "work", "work_all"]}}
+          "whoami": ["api", "api_min", "arch", "archived", "chat_usage", "chatgpt_plan", "export_training", "feed", "log", "network", "operator", "operator_files", "operator_global", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version", "work", "work_all"]}}
 ```
 
 | Field | Means |
