@@ -162,6 +162,11 @@ func Do(c *http.Client, req *http.Request, answer time.Duration) (*http.Response
 		}
 		return nil, err
 	}
+	if !st.timer.Stop() { // (it ran out just as the answer came)
+		resp.Body.Close()
+		cancel()
+		return nil, &url.Error{Op: "Get", URL: req.URL.String(), Err: fmt.Errorf("no answer for %s", answer)}
+	}
 	st.timer.Reset(DownloadStall)
 	st.body = resp.Body
 	resp.Body = st

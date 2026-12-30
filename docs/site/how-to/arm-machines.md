@@ -172,8 +172,8 @@ itself needs no access to GitHub for this.
   until it's done.
 - **If the server can't download it**, **Settings → Machines** says why. The server tries again
   every 5 minutes, or every 15 for a machine that keeps running chats meanwhile.
-- **If the machine can't put it in place**, **Settings → Machines** says why too, and it tries again
-  every 5 minutes. Its log has more: `journalctl --user -u switchboard-machine` on the machine.
+- **If the machine can't put it in place**, it tries again every 5 minutes, and **Settings →
+  Machines** says why from the next try. Its log has more: `journalctl --user -u switchboard-machine` on the machine.
 - **It shows "updating itself", then "offline"**: run `systemctl --user restart switchboard-machine`
   in the VM, or run `hand-install.sh` again, which puts the server's version in place and keeps the
   token ([Troubleshooting](../troubleshooting.md)).

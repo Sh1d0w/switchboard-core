@@ -300,7 +300,7 @@ func TestMachineSaysWhyItsUpdateFailed(t *testing.T) {
 	}
 	since := p.outdated().Since
 	for _, c := range [][2]string{
-		{"can't update\n/x/swbctl: no space left on device", "its last try failed: can't update /x/swbctl: no space left on device"},
+		{"can't \x1b\u202eupdate\n/x/swbctl:\x07 no space left on device", "its last try failed: can't update /x/swbctl: no space left on device"},
 		{"", ""},
 	} {
 		said, want := c[0], c[1]
