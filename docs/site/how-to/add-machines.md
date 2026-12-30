@@ -98,6 +98,12 @@ start with a setting given both ways), and when Docker's own check (`dockerd --v
 Docker 23 on) refuses the file with the setting added. The file keeps its owner and mode
 (one kept private stays private), and a link to it is followed, not replaced.
 
+Where the network's only DNS servers are ones Docker's image builds can't reach (a router's
+link-local `fe80::…`, or IPv6 ones while Docker has no IPv6), the setup also adds
+`"dns": ["8.8.8.8", "8.8.4.4"]` to that file, Google's public servers, which `docker run` uses there
+anyway. That takes a restart of Docker: with live-restore on, containers run on, and an image build
+under way is stopped; without it, it waits while containers run. A `dns` you set yourself is kept.
+
 To run only this step on a computer, as root: `sudo swbctl docker-config update` (the same
 waits and reasons, `--move-docker-anyway` as above; nothing else is changed).
 

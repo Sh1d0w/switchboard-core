@@ -420,18 +420,22 @@ work. On that machine, compare the two:
 
 ```sh
 getent hosts deb.debian.org
-docker run --rm debian:trixie-slim apt-get --error-on=any update
+printf 'FROM debian:trixie-slim\nRUN apt-get --error-on=any update\n' | docker build --no-cache -
 ```
 
+(Not with `docker run`: it can have DNS where a build has none.)
+
 - **Both fail:** the machine has no working DNS or internet. Fix that first.
-- **Only the second fails with "Temporary failure resolving":** Docker's containers have no DNS server
-  that answers. Name one that does in `/etc/docker/daemon.json` (your router's address, or a public
+- **Only the second fails with "Temporary failure resolving":** Docker's builds have no DNS server
+  that answers. When the network gives only an IPv6 one, such as a router's `fe80::…`, set the machine
+  up again, or run `sudo swbctl docker-config update` on it: it gives Docker
+  [servers that work](add-machines.md#docker-docker-ce-kept-up-to-date-with-live-restore). Otherwise name one that does in `/etc/docker/daemon.json` (your router's address, or a public
   one), beside the settings already there: `"dns": ["192.168.1.1"]`. Then
   `sudo systemctl restart docker`, which stops running containers unless live-restore is on.
 - **Only the second fails with "Unable to connect":** a firewall or proxy stands between Docker's
   containers and the internet.
 - **Both work:** it was a passing fault.
 
-Then choose **Set up again**.
+Then choose **Try again** (or **Set up again** on the machine's page).
 
 <!-- source: internal/chatvm (manager.go, capability.go, image.go, launch_linux.go, units.go, compose.go, engine_linux.go); internal/sidecar/buildlog.go; internal/core/resources.go; internal/machine/resources.go -->
