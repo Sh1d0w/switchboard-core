@@ -148,7 +148,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 {"api": 5, "api_min": 1, "protocol": 8, "setup_schema": 1,
  "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}, {"api": 3, "since": "1.19.0", "what": "…"}, {"api": 4, "since": "1.20.0", "what": "…"}, {"api": 5, "since": "1.23.0", "what": "…"}],
  "clients": {"desktop": {"released_api": 5, "range_since": "1.0.0"},
-             "android": {"released_api": 4, "range_since": "1.0.0"}},
+             "android": {"released_api": 5, "range_since": "1.0.0"}},
  "keys": {"health": ["api", "api_min", "mode", "ok", "time", "version"],
           "whoami": ["api", "api_min", "arch", "archived", "chat_usage", "feed", "log", "network", "operator", "operator_files", "operator_global", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version", "work", "work_all"]}}
 ```
