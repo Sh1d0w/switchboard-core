@@ -263,6 +263,8 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"mount / from exec /bin/sh -c apt-get install -y libreoffice-writer-nogui fonts-inter",
 		"[stage-2 4/8] COPY models /opt/whisper/models",
 		"mount / from exec /bin/sh -c echo x > /out/ghost",
+		"mount / from exec /bin/sh -c mv dist /out/gh-pages",
+		"mount / from exec /bin/sh -c apt-get --error-on=any update && apt-get install -y --no-install-recommends ca-certificates curl gnupg && rm -rf /var/lib/apt/lists/*",
 		"mount / from exec /bin/sh -c curl -o /tmp/whisper.tgz https://example.com/whisper.tgz",
 	} {
 		if re.MatchString(d) {

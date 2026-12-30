@@ -67,6 +67,10 @@ func uncoveredSteps(df, prefix, env string) (steps int, bad []string) {
 		word, rest = strings.ToUpper(word), strings.TrimSpace(rest)
 		if word == "FROM" {
 			f := strings.Fields(rest)
+			if len(f) == 0 {
+				bad = append(bad, "a FROM without an image")
+				continue
+			}
 			s := &stage{}
 			if len(f) == 3 && strings.EqualFold(f[1], "AS") {
 				s.name = f[2]
@@ -158,7 +162,25 @@ func TestImageStepsKeepTheirMarks(t *testing.T) {
 	}
 }
 
-// The check above does catch a step without its mark.
+// Projects' images are built on the base image and take its shell: the mark must not be in it,
+// or a project's own steps would run, and be pruned, as Switchboard's.
+func TestBaseImageEndsWithTheUsualShell(t *testing.T) {
+	b, err := os.ReadFile("../../images/base/Dockerfile")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last := ""
+	for _, l := range dockerfileLines(string(b)) {
+		if strings.HasPrefix(l, "SHELL ") {
+			last = l
+		}
+	}
+	if last != `SHELL ["/bin/sh", "-c"]` {
+		t.Errorf("the base image's last SHELL is %q", last)
+	}
+}
+
+// uncoveredSteps does catch a step without its mark.
 func TestUnmarkedImageStepIsCaught(t *testing.T) {
 	b, err := os.ReadFile("../../images/base/Dockerfile")
 	if err != nil {

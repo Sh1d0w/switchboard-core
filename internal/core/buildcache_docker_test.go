@@ -79,6 +79,14 @@ func TestPruneBuildCacheOnDocker(t *testing.T) {
 // records are pruned: the pattern is narrowed to its token.)
 func TestImageMarksOnDocker(t *testing.T) {
 	needDocker(t)
+	// Docker's filter parser takes the whole pattern (an age nothing has: nothing is pruned)
+	t.Run("pattern", func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		if n, err := pruneMatching(ctx, switchboardBuildSteps, 100*365*24*time.Hour); err != nil || n != 0 {
+			t.Fatalf("freed %d: %v", n, err)
+		}
+	})
 	t.Run("vm", func(t *testing.T) {
 		testImageMarks(t, "(SBVM_IMAGE=1|sbvm-out).*", func(tok string) string {
 			return "FROM busybox:1.37 AS sbvm-pack\nSHELL [\"/bin/env\", \"SBVM_IMAGE=1\", \"/bin/sh\", \"-c\"]\nRUN echo " + tok + " > /out\n" +
