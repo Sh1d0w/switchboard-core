@@ -374,8 +374,8 @@ func (m *VideoManifest) shas() []string {
 
 // videoReadBack is artifact_read of a video: what it is and what the agent said of it, in
 // words (the manifest's ids mean nothing to a model).
-func videoReadBack(ar *store.Artifact) string {
-	head := fmt.Sprintf("id: %s\ntitle: %s\nkind: %s\nversion: %d\nlast edited by: %s\n\n", ar.ID, ar.Title, ar.Kind, ar.Version, ar.Author)
+func videoReadBack(ar *store.Artifact, newest int) string {
+	head := artifactHead(ar, newest) + "\n"
 	var m VideoManifest
 	if json.Unmarshal([]byte(ar.Content), &m) != nil || m.SBVideo != 1 {
 		return head + "(this version's manifest can't be read)"
@@ -484,11 +484,11 @@ func (e *Engine) runnerTool(t *store.Thread, name string, raw json.RawMessage) (
 		out, err := e.attachStreamed(t, s("sha"), s("path"), s("caption"), s("preview_b64"), int(max(0, min(pages, 1e6))), s("poster_sha"))
 		return out, true, err
 	case "artifact_read":
-		ar, err := e.st.Artifact(s("id"), 0)
-		if err != nil || ar.ProjectID != t.ProjectID || ar.Kind != store.VideoKind || !e.offers(t, name) {
+		ar, newest, err := e.artifactToRead(t, a)
+		if err != nil || ar.Kind != store.VideoKind || !e.offers(t, name) {
 			return "", false, nil
 		}
-		return videoReadBack(ar), true, nil
+		return videoReadBack(ar, newest), true, nil
 	}
 	return "", false, nil
 }

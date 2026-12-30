@@ -391,7 +391,7 @@ You can delete up to 1,000 at once from the app.
 |---|---|
 | `switchboard_artifact_create` | Create one (title, kind, content). |
 | `switchboard_artifact_update` | Replace the content (needs `base_version`). |
-| `switchboard_artifact_read` | Read the current content and version. |
+| `switchboard_artifact_read` | Read the content and version, the newest or an older one; with `save`, the whole of it (a canvas with all its CSS and images) goes to a file in the agent's workspace. |
 | `switchboard_artifact_list` | List with filters (kind, words, `older_than_days`), sorting and paging. |
 | `switchboard_artifact_search` | Find by words, with a snippet around the match. |
 | `switchboard_artifact_delete` | Delete for good, up to 100 per call, with a reason. |

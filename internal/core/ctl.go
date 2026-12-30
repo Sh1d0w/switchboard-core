@@ -764,10 +764,11 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		}
 		var files []PromptFile // files in the messages a tool hands over, for the runner to write
 		// (the runner's file I/O first: video.go)
+		var save *fileToSave
 		idle := false
 		out, done, err := e.runnerTool(t, req.Name, req.Args)
 		if !done {
-			out, err = e.callTool(withIdle(withFiles(r.Context(), &files), &idle), rt, t, req.Name, req.Args)
+			out, err = e.callTool(withFileToSave(withIdle(withFiles(r.Context(), &files), &idle), &save), rt, t, req.Name, req.Args)
 		}
 		if err != nil {
 			writeJSON(w, 200, map[string]any{"text": "Error: " + err.Error(), "is_error": true})
@@ -776,6 +777,9 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		resp := map[string]any{"text": out, "files": files}
 		if idle {
 			resp["idle"] = true
+		}
+		if save != nil {
+			resp["save"] = save
 		}
 		if req.Name == "project_bootstrap" { // (the runner leaves it as a file to edit: /work/.scratch/bootstrap.sh)
 			if p, err := e.st.Project(t.ProjectID); err == nil {

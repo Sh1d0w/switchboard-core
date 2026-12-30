@@ -772,8 +772,12 @@ Shaped as on create. A canvas source may keep `<style id="design" data-kept>` an
 | Parameter | Type | Required | Description |
 |---|---|---|---|
 | `id` | string | yes | Artifact id. |
+| `version` | integer | no | An older version (default: the newest). |
+| `save` | boolean | no | Write the exact, whole content to a new file in the workspace instead of answering with it. |
 
-**Returns** the id, title, kind, version, who edited it last, and the content. A `video` comes back as a summary instead of its manifest: length, size and frame rate, its file (or that only the newest version keeps one), the tool's project, the agent's summary, and the change lines of a version made from notes. An `html` artifact that is a canvas the server built comes back as its source (any other kind as it is, even one that quotes a canvas): the artboards, with design CSS over 6 KB as `<style id="design" data-kept>` and images over 512 characters as `data:kept/<hash>,` placeholders (see `artifact_update`).
+**Returns** the id, title, kind, version (`2 (the newest is 5)` for an older one), who edited it last, and the content. A version the artifact doesn't have is refused with its newest. A `video` comes back as a summary instead of its manifest: length, size and frame rate, its file (or that only the newest version keeps one), the tool's project, the agent's summary, and the change lines of a version made from notes. An `html` artifact that is a canvas the server built comes back as its source (any other kind as it is, even one that quotes a canvas): the artboards, with design CSS over 6 KB as `<style id="design" data-kept>` and images over 512 characters as `data:kept/<hash>,` placeholders (see `artifact_update`). An older version read this way says that an update would fill its placeholders from the newest version.
+
+With `save`, the server hands the content to the runner, which writes it to `/work/.scratch/artifacts/<id>-v<version>.<html|md|mmd|txt>` and answers `saved to a file: <path> (<size>)` in place of the content. A canvas is written as its source with all its CSS and images, so an agent that implements the design has its exact rules, and the file can be edited, built with `design_kit` and saved again. A file already there with other content (edited since) is left alone: the new one gets `-2`, `-3`… A runner older than the option writes nothing, and the answer then says `saved to a file: no, nothing was written: …` above the content as read without `save`. Refused for a `video`, in a chat without a workspace, and for the advisor, which only reads.
 
 ### `switchboard_design_kit`
 

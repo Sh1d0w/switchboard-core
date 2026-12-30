@@ -1,6 +1,6 @@
 ---
 name: design-canvas
-description: Design a UI (landing page, app screen, a change to one) as an artboard canvas artifact in the app's real look — numbered regions the user clicks and annotates, feedback flows back to chat for revision
+description: Design a UI (landing page, app screen, a change to one) as an artboard canvas artifact in the app's real look — numbered regions the user clicks and annotates, feedback flows back to chat for revision; also for implementing an approved canvas in code
 arguments: 'what to design, e.g. "landing page for X" or "settings screen"'
 ---
 
@@ -143,12 +143,12 @@ also the `<head>` lines).
 2. Revise the artboard's file in your source folder: keep the ids stable, apply the notes region
    by region, run `switchboard_design_kit` again on the folder (it rebuilds the CSS for the
    classes you use now), then `switchboard_artifact_update` with `file` set to the built copy and
-   the version you last saw. Without the folder, `switchboard_artifact_read` gives the source
-   back with two placeholders: `<style id="design" data-kept>` for the CSS already built and
-   `data:kept/…,` for each image. Leave both as they are: the save puts the real ones back. That
-   CSS only has the classes used before, so for new classes write the source to a folder again
-   and run design_kit; it builds only the repository's CSS, not what the placeholder held, so
-   write your own rules in `<style id="design">` again.
+   the version you last saw. Without the folder, `switchboard_artifact_read` with `save: true`
+   writes the source to a file, your own CSS and the images in it: edit that file, run
+   design_kit on it and update from the built copy. Without `save` you get placeholders,
+   `<style id="design" data-kept>` for the CSS and `data:kept/…,` for each image: enough for a
+   change of text. Leave them as they are, don't run design_kit, and the save puts the real
+   ones back.
 3. Iterate until the user approves a direction. **Record the approval** where it outlives the
    chat: the version and the chosen artboard in the artifact title (e.g. `Pricing · approved v3 ·
    B`) or a line in the implementation notes. Then ask what next: implement it in the repository (its own
@@ -166,3 +166,16 @@ also the `<head>` lines).
   is missing there. Save the file you looked at. In a chat without a browser there is no
   screenshot to take: the canvas's own check and the user's look are the proof.
 - One artboard per state that matters (empty, filled, error) only when the change is about it.
+
+## 5. Implementing a canvas
+
+Build from the canvas's exact values; never guess them from class names.
+
+1. `switchboard_artifact_read` with `save: true` (and `version` for an older one that was
+   approved) names the file it wrote. If it wrote none, ask the user to download the canvas from
+   the app and attach it.
+2. In the file, read the approved artboard's markup, then search `<style id="design">` for its
+   classes. The design's own rules follow `/* the canvas's own */`; what's before it is the
+   repository's CSS.
+3. Use the app's own components and tokens where they give the same values; carry the other
+   sizes, colours and timings over exactly. Compare your screen with the artboard at its width.

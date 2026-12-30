@@ -255,7 +255,7 @@ function designCSS(html: string, notes: string[]): string[] {
   if (kept && !notes.some((n) => n.includes("data-kept>")))
     notes.push(
       `the source's <style id="design" data-kept> is the saved canvas's placeholder: left out (the CSS it stands for, your own rules in it too, isn't in the source: this build makes only the repository's again${beside ? `, and the ${beside} characters written in the tag beside it are left out too` : ""}). ` +
-        `To keep the saved canvas's CSS, save the source as it is, without design_kit; or write your rules in a <style id="design"> without data-kept and build again`,
+        `To keep the saved canvas's CSS, start from the file artifact_read with save: true writes (it holds the CSS), or save the source as it is, without design_kit; or write your rules in a <style id="design"> without data-kept and build again`,
     );
   return out;
 }

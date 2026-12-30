@@ -872,6 +872,7 @@ var (
 	canvasKeptRe       = lazyRegexp(`(?is)<style\b(` + tagAttrs + `)>(.*?)</style>`)
 	canvasKeptAttrRe   = lazyRegexp(`(?i)(^|\s)data-kept(\s|=|/|$)`)
 	canvasKeptNoteRe   = lazyRegexp(`(?s)/\* The design's CSS \(\d+ KB\) is kept as it is:.*?\*/`)
+	canvasStyleEndRe   = lazyRegexp(`(?i)</(style)`)
 	canvasDataURLRe    = lazyRegexp(`(?i)data:[a-z0-9.+/-]+(?:;[a-z0-9=.+-]+)*,[^"')\s]+`)
 	canvasKeptURLRe    = lazyRegexp(`data:kept/([0-9a-f]{12}),`)
 )
@@ -883,10 +884,11 @@ func keptURL(u string) string {
 	return "data:kept/" + hex.EncodeToString(sum[:6]) + ","
 }
 
-// pageDesign is the design CSS of a page expandCanvas built.
+// pageDesign is the design CSS of a page expandCanvas built, as it goes in a source's <style>
+// (which a "</style" in a CSS string would end: that one stays escaped, as the source had it).
 func pageDesign(page string) string {
 	if m := canvasPageDesignRe.FindStringSubmatch(page); m != nil {
-		return strings.ReplaceAll(m[1], "<\\/", "</")
+		return canvasStyleEndRe.ReplaceAllString(strings.ReplaceAll(m[1], "<\\/", "</"), `<\/$1`)
 	}
 	return ""
 }
@@ -932,8 +934,11 @@ func keepDesign(src, prev string) (string, error) {
 }
 
 // compactCanvas is the source of a page expandCanvas built, as the agent wrote it (what it
-// reads back and edits); any other content as it is.
-func compactCanvas(page string) string {
+// reads back and edits), long CSS and images as placeholders; any other content as it is.
+func compactCanvas(page string) string { return canvasSource(page, false) }
+
+// canvasSource is compactCanvas, or with whole the source with all its CSS and images.
+func canvasSource(page string, whole bool) string {
 	i, j := strings.Index(page, canvasBoardsOpen), strings.Index(page, canvasBoardsEnd)
 	if !strings.Contains(page, canvasMeta) || i < 0 || j < i {
 		return page
@@ -946,8 +951,8 @@ func compactCanvas(page string) string {
 	var b strings.Builder
 	b.WriteString("<!doctype html>\n<html>\n<head>\n" + canvasMeta + " content=\"1\">\n<title>" + title + "</title>\n")
 	switch {
-	case len(design) > canvasKeepOver: // (built CSS: the agent needn't carry it back and forth)
-		fmt.Fprintf(&b, "<style id=\"design\" data-kept>/* The design's CSS (%d KB) is kept as it is: leave this tag unchanged, or replace it whole (design_kit does). */</style>\n", len(design)>>10)
+	case len(design) > canvasKeepOver && !whole: // (built CSS: the agent needn't carry it back and forth)
+		fmt.Fprintf(&b, "<style id=\"design\" data-kept>/* The design's CSS (%d KB) is kept as it is: leave this tag unchanged, or replace it whole (design_kit does). To read the CSS, call artifact_read with save: true. */</style>\n", len(design)>>10)
 	case design != "":
 		b.WriteString("<style id=\"design\">" + design + "</style>\n")
 	}
@@ -987,7 +992,7 @@ func compactCanvas(page string) string {
 	}
 	keep := func(h string) string {
 		return canvasDataURLRe.ReplaceAllStringFunc(h, func(u string) string {
-			if len(u) < 512 {
+			if whole || len(u) < 512 {
 				return u
 			}
 			return keptURL(u)

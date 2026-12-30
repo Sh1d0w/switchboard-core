@@ -378,8 +378,11 @@ func (e *Engine) findDuplicateNote(projectID, rel, content string) *DuplicateErr
 // the memory tools' force argument: save even what looks like a duplicate
 var forceArg = map[string]any{"type": "boolean", "description": "Save even though it looks like an existing entry (only when it's genuinely different)"}
 
-func forced(args map[string]any) bool {
-	switch v := args["force"].(type) {
+func forced(args map[string]any) bool { return flagArg(args, "force") }
+
+// flagArg: a yes/no argument (a model may send "true").
+func flagArg(args map[string]any, name string) bool {
+	switch v := args[name].(type) {
 	case bool:
 		return v
 	case string:
