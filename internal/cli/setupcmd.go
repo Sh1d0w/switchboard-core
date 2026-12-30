@@ -422,8 +422,11 @@ func copyText(text string) error {
 	return errors.New("no clipboard tool (wl-copy, xclip or xsel)")
 }
 
-// dockerConfigEntry is `swbctl docker-config live-restore [<daemon.json>]`: the file (default
-// /etc/docker/daemon.json; none is an empty one) with live-restore on, on stdout, every other
+// dockerDNS is what Docker itself gives containers on a computer with no DNS server they can use.
+var dockerDNS = []string{"8.8.8.8", "8.8.4.4"}
+
+// dockerConfigEntry is `swbctl docker-config live-restore|dns [<daemon.json>]`: the file (default
+// /etc/docker/daemon.json; none is an empty one) with live-restore on, or dns set to dockerDNS, on stdout, every other
 // key kept as it is; nothing is written (setup-host.sh puts it in place as root). A file that
 // isn't a JSON object is an error: the setup leaves it alone and says so.
 // `swbctl docker-config update`, as root: the setup's Docker step on this computer (Docker
@@ -438,8 +441,12 @@ func dockerConfigEntry(ctx context.Context, env *Env, args []string) error {
 	if len(pos) == 1 && pos[0] == "update" {
 		return dockerUpdate(ctx, env, *moveAnyway)
 	}
-	if len(pos) < 1 || len(pos) > 2 || pos[0] != "live-restore" {
-		return usagef("usage: swbctl docker-config live-restore [<daemon.json>] | swbctl docker-config update [--move-docker-anyway]")
+	var value any = true
+	if len(pos) > 0 && pos[0] == "dns" {
+		value = dockerDNS
+	}
+	if len(pos) < 1 || len(pos) > 2 || (pos[0] != "live-restore" && pos[0] != "dns") {
+		return usagef("usage: swbctl docker-config live-restore|dns [<daemon.json>] | swbctl docker-config update [--move-docker-anyway]")
 	}
 	path := "/etc/docker/daemon.json"
 	if len(pos) == 2 {
@@ -452,7 +459,7 @@ func dockerConfigEntry(ctx context.Context, env *Env, args []string) error {
 	if len(b) > 1<<20 {
 		return fmt.Errorf("%s is too big to be Docker's settings", path)
 	}
-	out, _, err := setup.SetDaemonKey(b, "live-restore", true)
+	out, _, err := setup.SetDaemonKey(b, pos[0], value)
 	if err != nil {
 		return fmt.Errorf("%s isn't readable: %v", path, err)
 	}

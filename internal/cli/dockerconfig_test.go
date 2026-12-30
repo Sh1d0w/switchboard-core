@@ -21,6 +21,11 @@ func TestDockerConfigLiveRestore(t *testing.T) {
 	if code != 0 || out != "{\n  \"live-restore\": true\n}\n" {
 		t.Fatalf("none: %d %q", code, out)
 	}
+	os.WriteFile(p, []byte(`{"live-restore": true}`), 0o644)
+	code, out, errs = runMain(t, "docker-config", "dns", p)
+	if code != 0 || out != "{\n  \"live-restore\": true,\n  \"dns\": [\n    \"8.8.8.8\",\n    \"8.8.4.4\"\n  ]\n}\n" {
+		t.Fatalf("dns: %d %q %q", code, out, errs)
+	}
 	os.WriteFile(p, []byte(`{"log-driver": "local",, }`), 0o644)
 	code, out, errs = runMain(t, "docker-config", "live-restore", p)
 	if code == 0 || out != "" || !strings.Contains(errs, "isn't readable") {

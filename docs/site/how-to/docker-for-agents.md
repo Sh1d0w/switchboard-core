@@ -408,8 +408,34 @@ machine's **Storage → Build cache → Clear** and the hourly tidy-up remove it
 | `Docker for agents is off for this project …` | The project's Docker for agents was turned off while the chat ran. |
 | The command waits, then `Docker is still being prepared …` | The machine builds the VM's image (a few minutes, once): run the command again. |
 | `the VM image build failed: …. Try again builds it from scratch` | The image's build failed twice (from the cache, then from scratch), or the build itself failed (no network to Debian's or Docker's downloads, a full disk). Fix what it says, then **Try again** (Settings → Docker & devices), which builds from scratch. |
+| `the VM image build failed: … E: Failed to fetch http://deb.debian.org/… Temporary failure resolving 'deb.debian.org'` (or `Unable to connect`) | Docker's builds on that machine can't reach Debian's mirror, even if the machine itself can: [check its containers' DNS](#a-build-cant-download). |
 
 A cause only you can fix also puts a notice in **Needs you**, once per machine, which goes
 away when it's fixed.
 
-<!-- source: internal/chatvm (manager.go, capability.go, image.go, launch_linux.go, units.go, compose.go, engine_linux.go); internal/core/resources.go; internal/machine/resources.go -->
+### A build can't download
+
+A build on a machine uses Docker's network and DNS there, which can fail while the machine's own
+work. On that machine, compare the two:
+
+```sh
+getent hosts deb.debian.org
+printf 'FROM debian:trixie-slim\nRUN apt-get --error-on=any update\n' | docker build --no-cache -
+```
+
+(Not with `docker run`: it can have DNS where a build has none.)
+
+- **Both fail:** the machine has no working DNS or internet. Fix that first.
+- **Only the second fails with "Temporary failure resolving":** Docker's builds have no DNS server
+  that answers. When the network gives only an IPv6 one, such as a router's `fe80::…`, set the machine
+  up again, or run `sudo swbctl docker-config update` on it: it gives Docker
+  [servers that work](add-machines.md#docker-docker-ce-kept-up-to-date-with-live-restore). Otherwise name one that does in `/etc/docker/daemon.json` (your router's address, or a public
+  one), beside the settings already there: `"dns": ["192.168.1.1"]`. Then
+  `sudo systemctl restart docker`, which stops running containers unless live-restore is on.
+- **Only the second fails with "Unable to connect":** a firewall or proxy stands between Docker's
+  containers and the internet.
+- **Both work:** it was a passing fault.
+
+Then choose **Try again** (or **Set up again** on the machine's page).
+
+<!-- source: internal/chatvm (manager.go, capability.go, image.go, launch_linux.go, units.go, compose.go, engine_linux.go); internal/sidecar/buildlog.go; internal/core/resources.go; internal/machine/resources.go -->

@@ -41,6 +41,7 @@ HERE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ME="$(id -un)"
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" # systemctl --user over ssh
 ETC="${SB_TEST_ETC:-/etc}" # (the tests' own /etc)
+RUND="${SB_TEST_ETC:+$SB_TEST_ETC/../run}" && RUND="${RUND:-/run}"
 TMP="" # (made below, once its cleanup is in place)
 # this run's process id (its process group under setsid): a stopped `swbctl setup` ends it
 # with a second connection (setup.StopCommand). swbctl's command wrote it already, before this
@@ -298,7 +299,6 @@ dns_for_tailscale() {
   fi
   as_root true || { DNS_TEXT="DNS left as it is: sudo refused"; return 1; }
   step "$1" run "Moving DNS to systemd-resolved: dhcpcd and Tailscale overwrite each other's settings. If the connection drops, wait a minute and set up again"
-  RUND="${SB_TEST_ETC:+$SB_TEST_ETC/../run}" && RUND="${RUND:-/run}"
   dns_script >"$TMP/dns.sh"
   as_root rm -f "$RUND/switchboard-dns.result"
   if as_root install -m 700 "$TMP/dns.sh" "$RUND/switchboard-dns.sh" &&
@@ -441,9 +441,15 @@ docker_restart() {
   as_root systemctl daemon-reload >/dev/null 2>&1 || true
   as_root systemctl enable containerd.service docker.service >/dev/null 2>&1 || true
   as_root systemctl restart containerd.service >/dev/null 2>&1 || true # (Docker's containerd.io: its own shims)
+  dockerd_restart
+}
+dockerd_restart() {
   as_root systemctl restart docker.service >/dev/null 2>&1 || fail docker "Docker didn't start again (sudo systemctl status docker)."
+  docker_answers || fail docker "Docker doesn't answer after its restart (sudo systemctl status docker)."
+}
+docker_answers() {
   n=0
-  until dk info >/dev/null 2>&1; do n=$((n + 1)); [ $n -ge 30 ] && fail docker "Docker doesn't answer after its update (sudo systemctl status docker)."; sleep 1; done
+  until dk info >/dev/null 2>&1; do n=$((n + 1)); [ $n -lt 30 ] || return 1; sleep 1; done
 }
 # Docker's script (its repository, then Docker CE), in two parts: fetched before anything on
 # this computer changes, run after
@@ -558,6 +564,36 @@ case "$SRC" in
       CHANGED=1 DOCKER_TEXT="Docker CE $(docker_version), added$CE_MISSING"
     fi ;;
 esac
+# not_ours: why Docker's settings here aren't the setup's to change ("" when they are)
+not_ours() {
+  if dk info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless; then echo "rootless Docker (its own ~/.config/docker/daemon.json)"
+  elif [ "$SRC" = snap ]; then echo "Docker from a snap (its own settings)"
+  elif [ "$SRC" = other ] && ! as_root test -e "$DJ" && ! systemctl cat docker >/dev/null 2>&1; then echo "this Docker isn't the system's service"; fi
+}
+# merge_daemon KEY: sets KEY in $DJ, its other settings kept (swbctl docker-config KEY).
+# 1: WHY says why it was left alone; 2: no swbctl here (yet) that can.
+merge_daemon() {
+  WHY="" merged=""
+  as_root cat "$DJ" >"$TMP/daemon.in" 2>/dev/null || { WHY="$DJ can't be read"; return 1; }
+  for b in ${SB_SWBCTL:+"$SB_SWBCTL"} "$HERE/swbctl" "$HOME/.local/bin/swbctl"; do
+    [ -x "$b" ] || continue
+    if "$b" docker-config "$1" "$TMP/daemon.in" >"$TMP/daemon.json" 2>"$TMP/daemon.err"; then merged=1; break; fi
+    grep -q "isn't readable" "$TMP/daemon.err" && { WHY="$DJ was left alone, it isn't valid JSON ($(tail -1 "$TMP/daemon.err" | sed 's/^error: //')): fix it, then Set up again"; return 1; }
+  done
+  [ -n "$merged" ] || return 2
+  ! cmp -s "$TMP/daemon.in" "$TMP/daemon.json" || return 0
+  # (Docker's own check of the new file, where this dockerd has one (23.0 on): a file
+  # Docker wouldn't start with is never put in place)
+  if command -v dockerd >/dev/null 2>&1 && dockerd --help 2>&1 | grep -q -- '--validate' &&
+    ! as_root dockerd --validate --config-file "$TMP/daemon.json" >"$TMP/daemon.err" 2>&1; then
+    WHY="$DJ was left alone, Docker doesn't accept it with $1 added ($(tail -1 "$TMP/daemon.err" | cut -c1-200))"; return 1
+  fi
+  # (dns comes after live-restore: the file from before both is the one to keep)
+  if [ "$1" != dns ] || ! as_root test -e "$DJ.before-switchboard"; then as_root cp -p "$DJ" "$DJ.before-switchboard" 2>/dev/null || true; fi
+  # (written into the file that is there: its owner and mode stay (one kept private for a
+  # proxy's password stays private), and a link is followed, not replaced)
+  as_root cp "$TMP/daemon.json" "$DJ" || { WHY="couldn't write $DJ"; return 1; }
+}
 # live-restore: chats keep running while Docker restarts. Not in swarm mode (Docker refuses
 # both), not for rootless Docker or a snap (their own settings, which this leaves alone).
 # daemon.json's other settings stay as they are (swbctl docker-config); one that isn't JSON is
@@ -570,33 +606,15 @@ live_restore() {
   case "$(dk info --format '{{.Swarm.LocalNodeState}}' 2>/dev/null)" in
     active|pending) LR="live-restore off: this Docker is in swarm mode, which can't have it"; return 0 ;;
   esac
-  dk info --format '{{.SecurityOptions}}' 2>/dev/null | grep -q rootless && { LR="live-restore left to you: rootless Docker (its own ~/.config/docker/daemon.json)"; return 0; }
-  [ "$SRC" = snap ] && { LR="live-restore left to you: Docker from a snap (its own settings)"; return 0; }
-  [ "$SRC" = other ] && ! as_root test -e "$DJ" && ! systemctl cat docker >/dev/null 2>&1 && { LR="live-restore left to you: this Docker isn't the system's service"; return 0; }
+  W="$(not_ours)"
+  [ -z "$W" ] || { LR="live-restore left to you: $W"; return 0; }
   # (set on dockerd's command line too, Docker refuses to start: "specified both as a flag
   # and in the configuration file")
   if pgrep -a -x dockerd 2>/dev/null | grep -q -- '--live-restore'; then LR="live-restore left to you: it is set on dockerd's command line (its service), which a setting in $DJ would clash with"; return 0; fi
   if as_root test -s "$DJ"; then
-    as_root cat "$DJ" >"$TMP/daemon.in" 2>/dev/null || { LR="live-restore off: $DJ can't be read"; return 0; }
-    merged=""
-    for b in ${SB_SWBCTL:+"$SB_SWBCTL"} "$HERE/swbctl" "$HOME/.local/bin/swbctl"; do
-      [ -x "$b" ] || continue
-      if "$b" docker-config live-restore "$TMP/daemon.in" >"$TMP/daemon.json" 2>"$TMP/daemon.err"; then merged=1; break; fi
-      grep -q "isn't readable" "$TMP/daemon.err" && { LR="live-restore off: $DJ was left alone, it isn't valid JSON ($(tail -1 "$TMP/daemon.err" | sed 's/^error: //')): fix it, then Set up again"; return 0; }
-    done
-    [ -n "$merged" ] || { LR_LATER=1; return 0; }
-    cmp -s "$TMP/daemon.in" "$TMP/daemon.json" || {
-      # (Docker's own check of the new file, where this dockerd has one (23.0 on): a file
-      # Docker wouldn't start with is never put in place)
-      if command -v dockerd >/dev/null 2>&1 && dockerd --help 2>&1 | grep -q -- '--validate' &&
-        ! as_root dockerd --validate --config-file "$TMP/daemon.json" >"$TMP/daemon.err" 2>&1; then
-        LR="live-restore off: $DJ was left alone, Docker doesn't accept it with live-restore added ($(tail -1 "$TMP/daemon.err" | cut -c1-200))"; return 0
-      fi
-      as_root cp -p "$DJ" "$DJ.before-switchboard" 2>/dev/null || true
-      # (written into the file that is there: its owner and mode stay (one kept private for a
-      # proxy's password stays private), and a link is followed, not replaced)
-      as_root cp "$TMP/daemon.json" "$DJ" || { LR="live-restore off: couldn't write $DJ"; return 0; }
-    }
+    rc=0
+    merge_daemon live-restore || rc=$?
+    case "$rc" in 1) LR="live-restore off: $WHY"; return 0 ;; 2) LR_LATER=1; return 0 ;; esac
   else
     printf '{\n  "live-restore": true\n}\n' >"$TMP/daemon.json"
     if ! { as_root mkdir -p "$ETC/docker" && as_root install -m 644 "$TMP/daemon.json" "$DJ"; }; then LR="live-restore off: couldn't write $DJ"; return 0; fi
@@ -610,13 +628,75 @@ live_restore() {
   done
   LR="live-restore on" CHANGED=1
 }
+# builds_lack_dns: `docker build` here gets only DNS servers its steps can't reach. It takes the
+# computer's list as it is, a router's link-local fe80::… included, which works on the
+# computer's own link only; `docker run` drops those and falls back to 8.8.8.8.
+builds_lack_dns() {
+  servers() { awk '$1 == "nameserver" {sub(/%.*/, "", $2); print $2}' "$1" 2>/dev/null; }
+  L="$(servers "$ETC/resolv.conf")"
+  [ "$L" != 127.0.0.53 ] || L="$(servers "$RUND/systemd/resolve/resolv.conf")" # (as Docker does)
+  L="$(printf '%s\n' "$L" | grep -vE '^(127\.|::1$|$)')" || return 1 # (none: Docker uses 8.8.8.8)
+  ! printf '%s\n' "$L" | grep -q '[.]' || return 1
+  # (IPv6 only: its containers have none unless Docker's default network was given it)
+  [ "$(dk network inspect bridge --format '{{.EnableIPv6}}' 2>/dev/null)" != true ] || ! printf '%s\n' "$L" | grep -qviE '^fe[89ab]'
+}
+# docker_dns: there, Docker gets the servers `docker run` uses anyway. DD: what to say; DD_LATER:
+# no swbctl here yet. Docker takes the setting only when it starts, so nothing is written until
+# that restart can go ahead: a later run would find it set and never restart.
+docker_dns() {
+  DD="" DD_LATER=""
+  builds_lack_dns || return 0
+  : >"$TMP/dns.in"
+  ! as_root test -s "$DJ" || as_root cat "$DJ" >"$TMP/dns.in" 2>/dev/null || true
+  # (set already; an empty list is none)
+  ! tr -d ' \t\r\n' <"$TMP/dns.in" | grep -q '"dns":\["' && ! pgrep -a -x dockerd 2>/dev/null | grep -q -- ' --dns[ =]' || return 0
+  LACK="image builds can't resolve names here"
+  W="$(not_ours)"
+  [ -n "$W" ] || systemctl cat docker >/dev/null 2>&1 || W="this Docker isn't the system's service" # (nothing to restart)
+  [ -z "$W" ] || { DD="$LACK, Docker's DNS is left to you: $W"; return 0; }
+  [ -z "$LR_LATER" ] || { DD_LATER=1; return 0; } # (live-restore first: it decides whether the restart stops anything)
+  GONE="" O="$(others_running)" OA="$(others_names)"
+  if [ "$(dk info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" != true ]; then
+    C="$(dk ps -q 2>/dev/null)" || { DD="$LACK: Docker didn't say what runs, so it wasn't restarted"; return 0; }
+    N="$(chats_running)"
+    if [ "$N" -gt 0 ]; then
+      WAITS=1 DD="$LACK until Docker gets a DNS server, which restarts it: $(chats_are "$N") running, so that waits until they stop (Set up again then)"
+      return 0
+    elif [ -n "$C" ] && [ -z "$MOVE_ANYWAY" ]; then
+      WAITS=1 DD="$LACK until Docker gets a DNS server, which restarts it and can stop containers${O:+: $O}. Stop them and set up again, or set up again with --move-docker-anyway (the restart may stop them)"
+      return 0
+    fi
+  fi
+  if ! as_root test -s "$DJ"; then
+    { as_root mkdir -p "$ETC/docker" && echo '{}' >"$TMP/daemon.json" && as_root install -m 644 "$TMP/daemon.json" "$DJ"; } || { DD="$LACK: couldn't write $DJ"; return 0; }
+  fi
+  rc=0
+  merge_daemon dns || rc=$?
+  case "$rc" in 1) DD="$LACK: $WHY"; return 0 ;; 2) DD_LATER=1; return 0 ;; esac
+  step docker run "Restarting Docker with a DNS server for image builds"
+  if ! as_root systemctl restart docker.service >/dev/null 2>&1 || ! docker_answers; then
+    as_root cp "$TMP/daemon.in" "$DJ"
+    as_root systemctl reset-failed docker.service >/dev/null 2>&1 || true
+    dockerd_restart
+    DD="$LACK: Docker didn't start with a DNS server set, so $DJ was put back as it was"
+    return 0
+  fi
+  [ -z "$OA" ] || GONE="$(others_gone "$OA")"
+  DD="image builds use 8.8.8.8 and 8.8.4.4 for DNS (they can't reach this network's own server)${GONE:+; stopped by the restart: $GONE}" CHANGED=1
+}
+# docker_said: the docker step's line, whatever it was so far
+docker_said() {
+  T="$DOCKER_TEXT${LR:+; $LR}${DD:+; $DD}"
+  if [ -n "$CHANGED" ] && [ -z "$WAITS" ]; then step docker ok "$T"; else step docker skip "$T"; fi
+}
 live_restore
+DD="" DD_LATER=""
+[ "$MODE" != docker ] || docker_dns # (the others: once the network step is done with this computer's DNS)
 if [ -z "$DOCKER_TEXT" ]; then
   DOCKER_TEXT="Docker $(docker_version)"
   [ "$SRC" != ce ] || DOCKER_TEXT="$DOCKER_TEXT (Docker CE, up to date)"
 fi
-[ -z "$LR" ] || DOCKER_TEXT="$DOCKER_TEXT; $LR"
-if [ -n "$CHANGED" ] && [ -z "$WAITS" ]; then step docker ok "$DOCKER_TEXT"; else step docker skip "$DOCKER_TEXT"; fi
+docker_said
 if [ "$MODE" = docker ]; then exit 0; fi # (swbctl docker-config update: the Docker step only)
 
 # Joining the docker group takes effect at the next login. Until then the services run
@@ -706,6 +786,9 @@ else
   fi
   step tailscale skip "$( [ "$NET" = local ] && echo "This computer only: reach it over an SSH tunnel" || echo "On your network already")${DNS_TEXT:+. $DNS_TEXT}"
 fi
+
+docker_dns
+[ -z "$DD" ] || docker_said
 
 step linger run "Staying up after logout"
 if loginctl show-user "$ME" -p Linger 2>/dev/null | grep -q yes; then step linger skip "Already on"
@@ -853,11 +936,17 @@ if [ "$MODE" = machine ]; then
   unset SB_TOKEN; TOKEN=""
   step agent ok "Connected to $SERVER"
 fi
-# live-restore, when the docker step had no swbctl to merge daemon.json with (now installed)
-if [ -n "${LR_LATER:-}" ]; then
-  live_restore
-  [ -n "$LR" ] || LR="live-restore left to you: no swbctl here to merge $DJ with (Set up again)"
-  if [ -n "$CHANGED" ] && [ -z "$WAITS" ]; then step docker ok "$DOCKER_TEXT; $LR"; else step docker skip "$DOCKER_TEXT; $LR"; fi
+# Docker's settings, when there was no swbctl to merge daemon.json with (now installed)
+if [ -n "${LR_LATER:-}${DD_LATER:-}" ]; then
+  if [ -n "$LR_LATER" ]; then
+    live_restore
+    [ -n "$LR" ] || LR="live-restore left to you: no swbctl here to merge $DJ with (Set up again)"
+  fi
+  if [ -n "$DD_LATER" ]; then
+    docker_dns
+    [ -z "$DD_LATER" ] || DD="image builds can't resolve names here: this computer's swbctl can't give Docker a DNS server yet: update the server, then Set up again"
+  fi
+  docker_said
 fi
 # Keeping Tailscale up to date comes last: by then nothing of the setup still depends on the
 # SSH session, so a tailscaled restart acting on the pref cannot break it (the docs' "don't
