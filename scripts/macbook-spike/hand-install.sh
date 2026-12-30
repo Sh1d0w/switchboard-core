@@ -103,7 +103,7 @@ ts_locked() {
 }
 say "Tailscale"
 if [[ "$SERVER" == http://* ]]; then echo "Not needed: the server is on this computer's own 127.0.0.1"
-elif [ -n "$DRY" ]; then echo "Would install it if missing, sign in, and wait for approval (now: $(ts_state || true))"
+elif [ -n "$DRY" ]; then echo "Would move DNS to systemd-resolved if dhcpcd overwrites it, install Tailscale if missing, sign in, and wait for approval (now: $(ts_state || true))"
 else
   # setup-host.sh's own DNS step, from GitHub like this script: the server's name may not resolve
   # until it ran.

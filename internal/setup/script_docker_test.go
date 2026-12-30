@@ -351,7 +351,7 @@ func TestScriptLiveRestoreFlagAndValidate(t *testing.T) {
 	h.sb.InstallDocker(t)
 	h.sb.Switch(t, "nopasswd", "")
 	h.sb.WriteDaemonJSON(t, orig)
-	h.sb.WriteBin(t, "pgrep", "#!/bin/sh\necho '812 /usr/bin/dockerd -H fd:// --live-restore --containerd=/run/containerd/containerd.sock'\n")
+	h.sb.WriteBin(t, "pgrep", "#!/bin/sh\ncase \"$*\" in *dockerd*) ;; *) exit 1 ;; esac\necho '812 /usr/bin/dockerd -H fd:// --live-restore --containerd=/run/containerd/containerd.sock'\n")
 	s := h.dockerStep(t)
 	if !strings.HasPrefix(s, "skip ") || !strings.Contains(s, "live-restore left to you: it is set on dockerd's command line") {
 		t.Fatalf("docker: %q", s)

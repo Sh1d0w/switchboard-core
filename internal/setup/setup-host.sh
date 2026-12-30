@@ -223,16 +223,17 @@ dns_conflict() {
 dns_script() {
   cat <<'EOF'
 ETC="$1" RUN="$2"
-R="$ETC/resolv.conf" OLD="$ETC/resolv.conf.before-switchboard"
+R="$ETC/resolv.conf" OLD="$ETC/resolv.conf.before-switchboard" FAILED="$ETC/resolv.conf.switchboard-failed"
 export DEBIAN_FRONTEND=noninteractive
 said() { printf '%s\n' "$1" >"$RUN/switchboard-dns.result"; }
 resolves() { getent ahosts deb.debian.org >/dev/null 2>&1; }
 ts_running() { tailscale status --peers=false --json 2>/dev/null | tr -d ' \n' | grep -q '"BackendState":"Running"'; }
+apt() { apt-get -o DPkg::Lock::Timeout=60 "$@" >/dev/null 2>&1; } # (unattended upgrades may hold the lock)
 said "it was interrupted"
 rm -f "$0"
-apt-get update -qq >/dev/null 2>&1
-apt-get install -y -qq --download-only systemd-resolved >/dev/null 2>&1 || { said "systemd-resolved couldn't be downloaded"; exit 1; }
-DID="" TS="" TS_UP=""
+apt update -qq
+apt install -y -qq --download-only systemd-resolved || { said "systemd-resolved couldn't be downloaded"; exit 1; }
+DID="" TS="" TS_UP="" SAVED=""
 resolves && DID=1
 if systemctl is-active --quiet tailscaled; then
   TS=1
@@ -241,18 +242,19 @@ if systemctl is-active --quiet tailscaled; then
   systemctl stop tailscaled
 fi
 move() {
-  cp "$R" "$OLD" && apt-get install -y -qq systemd-resolved >/dev/null 2>&1 &&
+  cp "$R" "$OLD" && SAVED=1 && apt install -y -qq systemd-resolved &&
     ln -sf ../run/systemd/resolve/stub-resolv.conf "$R" || return 1
   # (dbus read its policy before the package's user existed: without this, no lookup works)
   systemctl reload dbus
+  systemctl enable systemd-resolved >/dev/null 2>&1
   systemctl restart systemd-resolved || return 1
   # dhcpcd hands over the router's DNS servers at its next lease: now
   for i in $({ ip -o route show default; ip -o -6 route show default; } 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | sort -u); do
     dhcpcd -n "$i" >/dev/null 2>&1
   done
-  n=0
-  until resolvectl dns 2>/dev/null | grep -Eq '^Link [^:]*: *[0-9a-fA-F]' && { [ -z "$DID" ] || resolves; }; do
-    n=$((n + 1)); [ "$n" -lt 20 ] || return 1
+  end=$(($(date +%s) + 20))
+  until resolvectl dns 2>/dev/null | grep -Eq '^(Link [^:]*|Global): *[0-9a-fA-F]' && { [ -z "$DID" ] || resolves; }; do
+    [ "$(date +%s)" -lt "$end" ] || return 1
     sleep 1
   done
 }
@@ -261,33 +263,44 @@ move || {
   OK=""
   systemctl stop systemd-resolved 2>/dev/null
   # (removed: its resolvconf would keep dhcpcd from writing the file)
-  apt-get remove -y -qq systemd-resolved >/dev/null 2>&1
-  [ ! -f "$OLD" ] || { rm -f "$R"; cp "$OLD" "$R"; }
+  apt remove -y -qq systemd-resolved
+  [ -z "$SAVED" ] || { rm -f "$R"; cp "$OLD" "$R"; }
 }
 if [ -n "$TS" ]; then
   systemctl start tailscaled
   n=0
   while [ -n "$TS_UP" ] && ! ts_running && [ "$n" -lt 30 ]; do n=$((n + 1)); sleep 1; done
 fi
-[ -n "$OK" ] || { said "systemd-resolved got no working DNS server, so it was put back as it was"; exit 1; }
+[ -n "$OK" ] || { : >"$FAILED"; said "systemd-resolved got no working DNS server, so it was put back as it was"; exit 1; }
+rm -f "$FAILED"
 TEXT="DNS goes through systemd-resolved now"
-# Docker looks for systemd-resolved only when it starts
+# Docker looks for systemd-resolved only when it starts. Restarted only when that stops no
+# container for certain: a docker that doesn't answer is left alone.
 if systemctl is-active --quiet docker; then
-  if [ "$(docker info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" = true ] || [ -z "$(docker ps -q 2>/dev/null)" ]; then systemctl restart docker
+  LR="$(docker info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" || LR=""
+  if [ "$LR" = true ] || { [ "$LR" = false ] && C="$(docker ps -q 2>/dev/null)" && [ -z "$C" ]; }; then
+    systemctl restart docker || TEXT="$TEXT; Docker didn't start again (sudo systemctl status docker)"
   else TEXT="$TEXT; restart Docker when its containers may stop, so new ones use it too"; fi
 fi
 said "$TEXT"
 EOF
 }
 # dns_for_tailscale STEP: that move, where it's needed. DNS_TEXT is what came of it ("" when
-# there was nothing to do); it fails when the DNS was left as it was.
+# there was nothing to do); it fails when the DNS was left as it was. A move that failed once is
+# tried again only by `setup-host.sh dns`: each try stops Tailscale.
 dns_for_tailscale() {
-  DNS_TEXT=""
+  DNS_TEXT="" n=0
+  while systemctl is-active --quiet switchboard-dns && [ "$n" -lt 180 ]; do n=$((n + 1)); sleep 1; done # (an earlier run's)
   dns_conflict || return 0
-  as_root true
+  if [ "$1" != dns ] && [ -e "$ETC/resolv.conf.switchboard-failed" ]; then
+    DNS_TEXT="DNS left as it is, moving it to systemd-resolved failed before (to try again: setup-host.sh dns)"
+    return 1
+  fi
+  as_root true || { DNS_TEXT="DNS left as it is: sudo refused"; return 1; }
   step "$1" run "Moving DNS to systemd-resolved: dhcpcd and Tailscale overwrite each other's settings. If the connection drops, wait a minute and set up again"
-  RUND="${SB_TEST_ETC:+$SB_TEST_ETC/run}" && RUND="${RUND:-/run}"
+  RUND="${SB_TEST_ETC:+$SB_TEST_ETC/../run}" && RUND="${RUND:-/run}"
   dns_script >"$TMP/dns.sh"
+  as_root rm -f "$RUND/switchboard-dns.result"
   if as_root install -m 700 "$TMP/dns.sh" "$RUND/switchboard-dns.sh" &&
     as_root systemd-run --quiet --collect --wait --unit=switchboard-dns sh "$RUND/switchboard-dns.sh" "$ETC" "$RUND" >/dev/null 2>&1; then
     DNS_TEXT="$(cat "$RUND/switchboard-dns.result")"
