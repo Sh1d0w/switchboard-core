@@ -124,14 +124,18 @@ func (s *Source) get(ctx context.Context, u string) (io.ReadCloser, int64, error
 	if err != nil {
 		return nil, 0, err
 	}
-	body, resp, err := s.do(ctx, req)
+	resp, err := Do(s.HTTP, req, DownloadStall)
 	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) { // (its URL may be a redirect's, signed: not for a log)
+			err = ue.Err
+		}
 		return nil, 0, fmt.Errorf("downloading from %s: %v", hostOf(u), err)
 	}
 	if resp.StatusCode == http.StatusOK {
-		return body, resp.ContentLength, nil
+		return resp.Body, resp.ContentLength, nil
 	}
-	body.Close()
+	resp.Body.Close()
 	if resp.StatusCode == http.StatusNotFound {
 		return nil, 0, errNotFound
 	}
@@ -141,23 +145,32 @@ func (s *Source) get(ctx context.Context, u string) (io.ReadCloser, int64, error
 // DownloadStall is how long a download may go without a byte before it is given up.
 var DownloadStall = 60 * time.Second
 
-// do sends req with s.HTTP under a context of its own, which is cancelled when the body (returned
-// in place of resp.Body) goes DownloadStall without a byte, or is closed.
-func (s *Source) do(ctx context.Context, req *http.Request) (io.ReadCloser, *http.Response, error) {
-	ctx, cancel := context.WithCancel(ctx)
+// Do sends req with c and gives it up when no answer comes within answer, or when its body then
+// goes DownloadStall without a byte: a connection that stays open but quiet would otherwise be
+// waited on for ever. The caller closes resp.Body, as always.
+func Do(c *http.Client, req *http.Request, answer time.Duration) (*http.Response, error) {
+	ctx, cancel := context.WithCancel(req.Context())
 	st := &stallBody{cancel: cancel}
-	st.timer = time.AfterFunc(DownloadStall, st.stall)
-	resp, err := s.HTTP.Do(req.WithContext(ctx))
+	st.timer = time.AfterFunc(answer, st.stall)
+	resp, err := c.Do(req.WithContext(ctx))
 	if err != nil {
 		st.timer.Stop()
 		cancel()
-		if st.stalled.Load() {
-			err = fmt.Errorf("no answer for %s", DownloadStall)
+		var ue *url.Error
+		if st.stalled.Load() && errors.As(err, &ue) {
+			ue.Err = fmt.Errorf("no answer for %s", answer)
 		}
-		return nil, nil, err
+		return nil, err
 	}
+	if !st.timer.Stop() { // (it ran out just as the answer came)
+		resp.Body.Close()
+		cancel()
+		return nil, &url.Error{Op: "Get", URL: req.URL.String(), Err: fmt.Errorf("no answer for %s", answer)}
+	}
+	st.timer.Reset(DownloadStall)
 	st.body = resp.Body
-	return st, resp, nil
+	resp.Body = st
+	return resp, nil
 }
 
 type stallBody struct {

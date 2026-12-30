@@ -95,7 +95,12 @@ func (p *otherCPUPool) send(method, path, body string) *httptest.ResponseRecorde
 }
 
 func (p *otherCPUPool) hello(version, build string) *httptest.ResponseRecorder {
-	b, _ := json.Marshal(map[string]any{"boot": "b", "info": map[string]any{"version": version, "build": build, "arch": p.arch, "os": "linux", "hostname": "vm"}})
+	return p.helloFailed(version, build, "")
+}
+
+// helloFailed is the hello of a machine whose last update failed.
+func (p *otherCPUPool) helloFailed(version, build, updateError string) *httptest.ResponseRecorder {
+	b, _ := json.Marshal(map[string]any{"boot": "b", "update_error": updateError, "info": map[string]any{"version": version, "build": build, "arch": p.arch, "os": "linux", "hostname": "vm"}})
 	return p.send("POST", "/machine/v1/hello", string(b))
 }
 
@@ -282,5 +287,28 @@ func TestOtherCPUMachineOfADevelopmentServer(t *testing.T) {
 	}
 	if w := p.send("GET", "/machine/v1/binary.sig", ""); w.Code != 404 {
 		t.Errorf("the signature: %d", w.Code)
+	}
+}
+
+// A machine that couldn't put its update in place says why, and the apps show it until it says
+// something else.
+func TestMachineSaysWhyItsUpdateFailed(t *testing.T) {
+	p := newOtherCPUPool(t, "1.1.0")
+	p.hello("an-older-runner", "1.0.0")
+	if _, err := p.e.MachineRelease(t.Context(), p.arch); err != nil {
+		t.Fatal(err)
+	}
+	since := p.outdated().Since
+	for _, c := range [][2]string{
+		{"can't \x1b\u202eupdate\n/x/swbctl:\x07 no space left on device", "its last try failed: can't update /x/swbctl: no space left on device"},
+		{"", ""},
+	} {
+		said, want := c[0], c[1]
+		if w := p.helloFailed("an-older-runner", "1.0.0", said); w.Code != 409 {
+			t.Fatalf("hello: %d %s", w.Code, w.Body)
+		}
+		if o := p.outdated(); o == nil || !o.SelfUpdate || o.Reason != want || o.Since != since {
+			t.Errorf("said %q: %+v", said, o)
+		}
 	}
 }

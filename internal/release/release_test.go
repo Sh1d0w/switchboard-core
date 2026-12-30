@@ -1033,3 +1033,19 @@ func TestFetchReleaseCandidate(t *testing.T) {
 		}
 	}
 }
+
+// A download that fails after a redirect doesn't put the redirect's (signed) URL in the error.
+func TestDownloadErrorHidesTheURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/x" {
+			http.Redirect(w, r, "/storage?X-Signature=abc", http.StatusFound)
+			return
+		}
+		panic(http.ErrAbortHandler)
+	}))
+	t.Cleanup(srv.Close)
+	s, _ := NewSource(func(k string) string { return map[string]string{TestURLEnv: srv.URL}[k] })
+	if _, _, err := s.get(context.Background(), srv.URL+"/x"); err == nil || strings.Contains(err.Error(), "Signature") {
+		t.Errorf("%v", err)
+	}
+}

@@ -262,8 +262,9 @@ func (e *Engine) MachineAPI() http.Handler {
 
 	mux.HandleFunc("POST /machine/v1/hello", auth(func(w http.ResponseWriter, r *http.Request, m *store.Machine) {
 		var req struct {
-			Info store.MachineInfo `json:"info"`
-			Boot string            `json:"boot"`
+			Info        store.MachineInfo `json:"info"`
+			Boot        string            `json:"boot"`
+			UpdateError string            `json:"update_error"` // why its last try to update failed (newer agents)
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
 			http.Error(w, "bad hello", http.StatusBadRequest)
@@ -292,6 +293,15 @@ func (e *Engine) MachineAPI() http.Handler {
 				w.Header().Set(MachineRotateHeader, "1")
 			}
 			o := &MachineOutdated{Build: clip(firstNonEmpty(req.Info.Build, req.Info.Version), 80), Arch: clip(req.Info.Arch, 20), SelfUpdate: true, Since: time.Now().Unix()}
+			why := strings.Map(func(r rune) rune { // (a terminal prints it: no escape sequences)
+				if hiddenRune(r) {
+					return -1
+				}
+				return r
+			}, req.UpdateError)
+			if why = strings.Join(strings.Fields(why), " "); why != "" {
+				o.Reason = clip("its last try failed: "+why, 300)
+			}
 			said := fmt.Sprintf("this machine runs a different Switchboard (%s; the control plane runs %s)", firstNonEmpty(req.Info.Build, req.Info.Version), firstNonEmpty(Build, Version))
 			if other {
 				if err := cantFollow(req.Info); err != nil {

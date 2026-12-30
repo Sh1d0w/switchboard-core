@@ -201,9 +201,9 @@ when it is started as `switchboardd` (as `swbctl machine serve`; `switchboardd [
 serves the release's manifest and signature beside its binary (`GET /machine/v1/binary.sig`: the
 `swbctl.sig` kept beside its own binary, the one that matches the build it runs). A machine whose
 own version isn't of the development shape checks the binary against it before running it at
-all, and refuses an unsigned or mismatched one, logging why (`not taking the control plane's
-binary: …`), and stays on its build. Since the control plane takes only machines of its own
-build, such a machine is then offline until its control plane serves a signature (or it is
+all, and refuses an unsigned or mismatched one, saying why in its log and, from its next try, in
+Settings → Machines (`not taking the control plane's binary: …`), and stays on its build.
+Since the control plane takes only machines of its own build, such a machine is then offline until its control plane serves a signature (or it is
 updated by hand); this is also what a release machine meets under a development control plane,
 which has no signature to serve. A development machine takes any binary from its control
 plane, as before. A new machine's installer checks its first download the same way: the binary must match its
