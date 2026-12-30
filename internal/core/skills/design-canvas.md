@@ -169,13 +169,12 @@ also the `<head>` lines).
 
 ## 5. Implementing a canvas
 
-Build from the canvas's exact values; never guess them from class names.
+Take the exact values from the canvas; never guess them.
 
-1. `switchboard_artifact_read` with `save: true` (and `version` for an older one that was
-   approved) names the file it wrote. If it wrote none, ask the user to download the canvas from
+1. `switchboard_artifact_read` with `save: true` (and `version` for an older approved one) names the file it wrote. If it wrote none, ask the user to download the canvas from
    the app and attach it.
 2. In the file, read the approved artboard's markup, then search `<style id="design">` for its
    classes. The design's own rules follow `/* the canvas's own */`; what's before it is the
-   repository's CSS (no such line: all of it is the design's).
+   repository's CSS (no such line: all is the design's).
 3. Use the app's own components and tokens where they give the same values; carry the other
-   sizes, colours and timings over exactly. Compare your screen with the artboard at its width.
+   sizes, colours and timings over exactly. Compare your screen with the artboard.
