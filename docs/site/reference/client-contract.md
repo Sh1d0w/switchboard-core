@@ -1826,7 +1826,7 @@ Both are additive, with no level. The Dashboard uses the first; no released app 
 
 ### The Dashboard's feed
 
-The feed is a narrow column beside the Dashboard's cards, under them where there's no room, and goes when it's empty: **Feed** with the number of new items, and **Mark all read** and **Unread only** in its menu. An unread urgent alert is a row of its project's card and not here.
+The feed is a column beside the Dashboard's cards (cards to feed 3:2), under them where there's no room, and goes when it's empty: **Feed** with the number of new items, and **Mark all read** and **Unread only** in its menu. An unread urgent alert is a row of its project's card and not here.
 
 - **The gate:** the feed is additive and the level wasn't raised. Show the card only when `/whoami` says `"feed": true`; a server that doesn't (an older one) gets no `GET /feed` at all and no card: one line at the page's foot says "The feed needs a newer server. Update in Settings › Server" and opens that page (only once `/whoami` has answered, never before). The desktop keeps it as `Backend::feedSupported`, Android as `WhoAmI.feed`.
 - **The page:** `GET /feed?project=<scope>` (`""` for every project; `limit=50`). `next` is passed back as `before`; the card loads one page and offers older items at its foot.
