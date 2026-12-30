@@ -647,10 +647,16 @@ docker_dns() {
   LACK="image builds can't resolve names here"
   W="$(not_ours)"
   [ -z "$W" ] || { DD="$LACK, Docker's DNS is left to you: $W"; return 0; }
+  [ -z "$LR_LATER" ] || { DD_LATER=1; return 0; } # (live-restore first: it decides whether the restart stops anything)
+  GONE="" O="$(others_running)" OA="$(others_names)"
   if [ "$(dk info --format '{{.LiveRestoreEnabled}}' 2>/dev/null)" != true ]; then
     C="$(dk ps -q 2>/dev/null)" || { DD="$LACK: Docker didn't say what runs, so it wasn't restarted"; return 0; }
-    if [ -n "$C" ] && { [ "$(chats_running)" -gt 0 ] || [ -z "$MOVE_ANYWAY" ]; }; then
-      WAITS=1 DD="$LACK until Docker gets a DNS server, which restarts it and would stop running containers: stop them and set up again"
+    N="$(chats_running)"
+    if [ "$N" -gt 0 ]; then
+      WAITS=1 DD="$LACK until Docker gets a DNS server, which restarts it: $(chats_are "$N") running, so that waits until they stop (Set up again then)"
+      return 0
+    elif [ -n "$C" ] && [ -z "$MOVE_ANYWAY" ]; then
+      WAITS=1 DD="$LACK until Docker gets a DNS server, which restarts it and can stop containers${O:+: $O}. Stop them and set up again, or set up again with --move-docker-anyway (the restart may stop them)"
       return 0
     fi
   fi
@@ -661,7 +667,8 @@ docker_dns() {
   merge_daemon dns || rc=$?
   case "$rc" in 1) DD="$LACK: $WHY"; return 0 ;; 2) DD_LATER=1; return 0 ;; esac
   dockerd_restart
-  DD="image builds use 8.8.8.8 and 8.8.4.4 for DNS (they can't reach this network's own server)" CHANGED=1
+  [ -z "$OA" ] || GONE="$(others_gone "$OA")"
+  DD="image builds use 8.8.8.8 and 8.8.4.4 for DNS (they can't reach this network's own server)${GONE:+; stopped by the restart: $GONE}" CHANGED=1
 }
 # docker_said: the docker step's line, whatever it was so far
 docker_said() {

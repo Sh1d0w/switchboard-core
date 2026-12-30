@@ -5,6 +5,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
 )
 
 // The setup gives Docker DNS servers only where `docker build` would get none it can reach, and
@@ -82,5 +85,74 @@ func TestScriptDockerDNS(t *testing.T) {
 				t.Errorf("daemon.json: %q, want %q", got, after)
 			}
 		})
+	}
+}
+
+// A machine's first setup has no swbctl to merge Docker's settings with until its installer ran:
+// live-restore and then the DNS servers are set at the end, though a container runs.
+func TestScriptDockerDNSFirstMachineSetup(t *testing.T) {
+	const merged = "{\n  \"live-restore\": true,\n  \"dns\": [\"8.8.8.8\", \"8.8.4.4\"]\n}\n"
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	h.sb.Switch(t, "nopasswd", "")
+	h.sb.WriteDaemonJSON(t, "{}\n ")
+	h.sb.Switch(t, "docker-ps", "abc\n")
+	h.sb.Switch(t, "docker-ps-all", " web\n")
+	h.sb.Switch(t, "docker-names", "web\n")
+	h.sb.Switch(t, "merged", "{\n  \"live-restore\": true\n}\n")
+	h.sb.Switch(t, "merged-dns", merged)
+	if err := os.WriteFile(filepath.Join(h.sb.Dir, "etc/resolv.conf"), []byte("nameserver fe80::1%2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	inst, err := os.ReadFile("../api/assets/install-machine.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.sb.Switch(t, "serve/install-machine.sh", string(inst))
+	h.sb.Switch(t, "serve/swbctl", fakeSwbctl)
+	ev, err := h.run(setup.Options{Mode: "machine", Target: "pool-1", Network: "none", ServerURL: "https://box.tail1234.ts.net"}, &setup.Secrets{Token: []byte("sbm_" + strings.Repeat("7", 32))})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, h.sb.Logs())
+	}
+	if s := stepTexts(ev)["docker"]; !strings.HasPrefix(s, "ok ") || !strings.Contains(s, "live-restore on; image builds use 8.8.8.8") || strings.Contains(s, "stopped") {
+		t.Errorf("docker: %q", s)
+	}
+	if n := strings.Count(h.sb.Log("systemctl"), "restart docker.service"); n != 1 {
+		t.Errorf("Docker restarted %d times", n)
+	}
+	if got := h.sb.Read("etc/docker/daemon.json"); got != merged {
+		t.Errorf("daemon.json: %q", got)
+	}
+}
+
+// Without live-restore the restart waits for the user's containers, named; --move-docker-anyway
+// goes ahead and names those it stopped.
+func TestScriptDockerDNSWaitsForOthers(t *testing.T) {
+	h := newHarness(t)
+	h.sb.InstallDocker(t)
+	h.sb.Switch(t, "nopasswd", "")
+	h.sb.Switch(t, "swarm", "active")
+	h.sb.WriteDaemonJSON(t, "{}\n")
+	h.sb.Switch(t, "merged-dns", "{\"dns\": []}\n")
+	h.sb.Switch(t, "docker-ps-all", " web\n db\n")
+	if err := os.WriteFile(filepath.Join(h.sb.Dir, "etc/resolv.conf"), []byte("nameserver fe80::1%2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// (docker ps -q: containers run; the chats' filter finds none)
+	h.sb.Remove("pacman") // (it puts the plain fake docker back)
+	h.sb.WriteBin(t, "docker", strings.Replace(setuptest.DockerFake, "#!/bin/sh\n", "#!/bin/sh\n[ \"$*\" = \"ps -q\" ] && { echo abc; exit 0; }\n", 1))
+	if s := h.dockerStep(t); !strings.HasPrefix(s, "skip ") || !strings.Contains(s, "can stop containers: web, db. Stop them") || !strings.Contains(s, "--move-docker-anyway") {
+		t.Errorf("docker: %q", s)
+	}
+	if strings.Contains(h.sb.Log("systemctl"), "restart docker.service") {
+		t.Errorf("restarted Docker:\n%s", h.sb.Log("systemctl"))
+	}
+	h.sb.Switch(t, "docker-names", "db\n")
+	ev, err := h.run(setup.Options{Mode: "server", Target: "me@box", Network: "local", MoveDocker: true}, nil)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, h.sb.Logs())
+	}
+	if s := stepTexts(ev)["docker"]; !strings.HasPrefix(s, "ok ") || !strings.HasSuffix(s, "; stopped by the restart: web") {
+		t.Errorf("docker, anyway: %q", s)
 	}
 }
