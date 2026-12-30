@@ -25,6 +25,10 @@ type fileToSave struct {
 	Note    string `json:"note"`
 }
 
+// canvasOwnMark is the line design_kit ends the repository's CSS with (OWN_MARK in
+// runner/designkit.ts); the design's own rules follow it.
+const canvasOwnMark = "/* the canvas's own */"
+
 type fileToSaveKey struct{}
 
 func withFileToSave(ctx context.Context, f **fileToSave) context.Context {
@@ -114,6 +118,11 @@ func (e *Engine) toolArtifactRead(ctx context.Context, t *store.Thread, a map[st
 	if canvas {
 		f.Content = canvasSource(ar.Content, true)
 		f.Note = `The file is the canvas's source, whole: its CSS in <style id="design">, its images in place.`
+		if design := pageDesign(ar.Content); strings.Contains(design, canvasOwnMark) {
+			f.Note += " Write your rules after the last " + canvasOwnMark + " line: design_kit replaces the CSS before it with the repository's as it is now."
+		} else if design != "" {
+			f.Note += " The CSS has no " + canvasOwnMark + " line, so design_kit takes all of it for your own. If an older design_kit put the repository's CSS there, take that out before you build again (keep the rules written for the design), or it is in twice and the old one wins."
+		}
 	}
 	f.Note += fmt.Sprintf(" Read it there: it isn't repeated here. To change the artifact, edit the file and pass it to artifact_update (file, base_version %d).", newest)
 	setFileToSave(ctx, f)

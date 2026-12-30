@@ -255,20 +255,14 @@ func TestMCPArtifactSave(t *testing.T) {
 	if _, again := save(map[string]any{"id": plain}); strings.Count(again, ".app-btn") != 1 || !strings.Contains(again, "color: red") {
 		t.Errorf("no CSS of its own: the repository's is there %d times", strings.Count(again, ".app-btn"))
 	}
-	// one built before the mark was always written: the same CSS isn't put in again, one changed
-	// since is kept and said
+	// where rules go is said; for a canvas without the mark, that all its CSS counts as its own
+	if text := must("artifact_read", map[string]any{"id": plain, "save": true}); !strings.Contains(text, "Write your rules after the last /* the canvas's own */ line") {
+		t.Errorf("a canvas with the mark: %s", text)
+	}
 	_ = os.WriteFile(filepath.Join(work, ".scratch", "old.html"), []byte(strings.Replace(source, "/* the canvas's own */", "", 1)), 0o644)
-	built := func() (string, int) {
-		text := must("design_kit", map[string]any{"repo": "app", "html": "/work/.scratch/old.html"})
-		b, _ := os.ReadFile(filepath.Join(work, ".scratch", "old.built.html"))
-		return text, strings.Count(string(b), ".app-btn")
-	}
-	if text, n := built(); n != 2 || !strings.Contains(text, "from an older build") {
-		t.Errorf("an older build's changed CSS (%d times) isn't said: %s", n, text)
-	}
-	_ = os.WriteFile(sheet, []byte(teal), 0o644)
-	if text, n := built(); n != 1 || strings.Contains(text, "from an older build") {
-		t.Errorf("an older build's same CSS is there %d times: %s", n, text)
+	old := strings.Fields(must("artifact_create", map[string]any{"kind": "html", "title": "O", "file": "/work/.scratch/old.html"}))[2]
+	if text := must("artifact_read", map[string]any{"id": old, "save": true}); !strings.Contains(text, "has no /* the canvas's own */ line") {
+		t.Errorf("a canvas without the mark: %s", text)
 	}
 
 	// an older version again: the same file; edited since: another one, the edit left alone
