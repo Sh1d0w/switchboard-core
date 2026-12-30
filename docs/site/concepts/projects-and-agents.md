@@ -102,9 +102,10 @@ in its latest finished turn. The groups:
 - **Earlier:** finished and seen, for a week. Folded.
 
 A piece of work opens beside the list: the outcome, the question if there is one, the requests with
-their checks, who checked the work, the proof (pictures, videos; on Android it comes before the
-requests), the agent's report and what changed since you last looked. **Review and merge** opens the request, which is read again from the host
-and has the last word; nothing merges from here. **Open chat** is the agent's own chat. In a narrow
+their checks, who checked the work, the proof (pictures and videos, one of them large and whole), the
+agent's report and what changed since you last looked. Models read by name, such as "Anthropic · Opus 5.5".
+**Review and merge** opens the request, which is read again from the host and has the last word; nothing
+merges from here. **Open chat** is the agent's own chat. In a narrow
 window and on a phone, the list and the open work take turns.
 
 A piece is **new** after a report (a plain chat: a finished turn), a question, proof added once the agent had finished, checks that
