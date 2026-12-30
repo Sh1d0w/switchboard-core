@@ -371,7 +371,8 @@ func (e *Engine) askConsult(asker *store.Thread, plan *mentionPlan, grant store.
 	e.emitConsult(asker, c, consultHandover, nil)
 	e.goBG(func() { e.awaitHandover(c.ID) })
 	e.wakeForUser(asker)
-	e.relayToCoordinator(asker, said, len(atts))
+	e.relayToCoordinator(asker, said, len(atts),
+		fmt.Sprintf("[Switchboard] Consult agent %s was asked to do this in that chat. Don't start an agent for it.", c.ID))
 	return nil
 }
 

@@ -157,7 +157,13 @@ func TestMentionRelayedAsTheConsult(t *testing.T) {
 		t.Fatal(err)
 	}
 	ms, _ := e.st.TakeMail(orch.ID, 10, false)
-	if len(ms) != 1 || ms[0].Kind != "relay" || ms[0].Body != `[consult agent on model "Claude Opus 5.5", account "Personal"] finish it` {
+	kids, _ := e.st.Children(helper.ID)
+	if len(kids) != 1 {
+		t.Fatalf("consults: %+v", kids)
+	}
+	want := `[consult agent on model "Claude Opus 5.5", account "Personal"] finish it` +
+		"\n\n[Switchboard] Consult agent " + kids[0].ID + " was asked to do this in that chat. Don't start an agent for it."
+	if len(ms) != 1 || ms[0].Kind != "relay" || ms[0].Body != want {
 		t.Errorf("relay: %+v", ms)
 	}
 	if th, _ := e.st.Thread(helper.ID); th.ModelID != work.ID+"/claude-sonnet-5-5" {

@@ -2120,7 +2120,8 @@ func (e *Engine) wakeForUser(t *store.Thread) {
 // user's) with its next turn, so it knows what changed when it plans or answers. It isn't
 // woken for them: the helper the user told acts on them, saves their decisions to memory
 // (that turn is the user's) and messages its coordinator itself when it needs something from
-// it, so one request never runs twice.
+// it. Nothing but wording keeps the coordinator from starting an agent for them too: the copy
+// says who has the request (askConsult's names the consult agent), and so does the state note.
 // maxRelay: a relay's length (the agent has the message whole); maxWaitingRelays: how many
 // wait for the coordinator's next turn at most.
 const (
@@ -2128,13 +2129,16 @@ const (
 	maxWaitingRelays = 10
 )
 
-func (e *Engine) relayToCoordinator(t *store.Thread, text string, files int) {
+func (e *Engine) relayToCoordinator(t *store.Thread, text string, files int, notes ...string) {
 	body := text
 	if len(body) > maxRelay { // (context for the coordinator, not the request: the agent has it whole)
 		body = strings.ToValidUTF8(body[:maxRelay], "") + "… (cut: the agent has all of it)"
 	}
 	if files > 0 {
 		body = strings.TrimSpace(body + fmt.Sprintf("\n\n(with %d attached file(s), which went to that agent)", files))
+	}
+	for _, n := range notes { // (Switchboard's own lines: after the cut, so a long message never loses them)
+		body += "\n\n" + n
 	}
 	e.relayMail(t, store.RelayMail, body)
 }

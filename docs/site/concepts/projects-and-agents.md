@@ -136,13 +136,15 @@ it) opens with a short note Switchboard builds right then from its records:
 - **its agents**: each one's id, role, model and status (running, idle with an open pull
   request, idle after a turn that ended without a report, stopped, done), what it was asked
   (the first line of its task), whether it reported (and the verification line Switchboard
-  adds to a report, when there is one), and its pull request's number and state;
+  adds to a report, when there is one), and its pull request's number and state. Consult agents
+  at work for it (one you asked with `@model` in its chat, a tester or reviewer) are named on
+  its line with what they were asked, until they report or end; they take no agent slot;
 - **free agent slots** ("2 of 4 at work");
 - **questions waiting for you**;
 - **pending spawns** (below).
 
 The note stays at a few hundred tokens: one line per item, text clipped, at most 8 agents
-(at work first), 4 questions and 6 pending spawns, with "and N more" for the rest. Agents
+(at work first), 2 consult agents each, 4 questions and 6 pending spawns, with "and N more" for the rest. Agents
 that finished over an hour ago are only counted. The coordinator's instructions say the note
 is the source of truth: it trusts it over its memory of the conversation and never tells you
 an agent is working, or that it's waiting on something, unless the note says so.
@@ -326,7 +328,10 @@ sequenceDiagram
 Open an agent in the sidebar and type. The agent acts on it at once, and answers you in its
 own chat. The coordinator gets a copy, `[Switchboard] The user wrote this in the chat of your
 agent …` (never with your push permission), **with its next turn**: the copy doesn't wake it
-or start a turn, so one request never runs twice. When you want something only the
+or start a turn. It says which agent has the request, and when you asked a consult agent
+(`@model`), which one, and not to start another agent for it. The coordinator is told this,
+not stopped: Switchboard refuses a second agent only when it's given the very same task as one
+the coordinator already started. When you want something only the
 coordinator can do ("ask the coordinator for an agent to fix the tests"), the agent sends it
 one message saying what's needed; that message wakes it, and the copy is its context. The
 agent you told saves your decisions to memory: its turn is yours, the copy's isn't. Nothing
