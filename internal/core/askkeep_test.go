@@ -219,3 +219,107 @@ func TestQuestionClosedSaysWhoAndWhy(t *testing.T) {
 	}
 	check("the user's Done", d.sibl, id, "done", "")
 }
+
+// The question comes while a Done checks the workspace, which takes seconds: it holds that Done too.
+func TestAskedWhileDoneChecks(t *testing.T) {
+	for _, by := range []string{"merged", "coordinator"} {
+		for _, midTurn := range []bool{false, true} {
+			d := mergedHelper(t)
+			e := d.e
+			setMerged(t, d)
+			var id string
+			var rt *threadRT
+			d.whileChecking(d.sibl.ID, func() {
+				if midTurn {
+					rt = d.busy(d.sibl.ID)
+				}
+				e.setStatus(d.thread(t, d.sibl.ID), "running")
+				id = ask(t, e, d.thread(t, d.sibl.ID), "Late?")
+				if !midTurn {
+					e.setStatus(d.thread(t, d.sibl.ID), "idle")
+				}
+			})
+			if by == "merged" {
+				e.finishMerged(d.thread(t, d.sibl.ID))
+			} else if _, err := call(t, e, d.main, "mark_done", `{"chat":"`+d.sibl.ID+`"}`); err == nil || !strings.Contains(err.Error(), id) {
+				t.Errorf("mark_done: %v", err)
+			}
+			drainBackground(t, e)
+			if midTurn {
+				runFinished(t, rt)
+				drainBackground(t, e)
+			}
+			if th := d.thread(t, d.sibl.ID); th.DoneBy != "" || th.Archived || !isOpen(t, e, id) {
+				t.Errorf("%s, mid-turn %v: done by %q, archived %v, closed %v", by, midTurn, th.DoneBy, th.Archived, closedEvents(t, e, th.ID))
+			}
+		}
+	}
+}
+
+// A done request stored before the question is dropped, not completed: only the user's closes it.
+func TestDoneRequestDropsForAQuestion(t *testing.T) {
+	for by, want := range map[string]string{"merged": "", "user": "user"} {
+		d := newDoneTree(t)
+		e := d.e
+		id := ask(t, e, d.sibl, "Q?")
+		if err := e.SetArchived(d.sibl.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		e.setDisk(d.sibl.ID, doneRequest{By: by}.disk())
+		e.finishDone(d.sibl.ID)
+		if th := d.thread(t, d.sibl.ID); th.DoneBy != want || th.Archived != (by == "user") || isOpen(t, e, id) != (by != "user") {
+			t.Errorf("%s: done by %q, archived %v, question open %v", by, th.DoneBy, th.Archived, isOpen(t, e, id))
+		}
+	}
+}
+
+// Stop closes the question that kept a merged agent: nothing else would mark it done.
+func TestStopReleasesAMergedAgent(t *testing.T) {
+	d := mergedHelper(t)
+	e := d.e
+	ask(t, e, d.sibl, "Q?")
+	if !e.pullMerged(context.Background(), d.thread(t, d.sibl.ID), setMerged(t, d)) {
+		t.Fatal("not told")
+	}
+	if err := e.Stop(d.sibl.ID, false); err != nil {
+		t.Fatal(err)
+	}
+	drainBackground(t, e)
+	if th := d.thread(t, d.sibl.ID); th.DoneBy != "merged" {
+		t.Errorf("done by %q, status %s", th.DoneBy, th.Status)
+	}
+}
+
+// A merged agent kept by its own agent's question goes once that question is closed.
+func TestClosedQuestionReleasesTheAgentsAbove(t *testing.T) {
+	for _, how := range []string{"closed", "stopped"} {
+		d := newDoneTree(t)
+		e := d.e
+		if err := e.st.PutPullRequest(&store.PullRequest{ThreadID: d.helper.ID, Repo: "app", ProjectID: d.p.ID, Kind: "pull_request", Number: 9,
+			URL: "https://github.com/me/app/pull/9", Branch: d.helper.Branch, Base: "main"}); err != nil {
+			t.Fatal(err)
+		}
+		pr, _ := e.st.PullRequest(d.helper.ID, "app")
+		pr.State = "merged"
+		if err := e.st.UpdatePullRequest(pr); err != nil {
+			t.Fatal(err)
+		}
+		id := ask(t, e, d.grand, "Which DB?")
+		e.finishMerged(d.thread(t, d.helper.ID))
+		drainBackground(t, e)
+		if th := d.thread(t, d.helper.ID); th.DoneBy != "" || !isOpen(t, e, id) {
+			t.Fatalf("done by %q with its agent's question open", th.DoneBy)
+		}
+		if how == "closed" {
+			if _, err := e.closeQuestion(d.main, id, ""); err != nil {
+				t.Fatal(err)
+			}
+		} else if err := e.Stop(d.helper.ID, true); err != nil {
+			t.Fatal(err)
+		}
+		drainBackground(t, e)
+		if th := d.thread(t, d.helper.ID); th.DoneBy != "merged" {
+			t.Errorf("%s: done by %q, status %s", how, th.DoneBy, th.Status)
+		}
+	}
+}

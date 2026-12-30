@@ -571,30 +571,36 @@ func prWord(pr *store.PullRequest) string {
 // request and none still open (a merge that came mid-turn, or with unsaved work then). With a
 // question open to the user MarkDone refuses, and the end of the turn their answer starts does it.
 func (e *Engine) finishMerged(t *store.Thread) {
+	if e.workMerged(t) {
+		e.goBG(func() { e.markMerged(t.ID) })
+	}
+}
+
+func (e *Engine) markMerged(id string) {
+	ctx, cancel := context.WithTimeout(e.bgCtx, 3*time.Minute)
+	defer cancel()
+	_, _ = e.MarkDone(ctx, id, "merged", false)
+}
+
+// workMerged: a helper not done yet, with a merged request and none still open.
+func (e *Engine) workMerged(t *store.Thread) bool {
 	if t.Kind != "sub" || t.DoneBy != "" || doneRequestOf(t) != nil {
-		return
+		return false
 	}
 	prs, err := e.st.PullRequests("", t.ID)
-	if err != nil || len(prs) == 0 {
-		return
+	if err != nil {
+		return false
 	}
 	merged := false
 	for _, pr := range prs {
 		switch pr.State {
 		case "open":
-			return
+			return false
 		case "merged":
 			merged = true
 		}
 	}
-	if !merged {
-		return
-	}
-	e.goBG(func() {
-		ctx, cancel := context.WithTimeout(e.bgCtx, 3*time.Minute)
-		defer cancel()
-		_, _ = e.MarkDone(ctx, t.ID, "merged", false)
-	})
+	return merged
 }
 
 // ---------- reading a request's state from its host ----------

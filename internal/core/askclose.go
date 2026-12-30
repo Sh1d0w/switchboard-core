@@ -126,11 +126,14 @@ func (e *Engine) questionsHoldDone(chats []*store.Thread) error {
 	return nil
 }
 
+// lockAsks keeps the chats from asking the user anything until the returned func is called.
+func (e *Engine) lockAsks(chats []*store.Thread) (unlock func()) { return e.lockChats("ask:", chats) }
+
 // askingAgain: a chat that asks the user something isn't finished: a Done waiting for its turn
-// to end, unless it's the user's, is taken back.
+// to end, unless it's the user's, is taken back. The caller holds its ask lock.
 func (e *Engine) askingAgain(threadID string) {
 	if t, err := e.st.Thread(threadID); err == nil {
-		if r := doneRequestOf(t); r != nil && r.By != "user" {
+		if r := doneRequestOf(t); r != nil && !r.closesQuestions() {
 			_ = e.SetArchived(t.ID, false)
 		}
 	}
@@ -147,7 +150,32 @@ func (e *Engine) nothingAskedNow(threadID string) {
 		return
 	}
 	e.backToArchive(t, false, false)
-	e.finishMerged(t)
+	e.finishHeld(t)
+}
+
+// finishHeld: t's question was closed, so it and the agents above it that only that question
+// kept after their merge are marked done now: no turn follows whose end would do it.
+func (e *Engine) finishHeld(t *store.Thread) {
+	var ids []string
+	for c, d := t, 0; d < 20; d++ {
+		n, err := e.st.PendingMail(c.ID)
+		if err == nil && n == 0 && (c == t || c.Status == "idle") && !e.busy(c.ID) && e.workMerged(c) {
+			ids = append(ids, c.ID)
+		}
+		p, err := e.st.Thread(c.ParentID)
+		if err != nil {
+			break
+		}
+		c = p
+	}
+	if len(ids) == 0 {
+		return
+	}
+	e.goBG(func() {
+		for _, id := range ids {
+			e.markMerged(id)
+		}
+	})
 }
 
 // stoppableQuestions: a chat's open questions that end with it (not those about rules).

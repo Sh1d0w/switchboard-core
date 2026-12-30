@@ -78,6 +78,9 @@ func (r doneRequest) disk() string {
 	return "done:" + r.By
 }
 
+// closesQuestions: the user's own Done closes what the chats still ask; any other waits for the answer.
+func (r doneRequest) closesQuestions() bool { return r.By == "user" || r.Discard }
+
 func doneRequestOf(t *store.Thread) *doneRequest {
 	if by, ok := strings.CutPrefix(t.Disk, "done:"); ok && by != "" {
 		return &doneRequest{By: by}
@@ -223,7 +226,7 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 			now = append(now, c)
 		}
 	}
-	if by != "user" && !discard {
+	if !(doneRequest{By: by, Discard: discard}).closesQuestions() {
 		if err := e.questionsHoldDone(all); err != nil {
 			return nil, err
 		}
@@ -249,6 +252,10 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 			}
 		}
 	}()
+	now = slices.DeleteFunc(slices.Clone(now), func(c *store.Thread) bool { // (another Done finished it before this one had the locks)
+		cur, err := e.st.Thread(c.ID)
+		return err == nil && cur.DoneBy != ""
+	})
 	nowIDs := make([]string, len(now))
 	for i, c := range now {
 		nowIDs[i] = c.ID
@@ -275,15 +282,27 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 	if len(work) > 0 {
 		return nil, &DoneRefusal{Reason: unsavedReason(work), Uncommitted: work}
 	}
-	endConsults()
 	req := doneRequest{By: by, Discard: discard}
 	res := &DoneResult{Done: []string{}, Later: []string{}}
-	for _, c := range append(later, now...) {
-		if err := e.SetArchived(c.ID, true); err != nil {
-			return nil, err
+	marked := append(later, now...)
+	if err := func() error {
+		defer e.lockAsks(marked)()
+		if !req.closesQuestions() { // (the check took a while: one may have asked meanwhile)
+			if err := e.questionsHoldDone(all); err != nil {
+				return err
+			}
 		}
-		e.setDisk(c.ID, req.disk())
+		for _, c := range marked {
+			if err := e.SetArchived(c.ID, true); err != nil {
+				return err
+			}
+			e.setDisk(c.ID, req.disk())
+		}
+		return nil
+	}(); err != nil {
+		return nil, err
 	}
+	endConsults()
 	for _, c := range later { // freed by finishDone when the turn ends (run_finished)
 		res.Later = append(res.Later, c.ID)
 		if c == t && by == "user" && working(c) {
@@ -360,6 +379,11 @@ func (e *Engine) completeDone(ctx context.Context, id string, mark int64) bool {
 		}
 	}
 	same := func(x *store.Thread) bool { r := doneRequestOf(x); return r != nil && *r == *req }
+	defer e.lockAsks([]*store.Thread{t})() // (no question comes between this look and done)
+	if !req.closesQuestions() && len(e.stoppableQuestions(id)) > 0 {
+		_ = e.SetArchived(id, false)
+		return false
+	}
 	t, ok := e.freeIfUnchanged(id, mark, same)
 	if !ok {
 		return false
