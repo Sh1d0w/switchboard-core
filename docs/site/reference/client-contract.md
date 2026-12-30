@@ -612,7 +612,7 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 | `pulls` | no | `project` | Project-level: the project's list of requests changed. If it's the open project, reloads `GET /projects/{id}/pulls` (once for a burst). |
 | `pushed` | yes | `repo`, `branch`, `commit`, `url` | A Git card "Pushed branch to repo"; **Open** goes to `url`. |
 | `question` | yes | `id`, `text`, `ask`: `{kind, options, allow_other, network?}` (`network: {host}` on a network access request, NOTIF-006) | Reloads the inbox. A question card (section 4). In another chat: marks it unread. |
-| `question_closed` | yes | `id`, `by`, `reason?` | The question's card shows as closed (section 4). `by`: `agent` (the agent that asked withdrew it), `coordinator`, `stopped` (its chat was stopped), `done` (its chat was marked done), `ended` (its consult agent ended). Sent just before `inbox_resolved`; servers before 1.27 send only that. |
+| `question_closed` | yes | `id`, `by`, `reason?` | The question's card shows as closed (section 4). `by`: `agent` (the agent that asked withdrew it), `coordinator`, `stopped` (its chat was stopped), `done` (its chat was marked done), `ended` (its consult agent ended). Sent just before `inbox_resolved`; servers before 1.26.2 send only that. |
 | `rate_limited` | yes | `provider`, `retry_after` (seconds) | A warning line "provider is limiting requests; retrying in N s". |
 | `relayed` | yes | `to` | Not emitted any more (older servers only). Show nothing. |
 | `schedule_ran` | yes | `schedule`, `child` | (Older transcripts.) In the main chat: "Scheduled run started: name"; tap opens the new chat. |
