@@ -85,11 +85,13 @@ func TestImageMarksOnDocker(t *testing.T) {
 				"FROM scratch AS sbvm-out\nCOPY --from=sbvm-pack /out /" + tok + "\n"
 		})
 	})
-	// (as the base image ends: a RUN, then a WORKDIR, which holds all of the stage's cache)
+	// (as the base image ends: a RUN, then a WORKDIR, which holds all of the stage's cache; of
+	// two stages, as Docker leaves a single one's name out)
 	t.Run("base", func(t *testing.T) {
 		testImageMarks(t, "(SBBASE_IMAGE=1|sbbase-image).*", func(tok string) string {
-			return "FROM busybox:1.37 AS sbbase-image\nSHELL [\"/bin/env\", \"SBBASE_IMAGE=1\", \"/bin/sh\", \"-c\"]\nRUN echo " + tok + " > /out\n" +
-				"RUN test " + tok + " = " + tok + "\nWORKDIR /" + tok + "\nSHELL [\"/bin/sh\", \"-c\"]\n"
+			shell := "SHELL [\"/bin/env\", \"SBBASE_IMAGE=1\", \"/bin/sh\", \"-c\"]\n"
+			return "FROM busybox:1.37 AS sbbase-gh\n" + shell + "RUN echo " + tok + " > /out\n" +
+				"FROM busybox:1.37 AS sbbase-image\n" + shell + "COPY --from=sbbase-gh /out /" + tok + "-gh\nRUN test " + tok + " = " + tok + "\nWORKDIR /" + tok + "\nSHELL [\"/bin/sh\", \"-c\"]\n"
 		})
 	})
 }

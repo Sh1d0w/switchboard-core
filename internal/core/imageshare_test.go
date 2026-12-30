@@ -253,6 +253,15 @@ func TestBuildCachePruneMatchesOnlySwitchboardSteps(t *testing.T) {
 		"[sbweb-root-mine 3/5] COPY a b",
 		"mount / from exec /bin/sh -c apt-get install -y ffmpeg imagemagick",
 		"mount / from exec /bin/sh -c unzip chrome-headless-shell-linux64.zip -d /opt",
+		// (near the base image's steps from before its marks)
+		"[2/5] WORKDIR /work",
+		"[stage-1 3/9] WORKDIR /work",
+		"[stage-1 9/9] WORKDIR /workspace",
+		"[base 4/6] COPY sbbase-config /etc/app",
+		"mount / from exec /bin/sh -c apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*",
+		"mount / from exec /bin/sh -c apt-get update && apt-get install -y cmake g++ make",
+		"mount / from exec /bin/sh -c apt-get install -y libreoffice-writer-nogui fonts-inter",
+		"[stage-2 4/8] COPY models /opt/whisper/models",
 	} {
 		if re.MatchString(d) {
 			t.Errorf("another build's step is pruned: %q", d)

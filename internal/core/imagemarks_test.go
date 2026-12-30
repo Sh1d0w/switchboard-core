@@ -107,6 +107,9 @@ func uncoveredSteps(df, prefix, env string) (steps int, bad []string) {
 			bad = append(bad, "an instruction this test doesn't know: "+l)
 		}
 	}
+	if len(stages) < 2 {
+		bad = append(bad, "one stage only: Docker leaves its name out of its records")
+	}
 	for _, s := range stages {
 		total := len(s.lines)
 		for i, l := range s.lines {
@@ -176,21 +179,33 @@ func TestUnmarkedImageStepIsCaught(t *testing.T) {
 	}
 }
 
-// unmarkedBaseSteps finds what base images from before the marks left (testdata: every step of
-// their Dockerfiles, as Docker describes it), but the one line too common to claim.
-func TestUnmarkedBaseStepsAreFound(t *testing.T) {
+// commonBaseStep is the one step of earlier base images that isn't claimed: other projects have it.
+const commonBaseStep = "mount / from exec /bin/sh -c apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*"
+
+// unmarkedBaseList is every step of the base images from before the marks, as Docker describes it.
+func unmarkedBaseList(t *testing.T) []string {
+	t.Helper()
 	b, err := os.ReadFile("testdata/unmarked-base-steps.txt")
 	if err != nil {
 		t.Fatal(err)
 	}
+	return strings.Split(strings.TrimSpace(string(b)), "\n")
+}
+
+func isUnmarkedBaseStep(t *testing.T, desc string) bool {
+	t.Helper()
+	return desc != commonBaseStep && slices.Contains(unmarkedBaseList(t), desc)
+}
+
+// unmarkedBaseSteps finds what base images from before the marks left, but the common step.
+func TestUnmarkedBaseStepsAreFound(t *testing.T) {
 	re := regexp.MustCompile(switchboardBuildSteps)
-	common := "mount / from exec /bin/sh -c apt-get update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*"
-	steps := strings.Split(strings.TrimSpace(string(b)), "\n")
-	if !slices.Contains(steps, common) {
+	steps := unmarkedBaseList(t)
+	if !slices.Contains(steps, commonBaseStep) {
 		t.Error("the common step isn't in the list")
 	}
 	for _, d := range steps {
-		if want := d != common; re.MatchString(d) != want {
+		if want := d != commonBaseStep; re.MatchString(d) != want {
 			t.Errorf("matched %v, want %v: %q", !want, want, d)
 		}
 	}
