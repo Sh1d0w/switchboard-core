@@ -45,8 +45,8 @@ func (a *Agent) update(ctx context.Context) error {
 		if err != nil || len(sig) > release.MaxUpdateSig {
 			sig = nil
 		}
-	} else if errors.Is(err, errTokenRotate) {
-		return err // (the token must rotate first: Run does, then updates)
+	} else if errors.Is(err, errTokenRotate) || !errors.Is(err, errNotServed) && !release.IsDevBuild(core.Build) {
+		return err // (the token must rotate first: Run does, then updates; or it couldn't be asked)
 	}
 	if sig == nil && !release.IsDevBuild(core.Build) {
 		_, err := release.CheckFollow(core.Build, "", 0, runtime.GOARCH, nil)
@@ -113,6 +113,12 @@ var (
 	execSelf    = syscall.Exec
 )
 
+// answerMax is how long the control plane may take to begin an answer: it holds the binary's for
+// two minutes while it downloads the release for this CPU (internal/api forCPU).
+var answerMax = 3 * time.Minute
+
+var errNotServed = errors.New("none")
+
 // download GETs a machine route of the control plane with this machine's token. A 404 is an
 // error too (required or not: optional only changes the message). A 403 with the rotate header
 // is errTokenRotate: a control plane that serves the binary only on a token in date (this one
@@ -123,7 +129,7 @@ func (a *Agent) download(ctx context.Context, path string, required bool) (io.Re
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+a.token())
-	resp, err := a.client.Do(req)
+	resp, err := release.Do(a.client, req, answerMax)
 	if err != nil {
 		return nil, err
 	}
@@ -134,7 +140,7 @@ func (a *Agent) download(ctx context.Context, path string, required bool) (io.Re
 			return nil, errTokenRotate
 		}
 		if !required && resp.StatusCode == http.StatusNotFound {
-			return nil, fmt.Errorf("%s: none", path)
+			return nil, fmt.Errorf("%s: %w", path, errNotServed)
 		}
 		return nil, fmt.Errorf("downloading the control plane's version (%s): HTTP %d: %s", path, resp.StatusCode, strings.TrimSpace(string(why)))
 	}

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // The control plane's copies of a project's repositories are the source of truth. This
@@ -296,6 +297,10 @@ func (a *Agent) syncUpstream(ctx context.Context, pid, repo string, count *syncC
 	return nil
 }
 
+// bundleMax is how long the control plane may take to begin sending a bundle: it gives itself 10
+// minutes to make one (core's serveBundle).
+const bundleMax = 15 * time.Minute
+
 // fetchBundle asks the control plane for what this copy (haves: its refs) lacks: the
 // branch tips (only well-formed ones are kept), the default branch, and a bundle in file.
 func (a *Agent) fetchBundle(ctx context.Context, path string, haves map[string]string, file string, count *syncCount) (map[string]string, string, error) {
@@ -312,7 +317,7 @@ func (a *Agent) fetchBundle(ctx context.Context, path string, haves map[string]s
 		return nil, "", err
 	}
 	req.Header.Set("Authorization", "Bearer "+a.token())
-	resp, err := a.client.Do(req)
+	resp, err := release.Do(a.client, req, bundleMax)
 	if err != nil {
 		return nil, "", err
 	}
@@ -502,6 +507,8 @@ func (a *Agent) syncMemory(ctx context.Context, pid string) error {
 	if !validID(pid) {
 		return fmt.Errorf("bad project id")
 	}
+	ctx, cancel := context.WithTimeout(ctx, callMax)
+	defer cancel()
 	var files map[string]string
 	if _, _, err := a.get(ctx, "/machine/v1/p/"+pid+"/memory", &files); err != nil {
 		return err
@@ -539,6 +546,8 @@ func (a *Agent) syncSkills(ctx context.Context, pid string) error {
 	if !validID(pid) {
 		return fmt.Errorf("bad project id")
 	}
+	ctx, cancel := context.WithTimeout(ctx, callMax)
+	defer cancel()
 	status, body, err := a.get(ctx, "/machine/v1/p/"+pid+"/skills", nil)
 	if err != nil {
 		return err

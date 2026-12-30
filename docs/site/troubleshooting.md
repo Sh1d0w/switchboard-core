@@ -291,9 +291,13 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 - **`Machines in the pool are x86-64 for now`** (or `Switchboard machines are Linux x86-64 for now`): the setup and the
   installer take x86-64 only. An arm64 Linux machine is set up by hand: [Add an arm64 machine](how-to/arm-machines.md).
 
-- **A machine stays on "updating itself"**: it couldn't put the server's version in place (its folder isn't writable, the
-  signature doesn't check out). Its log says why: `journalctl --user -u switchboard-machine` on the machine. It tries again
-  every 5 minutes.
+- **A machine doesn't finish its update**: when it couldn't put the server's version in place (its folder isn't writable,
+  the signature doesn't check out), Settings → Machines says why, and it tries again every 5 minutes. A machine on 1.26.0
+  or older gives the reason only in its log: `journalctl --user -u switchboard-machine` on the machine.
+
+- **A machine shows "updating itself", then "offline"**: on 1.26.0 or older, a download that stalls on an open connection is
+  waited on for ever. The last line in its log is then `this machine runs a different Switchboard (…)`. Restart its service:
+  `systemctl --user restart switchboard-machine`. Newer ones give up after a minute without data and try again.
 
 - **`pulling the image from the control plane: …`** (a chat on a machine doesn't start): the machine pulls each chat's
   image from the server's image registry. Check that the machine reaches the server (it's online in **Settings →

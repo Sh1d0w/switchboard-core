@@ -153,11 +153,11 @@ type machineConn struct {
 
 // MachineOutdated: the machine said hello with another build or runner than this control
 // plane's, and was told to update itself (409). SelfUpdate is false for a machine on another CPU
-// that can't (cantFollow): someone updates it by hand. Reason says why, or why the last download
-// of its swbctl failed. Cleared by its next hello that fits, and outdatedFor after its last
-// refused one (a machine that can't update itself says hello again every 5 minutes: one silent
-// for longer is gone, and is shown offline again). Kept in memory only: after a restart of the
-// control plane, the next refused hello records it again.
+// that can't (cantFollow): someone updates it by hand. Reason says why, or why its last try to
+// update, or the download of its swbctl, failed. Cleared by its next hello that fits, and
+// outdatedFor after its last refused one (a machine that can't update itself says hello again
+// every 5 minutes: one silent for longer is gone, and is shown offline again). Kept in memory
+// only: after a restart of the control plane, the next refused hello records it again.
 type MachineOutdated struct {
 	Build      string `json:"build"` // what it runs (core.Build, or core.Version without one)
 	Arch       string `json:"arch"`  // its CPU
@@ -181,7 +181,9 @@ func (c *machineConn) setOutdated(o *MachineOutdated) bool {
 		return prev != nil
 	case prev != nil && prev.Build == o.Build && prev.Arch == o.Arch && prev.SelfUpdate == o.SelfUpdate:
 		c.refused = time.Now()
-		return false // (the same machine asking again: keep since)
+		changed := prev.Reason != o.Reason
+		prev.Reason = o.Reason
+		return changed // (the same machine asking again: keep since)
 	}
 	c.outdated, c.refused = o, time.Now()
 	return true

@@ -70,6 +70,10 @@ type Agent struct {
 	runnerDir string
 	identity  string // the machine-id file all chat containers here share
 
+	// updateErr: why the last update failed, told at the next hello so the apps can show it (Run's
+	// loop only)
+	updateErr string
+
 	boot     string      // this process, for the control plane
 	greeted  atomic.Bool // this process said hello and was taken (so its goodbye counts)
 	instance string      // this data directory's own id: with the machine id, it labels the containers
@@ -242,8 +246,9 @@ func (a *Agent) Run(ctx context.Context) error {
 					}
 					continue
 				}
-				log.Printf("update: %v", err)
-				sleep(ctx, 5*time.Minute)
+				log.Printf("update: %v (trying again in %s)", err, updateRetry)
+				a.updateErr = err.Error()
+				sleep(ctx, updateRetry)
 			}
 			continue
 		case errors.Is(err, errUninstall):
@@ -321,7 +326,9 @@ func (a *Agent) session(ctx context.Context) error {
 		RotateRequired bool   `json:"rotate_required"`
 	}
 	tok := a.token() // (only this loop changes it: what the hello carries)
-	status, body, err := a.post(ctx, "/machine/v1/hello", map[string]any{"info": info, "boot": a.boot}, &hello)
+	hctx, cancel := context.WithTimeout(ctx, callMax)
+	status, body, err := a.post(hctx, "/machine/v1/hello", map[string]any{"info": info, "boot": a.boot, "update_error": a.updateErr}, &hello)
+	cancel()
 	if errors.Is(err, errTokenRotate) {
 		// outdated, and the token is due: rotate first (Run), then this hello's 409 again,
 		// and the update
@@ -357,6 +364,7 @@ func (a *Agent) session(ctx context.Context) error {
 		}
 	}
 	a.greeted.Store(true)
+	a.updateErr = ""
 	a.helloAccepted(tok)
 	log.Printf("connected to %s as %q (%s)", a.Server, hello.Name, hello.MachineID)
 	if hello.RotateRequired {
@@ -412,6 +420,13 @@ func (a *Agent) session(ctx context.Context) error {
 
 // rehelloEvery: how long a session runs before it says hello again (tests shorten it).
 var rehelloEvery = 24 * time.Hour
+
+// callMax bounds the short calls the main loop waits for: one that hangs would take the machine
+// offline for good, with nothing in its log.
+var callMax = 2 * time.Minute
+
+// updateRetry: how long after a failed update the machine asks again (tests shorten it).
+var updateRetry = 5 * time.Minute
 
 // The chats' container listings (tests replace them: they need Docker).
 var (
@@ -1253,6 +1268,8 @@ func (a *Agent) rotateToken(ctx context.Context) error {
 		return err
 	}
 	body, _ := json.Marshal(map[string]string{"rotation_id": rid, "boot": a.boot})
+	ctx, cancel := context.WithTimeout(ctx, callMax)
+	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, "POST", a.Server+"/machine/v1/token/rotate", bytes.NewReader(body))
 	if err != nil {
 		return err
