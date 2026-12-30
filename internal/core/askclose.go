@@ -64,8 +64,8 @@ func (e *Engine) closeQuestion(t *store.Thread, id, reason string) (string, erro
 	e.questionClosed.Store(t.ID, it.Answered) // (it read the reminder: questionsLeftOpen)
 	if owner != t {                           // the agent that asked is told (with its next messages; it doesn't start a turn)
 		why := ""
-		if r := strings.TrimSpace(reason); r != "" {
-			why = " (" + cut(r, 200) + ")"
+		if r := e.closeReason(it.ProjectID, reason); r != "" {
+			why = " (" + r + ")"
 		}
 		if e.st.PutMail(&store.Mail{ThreadID: owner.ID, FromThread: t.ID, Kind: store.NoteMail,
 			Body: fmt.Sprintf("[Switchboard] %s closed your question %s to the user%s: don't wait for its answer on the card.", e.agentLabel(t.ID), it.ID, why)}) == nil {
@@ -92,12 +92,17 @@ const (
 	closedByEnd         = "ended"       // its consult agent ended
 )
 
+// closeReason: an agent's reason as one short line, the project's secrets masked.
+func (e *Engine) closeReason(projectID, reason string) string {
+	return cut(e.maskText(projectID, strings.Join(strings.Fields(reason), " ")), 200)
+}
+
 // emitQuestionClosed tells the apps a question was closed without an answer: stored in its
 // chat, so its card says who closed it and why, and as the inbox item that's gone.
 func (e *Engine) emitQuestionClosed(it *store.InboxItem, by, reason string) {
 	p := map[string]string{"id": it.ID, "by": by}
-	if r := strings.Join(strings.Fields(reason), " "); r != "" {
-		p["reason"] = cut(e.maskText(it.ProjectID, r), 200)
+	if r := e.closeReason(it.ProjectID, reason); r != "" {
+		p["reason"] = r
 	}
 	e.Emit(it.ProjectID, it.ThreadID, "question_closed", p, false)
 	e.Emit("", "", "inbox_resolved", map[string]string{"id": it.ID}, true)
@@ -134,16 +139,26 @@ func (e *Engine) lockAsks(chats []*store.Thread) (unlock func()) { return e.lock
 func (e *Engine) askingAgain(threadID string) {
 	if t, err := e.st.Thread(threadID); err == nil {
 		if r := doneRequestOf(t); r != nil && !r.closesQuestions() {
-			_ = e.SetArchived(t.ID, false)
+			e.takeBackDone(t, r)
 		}
 	}
 }
 
-// nothingAskedNow: an idle agent's question was closed for it, so no turn follows whose end
+// takeBackDone drops a done request because its chat asks the user something, and says so to
+// the agent that made it (with its next messages).
+func (e *Engine) takeBackDone(t *store.Thread, r *doneRequest) {
+	if e.SetArchived(t.ID, false) != nil || r.By == "merged" { // (Switchboard's own: it comes back to it)
+		return
+	}
+	_ = e.st.PutMail(&store.Mail{ThreadID: r.By, FromThread: "", Kind: store.NoteMail, Body: fmt.Sprintf(
+		"[Switchboard] %s isn't marked done after all: it has a question open to the user. Mark it done again once that's answered or closed.", e.agentLabel(t.ID))})
+}
+
+// nothingAskedNow: a waiting agent's question was closed for it, so no turn follows whose end
 // would file it away or mark it done, if that question was all that kept it.
 func (e *Engine) nothingAskedNow(threadID string) {
 	t, err := e.st.Thread(threadID)
-	if err != nil || t.Status != "idle" || e.busy(t.ID) || len(e.stoppableQuestions(t.ID)) > 0 {
+	if err != nil || working(t) || e.busy(t.ID) || len(e.stoppableQuestions(t.ID)) > 0 {
 		return
 	}
 	if n, _ := e.st.PendingMail(t.ID); n > 0 {
@@ -157,9 +172,9 @@ func (e *Engine) nothingAskedNow(threadID string) {
 // kept after their merge are marked done now: no turn follows whose end would do it.
 func (e *Engine) finishHeld(t *store.Thread) {
 	var ids []string
-	for c, d := t, 0; d < 20; d++ {
+	for c, d := t, 0; d < 20; d++ { // (an agent above that was stopped stays stopped)
 		n, err := e.st.PendingMail(c.ID)
-		if err == nil && n == 0 && (c == t || c.Status == "idle") && !e.busy(c.ID) && e.workMerged(c) {
+		if err == nil && n == 0 && (c == t || !working(c) && c.Status != "stopped") && !e.busy(c.ID) && e.workMerged(c) {
 			ids = append(ids, c.ID)
 		}
 		p, err := e.st.Thread(c.ParentID)

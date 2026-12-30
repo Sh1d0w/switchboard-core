@@ -491,12 +491,14 @@ func (e *Engine) lockChats(kind string, chats []*store.Thread) func() {
 		ids[i] = c.ID
 	}
 	slices.Sort(ids)
-	for _, id := range ids {
-		e.lock(kind + id).Lock()
+	held := make([]*sync.Mutex, len(ids)) // (not looked up again: a delete takes ask locks off the map)
+	for i, id := range ids {
+		held[i] = e.lock(kind + id)
+		held[i].Lock()
 	}
 	return func() {
-		for _, id := range ids {
-			e.lock(kind + id).Unlock()
+		for _, l := range held {
+			l.Unlock()
 		}
 	}
 }

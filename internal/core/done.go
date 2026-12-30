@@ -286,7 +286,7 @@ func (e *Engine) MarkDone(ctx context.Context, id, by string, discard bool) (*Do
 	res := &DoneResult{Done: []string{}, Later: []string{}}
 	marked := append(later, now...)
 	if err := func() error {
-		defer e.lockAsks(marked)()
+		defer e.lockAsks(all)()
 		if !req.closesQuestions() { // (the check took a while: one may have asked meanwhile)
 			if err := e.questionsHoldDone(all); err != nil {
 				return err
@@ -381,7 +381,7 @@ func (e *Engine) completeDone(ctx context.Context, id string, mark int64) bool {
 	same := func(x *store.Thread) bool { r := doneRequestOf(x); return r != nil && *r == *req }
 	defer e.lockAsks([]*store.Thread{t})() // (no question comes between this look and done)
 	if !req.closesQuestions() && len(e.stoppableQuestions(id)) > 0 {
-		_ = e.SetArchived(id, false)
+		e.takeBackDone(t, req)
 		return false
 	}
 	t, ok := e.freeIfUnchanged(id, mark, same)

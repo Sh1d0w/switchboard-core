@@ -332,15 +332,27 @@ func TestCDPRelay(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	clockRead := func(times int64) { // since the last call: the relay reads it as a connection comes, and at each failed attempt
+		t.Helper()
+		for end := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if st, err := os.Stat(clock + ".read"); err == nil && st.Size() >= times {
+				_ = os.Remove(clock + ".read")
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatal("the relay doesn't try the socket")
+			}
+		}
+	}
 	startNode(t, node, fmt.Sprintf(`
 const fs = await import("node:fs");
 const real = Date.now;
-Date.now = () => { try { return Number(fs.readFileSync(%q, "utf8")); } catch { return real(); } };
+Date.now = () => { try { const ms = Number(fs.readFileSync(%[1]q, "utf8")); fs.appendFileSync(%[1]q + ".read", "."); return ms; } catch { return real(); } };
 const { servePorts } = await import("./listeners.ts");
 const { relayCDP } = await import("./cdprelay.ts");
 servePorts(process.env.SB_RUNNER_PORTS);
 console.log("on");
-await relayCDP(%q, %d, ["127.0.0.1"]);`, clock, sock, port), "SB_RUNNER_PORTS="+filepath.Join(dir, "ports.sock"))
+await relayCDP(%[2]q, %[3]d, ["127.0.0.1"]);`, clock, sock, port), "SB_RUNNER_PORTS="+filepath.Join(dir, "ports.sock"))
 	ask := func(c net.Conn) error {
 		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 		if _, err := io.WriteString(c, "GET /json/version"); err != nil {
@@ -393,12 +405,13 @@ await relayCDP(%q, %d, ["127.0.0.1"]);`, clock, sock, port), "SB_RUNNER_PORTS="+
 	setClock(stopped)
 	early := dial()
 	defer early.Close()
-	time.Sleep(500 * time.Millisecond)
+	clockRead(2)
 	setClock(stopped + 1500)
 	// (the server that comes back removes the old socket before it makes its own: a connection
 	// that has waited longer than a gone socket is waited for may see it gone for a moment)
 	_ = os.Remove(sock)
-	time.Sleep(500 * time.Millisecond)
+	_ = os.Remove(clock + ".read")
+	clockRead(2) // (the first may be of an attempt from before)
 	ln = serve()
 	if err := ask(early); err != nil {
 		t.Fatalf("a connection made while it restarted: %v", err)
