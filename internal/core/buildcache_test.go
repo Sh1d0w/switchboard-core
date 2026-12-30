@@ -174,18 +174,19 @@ func TestPruneFallback(t *testing.T) {
 		t.Fatal(err)
 	}
 	ids := f.prunedIDs()
-	if len(ids) < 3 {
-		t.Fatalf("an hour: %v", ids)
-	}
-	byID := map[string]cacheRecord{}
+	base := 0
 	for _, r := range parseBuildxDU(f.du) {
-		byID[r.ID] = r
-	}
-	for _, id := range ids {
-		if d := byID[id].Description; !strings.Contains(d, "/home/sb") && !strings.Contains(d, "chromium ffmpeg") && !strings.Contains(d, "/out/opencode") &&
-			!strings.Contains(d, "ripgrep procps") {
-			t.Errorf("pruned someone else's: %q", d)
+		// (a base image's from before its marks, whole: one step left would keep those below it)
+		ours := isUnmarkedBaseStep(t, r.Description)
+		if ours {
+			base++
 		}
+		if pruned := slices.Contains(ids, r.ID); pruned != ours {
+			t.Errorf("pruned %v, want %v: %q", pruned, ours, r.Description)
+		}
+	}
+	if base < 15 {
+		t.Errorf("the sample has %d of the base image's records", base)
 	}
 }
 

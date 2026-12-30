@@ -71,7 +71,7 @@ var allTools = []ToolDef{
 			"not_shown":    str("Only when your change touches the user interface and you could not show it on screen: exactly why (the error output, the missing tool). Leave it out otherwise"),
 			"not_verified": str("Only when you changed files and could not run your checks after your last change (or one still fails and it isn't yours): exactly why. Leave it out otherwise"),
 			"uncommitted":  str("Only when your task says not to commit and you changed files: say so. Your uncommitted changes then go to the agent that started you with your report. Leave it out otherwise")}, "result")},
-	{"mark_done", "Mark a chat done once its job is finished: it is archived and its container, workspace and home are freed for good (the transcript, artifacts and published branch stay). Call it ONLY after the user has confirmed the job is delivered and finished. Without chat it marks you (started agents only: after report, then end your turn). With chat it marks one of the agents you started. Everything must be committed first: it refuses while a workspace has uncommitted or unpublished work, or while an agent it started is still working.",
+	{"mark_done", "Mark a chat done once its job is finished: it is archived and its container, workspace and home are freed for good (the transcript, artifacts and published branch stay). Call it ONLY after the user has confirmed the job is delivered and finished. Without chat it marks you (started agents only: after report, then end your turn). With chat it marks one of the agents you started. Everything must be committed first: it refuses while a workspace has uncommitted or unpublished work, while an agent it started is still working, or while it (or an agent of its own) has a question open to the user: wait for the answer, or close it first with close_question.",
 		obj(map[string]any{"chat": str("Optional: the id of one of the agents you started. Leave out to mark yourself done")})},
 	{"memory_read", "Read a project memory file: RULES.md (the user's rules), MEMORY.md (facts), notes/<topic>.md, work/<month>.md (the work log), archive/…", obj(map[string]any{"path": str("Path ending in .md")}, "path")},
 	{"memory_write", "Create or replace a project memory file: the whole file in one validated call (at most 64 KB), so a tidy's rework of a file goes in one call. Memory is shared by all chats and models of this project. Every write is verified: if the file didn't take the content, it's rolled back and an error says so. The result reports what changed (bytes and lines before→after, and a short diff), plus a note pointing at notes/ when a line you write to MEMORY.md or RULES.md is over the length guideline (the write stands). Each write is a git commit in the project's memory repo, so any change can be rolled back.",
@@ -768,6 +768,11 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			return stored + " Shown to the user in this chat. Your request stays open, and so do you: Switchboard watches it and wakes you when it needs you " +
 				"(conflicts, failing checks, reviews) and marks you done when it's merged. End your turn now, without another message: don't summarize or repeat the report.", nil
 		}
+		if len(e.stoppableQuestions(t.ID)) > 0 { // (its card would wait in a chat filed away)
+			e.reportStatus(t, "idle")
+			return stored + " Shown to the user in this chat. Your question to the user is still open, so you stay until it's answered or closed: " +
+				"end your turn now, without another message (don't summarize or repeat the report).", nil
+		}
 		e.reportStatus(t, "done")
 		if !e.keepRunOpen(t) {
 			_ = e.SetArchived(t.ID, true) // finished helpers move to the project's archive
@@ -1167,6 +1172,7 @@ func (e *Engine) putQuestion(t *store.Thread, text string, ask Ask) (id string, 
 	if err := e.st.PutInbox(it); err != nil {
 		return "", false, err
 	}
+	e.askingAgain(t.ID)
 	e.Emit(t.ProjectID, t.ID, "question", map[string]any{"id": it.ID, "text": it.Body, "ask": ask}, false)
 	return it.ID, false, nil
 }

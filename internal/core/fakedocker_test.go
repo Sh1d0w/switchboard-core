@@ -2,6 +2,7 @@ package core
 
 import (
 	"cmp"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -412,4 +413,17 @@ func first(v []string) string {
 		return ""
 	}
 	return v[0]
+}
+
+// A base build's prune is waited for: it outlived its test and wrote in the fake's directory as
+// that was removed ("TempDir RemoveAll cleanup: … directory not empty").
+func TestBaseBuildPruneIsWaitedFor(t *testing.T) {
+	fake := installFakeDocker(t)
+	if _, _, err := (&ImageBuilder{ImagesDir: "../../images"}).Base(context.Background(), func(string) {}); err != nil {
+		t.Fatal(err)
+	}
+	bootstrapPrunes.Wait()
+	if !slices.ContainsFunc(fake.state().Calls, func(c string) bool { return strings.HasPrefix(c, "images ") }) {
+		t.Errorf("the prune hadn't run: %q", fake.state().Calls)
+	}
 }

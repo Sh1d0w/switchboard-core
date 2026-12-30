@@ -2216,7 +2216,12 @@ func (e *Engine) stop(threadID string, tree bool, by string) error {
 	e.st.EndGrant(t.ID)
 	e.denyPermissions(t.ID)
 	e.declineMcpApprovals(t.ID) // its connected-tool calls waiting for the user (mcp.go)
-	e.closeOpenQuestions(t.ID)  // its questions to the user (askclose.go)
+	closes := e.stoppableQuestions(t.ID)
+	if tree {
+		closes = e.openQuestionsFor(t.ID) // (its agents' go too)
+	}
+	asking := !working(t) && !e.busy(t.ID) && len(closes) > 0
+	e.closeOpenQuestions(t.ID, closedByStop) // its questions to the user (askclose.go)
 	if rt := e.liveRuntime(t.ID); rt != nil {
 		rt.push(Command{Type: "cancel"})
 		if !leanChat(t) { // (its container waits overIdleStop for a next message)
@@ -2235,6 +2240,11 @@ func (e *Engine) stop(threadID string, tree bool, by string) error {
 		kids, _ := e.st.Children(t.ID)
 		for _, k := range kids {
 			_ = e.stop(k.ID, true, by)
+		}
+	}
+	if asking { // (its question may be all that kept it after its merge)
+		if t, err := e.st.Thread(t.ID); err == nil {
+			e.finishHeld(t)
 		}
 	}
 	return nil

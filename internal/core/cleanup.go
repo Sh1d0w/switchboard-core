@@ -482,18 +482,23 @@ func (e *Engine) DeleteProject(id string) error {
 }
 
 // lockStarts holds the start locks of chats being deleted (in id order).
-func (e *Engine) lockStarts(chats []*store.Thread) func() {
+func (e *Engine) lockStarts(chats []*store.Thread) func() { return e.lockChats("start:", chats) }
+
+// lockChats takes a lock of each chat, in id order: two callers can't wait for each other.
+func (e *Engine) lockChats(kind string, chats []*store.Thread) func() {
 	ids := make([]string, len(chats))
 	for i, c := range chats {
 		ids[i] = c.ID
 	}
 	slices.Sort(ids)
-	for _, id := range ids {
-		e.lock("start:" + id).Lock()
+	held := make([]*sync.Mutex, len(ids)) // (not looked up again: a delete takes ask locks off the map)
+	for i, id := range ids {
+		held[i] = e.lock(kind + id)
+		held[i].Lock()
 	}
 	return func() {
-		for _, id := range ids {
-			e.lock("start:" + id).Unlock()
+		for _, l := range held {
+			l.Unlock()
 		}
 	}
 }

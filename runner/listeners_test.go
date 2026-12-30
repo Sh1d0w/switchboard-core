@@ -2,6 +2,7 @@ package runner
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -320,12 +321,38 @@ func TestCDPRelay(t *testing.T) {
 	}
 	ln := serve()
 	defer func() { ln.Close() }()
+	// the relay's clock stands still at what this file says while it's there: a slow machine uses up no wait
+	clock := filepath.Join(dir, "clock")
+	setClock := func(ms int64) {
+		t.Helper()
+		if err := os.WriteFile(clock+".new", fmt.Append(nil, ms), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(clock+".new", clock); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clockRead := func(times int64) { // since the last call: the relay reads it as a connection comes, and at each failed attempt
+		t.Helper()
+		for end := time.Now().Add(30 * time.Second); ; time.Sleep(20 * time.Millisecond) {
+			if st, err := os.Stat(clock + ".read"); err == nil && st.Size() >= times {
+				_ = os.Remove(clock + ".read")
+				return
+			}
+			if time.Now().After(end) {
+				t.Fatal("the relay doesn't try the socket")
+			}
+		}
+	}
 	startNode(t, node, fmt.Sprintf(`
+const fs = await import("node:fs");
+const real = Date.now;
+Date.now = () => { try { const ms = Number(fs.readFileSync(%[1]q, "utf8")); fs.appendFileSync(%[1]q + ".read", "."); return ms; } catch { return real(); } };
 const { servePorts } = await import("./listeners.ts");
 const { relayCDP } = await import("./cdprelay.ts");
 servePorts(process.env.SB_RUNNER_PORTS);
 console.log("on");
-await relayCDP(%q, %d, ["127.0.0.1"]);`, sock, port), "SB_RUNNER_PORTS="+filepath.Join(dir, "ports.sock"))
+await relayCDP(%[2]q, %[3]d, ["127.0.0.1"]);`, clock, sock, port), "SB_RUNNER_PORTS="+filepath.Join(dir, "ports.sock"))
 	ask := func(c net.Conn) error {
 		_ = c.SetDeadline(time.Now().Add(10 * time.Second))
 		if _, err := io.WriteString(c, "GET /json/version"); err != nil {
@@ -374,17 +401,22 @@ await relayCDP(%q, %d, ["127.0.0.1"]);`, sock, port), "SB_RUNNER_PORTS="+filepat
 	if n, err := live.Read(make([]byte, 1)); err != io.EOF {
 		t.Fatalf("a relayed connection after the restart: %d, %v (want its end)", n, err)
 	}
+	stopped := time.Now().UnixMilli()
+	setClock(stopped)
 	early := dial()
 	defer early.Close()
-	time.Sleep(1500 * time.Millisecond)
+	clockRead(2)
+	setClock(stopped + 1500)
 	// (the server that comes back removes the old socket before it makes its own: a connection
 	// that has waited longer than a gone socket is waited for may see it gone for a moment)
 	_ = os.Remove(sock)
-	time.Sleep(500 * time.Millisecond)
+	_ = os.Remove(clock + ".read")
+	clockRead(2) // (the first may be of an attempt from before)
 	ln = serve()
 	if err := ask(early); err != nil {
 		t.Fatalf("a connection made while it restarted: %v", err)
 	}
+	_ = os.Remove(clock)
 	// switched off: the socket goes; a connection isn't kept waiting, and the port closes
 	ln.Close()
 	for len(held) > 0 {
@@ -392,10 +424,9 @@ await relayCDP(%q, %d, ["127.0.0.1"]);`, sock, port), "SB_RUNNER_PORTS="+filepat
 	}
 	gone := dial()
 	defer gone.Close()
-	start := time.Now()
-	_ = gone.SetReadDeadline(time.Now().Add(10 * time.Second))
-	if _, err := gone.Read(make([]byte, 1)); err == nil || time.Since(start) > 3*time.Second {
-		t.Fatalf("a connection after the socket went: %v after %s", err, time.Since(start))
+	_ = gone.SetReadDeadline(time.Now().Add(10 * time.Second)) // (a restart is waited for 20 s)
+	if _, err := gone.Read(make([]byte, 1)); err == nil || errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("a connection after the socket went: %v", err)
 	}
 	for end := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
 		c, err := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", port), time.Second)

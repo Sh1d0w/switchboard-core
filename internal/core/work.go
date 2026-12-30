@@ -1222,7 +1222,7 @@ func (e *Engine) MarkWorkSeen(projectID, chatID string, through map[string]int64
 }
 
 // workChanges: the events after which a card may read differently.
-var workChanges = map[string]bool{"status": true, "thread": true, "thread_deleted": true, "todo_update": true, "question": true, "answer": true,
+var workChanges = map[string]bool{"status": true, "thread": true, "thread_deleted": true, "todo_update": true, "question": true, "question_closed": true, "answer": true,
 	"approval": true, "approval_resolved": true, "agent_message": true, "media": true, "artifact": true, "artifacts_deleted": true, "pull_request": true,
 	"pr_status": true, "consult": true, "consult_ack": true, "error": true, "subagent_started": true, "timer": true,
 	"feed": true, "automation": true, "user_message": true, "run_started": true, "run_finished": true} // (these five: the Dashboard's rows and their order, worksummary.go)

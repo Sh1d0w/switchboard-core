@@ -110,6 +110,8 @@ their disk is freed **at once**.
 Done is **refused** (HTTP 409, with the reason and a list of unsaved files) when:
 
 - an agent in the tree is still working (stop it or wait), or
+- a chat in the tree has a question open to you and it's an agent or Switchboard (after a merge)
+  marking it done, not you: your own **Mark done** closes the question, or
 - a workspace holds unsaved work, or can't be checked.
 
 The app then shows what's unsaved, with **Keep it** (nothing changes; ask the agent to

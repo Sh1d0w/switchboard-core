@@ -363,6 +363,7 @@ internal/core TestHelpersBranchBase 0.1
 internal/core TestIdleChatOnOlderImageRestartsForItsNextMessage 1.4
 internal/core TestIdleConsultEnds 0.3
 internal/core TestIdleConsultWaitsForItsOwnConsult 0.4
+internal/core TestImageMarksOnDocker 2.4
 internal/core TestInitRepoPolicy 0.4
 internal/core TestInstructionsHoldTheRules 0.3
 internal/core TestInterjectCancelledRevertsGrantAndMentions 0.1
@@ -649,7 +650,6 @@ internal/core TestUnverifiedAtTurnEnd 0.1
 internal/core TestUsageReport 0.3
 internal/core TestUserDocumentGetsAPreview 0.1
 internal/core TestUserMessageMidTurnIsAnswered 0.1
-internal/core TestVMImageMarksOnDocker 1.2
 internal/core TestVaultExportAck 0.2
 internal/core TestVaultExportAndRotate 0.2
 internal/core TestVaultRotateRefusesWhileRotating 0.2

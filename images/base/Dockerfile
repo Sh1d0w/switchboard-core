@@ -5,6 +5,9 @@
 # Pinned by digest, so a rebuild starts from the same Node and Debian. To move on, change the
 # tag and the digest together (docker buildx imagetools inspect node:<tag>), to a release at
 # least 7 days old.
+#
+# Its build cache is Switchboard's to clean (Tidy, the hourly prune), found by the steps' marks:
+# every stage is named sbbase-… and starts with the SHELL below (as in images/vm; a test checks).
 ARG NODE=node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3bd4fd168c5cc2e384abcbb9d4
 
 # OpenCode, the agent harness, from its GitHub release (2.x isn't published to npm: npm's
@@ -13,7 +16,8 @@ ARG NODE=node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3
 # on others. Pinned to a release at least 7 days old, each CPU's archive checked against the
 # release's SHA256SUMS. (The slim image has no curl: Node's fetch downloads it.) To move on,
 # change OPENCODE and both sums together.
-FROM ${NODE} AS opencode
+FROM ${NODE} AS sbbase-opencode
+SHELL ["/usr/bin/env", "SBBASE_IMAGE=1", "/bin/sh", "-c"]
 ARG OPENCODE=2.6.6
 RUN case "$(uname -m)" in \
       x86_64) v=x64-baseline sum=66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e ;; \
@@ -35,7 +39,8 @@ RUN case "$(uname -m)" in \
 # checked against its tarball's SHA-256 (the tag v1.8.2 is commit 4979e04f5dca), the models
 # against theirs at a fixed revision of their repositories. To move on, change the version, the
 # revisions and the sums together.
-FROM ${NODE} AS whisper
+FROM ${NODE} AS sbbase-whisper
+SHELL ["/usr/bin/env", "SBBASE_IMAGE=1", "/bin/sh", "-c"]
 ARG WHISPER=1.8.2
 ARG WHISPER_SHA256=bcee25589bb8052d9e155369f6759a05729a2022d2a8085c1aa4345108523077
 RUN apt-get --error-on=any update \
@@ -53,7 +58,8 @@ RUN curl -fsSL -o /tmp/whisper.tgz "https://github.com/ggml-org/whisper.cpp/arch
  && cmake --build /build --target whisper-cli -j "$(nproc)" \
  && mkdir -p /out && install -m 0755 -s /build/bin/whisper-cli /out/whisper-cli \
  && /out/whisper-cli --help >/dev/null 2>&1
-FROM ${NODE} AS speech-models
+FROM ${NODE} AS sbbase-speech-models
+SHELL ["/usr/bin/env", "SBBASE_IMAGE=1", "/bin/sh", "-c"]
 ARG MODELS_REV=5359861c739e955e79d9a303bcbc70fb988958b1
 ARG VAD_REV=9ffd54a1e1ee413ddf265af9913beaf518d1639b
 RUN apt-get --error-on=any update && apt-get install -y --no-install-recommends ca-certificates curl && rm -rf /var/lib/apt/lists/*
@@ -71,7 +77,8 @@ RUN mkdir -p /out \
 # GitHub CLI (gh), the agents' pull-request tool, from its GitHub release: only the binary is
 # kept, like the opencode stage above. The pin is the newest stable release as of 2026-12-21
 # (user decision, waiving the 7-day rule above); to move on, change GH and both sums together.
-FROM ${NODE} AS gh
+FROM ${NODE} AS sbbase-gh
+SHELL ["/usr/bin/env", "SBBASE_IMAGE=1", "/bin/sh", "-c"]
 ARG GH=2.108.0
 ARG GH_SHA256_AMD64=09e70fd99387e52be0194131aafbac111d3404970ccc0a936f77654bba5f691e
 ARG GH_SHA256_ARM64=46bb1b078dc84ce817b6a14dc1eeb3e1d7c7e6c16f61a84b73ed8a2f4466df02
@@ -95,7 +102,8 @@ RUN case "$(uname -m)" in \
 # is the chat's, beside its container: this one only draws Switchboard's own pages, offline. To
 # move on, change the lock and these three together (Google publishes no sums: the lock's are ours,
 # its MD5s Google's).
-FROM ${NODE} AS render
+FROM ${NODE} AS sbbase-render
+SHELL ["/usr/bin/env", "SBBASE_IMAGE=1", "/bin/sh", "-c"]
 ARG RENDER_CHROME=159.0.8154.112
 ARG RENDER_SHA256_AMD64=698e182d4e1144476a76e1453057a7cd8b4a5532270ff8813942df620b02a802
 ARG RENDER_SHA256_ARM64=c9133d3f2ab193c266b6b5611e65d30813c8168896e15d00440df4030757bd00
@@ -110,7 +118,8 @@ RUN case "$(uname -m)" in \
  && unzip -q /tmp/render.zip -d /tmp/render && mkdir -p /out && mv "/tmp/render/chrome-headless-shell-$p" /out/render \
  && rm -rf /tmp/render /tmp/render.zip
 
-FROM ${NODE}
+FROM ${NODE} AS sbbase-image
+SHELL ["/usr/bin/env", "SBBASE_IMAGE=1", "/bin/sh", "-c"]
 LABEL org.opencontainers.image.title="switchboard-base" \
       org.opencontainers.image.description="The image every Switchboard chat starts from" \
       org.opencontainers.image.base.name="docker.io/library/node:24.22.3-trixie-slim"
@@ -205,19 +214,19 @@ RUN NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) 
  && python3 -m compileall -q "$site/pptx" \
  && python3 -I -c 'import pptx, pptx.chart.data, pptx.util, PIL, xlsxwriter, lxml, docx, pypdf; print("python-pptx", pptx.__version__)'
 
-COPY --from=opencode /out/opencode /usr/local/bin/opencode
+COPY --from=sbbase-opencode /out/opencode /usr/local/bin/opencode
 
 # Speech to text (the whisper stage above): the models in a layer of their own (765 MB, rarely
 # changed), then the program; the last line fails the build if it doesn't start here.
-COPY --from=speech-models /out/ /opt/whisper/models/
-COPY --from=whisper /out/whisper-cli /usr/local/bin/whisper-cli
+COPY --from=sbbase-speech-models /out/ /opt/whisper/models/
+COPY --from=sbbase-whisper /out/whisper-cli /usr/local/bin/whisper-cli
 RUN whisper-cli --help 2>&1 | grep -q -- '--vad-model' && ls -l /opt/whisper/models
 
-COPY --from=gh /out/gh /usr/local/bin/gh
+COPY --from=sbbase-gh /out/gh /usr/local/bin/gh
 
 # The renderer (the render stage), off PATH; the last line fails the build if a library it needs
 # is missing or it doesn't start.
-COPY --from=render /out/render /usr/lib/switchboard/render
+COPY --from=sbbase-render /out/render /usr/lib/switchboard/render
 RUN ! ldd /usr/lib/switchboard/render/chrome-headless-shell | grep 'not found' \
  && /usr/lib/switchboard/render/chrome-headless-shell --version
 
@@ -247,3 +256,6 @@ ENV NODE_USE_ENV_PROXY=1 \
 RUN test "$OPENCODE_DISABLE_MODELS_FETCH" = "1"
 
 WORKDIR /work
+
+# (the mark is this file's: a project's own build steps run under the usual shell)
+SHELL ["/bin/sh", "-c"]

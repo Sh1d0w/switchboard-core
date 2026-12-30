@@ -65,6 +65,7 @@ func newTestEngine(t *testing.T) *Engine {
 	}
 	// Cleanups run last-registered first: the engine's background work (chat starts after a
 	// wake, sweeps, titles…) ends before the store closes and the directory goes.
+	t.Cleanup(bootstrapPrunes.Wait) // (once Close ended the builds that start them)
 	t.Cleanup(e.Close)
 	allowTestRepos(t, e)
 	return e

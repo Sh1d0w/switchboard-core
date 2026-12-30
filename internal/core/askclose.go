@@ -3,8 +3,10 @@ package core
 // A question an agent asked with ask_user waits in the inbox until the user answers on its
 // card. When the user answers in a plain message instead, the agent closes it with
 // close_question (a coordinator may close its agents' questions too, once the user answered
-// one in the main chat), so it stops waiting in "Needs you" and the card says so. Questions
-// still open when their chat is stopped or marked done are closed by Switchboard.
+// one in the main chat), so it stops waiting in "Needs you" and the card says so. An open
+// question keeps its chat: Switchboard doesn't mark it done or file it away by itself, and
+// agents can't mark it done, until it's answered or closed. The user's own Stop and Done (and
+// a coordinator's stop) close what's still open. The card says who closed it (question_closed).
 
 import (
 	"encoding/json"
@@ -54,13 +56,16 @@ func (e *Engine) closeQuestion(t *store.Thread, id, reason string) (string, erro
 	} else if err != nil {
 		return "", err
 	}
-	e.Emit("", "", "inbox_resolved", map[string]string{"id": it.ID}, true)
-	e.workChanged(it.ProjectID, "answer")
+	by := closedByAgent
+	if owner != t {
+		by = closedByCoordinator
+	}
+	e.emitQuestionClosed(it, by, reason)
 	e.questionClosed.Store(t.ID, it.Answered) // (it read the reminder: questionsLeftOpen)
 	if owner != t {                           // the agent that asked is told (with its next messages; it doesn't start a turn)
 		why := ""
-		if r := strings.TrimSpace(reason); r != "" {
-			why = " (" + cut(r, 200) + ")"
+		if r := e.closeReason(it.ProjectID, reason); r != "" {
+			why = " (" + r + ")"
 		}
 		if e.st.PutMail(&store.Mail{ThreadID: owner.ID, FromThread: t.ID, Kind: store.NoteMail,
 			Body: fmt.Sprintf("[Switchboard] %s closed your question %s to the user%s: don't wait for its answer on the card.", e.agentLabel(t.ID), it.ID, why)}) == nil {
@@ -68,6 +73,7 @@ func (e *Engine) closeQuestion(t *store.Thread, id, reason string) (string, erro
 				ort.signal() // (ends its wait_for_messages now; a note starts no turn)
 			}
 		}
+		e.nothingAskedNow(owner.ID)
 	}
 	return "Closed question " + it.ID + "; its card now says it's no longer waiting for an answer.", nil
 }
@@ -77,16 +83,118 @@ func isRuleQuestion(it *store.InboxItem) bool {
 	return len(it.Ask) > 0 && json.Unmarshal(it.Ask, &ask) == nil && ask.Rule != ""
 }
 
-// closeOpenQuestions closes a chat's questions still waiting for the user (it was stopped or
-// marked done: no one waits for the answer any more). A memory tidy's questions about rules
-// stay: Switchboard applies their answer itself, after the tidy is done.
-func (e *Engine) closeOpenQuestions(threadID string) {
+// Who closed a question (question_closed's by).
+const (
+	closedByAgent       = "agent"       // the agent that asked withdrew it
+	closedByCoordinator = "coordinator" // an agent above it did
+	closedByStop        = "stopped"     // its chat was stopped
+	closedByDone        = "done"        // its chat was marked done
+	closedByEnd         = "ended"       // its consult agent ended
+)
+
+// closeReason: an agent's reason as one short line that can't pass for Switchboard's own, the
+// project's secrets masked.
+func (e *Engine) closeReason(projectID, reason string) string {
+	return unframed(agentFrames.Replace(cut(e.maskText(projectID, strings.Join(strings.Fields(reason), " ")), 200)))
+}
+
+// emitQuestionClosed tells the apps a question was closed without an answer: stored in its
+// chat, so its card says who closed it and why, and as the inbox item that's gone.
+func (e *Engine) emitQuestionClosed(it *store.InboxItem, by, reason string) {
+	p := map[string]string{"id": it.ID, "by": by}
+	if r := e.closeReason(it.ProjectID, reason); r != "" {
+		p["reason"] = r
+	}
+	e.Emit(it.ProjectID, it.ThreadID, "question_closed", p, false)
+	e.Emit("", "", "inbox_resolved", map[string]string{"id": it.ID}, true)
+}
+
+// closeOpenQuestions closes a chat's questions still waiting for the user (no one waits for
+// the answer any more; by: why). A memory tidy's questions about rules stay: Switchboard
+// applies their answer itself, after the tidy is done.
+func (e *Engine) closeOpenQuestions(threadID, by string) {
 	for _, it := range e.stoppableQuestions(threadID) {
 		if _, err := e.st.CloseQuestion(it.ID); err == nil {
-			e.Emit("", "", "inbox_resolved", map[string]string{"id": it.ID}, true)
-			e.workChanged(it.ProjectID, "answer")
+			e.emitQuestionClosed(&it, by, "")
 		}
 	}
+}
+
+// questionsHoldDone refuses to mark chats done while one of them has a question open to the
+// user: they'd find a dead card. Only their own Done closes it.
+func (e *Engine) questionsHoldDone(chats []*store.Thread) error {
+	for _, c := range chats {
+		if open := e.stoppableQuestions(c.ID); len(open) > 0 {
+			return &DoneRefusal{Reason: fmt.Sprintf("%s still has a question open to the user (%s): wait for the answer, or, if it no longer matters, close it first with switchboard_close_question.",
+				e.agentLabel(c.ID), questionLabel(&open[0]))}
+		}
+	}
+	return nil
+}
+
+// lockAsks keeps the chats from asking the user anything until the returned func is called.
+func (e *Engine) lockAsks(chats []*store.Thread) (unlock func()) { return e.lockChats("ask:", chats) }
+
+// askingAgain: a chat that asks the user something isn't finished: a Done waiting for its turn
+// to end, unless it's the user's, is taken back. The caller holds its ask lock.
+func (e *Engine) askingAgain(threadID string) {
+	if t, err := e.st.Thread(threadID); err == nil {
+		if r := doneRequestOf(t); r != nil && !r.closesQuestions() {
+			e.takeBackDone(t, r)
+		}
+	}
+}
+
+// takeBackDone drops a done request because its chat asks the user something, and says so to
+// the agent that made it (with its next messages).
+func (e *Engine) takeBackDone(t *store.Thread, r *doneRequest) {
+	if e.SetArchived(t.ID, false) != nil || r.By == "merged" { // (Switchboard's own: it comes back to it)
+		return
+	}
+	body := "You aren't marked done after all: you have a question open to the user. Mark yourself done again once that's answered or closed."
+	if r.By != t.ID {
+		body = e.agentLabel(t.ID) + " isn't marked done after all: it has a question open to the user. Mark it done again once that's answered or closed."
+	}
+	_ = e.st.PutMail(&store.Mail{ThreadID: r.By, FromThread: "", Kind: store.NoteMail, Body: "[Switchboard] " + body})
+}
+
+// nothingAskedNow: a waiting agent's question was closed for it, so no turn follows whose end
+// would file it away or mark it done, if that question was all that kept it.
+func (e *Engine) nothingAskedNow(threadID string) {
+	t, err := e.st.Thread(threadID)
+	if err != nil || working(t) || e.busy(t.ID) || len(e.stoppableQuestions(t.ID)) > 0 {
+		return
+	}
+	if n, _ := e.st.PendingMail(t.ID); n > 0 {
+		return
+	}
+	e.backToArchive(t, false, false)
+	e.finishHeld(t)
+}
+
+// finishHeld: t's question was closed, so it and the agents above it that only that question
+// kept after their merge are marked done now: no turn follows whose end would do it.
+func (e *Engine) finishHeld(t *store.Thread) {
+	var ids []string
+	for c, d := t, 0; d < 20; d++ { // (an agent above that was stopped stays stopped)
+		n, err := e.st.PendingMail(c.ID)
+		if err == nil && n == 0 && (c == t || !working(c) && c.Status != "stopped") && !e.busy(c.ID) && e.workMerged(c) {
+			ids = append(ids, c.ID)
+		}
+		p, err := e.st.Thread(c.ParentID)
+		if err != nil {
+			break
+		}
+		c = p
+	}
+	if len(ids) == 0 {
+		return
+	}
+	e.goBG(func() {
+		for _, id := range ids {
+			e.markMerged(id)
+		}
+	})
 }
 
 // stoppableQuestions: a chat's open questions that end with it (not those about rules).
