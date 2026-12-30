@@ -33,6 +33,7 @@ func (e *Engine) trackRunner(rt *threadRT, typ string, payload json.RawMessage) 
 		rt.cmds = nil
 		if typ == "run_started" {
 			rt.turnError, rt.heldError = "", nil
+			e.planStops.Delete(rt.id)
 		}
 		rt.mu.Unlock()
 	case "error":

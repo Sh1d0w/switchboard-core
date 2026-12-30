@@ -400,6 +400,9 @@ func (e *Engine) StartMemoryTidy(projectID, trigger string) (*store.Thread, erro
 	if model == "" {
 		return nil, ErrNoTidyModel
 	}
+	if trigger != "manual" && e.planAutomationRefused(model) {
+		return nil, ErrNoTidyModel
+	}
 	l := e.lock("tidy-start:" + projectID)
 	l.Lock()
 	defer l.Unlock()

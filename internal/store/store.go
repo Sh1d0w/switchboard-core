@@ -347,6 +347,9 @@ ALTER TABLE op_proposals ADD COLUMN chat TEXT NOT NULL DEFAULT ''`, ""},
 	{opFollowsTable, opFollowsIndex},
 	// files the user sends Operator
 	{`ALTER TABLE op_queue ADD COLUMN attachments TEXT NOT NULL DEFAULT ''`, ""},
+	// the ChatGPT plan's sign-in, but for its access token, the provider's key (chatgptplan.go)
+	{`ALTER TABLE providers ADD COLUMN credential TEXT NOT NULL DEFAULT ''`, ""},
+	{`CREATE UNIQUE INDEX providers_one_chatgpt_plan ON providers(kind) WHERE kind='chatgpt-plan'`, ""},
 }
 
 type Store struct {
@@ -631,6 +634,8 @@ type Provider struct {
 	KeySet int64 `json:"key_set"`
 	// Expires: when the key runs out (ms), for a kind whose keys do (keyLife); absent otherwise
 	Expires int64 `json:"expires,omitempty"`
+	// ChatGPTPlan: the account and state of a ChatGPT plan (the engine fills it; nil otherwise)
+	ChatGPTPlan *ChatGPTPlan `json:"chatgpt_plan,omitempty"`
 }
 
 // keyLife is how long a kind's keys last (ms): a Claude subscription's `claude setup-token`
@@ -750,6 +755,9 @@ func (s *Store) CreateProvider(name, kind, baseURL, key string) (*Provider, erro
 		return nil, &ErrNameTaken{name}
 	}
 	p := &Provider{ID: NewID("pv_"), Name: name, Kind: kind, BaseURL: strings.TrimRight(baseURL, "/"), APIKey: key, Created: now()}
+	if kind == ChatGPTPlanKind {
+		p.ID = ChatGPTPlanID
+	}
 	p.KeySet = p.Created
 	_, err := s.db.Exec(`INSERT INTO providers(id,name,kind,base_url,api_key,created,key_set) VALUES(?,?,?,?,?,?,?)`, p.ID, p.Name, p.Kind, p.BaseURL, s.seal("providers.api_key", p.APIKey), p.Created, p.KeySet)
 	p.HasKey = key != ""

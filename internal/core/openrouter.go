@@ -593,6 +593,9 @@ func exchangeOpenRouterCode(ctx context.Context, code, verifier string) (string,
 // would otherwise look fine until the first chat) is asked whether it takes the key. Only
 // a refusal counts: an unreachable vendor isn't the key's fault.
 func CheckProviderKey(ctx context.Context, pv *store.Provider, key string) error {
+	if pv.Kind == KindChatGPTPlan {
+		return errors.New("a ChatGPT plan has no key to replace: reconnect it by signing in again")
+	}
 	if err := AtVendor(pv); err != nil {
 		return err
 	}

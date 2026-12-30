@@ -90,6 +90,17 @@ func parseRequest(kind, suffix string, body []byte) (*modelRequest, error) {
 			}
 		}
 	}
+	if kind == KindOpenAI { // (OpenCode sends none there: an agent could, to hide a tool the project refuses)
+		var items []struct {
+			Type  string           `json:"type"`
+			Tools []map[string]any `json:"tools"`
+		}
+		if bytes.Contains(messages, []byte("additional_tools")) && json.Unmarshal(messages, &items) == nil {
+			for _, it := range items {
+				r.Tools = append(r.Tools, it.Tools...)
+			}
+		}
+	}
 	ask, lead := compactionPrompt(messages)
 	r.Compaction = len(r.Tools) == 0 && (ask || lead)
 	r.CompactAsk = len(r.Tools) > 0 && ask

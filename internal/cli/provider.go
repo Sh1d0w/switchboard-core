@@ -113,7 +113,16 @@ func providerCmd(args []string) error {
 		if err := need(args, 2, "provider rm <id>"); err != nil {
 			return err
 		}
-		return call("DELETE", "/providers/"+args[1], nil, nil)
+		var r struct {
+			Warning string `json:"warning"` // (a ChatGPT plan OpenAI didn't confirm ending)
+		}
+		if err := call("DELETE", "/providers/"+args[1], nil, &r); err != nil {
+			return err
+		}
+		if r.Warning != "" {
+			fmt.Fprintln(cmdOut, r.Warning)
+		}
+		return nil
 	case "enable": // the catalog models an OpenRouter provider offers as models
 		if err := need(args, 2, "provider enable <id> <model>..."); err != nil {
 			return err

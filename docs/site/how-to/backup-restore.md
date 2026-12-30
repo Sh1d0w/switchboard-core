@@ -12,7 +12,7 @@ control plane, and a backup keeps it. That means:
 
 - projects and their settings, chats and transcripts, project memory and skills, artifacts
   and attachments;
-- provider keys and secrets, and Git connections;
+- provider keys and secrets, and Git connections (a [ChatGPT sign-in](chatgpt-plan.md) is left out: sign in again after a restore);
 - every chat's published branch and the branches nobody pushed yet, in the shared
   repositories;
 - automations and machine enrolments.

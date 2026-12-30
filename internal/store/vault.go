@@ -149,7 +149,7 @@ func (s *Store) UseVaultKey(key []byte) error {
 	return nil
 }
 
-var sealedColumns = []struct{ table, col string }{{"providers", "api_key"}, {"secrets", "value"}, {"connections", "secret"},
+var sealedColumns = []struct{ table, col string }{{"providers", "api_key"}, {"providers", "credential"}, {"secrets", "value"}, {"connections", "secret"},
 	{"mcp_servers", "client"}, {"mcp_servers", "credential"}, {"machines", "token_pending"}}
 
 func (s *Store) sealColumn(table, col string) (int, error) {

@@ -268,10 +268,11 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			case "run_started", "run_finished", "error", "tool_progress":
 				ev.Payload = e.trackRunner(rt, ev.Type, ev.Payload)
 			}
-			if ev.Type == "error" && agentError(ev.Payload) && rt.isBusy() && e.modelFailedFresh(t.ID) && !isConsult(t) && !e.isTidy(t) {
+			if ev.Type == "error" && agentError(ev.Payload) && rt.isBusy() && (e.planStopOfChat(t.ID) != nil || e.modelFailedFresh(t.ID) && !isConsult(t) && !e.isTidy(t)) {
 				// the runner's "agent error" for a model that couldn't be reached: held back, as
 				// the chat's wait says it once (modelwait.go); shown after all should it not wait.
-				// Its other errors ("branch not published") show as they come.
+				// Its other errors ("branch not published") show as they come. The same for a
+				// request the ChatGPT plan refused, whose own row comes at the turn's end (planstop.go).
 				rt.mu.Lock()
 				held := rt.heldError == nil
 				if held {
@@ -308,6 +309,9 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				held := rt.heldError
 				rt.heldError = nil
 				rt.mu.Unlock()
+				if stop := e.takePlanStop(t.ID); stop != nil { // (OpenCode ends a refused compaction without an error)
+					held = json.RawMessage(jsonString(stop))
+				}
 				if held != nil { // (a compaction doesn't wait for its model: its error shows)
 					e.Emit(t.ProjectID, t.ID, "error", held, false)
 				}
@@ -391,6 +395,10 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				e.releaseHeld(t.ID) // (what it told its coordinator mid-turn starts the coordinator's turn now)
 				cur, err := thread()
 				parked := err == nil && after == "" && cur.Status == "running" && failed && e.parkForModel(cur)
+				if stop := e.takePlanStop(t.ID); stop != nil && failed && !parked {
+					e.Emit(t.ProjectID, t.ID, "error", stop, false)
+					turnError, held = stop.Message, nil
+				}
 				if !parked && held != nil { // (it doesn't wait after all: its error shows as it came)
 					e.Emit(t.ProjectID, t.ID, "error", held, false)
 				}

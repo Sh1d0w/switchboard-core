@@ -1,6 +1,10 @@
 package llm
 
-import "testing"
+import (
+	"encoding/json"
+	"reflect"
+	"testing"
+)
 
 func TestShape(t *testing.T) {
 	for _, c := range []struct {
@@ -74,5 +78,28 @@ func TestShape(t *testing.T) {
 	}
 	if _, err := Shape(KindAnthropic, "/messages", []byte(`[1]`), true, "high", ""); err == nil {
 		t.Error("a body that isn't an object was shaped")
+	}
+}
+
+func TestShapeChatGPTPlan(t *testing.T) {
+	for _, c := range []struct{ name, in, want string }{
+		{"a step", `{"model":"m","stream":true,"store":true,"max_output_tokens":9,"temperature":1,"metadata":{},"input":[{"role":"system","content":"s"},{"type":"reasoning","encrypted_content":"x"},{"role":"user","content":"u"}],"tools":[{"type":"function","name":"bash"},{"type":"web_search"},{"type":"custom","name":"patch"}],"reasoning":{"effort":"low","summary":"auto"}}`,
+			`{"model":"m","stream":true,"store":false,"input":[{"type":"additional_tools","role":"developer","tools":[{"type":"function","name":"bash"},{"type":"custom","name":"patch"}]},{"role":"developer","content":"s"},{"type":"reasoning","encrypted_content":"x"},{"role":"user","content":"u"}],"tools":[{"type":"web_search"}],"reasoning":{"summary":"auto","effort":"high"}}`},
+		{"text as input", `{"model":"m","stream":true,"input":"hello"}`,
+			`{"model":"m","stream":true,"input":[{"content":"hello","role":"user"}],"reasoning":{"effort":"high"},"store":false}`},
+	} {
+		got, err := ShapeChatGPTPlan([]byte(c.in), true, "high")
+		if err != nil {
+			t.Fatalf("%s: %v", c.name, err)
+		}
+		var g, w any
+		if json.Unmarshal(got, &g) != nil || json.Unmarshal([]byte(c.want), &w) != nil || !reflect.DeepEqual(g, w) {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, got, c.want)
+		}
+	}
+	for _, in := range []string{`{"model":"m","input":[]}`, `{"model":"m","stream":false,"input":[]}`, `{"stream":true,"previous_response_id":"r","input":[]}`, `{"stream":true,"input":7}`, `{"stream":true}`, `[]`} {
+		if _, err := ShapeChatGPTPlan([]byte(in), true, ""); err == nil {
+			t.Errorf("%s was taken", in)
+		}
 	}
 }

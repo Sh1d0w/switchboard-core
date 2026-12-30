@@ -41,8 +41,8 @@ func clientFor(ctx context.Context) *http.Client {
 }
 
 func providerRequest(ctx context.Context, pv *store.Provider, method, path string, body any) ([]byte, error) {
-	if pv.Kind == KindClaudeSub { // (its token answers agents only, through the gateway: claudesub.go)
-		return nil, errClaudeSubOwnCalls
+	if err := ownCallsRefused(pv.Kind); err != nil {
+		return nil, err
 	}
 	var rd io.Reader
 	if body != nil {
@@ -105,14 +105,23 @@ func (e *Engine) ProviderModels(providerID string) []store.Model {
 	return ms
 }
 
-// DeleteProvider removes a provider and its models; every app hears of it.
-func (e *Engine) DeleteProvider(id string) error {
-	if err := e.st.DeleteProvider(id); err != nil {
-		return err
+// DeleteProvider removes a provider and its models; every app hears of it. A ChatGPT plan is
+// signed out at OpenAI first: warning says when OpenAI didn't confirm that.
+func (e *Engine) DeleteProvider(id string) (warning string, err error) {
+	if kind, _ := e.st.ProviderKind(id); kind == KindChatGPTPlan {
+		confirmed, err := e.disconnectPlan(id)
+		if err != nil {
+			return "", err
+		}
+		if !confirmed {
+			warning = "Removed from this server, but OpenAI didn't confirm that the sign-in ended. Disconnect Switchboard in ChatGPT's settings to be sure."
+		}
+	} else if err := e.st.DeleteProvider(id); err != nil {
+		return "", err
 	}
 	e.lists.forget(id)
 	e.modelsChanged(id)
-	return nil
+	return warning, nil
 }
 
 // AddProvider saves a new provider; every app hears of it, whether or not its models can be
@@ -133,7 +142,7 @@ func (e *Engine) RefreshModels(ctx context.Context, providerID string) ([]store.
 		return nil, err
 	}
 	e.lists.due(pv.ID) // (asked now: opening a list of models doesn't ask again right after)
-	names, caps, err := listModels(ctx, pv)
+	names, caps, err := e.listModels(ctx, pv)
 	if err != nil {
 		return nil, err
 	}
@@ -185,8 +194,8 @@ func (e *Engine) testModel(ctx context.Context, m *store.Model) error {
 	if err != nil {
 		return err
 	}
-	if pv.Kind == KindClaudeSub {
-		return errClaudeSubOwnCalls
+	if err := ownCallsRefused(pv.Kind); err != nil {
+		return err
 	}
 	if pv.Kind != "" && pv.Kind != KindCompatible {
 		ans, _, err := complete(ctx, pv, m.Name, "Answer with one word.", "Say OK.") // (a test, not a chat's: not metered)

@@ -54,6 +54,7 @@ file against its manifest. It restores nothing.
 | Left out | Why |
 |---|---|
 | `vault.key` | The key that opens the database's sealed credentials is **not** in the backup: a destination (often off-machine) holding it would hand over every secret with the archive. Keep it offline — **Settings → Security → Export vault key** downloads a `.sbvk` file (Owner, confirm); a restore matches the archive's key id against it. Archives from before the key left them carry their own copy. |
+| A ChatGPT plan's sign-in | OpenAI wants its tokens kept on the user's own server. Sign in again after a restore; the provider and its settings are there. |
 | `threads/` (chat workspaces and homes) | Scratch space. Committed work is in the shared repositories. **Work a running chat hasn't committed is not in a backup.** |
 | `projects/<id>/upstream` | A copy of the Git host's repository. It's cloned again when needed. |
 | `projects/<id>/stage` | Push staging. Pending push approvals are denied on restore, so ask again. |

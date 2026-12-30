@@ -54,7 +54,7 @@ func TestModelListChangesAreHeard(t *testing.T) {
 	if ms, err := e.RefreshModels(context.Background(), pv.ID); err != nil || len(ms) != 1 || modelsEvents(sub.C, pv.ID) != 1 {
 		t.Errorf("a refresh: %v %v", ms, err)
 	}
-	if err := e.DeleteProvider(pv.ID); err != nil || modelsEvents(sub.C, pv.ID) != 1 {
+	if _, err := e.DeleteProvider(pv.ID); err != nil || modelsEvents(sub.C, pv.ID) != 1 {
 		t.Errorf("a provider removed: %v, or not heard", err)
 	}
 	// a listing that ends after its provider went leaves no models behind
@@ -134,7 +134,7 @@ func TestFreshenModels(t *testing.T) {
 
 	// a provider removed while it was listed leaves no models
 	body.Store(`{"data":[{"id":"gpt-7"}]}`)
-	if err := e.DeleteProvider(pv.ID); err != nil {
+	if _, err := e.DeleteProvider(pv.ID); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.freshenProvider(*pv); !errors.Is(err, store.ErrNotFound) || len(names()) != 0 {

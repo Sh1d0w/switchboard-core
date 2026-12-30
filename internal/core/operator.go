@@ -172,8 +172,8 @@ func (e *Engine) SetOperatorSettings(p OperatorSettingsPatch) (OperatorSettings,
 			if m.Caps.Tools != nil && !*m.Caps.Tools {
 				return OperatorSettings{}, fmt.Errorf("%s can't call tools, and Operator works only through them: choose another model", m.Name)
 			}
-			if isClaudeSub(e.st, id) {
-				return OperatorSettings{}, errClaudeSubOperator
+			if err := operatorRefused(modelKind(e.st, id)); err != nil {
+				return OperatorSettings{}, err
 			}
 		}
 	}
@@ -281,8 +281,8 @@ func (e *Engine) opModel() (*store.Model, *store.Provider, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("the provider of Operator's model (%s) is gone: choose another model in Settings → Operator", id)
 	}
-	if pv.Kind == KindClaudeSub { // (one set before the check, or a provider's kind changed under it)
-		return nil, nil, errClaudeSubOperator
+	if err := operatorRefused(pv.Kind); err != nil { // (one set before the check, or a provider's kind changed under it)
+		return nil, nil, err
 	}
 	return m, pv, nil
 }

@@ -70,7 +70,7 @@ func (e *Engine) FreshenModels() {
 func (e *Engine) freshenProvider(pv store.Provider) error {
 	ctx, cancel := context.WithTimeout(e.bgCtx, relistTimeout)
 	defer cancel()
-	names, caps, err := listModels(ctx, &pv)
+	names, caps, err := e.listModels(ctx, &pv)
 	if err != nil {
 		return err
 	}

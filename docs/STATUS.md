@@ -252,7 +252,10 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
   Checked against a mock of Anthropic's API only. Anthropic's Claude Code legal page
   (https://code.claude.com/docs/en/legal-and-compliance) says third parties may not store or intermediate plan tokens
   or route requests through them, which the server's gateway does: the how-to says so as a
-  warning, and the risk to the account is the owner's. ChatGPT sign-in is not built.
+  warning, and the risk to the account is the owner's.
+- A ChatGPT plan (`chatgpt-plan`, MODEL-012) is connected with OpenAI's Sign in with ChatGPT.
+  The server holds and renews the tokens; the gateway signs and reshapes the chats' requests.
+  Checked against a stand-in only (`internal/chatgptstandin`), never a real account.
 
 ## Model fallback
 
@@ -566,8 +569,8 @@ Worth knowing:
   simulated second machine on the same computer (`SMOKE_MACHINE=1 scripts/smoke.sh`: every
   check passes with all chats placed there), not yet across two real hosts on a tailnet.
 - Android.
-- Not planned: running chats on a ChatGPT subscription (Codex sign-in). A Claude subscription
-  is supported since 2026-12-13 (MODEL-011), with its token kept out of agents' containers.
+- A ChatGPT plan's sign-in, renewal, limits and requests over 1 MiB haven't been run with a real
+  account (MODEL-012).
 - Old project and base images are removed after a newer build; chat history (events) is kept.
 - Provider keys, project secrets and Git connection secrets are encrypted in SQLite with a
   key in `vault.key` beside it (a copy of the database alone reveals none of them). Backups
