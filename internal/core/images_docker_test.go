@@ -42,9 +42,10 @@ func TestBootstrapBuildFailsOnAptErrors(t *testing.T) {
 	})
 	// (no apt-get update: a package that isn't there fails the same without lists, and a mirror's bad moment can't fail the test)
 	script := "apt-get install -y --no-install-recommends no-such-package-sb && rm -rf /var/lib/apt/lists/*\necho went on"
-	_, err := b.Project(context.Background(), ImageRequest{ProjectID: pid, Bootstrap: script}, func(string) {})
+	var out strings.Builder
+	_, err := b.Project(context.Background(), ImageRequest{ProjectID: pid, Bootstrap: script}, func(l string) { out.WriteString(l + "\n") })
 	if err == nil || !strings.Contains(err.Error(), "Unable to locate package no-such-package-sb") || !strings.Contains(err.Error(), "&&") {
-		t.Fatalf("a failed install built: %v", err)
+		t.Fatalf("a failed install built, or failed another way: %v\n%s", err, out.String())
 	}
 	// a script that handles apt's errors itself says so, and builds
 	handled := "# " + aptErrorsHandled + "\napt-get install -y no-such-package-sb || echo 'falling back'"
