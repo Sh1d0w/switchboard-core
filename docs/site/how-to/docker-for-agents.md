@@ -430,7 +430,8 @@ docker run --rm debian:trixie-slim apt-get --error-on=any update
   `sudo systemctl restart docker`, which stops running containers unless live-restore is on.
 - **Only the second fails with "Unable to connect":** a firewall or proxy stands between Docker's
   containers and the internet.
+- **Both work:** it was a passing fault.
 
 Then choose **Set up again**.
 
-<!-- source: internal/chatvm (manager.go, capability.go, image.go, launch_linux.go, units.go, compose.go, engine_linux.go); internal/core/resources.go; internal/machine/resources.go -->
+<!-- source: internal/chatvm (manager.go, capability.go, image.go, launch_linux.go, units.go, compose.go, engine_linux.go); internal/sidecar/buildlog.go; internal/core/resources.go; internal/machine/resources.go -->
