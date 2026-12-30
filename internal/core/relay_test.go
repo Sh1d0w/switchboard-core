@@ -244,6 +244,7 @@ func TestOwnWordsMarkedAmongRelays(t *testing.T) {
 // note. With neither, a coordinator started a second agent for work already under way.
 func TestRelayedConsultIsNamedInTheNextTurn(t *testing.T) {
 	e, opus, lead, agent := consultSetup(t)
+	e.consultSeams = &consultSeams{start: func(string) {}} // (no container here: a real start would fail and end the consult mid-test)
 	_ = e.st.SetThreadStatus(lead.ID, "stopped")
 	ask := "look into the flaky test with @Claude Opus 5.5 " + strings.Repeat("y", maxRelay) // (longer than a copy may be: the line survives the cut)
 	if err := e.PostUserMessageWith(agent.ID, ask, store.Grant{}, nil, []Mention{{ModelID: opus, Text: "@Claude Opus 5.5"}}); err != nil {

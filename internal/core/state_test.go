@@ -317,7 +317,7 @@ func TestStateBlockConsults(t *testing.T) {
 	stage := stateConsultFor(t, e, asker, stageReviewer, "Review the fix", "agent")
 	past := stateConsultFor(t, e, asker, "consult", "PASTCAP", "agent")
 	got = row()
-	if !strings.Contains(got, stage.ID+" (reviewer) [m] is working on: Review the fix; +1 more consult agents at work") || strings.Contains(got, "PASTCAP") {
+	if !strings.Contains(got, stage.ID+" (reviewer) [m] is working on: Review the fix; +1 more of its consult agents at work") || strings.Contains(got, "PASTCAP") {
 		t.Errorf("past the cap: %q", got)
 	}
 

@@ -79,13 +79,18 @@ func (e *Engine) activeAgents(projectID string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	return e.activeAmong(threads), nil
+}
+
+// activeAmong is activeAgents over the project's chats, already read.
+func (e *Engine) activeAmong(threads []store.Thread) int {
 	n := 0
 	for _, x := range threads {
 		if x.Kind == "sub" && x.Consult == "" && (x.Status == "running" || x.Status == "starting" || e.ModelWaitOf(x.ID) != nil) && e.endingTurnAs(x.ID) == "" { // (consult agents don't count: D11, consult.go; one waiting for its model does: modelwait.go)
 			n++
 		}
 	}
-	return n, nil
+	return n
 }
 
 // endingTurnAs: the status a chat reported its way to during the turn it's still in (done, or
@@ -167,10 +172,11 @@ func (e *Engine) stateNote(t *store.Thread) (string, error) {
 	b.WriteString("[Switchboard] Project state now, from Switchboard's records (it replaces earlier state notes; trust it over your memory).\n")
 
 	// slots: the same count the limit refuses by
-	active, err := e.activeAgents(t.ProjectID)
+	threads, err := e.st.Threads(t.ProjectID)
 	if err != nil {
 		return "", err
 	}
+	active := e.activeAmong(threads)
 	free := max(e.cfg.MaxActive-active, 0)
 	fmt.Fprintf(&b, "Agents at work in the project: %d of %d (%d free).\n", active, e.cfg.MaxActive, free)
 
@@ -225,7 +231,7 @@ func (e *Engine) stateNote(t *store.Thread) (string, error) {
 			timers[tms[i].ThreadID] = &tms[i]
 		}
 	}
-	consults, err := e.stateConsultsOf(t.ProjectID)
+	consults, err := e.stateConsultsOf(threads)
 	if err != nil {
 		return "", err
 	}
@@ -481,14 +487,10 @@ type stateConsult struct {
 	task string
 }
 
-// stateConsultsOf: the project's consult agents at work, by the chat that asked them. Not an
-// advisor's call (its asker waits for the answer), nor one that has reported: its asker has
-// the report.
-func (e *Engine) stateConsultsOf(projectID string) (map[string][]stateConsult, error) {
-	threads, err := e.st.Threads(projectID)
-	if err != nil {
-		return nil, err
-	}
+// stateConsultsOf: the consult agents at work among a project's chats, by the chat that asked
+// them. Not an advisor's call (its asker waits for the answer), nor one that has reported: its
+// asker has the report.
+func (e *Engine) stateConsultsOf(threads []store.Thread) (map[string][]stateConsult, error) {
 	out := map[string][]stateConsult{}
 	for _, c := range threads {
 		if !openConsult(&c) {
@@ -525,7 +527,7 @@ func (e *Engine) stateConsultPart(projectID string, cs []stateConsult) string {
 		parts = append(parts, s+" is working on: "+what)
 	}
 	if n := len(cs) - len(parts); n > 0 {
-		parts = append(parts, fmt.Sprintf("+%d more consult agents at work", n))
+		parts = append(parts, fmt.Sprintf("+%d more of its consult agents at work", n))
 	}
 	return strings.Join(parts, "; ")
 }
