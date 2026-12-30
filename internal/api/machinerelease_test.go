@@ -299,10 +299,11 @@ func TestMachineSaysWhyItsUpdateFailed(t *testing.T) {
 		t.Fatal(err)
 	}
 	since := p.outdated().Since
-	for said, want := range map[string]string{
-		"can't update\n/x/swbctl: no space left on device": "its last try failed: can't update /x/swbctl: no space left on device",
-		"": "",
+	for _, c := range [][2]string{
+		{"can't update\n/x/swbctl: no space left on device", "its last try failed: can't update /x/swbctl: no space left on device"},
+		{"", ""},
 	} {
+		said, want := c[0], c[1]
 		if w := p.helloFailed("an-older-runner", "1.0.0", said); w.Code != 409 {
 			t.Fatalf("hello: %d %s", w.Code, w.Body)
 		}

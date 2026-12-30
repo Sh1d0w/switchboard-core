@@ -1,6 +1,8 @@
 package machine
 
 import (
+	"archive/tar"
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -10,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -18,6 +21,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
@@ -227,7 +231,7 @@ func TestMachineCallsUnanswered(t *testing.T) {
 		"memory": func(ctx context.Context) error { return a.syncMemory(ctx, "pj_1234567890") },
 		"skills": func(ctx context.Context) error { return a.syncSkills(ctx, "pj_1234567890") },
 	} {
-		if err := call(t.Context()); !errors.Is(err, context.DeadlineExceeded) {
+		if err := call(t.Context()); !errors.Is(err, context.DeadlineExceeded) && (err == nil || !strings.Contains(err.Error(), "no answer for 100ms")) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
@@ -235,4 +239,61 @@ func TestMachineCallsUnanswered(t *testing.T) {
 	if err := a.update(t.Context()); err == nil || !strings.Contains(err.Error(), "no answer for 100ms") {
 		t.Errorf("update: %v", err)
 	}
+}
+
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// slowBody gives a tenth of b every 30 s, until ctx ends.
+type slowBody struct {
+	ctx  context.Context
+	b    []byte
+	step int
+}
+
+func (s *slowBody) Read(p []byte) (int, error) {
+	if len(s.b) == 0 {
+		return 0, io.EOF
+	}
+	select {
+	case <-s.ctx.Done():
+		return 0, s.ctx.Err()
+	case <-time.After(30 * time.Second):
+	}
+	n := copy(p[:min(len(p), s.step)], s.b)
+	s.b = s.b[n:]
+	return n, nil
+}
+
+func (s *slowBody) Close() error { return nil }
+
+// A slow answer that keeps coming is waited for, however long it takes (on a fake clock).
+func TestMachineSkillsSlowButMoving(t *testing.T) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	skill := "slow but whole"
+	if err := tw.WriteHeader(&tar.Header{Name: "a/SKILL.md", Mode: 0o644, Size: int64(len(skill))}); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(tw, skill)
+	if err := tw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		a := &Agent{Server: "https://box", Token: testTokOld, DataDir: dir, client: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r, Body: &slowBody{ctx: r.Context(), b: buf.Bytes(), step: buf.Len()/10 + 1}}, nil
+		})}}
+		start := time.Now()
+		if err := a.syncSkills(t.Context(), "pj_1234567890"); err != nil {
+			t.Fatalf("after %s: %v", time.Since(start), err)
+		}
+		if d := time.Since(start); d <= callMax {
+			t.Errorf("took %s: not past the limit this is about", d)
+		}
+		if b, _ := os.ReadFile(filepath.Join(a.skillsDir("pj_1234567890"), "a", "SKILL.md")); string(b) != skill {
+			t.Errorf("the skill is %q", b)
+		}
+	})
 }

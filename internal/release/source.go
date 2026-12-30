@@ -126,6 +126,10 @@ func (s *Source) get(ctx context.Context, u string) (io.ReadCloser, int64, error
 	}
 	resp, err := Do(s.HTTP, req, DownloadStall)
 	if err != nil {
+		var ue *url.Error
+		if errors.As(err, &ue) { // (its URL may be a redirect's, signed: not for a log)
+			err = ue.Err
+		}
 		return nil, 0, fmt.Errorf("downloading from %s: %v", hostOf(u), err)
 	}
 	if resp.StatusCode == http.StatusOK {

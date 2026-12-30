@@ -421,8 +421,8 @@ func (a *Agent) session(ctx context.Context) error {
 // rehelloEvery: how long a session runs before it says hello again (tests shorten it).
 var rehelloEvery = 24 * time.Hour
 
-// callMax bounds the short calls the main loop waits for: one that hangs would take the machine
-// offline for good, with nothing in its log.
+// callMax bounds the short calls the main loop waits for, and how long a get may go unanswered:
+// one that hangs would take the machine offline for good, with nothing in its log.
 var callMax = 2 * time.Minute
 
 // updateRetry: how long after a failed update the machine asks again (tests shorten it).
@@ -1118,6 +1118,7 @@ func (a *Agent) post(ctx context.Context, path string, in, out any) (int, []byte
 	return a.do(ctx, "POST", path, bytes.NewReader(b), out)
 }
 
+// get gives up on silence, not on a slow transfer (a project's skills can be large).
 func (a *Agent) get(ctx context.Context, path string, out any) (int, []byte, error) {
 	return a.do(ctx, "GET", path, nil, out)
 }
@@ -1129,7 +1130,12 @@ func (a *Agent) do(ctx context.Context, method, path string, body io.Reader, out
 	}
 	req.Header.Set("Authorization", "Bearer "+a.token())
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := a.client.Do(req)
+	var resp *http.Response
+	if method == "GET" {
+		resp, err = release.Do(a.client, req, callMax)
+	} else { // (its callers bound it)
+		resp, err = a.client.Do(req)
+	}
 	if err != nil {
 		return 0, nil, err
 	}

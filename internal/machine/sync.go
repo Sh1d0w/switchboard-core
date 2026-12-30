@@ -507,8 +507,6 @@ func (a *Agent) syncMemory(ctx context.Context, pid string) error {
 	if !validID(pid) {
 		return fmt.Errorf("bad project id")
 	}
-	ctx, cancel := context.WithTimeout(ctx, callMax)
-	defer cancel()
 	var files map[string]string
 	if _, _, err := a.get(ctx, "/machine/v1/p/"+pid+"/memory", &files); err != nil {
 		return err
@@ -546,8 +544,6 @@ func (a *Agent) syncSkills(ctx context.Context, pid string) error {
 	if !validID(pid) {
 		return fmt.Errorf("bad project id")
 	}
-	ctx, cancel := context.WithTimeout(ctx, callMax)
-	defer cancel()
 	status, body, err := a.get(ctx, "/machine/v1/p/"+pid+"/skills", nil)
 	if err != nil {
 		return err
