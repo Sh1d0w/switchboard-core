@@ -361,9 +361,6 @@ fi
 said "$TEXT"
 EOF
 }
-# dns_for_tailscale STEP: that move, where it's needed. DNS_TEXT is what came of it ("" when
-# there was nothing to do); it fails when the DNS was left as it was. A move that failed once is
-# tried again only by `setup-host.sh dns`: each try stops Tailscale.
 # dhcpcd_hook: systemd-resolved keeps one list of DNS servers per interface, and dhcpcd hands over
 # one per protocol (eth0.dhcp, eth0.ra): a router advert without DNS servers, minutes later,
 # would drop the ones DHCP gave. dhcpcd's hook merges them.
@@ -398,6 +395,9 @@ dhcpcd_repair() {
   until getent ahosts deb.debian.org >/dev/null 2>&1 || [ "$n" -ge 20 ]; do n=$((n + 1)); sleep 1; done
   DNS_TEXT="DNS servers from DHCP and router adverts are kept together now"
 }
+# dns_for_tailscale STEP: that move, where it's needed. DNS_TEXT is what came of it ("" when
+# there was nothing to do); it fails when the DNS was left as it was. A move that failed once is
+# tried again only by `setup-host.sh dns`: each try stops Tailscale.
 dns_for_tailscale() {
   DNS_TEXT="" n=0
   while systemctl is-active --quiet switchboard-dns && [ "$n" -lt 800 ]; do n=$((n + 1)); sleep 1; done # (an earlier run's)
@@ -432,11 +432,14 @@ user_systemd() {
   }
   user_bus
 }
+# can_root: as_root works without asking (the whole setup may ask, `kvm` alone has nobody to)
+can_root() { [ "$MODE" != kvm ] || [ "$(id -u)" = 0 ] || [ -n "$SUDO_PASS" ] || sudo -n true 2>/dev/null; }
 # user_bus: and its message bus, which starting the chats' VMs needs. A new Debian may have none,
 # and one installed since (Docker brings it) isn't running yet.
 user_bus() {
   if [ "$(id -u)" = 0 ] || [ -e "$XDG_RUNTIME_DIR/bus" ]; then return 0; fi
-  if command -v apt-get >/dev/null 2>&1 && ! dpkg-query -W -f='${Status}\n' dbus-user-session 2>/dev/null | grep -q 'ok installed'; then
+  if command -v apt-get >/dev/null 2>&1 && ! dpkg-query -W -f='${Status}\n' dbus-user-session 2>/dev/null | grep -q 'ok installed' && can_root; then
+    as_root true # (asks for the password here, not into /dev/null)
     apt_get install -y -qq dbus-user-session >/dev/null 2>&1 || true
   fi
   systemctl --user daemon-reload >/dev/null 2>&1 || true
@@ -451,8 +454,6 @@ SBCTL="$HOME/.local/bin/swbctl"
 vm_check() {
   if [ "$(id -u)" = 0 ]; then VC="$("$SBCTL" machine setup --kvm --check 2>/dev/null)" || VC=""
   else VC="$(systemd-run --user --quiet --collect --pipe --wait "$SBCTL" machine setup --kvm --check 2>/dev/null </dev/null)" || VC=""; fi
-  # (no answer that way: asked with this shell's groups)
-  [ -n "$VC" ] || VC="$("$SBCTL" machine setup --kvm --check 2>/dev/null)" || VC=""
   case "$VC" in ready|"fix "*|"none "*) return 0 ;; esac
   # (a swbctl from before --check)
   if [ -e "$DEVKVM" ]; then VC="fix this swbctl can't check it"; else VC="none no KVM: no /dev/kvm"; fi
@@ -467,8 +468,7 @@ docker_for_agents() {
   esac
   AGAIN="sudo $SBCTL machine setup --kvm"
   [ "$(id -u)" = 0 ] || AGAIN="$AGAIN --user $ME"
-  # (the whole setup asks for the password; `kvm` alone has nobody to ask)
-  if [ "$MODE" = kvm ] && [ "$(id -u)" != 0 ] && [ -z "$SUDO_PASS" ] && ! sudo -n true 2>/dev/null; then
+  if ! can_root; then
     step kvm skip "Not ready (${VC#fix }). Run on that computer: $AGAIN"; echo "@result docker=none"; return
   fi
   as_root true
