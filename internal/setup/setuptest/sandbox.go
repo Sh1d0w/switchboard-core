@@ -22,7 +22,7 @@ import (
 // Tools from the system the scripts may use (symlinked into the sandbox's bin).
 var Tools = []string{"sh", "awk", "cat", "cp", "mv", "rm", "mkdir", "chmod", "sed", "grep", "tr", "head", "tail",
 	"mktemp", "dirname", "basename", "id", "install", "sleep", "env", "sort", "wc", "touch", "ls", "true",
-	"false", "cut", "date", "printf", "readlink", "stat", "kill", "test", "[", "timeout", "sha256sum", "cmp", "setsid", "mkfifo"}
+	"false", "cut", "date", "ln", "printf", "readlink", "stat", "kill", "test", "[", "timeout", "sha256sum", "cmp", "setsid", "mkfifo"}
 
 // Sandbox is one test's world.
 type Sandbox struct {
@@ -284,7 +284,9 @@ if [ "$1" = -S ]; then
 fi
 exec "$@"
 `,
-	// systemctl: everything succeeds, except is-active and is-enabled, which say yes only for
+	// systemctl: the machine's service comes online unless SB_FAKE/offline; restarting the user's
+	// systemd makes SB_FAKE/kvm-after what the KVM check answers; SB_FAKE/no-user-systemd: it
+	// doesn't answer until it is started; everything succeeds, except is-active and is-enabled, which say yes only for
 	// a unit switched on (Switch "unit-switchboardd": an older server set up here)
 	"systemctl": `#!/bin/sh
 printf '%s\n' "$*" >> "$SB_FAKE/systemctl.log"
@@ -293,7 +295,21 @@ case " $* " in *" is-active "*|*" is-enabled "*)
   [ -f "$SB_FAKE/unit-${last%.service}" ] && exit 0
   exit 3 ;;
 esac
+case "$*" in "--user start switchboard-machine"|"restart user@"*)
+  [ -f "$SB_FAKE/offline" ] || { mkdir -p "$XDG_RUNTIME_DIR/sbm" && : > "$XDG_RUNTIME_DIR/sbm/online"; }
+  [ "$2" = start ] || [ ! -f "$SB_FAKE/kvm-after" ] || cp "$SB_FAKE/kvm-after" "$SB_FAKE/kvm-check" ;;
+"--user show-environment") [ ! -f "$SB_FAKE/no-user-systemd" ] || { echo "Failed to connect to user scope bus via local transport: Operation not permitted" >&2; exit 1; } ;;
+"start user@"*) rm -f "$SB_FAKE/no-user-systemd" ;;
+"--user list-units "*) cat "$SB_FAKE/user-units" 2>/dev/null ;;
+esac
 exit 0
+`,
+	// systemd-run --user … swbctl machine setup --kvm --check: SB_FAKE/kvm-check (none: no
+	// /dev/kvm); as root it runs the command
+	"systemd-run": `#!/bin/sh
+printf '%s\n' "$*" >> "$SB_FAKE/systemd-run.log"
+case "$*" in *" --kvm --check") cat "$SB_FAKE/kvm-check" 2>/dev/null || echo "none no KVM: no /dev/kvm"; exit 0 ;; esac
+exit 1
 `,
 	"loginctl": `#!/bin/sh
 printf '%s\n' "$*" >> "$SB_FAKE/loginctl.log"
@@ -337,8 +353,9 @@ case "$url" in
   https://download.docker.com/*) [ -f "$SB_FAKE/docker-repo-down" ] && exit 7; exit 0 ;; # (Docker's repository answers)
   https://tailscale.com/install.sh) name=ts-install.sh ;;
   */machine/install.sh) name=install-machine.sh ;;
-  */machine/v1/binary) name=swbctl ;;
-  */machine/v1/binary.sig) # (the installer asks without -f and reads the code: 404, none)
+  */machine/v1/binary\?arch=*) name=swbctl; printf '%s' "${w:+200}" ;;
+  */machine/v1/binary.sig\?arch=*) # (the installer asks without -f and reads the code: 404, none)
+    if [ -f "$SB_FAKE/refused" ] && grep -qF "$(cat "$SB_FAKE/refused")" "$SB_FAKE/curl-config"; then printf 401; exit 0; fi
     if [ -f "$SB_FAKE/serve/swbctl.sig" ]; then cp "$SB_FAKE/serve/swbctl.sig" "$out"; printf 200; else printf 404; fi
     exit 0 ;;
   *) exit 22 ;;

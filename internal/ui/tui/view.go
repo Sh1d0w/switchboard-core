@@ -621,7 +621,10 @@ func (m *model) failurePanel(w int) []string {
 		out = append(out, margin+m.st.fail.Render("✗ ")+m.st.bold.Render(head))
 		out = append(out, indent(m.wrap(f.Message, w-2, lipgloss.NewStyle().Foreground(m.st.p.text)), margin+"  ")...)
 	}
-	if f.Resumable && f.Command != "" {
+	if f.Resumable && f.Command == "" {
+		out = append(out, "")
+		out = append(out, indent(m.wrap("Nothing was removed. When you're ready, run the same command again to continue.", w, m.st.dim), margin)...)
+	} else if f.Resumable {
 		out = append(out, "")
 		out = append(out, indent(m.wrap("Nothing was removed. When you're ready, run the same command to continue:", w, m.st.dim), margin)...)
 		out = append(out, m.command(f.Command, w, margin)...)
@@ -827,13 +830,17 @@ func (m *model) summary() string {
 		} else {
 			fmt.Fprintf(&b, "%s %s\n", m.st.fail.Render("✗"), f.Message)
 		}
-		if f.Resumable && f.Command != "" {
+		if f.Resumable {
 			if f.Code != ui.ExitInterrupted {
 				b.WriteString("  Nothing was removed.")
 			} else {
 				b.WriteString(" ")
 			}
-			fmt.Fprintf(&b, " Run the same command again to continue:\n    %s\n", f.Command)
+			if f.Command == "" {
+				b.WriteString(" Run the same command again to continue.\n")
+			} else {
+				fmt.Fprintf(&b, " Run the same command again to continue:\n    %s\n", f.Command)
+			}
 		}
 	}
 	if m.r.NoColor {

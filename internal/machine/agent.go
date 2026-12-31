@@ -198,6 +198,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			return err
 		}
 	}
+	_ = os.Remove(filepath.Join(a.RunDir, onlineFile)) // (an earlier start's)
 	runnerDir, imagesDir, err := core.WriteAssets(filepath.Join(a.DataDir, "assets"))
 	if err != nil {
 		return err
@@ -380,6 +381,9 @@ func (a *Agent) session(ctx context.Context) error {
 		return fmt.Errorf("docker: %v", err)
 	}
 	a.reattach(ctx, running)
+	if err := os.WriteFile(filepath.Join(a.RunDir, onlineFile), []byte(hello.Name+"\n"), 0o600); err != nil {
+		log.Printf("the setup can't see that this machine is online: %v", err)
+	}
 	var acked []string
 	for ctx.Err() == nil {
 		served := a.served() // before listing containers: one that starts meanwhile isn't a death
@@ -417,6 +421,10 @@ func (a *Agent) session(ctx context.Context) error {
 	}
 	return nil
 }
+
+// onlineFile, in RunDir, is there once the control plane took this agent since it started
+// (install-machine.sh and setup-host.sh wait for it).
+const onlineFile = "online"
 
 // rehelloEvery: how long a session runs before it says hello again (tests shorten it).
 var rehelloEvery = 24 * time.Hour

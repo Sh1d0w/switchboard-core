@@ -66,8 +66,9 @@ func TestInstallMachineChecksTheBinary(t *testing.T) {
 	}{
 		// the manifest's entry for this CPU is the one compared: amd64's here, not arm64's
 		{name: "only the arm64 entry matches", version: "0.2.0", sig: "arm64", ok: false},
-		// pool machines are x86-64 for now: refused before anything is downloaded
-		{name: "an arm64 machine", version: "0.2.0", sig: "match", machine: "aarch64", ok: false},
+		{name: "an arm64 machine", version: "0.2.0", sig: "arm64", machine: "aarch64", ok: true, verified: true},
+		{name: "an arm64 machine, only the amd64 entry matches", version: "0.2.0", sig: "match", machine: "aarch64", ok: false},
+		{name: "another CPU", version: "0.2.0", sig: "match", machine: "riscv64", ok: false},
 		{name: "a matching signature", version: "0.2.0", sig: "match", ok: true, verified: true},
 		{name: "a mismatched binary", version: "0.2.0", sig: "other", ok: false},
 		{name: "a signature that doesn't verify", version: "0.2.0", sig: "match", verifyFail: true, ok: false, verified: true},
@@ -79,9 +80,7 @@ func TestInstallMachineChecksTheBinary(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			home := t.TempDir()
 			fakebin := t.TempDir()
-			for _, tool := range []string{"docker", "systemctl", "loginctl"} {
-				os.WriteFile(filepath.Join(fakebin, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755)
-			}
+			run := installerFakes(t, fakebin)
 			m := c.machine
 			if m == "" {
 				m = "x86_64"
@@ -97,11 +96,14 @@ func TestInstallMachineChecksTheBinary(t *testing.T) {
 			case "arm64":
 				sig = sigFor(bin, "arm64")
 			}
-			downloaded := false
+			downloaded, arch := false, map[string]string{"x86_64": "amd64", "aarch64": "arm64"}[m]
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer sbm_test" {
 					http.Error(w, "unknown machine", 401)
 					return
+				}
+				if got := r.URL.Query().Get("arch"); got != arch {
+					t.Errorf("%s asked for %q, want %q", r.URL.Path, got, arch)
 				}
 				switch r.URL.Path {
 				case "/machine/v1/binary":
@@ -119,7 +121,7 @@ func TestInstallMachineChecksTheBinary(t *testing.T) {
 			}))
 			defer srv.Close()
 			cmd := exec.Command("sh", script, srv.URL)
-			cmd.Env = []string{"HOME=" + home, "PATH=" + fakebin + ":/usr/bin:/bin", "SB_TOKEN=sbm_test"}
+			cmd.Env = []string{"HOME=" + home, "PATH=" + fakebin + ":/usr/bin:/bin", "SB_TOKEN=sbm_test", "XDG_RUNTIME_DIR=" + run}
 			if c.verifyFail {
 				cmd.Env = append(cmd.Env, "VERIFY_FAIL=1")
 			}
@@ -145,7 +147,7 @@ func TestInstallMachineChecksTheBinary(t *testing.T) {
 			if (verr == nil) != c.verified || (c.verified && !strings.Contains(string(v), "verify --update-sig")) {
 				t.Errorf("self-check ran: %v %q", verr, v)
 			}
-			if c.machine != "" && downloaded {
+			if arch == "" && downloaded {
 				t.Error("downloaded on a machine it refuses")
 			}
 			ents, _ := os.ReadDir(filepath.Join(home, ".local", "bin"))
@@ -155,5 +157,96 @@ func TestInstallMachineChecksTheBinary(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// installerFakes puts what the installer runs besides curl into bin, and returns the user's
+// runtime folder: starting the service there brings the machine online unless run/offline is
+// there, and a second of waiting takes no time.
+func installerFakes(t *testing.T, bin string) (run string) {
+	t.Helper()
+	run = t.TempDir()
+	for tool, body := range map[string]string{
+		"docker":   "exit 0",
+		"loginctl": "exit 0",
+		"sleep":    "exit 0",
+		"systemctl": `echo "$*" >> "$XDG_RUNTIME_DIR/systemctl.log"
+[ "$*" != "--user start switchboard-machine" ] || [ -e "$XDG_RUNTIME_DIR/offline" ] || { mkdir -p "$XDG_RUNTIME_DIR/sbm" && : > "$XDG_RUNTIME_DIR/sbm/online"; }`,
+		"journalctl": "echo 'the server is not reachable'",
+	} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return run
+}
+
+// Run again, the installer repairs a machine: it keeps the token the machine rotated to, over
+// the one the command was first given, and takes a new one when it gets one. It ends only once
+// the machine is online, and says apart that its token is refused.
+func TestInstallMachineAgain(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("the installer is for Linux")
+	}
+	home, bin := t.TempDir(), t.TempDir()
+	run := installerFakes(t, bin)
+	good, busy := "sbm_first", 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("Authorization") != "Bearer "+good:
+			http.Error(w, "unknown machine", 401)
+		case strings.HasSuffix(r.URL.Path, ".sig"):
+			http.NotFound(w, r)
+		case busy > 0: // (still downloading the release for this CPU)
+			busy--
+			w.Header().Set("Retry-After", "0")
+			http.Error(w, "in a moment", 503)
+		default:
+			w.Write([]byte("#!/bin/sh\necho dev\n"))
+		}
+	}))
+	defer srv.Close()
+	install := func(token string) (string, int) {
+		cmd := exec.Command("setsid", "-w", "sh", "assets/install-machine.sh", srv.URL) // (no terminal to ask on)
+		cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "XDG_RUNTIME_DIR=" + run, "SB_TOKEN=" + token}
+		out, _ := cmd.CombinedOutput()
+		return string(out), cmd.ProcessState.ExitCode()
+	}
+	conf := filepath.Join(home, ".config/switchboard-machine")
+	token := func() string {
+		b, _ := os.ReadFile(filepath.Join(conf, "token"))
+		return strings.TrimSpace(string(b))
+	}
+
+	if out, code := install(""); code != 4 || !strings.Contains(out, "token is needed") {
+		t.Fatalf("no token: exit %d: %s", code, out)
+	}
+	busy = 1
+	if out, code := install("sbm_first"); code != 0 || token() != "sbm_first" {
+		t.Fatalf("exit %d, token %q: %s", code, token(), out)
+	}
+	// the machine rotated it
+	good = "sbm_second"
+	if err := os.WriteFile(filepath.Join(conf, "token"), []byte(good+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, given := range []string{"sbm_first", ""} {
+		if out, code := install(given); code != 0 || token() != "sbm_second" {
+			t.Fatalf("again with %q: exit %d, token %q: %s", given, code, token(), out)
+		}
+	}
+	// removed on the server and added again
+	good = "sbm_third"
+	if out, code := install(""); code != 4 || !strings.Contains(out, "refuses this machine token") {
+		t.Fatalf("a refused token: exit %d: %s", code, out)
+	}
+	if out, code := install("sbm_third"); code != 0 || token() != "sbm_third" {
+		t.Fatalf("a new token: exit %d, token %q: %s", code, token(), out)
+	}
+	if err := os.WriteFile(filepath.Join(run, "offline"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := install(""); code != 1 || !strings.Contains(out, "the server is not reachable") || strings.Contains(out, "Done") {
+		t.Fatalf("never online: exit %d: %s", code, out)
 	}
 }

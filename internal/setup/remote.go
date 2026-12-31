@@ -207,7 +207,7 @@ func (s *SSH) Stop(ctx context.Context) error {
 	return command(ctx, s.Env, "ssh", sargs...).Run()
 }
 
-// Local runs the script on this computer (setup server --here --network …).
+// Local runs the script on this computer (setup machine --here, setup server --here --network …).
 type Local struct {
 	Home string
 	Env  []string
@@ -248,7 +248,11 @@ func (l *Local) Copy(ctx context.Context, files []File) error {
 
 func (l *Local) Run(ctx context.Context, args []string, stdin []byte, lines chan<- string) (int, string, error) {
 	cargs := append([]string{filepath.Join(l.dir(), "setup-host.sh")}, args...)
-	return runLines(ctx, command(ctx, l.Env, "sh", cargs...), stdin, lines)
+	cmd := command(ctx, l.Env, "sh", cargs...)
+	// a session of its own, as over SSH: sudo with a terminal it isn't in the foreground of would
+	// be stopped by it (and its remembered password runs out during a long sign-in)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL}
+	return runLines(ctx, cmd, stdin, lines)
 }
 
 // runLines runs cmd with stdin, sending its stdout line by line; lines is closed at the end.

@@ -2,7 +2,10 @@
 # Adds this computer to a Switchboard control plane's pool of machines: installs swbctl and
 # the machine service (`swbctl machine serve`, a user unit) that runs chats in Docker for it.
 #   curl -fsSL <server>/machine/install.sh | sh -s -- <server>
+# Run it again to repair it: it keeps the machine's token. It exits 4 when the server refuses the
+# token and there is no terminal to ask for another on.
 set -eu
+main() { # (all of it, so a download cut short runs nothing)
 SERVER="${1:?usage: sh install.sh <server-url>}"
 SERVER="${SERVER%/}"
 case "$SERVER" in *"
@@ -45,43 +48,70 @@ fetch() {
   else curl "$@"; fi
 }
 
-# ARCH names this CPU's release asset (swbctl-linux-<arch>, checked below). Pool machines are
-# x86-64 for now (as setup-host.sh; docs/site/how-to/add-machines.md).
+# ARCH names this CPU's release asset (swbctl-linux-<arch>, checked below)
 case "$(uname -s)/$(uname -m)" in
   Linux/x86_64) ARCH=amd64 ;;
   Linux/aarch64|Linux/arm64) ARCH=arm64 ;;
-  *) echo "Switchboard machines are Linux x86-64 for now (this is $(uname -s)/$(uname -m))." >&2; exit 1 ;;
+  *) echo "Switchboard machines are Linux on x86-64 or arm64 (this is $(uname -s)/$(uname -m))." >&2; exit 1 ;;
 esac
-[ "$ARCH" = amd64 ] || { echo "Switchboard machines are Linux x86-64 for now (this is $(uname -s)/$(uname -m))." >&2; exit 1; }
 command -v docker >/dev/null 2>&1 || { echo "Docker is required: https://docs.docker.com/engine/install/" >&2; exit 1; }
 docker info >/dev/null 2>&1 || { echo "$(id -un) can't use Docker: add it to the docker group (then log in again)." >&2; exit 1; }
 command -v systemctl >/dev/null 2>&1 || { echo "systemd is required to run the machine as a service." >&2; exit 1; }
 
-TOKEN="${SB_TOKEN:-}"
-if [ -z "$TOKEN" ]; then
-  printf "Machine token (from Switchboard: Settings > Machines > Add machine): " >/dev/tty
-  stty -echo </dev/tty; read -r TOKEN </dev/tty; stty echo </dev/tty; echo >/dev/tty
+# another user's runtime folder (su without the dash keeps it) hides this user's own systemd
+if [ "$(stat -c %u "${XDG_RUNTIME_DIR:-/nonexistent}" 2>/dev/null)" != "$(id -u)" ]; then
+  XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  export XDG_RUNTIME_DIR
+  unset DBUS_SESSION_BUS_ADDRESS
 fi
-case "$TOKEN" in sbm_*) ;; *) echo "That isn't a machine token (they start with sbm_)." >&2; exit 1 ;; esac
 
 BIN="$HOME/.local/bin"
 CONF="${XDG_CONFIG_HOME:-$HOME/.config}/switchboard-machine"
 UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/switchboard-machine.service"
 mkdir -p "$BIN" "$CONF" "$(dirname "$UNIT")"
 chmod 700 "$CONF"
+# KEPT: this machine's own token for this server. The one in the token file counts: the machine
+# rotates it there, so the env file's may be an older one, which never replaces it.
+KEPT="" OLD=""
+if grep -qxF "SB_SERVER=$SERVER" "$CONF/env" 2>/dev/null; then
+  KEPT="$(tr -d '[:space:]' < "$CONF/token" 2>/dev/null)" || KEPT=""
+  OLD="$(sed -n 's/^SB_TOKEN=//p' "$CONF/env")"
+fi
+TOKEN="${SB_TOKEN:-}"
+if [ -n "$KEPT" ] && { [ -z "$TOKEN" ] || [ "$TOKEN" = "$OLD" ]; }; then
+  TOKEN="$KEPT"
+  echo "Keeping this machine's token."
+fi
 echo "Downloading swbctl from $SERVER …"
 NEW="$(mktemp "$BIN/.swbctl.XXXXXX")"
 SIG="$(mktemp "$BIN/.swbctl.sig.XXXXXX")"
 trap 'rm -f "$NEW" "$SIG"' EXIT
 # (the token goes to curl on its stdin, as a config line: never on a command line)
 auth() { printf 'header = "Authorization: Bearer %s"\n' "$TOKEN"; }
-auth | fetch -fsSL -K - "$SERVER/machine/v1/binary" -o "$NEW"
-# its release's manifest and signature (swbctl.sig), when the control plane has them (404: none)
-CODE="$(auth | fetch -sSL -K - -w '%{http_code}' "$SERVER/machine/v1/binary.sig" -o "$SIG")" || CODE=000
-case "$CODE" in
-  200|404) ;;
-  *) echo "Couldn't ask $SERVER for the binary's signature (HTTP $CODE): not installed." >&2; exit 1 ;;
-esac
+# (retried: the server answers 503 while it downloads its release for another CPU than its own)
+RETRY="--retry 10 --retry-delay 5"
+while :; do
+  if [ -z "$TOKEN" ]; then
+    ( : >/dev/tty ) 2>/dev/null || { echo "The machine token is needed (SB_TOKEN, or a terminal to ask on)." >&2; exit 4; }
+    printf "Machine token (from Switchboard: Settings > Machines > Add machine): " >/dev/tty
+    stty -echo </dev/tty; read -r TOKEN </dev/tty; stty echo </dev/tty; echo >/dev/tty
+  fi
+  case "$TOKEN" in sbm_*) ;; *) echo "That isn't a machine token (they start with sbm_)." >&2; exit 1 ;; esac
+  # the release's manifest and signature (swbctl.sig), when the control plane has them (404: none)
+  # shellcheck disable=SC2086 # (RETRY: curl's retry flags, split on purpose)
+  CODE="$(auth | fetch -sSL $RETRY -K - -w '%{http_code}' "$SERVER/machine/v1/binary.sig?arch=$ARCH" -o "$SIG")" || CODE=000
+  case "$CODE" in
+    200|404) break ;;
+    401|403)
+      echo "$SERVER refuses this machine token (HTTP $CODE): was the machine removed? Add it again for a new one." >&2
+      ( : >/dev/tty ) 2>/dev/null || exit 4
+      TOKEN="" ;;
+    *) echo "Couldn't ask $SERVER for the binary's signature (HTTP $CODE): not installed." >&2; exit 1 ;;
+  esac
+done
+# shellcheck disable=SC2086
+GOT="$(auth | fetch -sSL $RETRY -K - -w '%{http_code}' "$SERVER/machine/v1/binary?arch=$ARCH" -o "$NEW")" || GOT=000
+[ "$GOT" = 200 ] || { echo "Couldn't download swbctl for $ARCH from $SERVER (HTTP $GOT): $(head -c 300 "$NEW" | tr -d '\000-\037')" >&2; exit 1; }
 # Integrity: the download must be the signed manifest's swbctl-linux-$ARCH (SHA-256 and size)
 # before it is run at all. The signature itself is checked below by the downloaded swbctl
 # (its release keys are built in), so this first install trusts the channel it came over (https
@@ -111,7 +141,10 @@ else
 fi
 mv "$NEW" "$BIN/swbctl"
 if [ "$CODE" = 200 ]; then chmod 644 "$SIG"; mv "$SIG" "$BIN/swbctl.sig"; else rm -f "$BIN/swbctl.sig"; fi
+[ "$TOKEN" = "$KEPT" ] || {
+  rm -f "$CONF/token.rotating" # (a rotation of the token before)
 ( umask 077; printf 'SB_SERVER=%s\nSB_TOKEN=%s\nSB_TOKEN_FILE=%s/token\n' "$SERVER" "$TOKEN" "$CONF" > "$CONF/env"; [ -z "$PLAIN" ] || echo SB_PLAIN_OK=1 >> "$CONF/env"; printf '%s\n' "$TOKEN" > "$CONF/token" )
+}
 # just added to the docker group (SB_SG is sg's path): run through sg until the next login
 RUN="$BIN/swbctl machine serve"
 [ -z "${SB_SG:-}" ] || RUN="$SB_SG docker -c 'exec $BIN/swbctl machine serve'"
@@ -131,9 +164,27 @@ RestartPreventExitStatus=3
 [Install]
 WantedBy=default.target
 UNITEOF
-systemctl --user daemon-reload
-systemctl --user enable --now switchboard-machine
+# (before the service, whose systemd it keeps running)
 loginctl enable-linger "$(id -un)" 2>/dev/null || echo "Tip: 'sudo loginctl enable-linger $(id -un)' keeps it running while you're logged out."
-echo "Done: this machine shows up in Switchboard's Settings > Machines within a few seconds."
+systemctl --user daemon-reload
+systemctl --user enable switchboard-machine
+# (stopped first, so the file below can only be the new one's)
+ONLINE="$XDG_RUNTIME_DIR/sbm/online"
+systemctl --user stop switchboard-machine
+rm -f "$ONLINE"
+systemctl --user start switchboard-machine
+echo "Waiting for $SERVER to take this machine …"
+n=0
+until [ -e "$ONLINE" ]; do
+  n=$((n + 1))
+  if [ "$n" -gt 120 ]; then
+    { journalctl --user -u switchboard-machine -n 5 --no-pager -o cat 2>/dev/null || :; } >&2
+    echo "$SERVER didn't take this machine within 2 minutes. Its log: journalctl --user -u switchboard-machine" >&2; exit 1
+  fi
+  sleep 1
+done
+echo "Done: this machine is online in Switchboard's Settings > Machines."
 echo "Remove it there: it finishes its running work, then uninstalls itself (Docker and the network stay)."
 echo "If the server is gone: $BIN/swbctl machine uninstall"
+}
+main "$@"

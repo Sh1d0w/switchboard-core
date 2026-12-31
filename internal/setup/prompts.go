@@ -135,6 +135,16 @@ func promptToken() ui.Prompt {
 	return p
 }
 
+// promptHereToken: why is what was wrong with the last one ("": it's the first).
+func promptHereToken(why string) ui.Prompt {
+	p := promptToken()
+	p.Help = "From Switchboard: Settings > Machines > Add a machine. Only your user on this computer can read it."
+	if why != "" {
+		p.Help = why + " " + p.Help
+	}
+	return p
+}
+
 func promptConfirm(lines [][2]string, command string) ui.Prompt {
 	p := ui.NewPrompt(PromptConfirm, "--yes", ui.KindConfirm, "Ready to set it up?")
 	p.Missing = "the summary isn't confirmed"
@@ -170,7 +180,7 @@ func AllPrompts() []ui.Prompt {
 	return []ui.Prompt{
 		promptWhere(false), promptWhere(true), promptTarget("server", nil), promptTarget("machine", nil),
 		promptNetwork("server", false), promptNetwork("server", true), promptNetwork("machine", false),
-		promptLoginServer(), promptIface(), promptCIDR(), promptServerURL(""), promptToken(),
+		promptLoginServer(), promptIface(), promptCIDR(), promptServerURL(""), promptToken(), promptHereToken(""),
 		promptConfirm(nil, ""), promptSudo("me@box"), promptSudo("this computer"), promptSign("box"),
 	}
 }

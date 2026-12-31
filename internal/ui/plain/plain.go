@@ -172,16 +172,24 @@ func (s *state) event(ctx context.Context, ev ui.Event, send func(ui.Answer)) {
 		defer s.mu.Unlock()
 		if f.Code == ui.ExitInterrupted {
 			fmt.Fprintf(s.r.Err, "%s\n", f.Message)
-			if f.Resumable && f.Command != "" {
-				fmt.Fprintf(s.r.Err, "Run the same command again to continue:\n  %s\n", f.Command)
+			if f.Resumable {
+				fmt.Fprintf(s.r.Err, "Run the same command again to continue%s\n", again(f.Command))
 			}
 			return
 		}
 		fmt.Fprintf(s.r.Err, "Error: %s\n", f.Message)
-		if f.Resumable && f.Command != "" {
-			fmt.Fprintf(s.r.Err, "Nothing was removed. Run the same command again to continue:\n  %s\n", f.Command)
+		if f.Resumable {
+			fmt.Fprintf(s.r.Err, "Nothing was removed. Run the same command again to continue%s\n", again(f.Command))
 		}
 	}
+}
+
+// again ends "run the same command again": with the command, when the setup can name it.
+func again(command string) string {
+	if command == "" {
+		return "."
+	}
+	return ":\n  " + command
 }
 
 func (s *state) result(r *ui.Result) {

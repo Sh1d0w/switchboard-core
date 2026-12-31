@@ -30,7 +30,7 @@ var Script []byte
 // naming its flag when nobody can answer.
 type Options struct {
 	Mode        string // "server" | "machine" | "" (ask)
-	Here        bool   // setup server --here
+	Here        bool   // --here: this computer
 	Target      string // the SSH target
 	Network     string
 	LoginServer string // headscale
@@ -187,7 +187,9 @@ func Run(ctx context.Context, opts Options, sec *Secrets, deps Deps, events chan
 	if err := e.resolve(ctx); err != nil {
 		return err
 	}
-	e.command = CommandLine(e.opts)
+	if !e.hereMachine() { // (started by add-machine.sh from a temporary folder: its command is the one to run again)
+		e.command = CommandLine(e.opts)
+	}
 	var err error
 	if e.opts.Mode == "server" && e.opts.Here && e.opts.Network == "local" {
 		err = e.runHere(ctx)
@@ -198,6 +200,9 @@ func Run(ctx context.Context, opts Options, sec *Secrets, deps Deps, events chan
 		return err
 	}
 	e.made = nil // (it joined: it stays)
+	if e.hereMachine() {
+		_ = os.Remove(e.pendingToken())
+	}
 	if ctx.Err() != nil {
 		return e.stopped(ctx)
 	}
@@ -287,9 +292,6 @@ func (e *Engine) resolve(ctx context.Context) error {
 	if o.Mode != "" && o.Mode != "server" && o.Mode != "machine" {
 		return e.usage("Set up a server or a machine: swbctl setup server|machine.")
 	}
-	if o.Mode == "machine" && o.Here {
-		return e.usage("A machine is set up over SSH (swbctl setup machine <ssh-target>); to add this computer, use the install command from your server's Settings > Machines.")
-	}
 	if o.Here && o.Target != "" {
 		return e.usage("Give either --here or an SSH target, not both.")
 	}
@@ -297,7 +299,7 @@ func (e *Engine) resolve(ctx context.Context) error {
 		return e.usage("Give either --name (swbctl adds the machine on your server) or --token-stdin (a token you made), not both.")
 	}
 	if o.Name != "" && (o.Mode == "server" || o.Here) {
-		return e.usage("--name goes with setup machine: it names the machine added to your server.")
+		return e.usage("--name goes with setup machine <ssh-target>: it names the machine added to your server.")
 	}
 	if o.Mode == "" || (o.Mode == "server" && !o.Here && o.Target == "") {
 		e.asked = true
@@ -332,6 +334,18 @@ func (e *Engine) resolve(ctx context.Context) error {
 		}
 		if ValidateTarget(o.Target) != nil {
 			return e.usage("Enter the computer's SSH address, like user@host or a name from your SSH config.")
+		}
+	}
+	if e.hereMachine() {
+		if strings.TrimSpace(o.ServerURL) == "" {
+			a, err := e.ask(ctx, promptServerURL(e.deps.ServerAddr))
+			if err != nil {
+				return err
+			}
+			o.ServerURL, o.PlainOK = a.Value, o.PlainOK || a.PlainOK
+		}
+		if o.Network == "" {
+			o.Network = networkFor(strings.TrimSpace(o.ServerURL))
 		}
 	}
 	if o.Network == "" {
@@ -421,7 +435,11 @@ func (e *Engine) resolve(ctx context.Context) error {
 		if !strings.HasPrefix(o.ServerURL, "https://") && !strings.HasPrefix(o.ServerURL, "http://") || strings.ContainsAny(o.ServerURL, " \n\r\t") {
 			return e.usage("The server's address is a URL: https://… (or http:// to its mesh address).")
 		}
-		if len(e.sec.Token) == 0 && !makeMachine {
+		if o.Here {
+			if err := e.resolveHereToken(ctx); err != nil {
+				return err
+			}
+		} else if len(e.sec.Token) == 0 && !makeMachine {
 			e.asked = true
 			a, err := e.ask(ctx, promptToken())
 			if err != nil {
@@ -719,7 +737,7 @@ func (e *Engine) scriptRows(local bool) []planRow {
 		rows = append(rows, planRow{"install", "Installing Switchboard"}, planRow{"publish", publish})
 	} else {
 		// (the step id stays "agent", the script's; the text says what it is)
-		rows = append(rows, planRow{"agent", "Joining your server"})
+		rows = append(rows, planRow{"agent", "Joining your server"}, planRow{"kvm", "Docker for agents"})
 	}
 	// Tailscale's auto-update is turned on last wherever Tailscale is in play: the rows
 	// mirror setup-host.sh's case list, so no network shows "Not a Tailscale network".
@@ -806,6 +824,7 @@ func (e *Engine) runScript(ctx context.Context) error {
 	}
 	e.step("copy", "ok", "")
 
+	tokens := 0
 	for attempt := 0; ; attempt++ {
 		code, stderr, err := e.runOnce(ctx, tr)
 		if ctx.Err() != nil {
@@ -834,6 +853,18 @@ func (e *Engine) runScript(ctx context.Context) error {
 				return err
 			}
 			continue // (the copied files are still there)
+		}
+		if code == exitNeedsToken {
+			const refused = "The server refuses this machine token: was the machine removed, or its token replaced?"
+			if tokens++; !e.opts.Here || tokens > 3 {
+				return e.fail("agent", refused+" Add the machine again for a new token.", ui.ExitFailed)
+			}
+			_ = os.Remove(e.pendingToken())
+			if err := e.askHereToken(ctx, refused); err != nil {
+				return err
+			}
+			attempt--
+			continue
 		}
 		if code != 0 {
 			why, at := "", ""
@@ -1042,9 +1073,14 @@ func (e *Engine) nextSteps() []ui.NextStep {
 	url := e.result["url"]
 	var n []ui.NextStep
 	if o.Mode == "machine" {
-		return []ui.NextStep{
-			{Title: "It shows up in your server's Settings > Machines within a few seconds", Command: "swbctl machine list"},
+		n = []ui.NextStep{{Title: "It is online in your server's Settings > Machines", Command: "swbctl machine list"}}
+		if o.Here { // (that command is for a paired computer)
+			n[0].Command = ""
 		}
+		if e.result["docker"] == "restart" {
+			n = append(n, ui.NextStep{Title: "Restart that computer when you can, to finish Docker for agents", Command: "sudo systemctl reboot"})
+		}
+		return n
 	}
 	local := strings.HasPrefix(url, "http://127.0.0.1")
 	if local && !o.Here {

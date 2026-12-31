@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/listen"
 )
 
@@ -249,6 +250,17 @@ func TestMachineInstallPlainOK(t *testing.T) {
 	n := &Network{PublicURLs: []string{"https://box.tail1234.ts.net"}}
 	if got := machineCreated(&API{base: n.Primary(), net: n}, nil, "sbm_x")["install"]; got != "curl -fsSL https://box.tail1234.ts.net/machine/install.sh | sh -s -- https://box.tail1234.ts.net" {
 		t.Errorf("install: %v", got)
+	}
+	// a release's own: from GitHub, for a computer that isn't on the network yet
+	old := core.Build
+	t.Cleanup(func() { core.Build = old })
+	core.Build = "1.2.3"
+	const from = "https://raw.githubusercontent.com/Sh1d0w/switchboard-core/v1.2.3/scripts/add-machine.sh"
+	if got := machineCreated(&API{base: n.Primary(), net: n}, nil, "sbm_x")["install"]; got != "if command -v curl >/dev/null; then curl -fsSL "+from+"; else wget -nv -O- "+from+"; fi | sh -s -- 1.2.3 https://box.tail1234.ts.net" {
+		t.Errorf("a release's install: %v", got)
+	}
+	if got := machineCreated(&API{base: n0.Primary(), net: n0}, nil, "sbm_x")["install"].(string); !strings.HasSuffix(got, " | sh -s -- 1.2.3 --plain-ok "+n0.Primary()) {
+		t.Errorf("a release's install over a mesh: %v", got)
 	}
 }
 

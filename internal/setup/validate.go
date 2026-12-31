@@ -101,7 +101,7 @@ type Line struct {
 	URL     string // auth
 	NodeKey string // sign
 	TLPub   string // sign, maybe ""
-	What    string // need: "sudo"
+	What    string // need: "sudo" or "token"
 	Key     string // result
 	Value   string // result
 }
@@ -113,7 +113,7 @@ var (
 	anyAuthRe = regexp.MustCompile(`^@auth (https://[!-~]+)$`)
 	resultRe  = regexp.MustCompile(`^@result ([a-z]+)=([!-~]*)$`)
 	signRe    = regexp.MustCompile(`^@sign (nodekey:[0-9a-f]{64})(?: (tlpub:[0-9a-f]{64}))?$`)
-	needRe    = regexp.MustCompile(`^@need (sudo)$`)
+	needRe    = regexp.MustCompile(`^@need (sudo|token)$`)
 )
 
 // ParseLine parses one progress line from setup-host.sh:
