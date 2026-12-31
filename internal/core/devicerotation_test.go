@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -95,11 +97,24 @@ func TestDeviceRotationQuickAnswer(t *testing.T) {
 		t.Fatal(err)
 	}
 	rotationTools(t, dir, "echo '      mCurrentRotation=ROTATION_90'\n", "read x < "+never+"\n")
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	r, err := DeviceRotation(ctx, "host1", "tchat000001")
-	if err != nil || r != 1 || ctx.Err() != nil {
-		t.Fatalf("%d %v %v", r, err, ctx.Err())
+	if r, err := DeviceRotation(context.Background(), "host1", "tchat000001"); err != nil || r != 1 {
+		t.Fatalf("%d %v", r, err)
+	}
+	// its output ends with it: nothing it leaves behind holds it open
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	cmd := exec.Command(rotationCmd()[0], rotationCmd()[1:]...)
+	cmd.Stdout, cmd.Stderr = w, w
+	if err := cmd.Run(); err != nil {
+		t.Fatal(err)
+	}
+	w.Close()
+	r.SetReadDeadline(time.Now().Add(20 * time.Second))
+	if b, err := io.ReadAll(r); err != nil || !strings.Contains(string(b), "ROTATION_90") {
+		t.Fatalf("%q %v", b, err)
 	}
 }
 
