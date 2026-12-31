@@ -647,9 +647,9 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 
 **After a reconnect** (every `ready` after the first: a timeout, a sleep, the server restarted) both apps read `GET /threads`, `GET /inbox` and `GET /projects` again. The chat list is merged as at start (a chat the stream told a newer `updated` of keeps its `status`, `updated` and `pending`; the rest is the list's), and a chat the app knew before asking that the list no longer has is dropped as on `thread_deleted` (one created while the list was on its way stays). Opening a chat whose `GET /threads/{id}` answers 404 drops it too. This covers an older server's unstored `thread_deleted` and a replay that started after it. The inbox is read one load at a time, one more after, so two answers can't land out of order.
 
-Android reads only this again. The desktop resumes a dropped stream through its whole load (above), so there every row is read again:
+What the replay can't say is read again only where it matters. (When the server couldn't be reached meanwhile, the desktop also goes through its whole load, above.)
 
-| Changed while the stream was away | Read again (Android) |
+| Changed while the stream was away | Read again |
 |---|---|
 | Chats, inbox, projects, models and providers, upload limits, pending spawns, confirmations, resources, Work | After every reconnect |
 | The open chat's step, running command and use; the open project | After every reconnect, for the one that's open |
