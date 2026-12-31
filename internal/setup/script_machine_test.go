@@ -1,6 +1,7 @@
 package setup_test
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -98,6 +99,33 @@ func TestScriptMachineNeverOnline(t *testing.T) {
 	h.sb.Switch(t, "offline", "")
 	if ev, err := h.joinOverSSH(); code(err) != ui.ExitFailed || !strings.Contains(lastErr(ev), "agent: ") || !strings.Contains(lastErr(ev), "didn't take this machine") {
 		t.Fatalf("%v %s", err, lastErr(ev))
+	}
+}
+
+// A local run that is stopped cleans up after itself, as one over SSH does.
+func TestLocalStopIsASignalTheScriptSees(t *testing.T) {
+	l := &setup.Local{Home: t.TempDir()}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if _, err := l.Connect(ctx); err != nil {
+		t.Fatal(err)
+	}
+	mark := filepath.Join(l.Home, "cleaned")
+	script := "trap ': >" + mark + "; exit 143' TERM\nsleep 60 &\necho started\nwait\n"
+	if err := os.WriteFile(filepath.Join(l.Home, setup.RemoteDir, "setup-host.sh"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	lines, done := make(chan string), make(chan error, 1)
+	go func() { _, _, err := l.Run(ctx, nil, nil, lines); done <- err }()
+	<-lines
+	cancel()
+	for range lines {
+	}
+	if err := <-done; err != context.Canceled {
+		t.Errorf("err = %v", err)
+	}
+	if _, err := os.Stat(mark); err != nil {
+		t.Error("the script was killed before it could clean up")
 	}
 }
 
