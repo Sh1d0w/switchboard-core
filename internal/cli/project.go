@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -451,6 +452,22 @@ func projectRegistryLogin(args []string) error {
 	return nil
 }
 
+// imageState is what a project says of its image.
+type imageState struct {
+	Image  string `json:"image"`
+	Status string `json:"build_status"`
+	Reason string `json:"build_reason"`
+}
+
+func projectImage(projectID string) (imageState, error) {
+	var r struct {
+		Project imageState `json:"project"`
+	}
+	err := call("GET", "/projects/"+projectID, nil, &r)
+	return r.Project, err
+}
+
+// followBuild prints a build as it goes, and returns an error unless its image is ready.
 func followBuild(projectID string, since int64) error {
 	resp, err := stream(projectID, since)
 	if err != nil {
@@ -460,16 +477,21 @@ func followBuild(projectID string, since int64) error {
 	sc := bufio.NewScanner(resp.Body)
 	sc.Buffer(make([]byte, 1<<20), 16<<20)
 	deadline := time.Now().Add(2 * time.Second)
+	skipped := false // a failure that wasn't the saved script's
 	for sc.Scan() {
 		line := sc.Text()
 		if !strings.HasPrefix(line, "data: ") {
-			if time.Now().After(deadline) && strings.HasPrefix(line, ": ping") {
-				var r map[string]any
-				if call("GET", "/projects/"+projectID, nil, &r) == nil {
-					if p, _ := r["project"].(map[string]any); p["build_status"] == "ready" {
-						fmt.Fprintln(cmdOut, "image ready:", p["image"])
-						return nil
-					}
+			if (skipped || time.Now().After(deadline)) && strings.HasPrefix(line, ": ping") {
+				p, err := projectImage(projectID)
+				switch {
+				case err != nil:
+				case p.Status == "ready":
+					fmt.Fprintln(cmdOut, "image ready:", p.Image)
+					return nil
+				case skipped && p.Status == "failed": // (only then: before, it may be an older build's)
+					return fmt.Errorf("image build failed: see swbctl project show %s", projectID)
+				case skipped && p.Reason == "no_machine":
+					return errors.New("image not built: no machine is online")
 				}
 			}
 			continue
@@ -482,10 +504,25 @@ func followBuild(projectID string, since int64) error {
 		if e.Type == "build" {
 			var p map[string]any
 			_ = json.Unmarshal(e.Payload, &p)
-			if p["status"] == "ready" || p["status"] == "failed" {
+			switch p["status"] {
+			case "ready":
 				return nil
+			case "failed":
+				// another script's failure (one replaced meanwhile, a chat's proposal) leaves the project's status alone
+				if cur, err := projectImage(projectID); err == nil && cur.Status != "failed" {
+					skipped = true
+					fmt.Fprintln(cmdOut, "that was another script's build: still following the project's")
+					continue
+				}
+				if why, _ := p["error"].(string); why != "" {
+					return fmt.Errorf("image build failed: %s", why)
+				}
+				return errors.New("image build failed")
 			}
 		}
 	}
-	return sc.Err()
+	if err = sc.Err(); err == nil {
+		err = io.EOF
+	}
+	return fmt.Errorf("lost the server's event stream before the image build ended (%w): see swbctl project show %s", err, projectID)
 }

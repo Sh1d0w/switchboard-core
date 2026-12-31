@@ -1237,7 +1237,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 ### PROJ-003 · Build the project image
 
 - **Behaviour:** Show build status (ready, building, failed, not built) and the log (Show log; open by itself while a build runs or after one failed); Rebuild. A ready image says where and how long it took ("Built on GMKtec M3 · 2 min", with its hash); a build under way says on which machine ("Building on GMKtec M3…"). With no machine online to build it, it says "Not built yet: no machine is online" and that it's built when one comes back (`build_reason: no_machine`).
-- **Acceptance:** the status follows build events live and Rebuild forces a new build; the machine and duration show after a build on a pool machine (and on the server itself); with every machine offline, Rebuild and a saved script show the no-machine state, and the build runs and shows when a machine comes back.
+- **Acceptance:** the status follows build events live and Rebuild forces a new build; the machine and duration show after a build on a pool machine (and on the server itself); with every machine offline, Rebuild and a saved script show the no-machine state, and the build runs and shows when a machine comes back; `swbctl project build` exits `1` when the build fails.
 - **API / events / tools:** API: `POST /projects/{id}/build` (`202 {"status":"none","reason":"no_machine"}` with no machine online); project fields `build_machine`, `build_machine_name`, `build_seconds`, `build_reason`; events: `build` (`machine`, `machine_name`, `seconds`, `reason`), `build_log`.
 - **Desktop:** Project settings → Image → Rebuild.
 - **Parity:** Desktop ✅ · Android ✅ (the machine, duration and no-machine state: switchboard-android#55) · swbctl ✅ (`project build`)

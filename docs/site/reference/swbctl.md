@@ -131,8 +131,8 @@ Server errors come through as the server's own `error` text, or as `HTTP <code>:
 answer isn't JSON.
 
 :::note
-`--wait` and `project build` exit `0` when they finish watching, even if the chat ended in an
-error or the image build failed. Check the printed lines, or `project show` for `build_status`.
+`--wait` exits `0` when it finishes watching, even if the chat ended in an error: check the
+printed lines. `project build` exits `0` only when the image is ready.
 :::
 
 <!-- source: internal/cli -->
@@ -596,8 +596,14 @@ This builds the project's image with `POST /api/v1/projects/{id}/build` (`?force
 `image ready (up to date, nothing to build)` and stops. Otherwise it streams the build log from
 `GET /api/v1/stream` until the build is ready or fails. (It first notes the project's latest
 event with `GET /api/v1/projects/{id}/last_event`. While the stream is quiet, it checks
-`GET /api/v1/projects/{id}` in case the build already finished.) `--force` rebuilds even an
+`GET /api/v1/projects/{id}` in case the build already finished. When a build fails, it checks there
+that it was the saved script's: a replaced script's failure doesn't end it, unless no machine is
+online for the next build.) `--force` rebuilds even an
 up-to-date image.
+
+It exits `0` once the image is ready, and `1` with the reason on stderr when the build fails, or
+when the event stream ends first (the server stopped, say): `project show` then has the
+`build_status`.
 
 ```sh
 swbctl project build "$PROJ"
@@ -2022,7 +2028,7 @@ Every command the program dispatches, with the REST call it makes:
 | `project set` | `PATCH /api/v1/projects/{id}` |
 | `project secret` | `PUT /api/v1/projects/{id}/secrets/{name}` |
 | `project registry-login` | `GET /api/v1/projects/{id}/registry-logins`, `PUT`/`DELETE /api/v1/projects/{id}/registry-logins/{host}` |
-| `project build` | `GET /api/v1/projects/{id}/last_event`, `POST /api/v1/projects/{id}/build`, then `GET /api/v1/stream` (and `GET /api/v1/projects/{id}` while it's quiet) |
+| `project build` | `GET /api/v1/projects/{id}/last_event`, `POST /api/v1/projects/{id}/build`, then `GET /api/v1/stream` (and `GET /api/v1/projects/{id}` while it's quiet or when a build failed) |
 | `project rm` | `DELETE /api/v1/projects/{id}` |
 | `chat new` | `GET /api/v1/projects/{id}/last_event`, `POST /api/v1/projects/{id}/threads` (with `--wait`: `GET /api/v1/stream`, `GET /api/v1/projects/{id}/threads`) |
 | `send` | `GET /api/v1/threads/{id}`, `GET /api/v1/projects/{id}/last_event`, `POST /api/v1/threads/{id}/messages` (with `--wait`: `GET /api/v1/stream`, `GET /api/v1/projects/{id}/threads`) |
