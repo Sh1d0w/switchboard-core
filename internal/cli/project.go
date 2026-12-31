@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"maps"
 	"net/url"
 	"os"
@@ -494,8 +495,8 @@ func followBuild(projectID string, since int64) error {
 			}
 		}
 	}
-	if err := sc.Err(); err != nil {
-		return err
+	if err = sc.Err(); err == nil {
+		err = io.EOF
 	}
-	return fmt.Errorf("the server's event stream ended before the image build did: see swbctl project show %s", projectID)
+	return fmt.Errorf("lost the server's event stream before the image build ended (%w): see swbctl project show %s", err, projectID)
 }

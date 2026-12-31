@@ -27,7 +27,7 @@ func TestProjectBuildExitCode(t *testing.T) {
 		{"failed without a reason", `{"status":"building"}`, []string{`{"type":"build","payload":{"status":"failed"}}`},
 			ExitFailed, "image build: failed", "error: image build failed\n"},
 		{"stream ends mid-build", `{"status":"building"}`, []string{building},
-			ExitFailed, "image build: building", "error: the server's event stream ended before the image build did: see swbctl project show p1\n"},
+			ExitFailed, "image build: building", "error: lost the server's event stream before the image build ended (EOF): see swbctl project show p1\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			fakeServer(t, "1-2", `{}`, func(w http.ResponseWriter, r *http.Request) {
