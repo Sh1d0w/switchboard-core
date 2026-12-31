@@ -34,9 +34,9 @@ var dockerHostCache struct {
 const dockerHostEvery = 10 * time.Minute
 
 // dockerChangeMarks change when Docker does: its settings (live-restore, which Docker reloads
-// without a restart), its binary (an update) and its socket (made again on every start). A
-// (and the chats' slice, when its limits do). A reading older than any of them is taken again at once, so "Set up again" shows within one
-// load sample (30 s) instead of up to ten minutes later.
+// without a restart), its binary (an update) and its socket (made again on every start); and
+// when the limits of the chats' slice do. A reading older than any of them is taken again at
+// once, so "Set up again" shows within one load sample (30 s) instead of up to ten minutes later.
 var dockerChangeMarks = []string{"/etc/docker/daemon.json", "/usr/bin/dockerd", "/usr/sbin/dockerd", "/run/docker.sock", "/var/run/docker.sock", hostlimit.Changed}
 
 // dockerChangedSince is whether one of dockerChangeMarks changed after t.
