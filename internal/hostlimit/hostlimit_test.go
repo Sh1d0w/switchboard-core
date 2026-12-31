@@ -13,12 +13,9 @@ import (
 
 func TestBudget(t *testing.T) {
 	for total, most := range map[uint64]float64{1: 0.5, 2: 1, 4: 2.5, 8: 6.5, 16: 14, 32: 28, 64: 56, 256: 248} {
-		high, got := Budget(total * gib)
+		got := Budget(total * gib)
 		if float64(got)/gib != most {
 			t.Errorf("%d GB: a ceiling of %.2f GB, want %.2f", total, float64(got)/gib, most)
-		}
-		if high >= got || got-high > gib/2 || got-high > got/64 || high < got/2 {
-			t.Errorf("%d GB: high %d, max %d", total, high, got)
 		}
 		if !ceilingHolds(got, total*gib) {
 			t.Errorf("%d GB: its own ceiling doesn't hold", total)
@@ -109,7 +106,7 @@ func TestRead(t *testing.T) {
 }
 
 func TestEnsure(t *testing.T) {
-	const limits28 = "MemoryHigh=29595009024 MemoryMax=30064771072 CPUWeight=50"
+	const limits28 = "MemoryHigh=infinity MemoryMax=30064771072 CPUWeight=50"
 	for _, c := range []struct {
 		name      string
 		uid       int
@@ -117,7 +114,7 @@ func TestEnsure(t *testing.T) {
 		want      []string
 	}{
 		{"a user without a system ceiling", 1000, "infinity", []string{"--user set-property --runtime switchboard.slice " + limits28}},
-		{"a user follows the system's", 1000, "17179869184", []string{"--user set-property --runtime switchboard.slice MemoryHigh=16911433728 MemoryMax=17179869184 CPUWeight=50"}},
+		{"a user follows the system's", 1000, "17179869184", []string{"--user set-property --runtime switchboard.slice MemoryHigh=infinity MemoryMax=17179869184 CPUWeight=50"}},
 		{"a ceiling from when there was more memory", 1000, "60129542144", []string{"--user set-property --runtime switchboard.slice " + limits28}},
 		{"root", 0, "infinity", []string{"set-property switchboard.slice " + limits28 + " IOWeight=50"}},
 		{"root keeps one set by hand", 0, "17179869184", nil},

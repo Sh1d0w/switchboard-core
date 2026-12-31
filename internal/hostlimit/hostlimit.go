@@ -37,17 +37,10 @@ const (
 // Changed is touched whenever the system slice's limits are set.
 const Changed = "/etc/systemd/system.control/" + Slice + ".d"
 
-// Budget is the ceiling for a computer with total bytes of memory. high: the kernel reclaims
-// and slows the slice; most: it ends something in it. The gap is small on purpose: past high
-// every chat's allocations are slowed (at a gap of 1/16, one runaway process kept them crawling
-// for minutes before it was ended; at 1/64 it's seconds).
-func Budget(total uint64) (high, most uint64) {
-	reserve := min(max(total/8, 3*gib/2), 8*gib, total/2)
-	most = total - reserve
-	return highFor(most), most
+// Budget is the ceiling for a computer with total bytes of memory.
+func Budget(total uint64) uint64 {
+	return total - min(max(total/8, 3*gib/2), 8*gib, total/2)
 }
-
-func highFor(most uint64) uint64 { return most - min(gib/2, most/64) }
 
 // ceilingHolds: a ceiling that leaves the computer something for itself.
 func ceilingHolds(most, total uint64) bool {
@@ -208,7 +201,8 @@ func (h Host) NeedsSetup(ctx context.Context) bool {
 }
 
 func limits(most uint64, io bool) []string {
-	out := []string{"MemoryHigh=" + strconv.FormatUint(highFor(most), 10), "MemoryMax=" + strconv.FormatUint(most, 10), "CPUWeight=50"}
+	// (no MemoryHigh: past it a runaway in a container crawls for minutes, unkilled, and every chat with it)
+	out := []string{"MemoryHigh=infinity", "MemoryMax=" + strconv.FormatUint(most, 10), "CPUWeight=50"}
 	if io { // (a user's systemd isn't given the io controller)
 		out = append(out, "IOWeight=50")
 	}
@@ -228,7 +222,7 @@ func (h Host) Setup(ctx context.Context, out io.Writer, memory string) error {
 	if total == 0 {
 		return errors.New("this computer's memory can't be read")
 	}
-	_, most := Budget(total)
+	most := Budget(total)
 	switch memory {
 	case "auto":
 	case "":
@@ -276,7 +270,7 @@ func (h Host) ensure(ctx context.Context) error {
 		return h.Setup(ctx, log.Writer(), "")
 	}
 	if !ceilingHolds(most, total) {
-		_, most = Budget(total)
+		most = Budget(total)
 	}
 	_, err = h.Ctl(ctx, append([]string{"--user", "set-property", "--runtime", Slice}, limits(most, false)...)...)
 	return err

@@ -185,7 +185,7 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 	} else {
 		if exists(hostlimit.Changed) { // (the ceiling its chats shared)
 			if os.Geteuid() != 0 {
-				note("left the limits of %s; to remove them: sudo systemctl revert %s", hostlimit.Slice, hostlimit.Slice)
+				note("left the limits of %s; to remove them: sudo systemctl set-property %s MemoryMax=infinity && sudo systemctl revert %s", hostlimit.Slice, hostlimit.Slice, hostlimit.Slice)
 			} else if err := hostlimit.Here().Remove(dctx); err != nil {
 				note("left the limits of %s: %v", hostlimit.Slice, err)
 			} else {

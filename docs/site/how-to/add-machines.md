@@ -301,8 +301,7 @@ share of CPU and disk when they are short:
 | 32 GB | 4 GB | 28 GB |
 | 64 GB and more | 8 GB | the rest |
 
-In the last 1/64 below the ceiling (at most 512 MB) the kernel slows chats' work and takes memory back; at
-the ceiling it ends the biggest process among them. The server, the machine agent and Docker
+At the ceiling the kernel takes back what it can, then ends the biggest process among them. The server, the machine agent and Docker
 aren't in the slice, and their OOM scores make them the last to go. No chat is stopped, paused or
 held back by Switchboard.
 
@@ -320,8 +319,8 @@ It applies at once, to running chats in the slice too, and at every boot. A chat
 an older version joins the slice when its container next starts. To see it, and to undo it:
 
 ```bash
-systemctl show switchboard.slice -p MemoryCurrent -p MemoryHigh -p MemoryMax
-sudo systemctl set-property switchboard.slice MemoryHigh=infinity MemoryMax=infinity
+systemctl show switchboard.slice -p MemoryCurrent -p MemoryMax
+sudo systemctl set-property switchboard.slice MemoryMax=infinity
 sudo systemctl revert switchboard.slice
 ```
 
