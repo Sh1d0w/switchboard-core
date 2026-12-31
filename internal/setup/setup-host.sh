@@ -1139,7 +1139,9 @@ if [ "$MODE" = machine ]; then
     4) echo "@need token"; exit 11 ;;
     *) fail agent "The machine installer from $SERVER failed: $(tail -1 "$TMP/sb-machine.log" | cut -c1-300)" ;;
   esac
-  step agent ok "Online: connected to $SERVER"
+  # (its name there: a computer still in the pool keeps its entry, not one just added)
+  NAME="$(head -c 200 "$XDG_RUNTIME_DIR/sbm/online" 2>/dev/null | tr -d '\000-\037')" || NAME=""
+  step agent ok "Online${NAME:+ as $NAME}: connected to $SERVER"
 fi
 # Docker's settings, when there was no swbctl to merge daemon.json with (now installed)
 if [ -n "${LR_LATER:-}${DD_LATER:-}" ]; then

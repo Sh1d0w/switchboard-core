@@ -299,7 +299,7 @@ case " $* " in *" is-active "*|*" is-enabled "*)
   exit 3 ;;
 esac
 case "$*" in "--user start switchboard-machine"|"--user restart switchboard-machine")
-  [ -f "$SB_FAKE/offline" ] || { mkdir -p "$XDG_RUNTIME_DIR/sbm" && : > "$XDG_RUNTIME_DIR/sbm/online"; } ;;
+  [ -f "$SB_FAKE/offline" ] || { mkdir -p "$XDG_RUNTIME_DIR/sbm" && echo pool-1 > "$XDG_RUNTIME_DIR/sbm/online"; } ;;
 "--user show-environment") [ ! -f "$SB_FAKE/no-user-systemd" ] || { echo "Failed to connect to user scope bus via local transport: Operation not permitted" >&2; exit 1; } ;;
 "start user@"*) rm -f "$SB_FAKE/no-user-systemd" ;;
 esac

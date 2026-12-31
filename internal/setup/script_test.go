@@ -152,7 +152,7 @@ func TestScriptMachine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, h.sb.Logs())
 	}
-	if s := stepTexts(ev)["agent"]; s != "ok Online: connected to https://box.tail1234.ts.net" {
+	if s := stepTexts(ev)["agent"]; s != "ok Online as pool-1: connected to https://box.tail1234.ts.net" {
 		t.Fatalf("agent step: %q\n%s", s, h.sb.Logs())
 	}
 	unit := h.sb.Read("remote/.config/systemd/user/switchboard-machine.service")
