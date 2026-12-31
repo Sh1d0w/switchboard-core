@@ -215,8 +215,8 @@ func limits(most uint64, io bool) []string {
 	return out
 }
 
-// Setup gives the system's slice its ceiling, now and at every boot (as root). memory: "" for
-// what suits this computer.
+// Setup gives the system's slice its ceiling, now and at every boot (as root). memory: "auto" for
+// what suits this computer, "" for that unless it has one already that holds.
 func (h Host) Setup(ctx context.Context, out io.Writer, memory string) error {
 	if h.UID != 0 {
 		return errors.New("run it as root (sudo)")
@@ -229,7 +229,13 @@ func (h Host) Setup(ctx context.Context, out io.Writer, memory string) error {
 		return errors.New("this computer's memory can't be read")
 	}
 	_, most := Budget(total)
-	if memory != "" {
+	switch memory {
+	case "auto":
+	case "":
+		if set, err := h.systemMax(ctx); err == nil && ceilingHolds(set, total) {
+			most = set
+		}
+	default:
 		var err error
 		if most, err = ParseMemory(memory, total); err != nil {
 			return err

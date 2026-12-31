@@ -136,6 +136,22 @@ func TestEnsure(t *testing.T) {
 	}
 }
 
+// Setting up again keeps a ceiling set by hand; "auto" doesn't.
+func TestSetup(t *testing.T) {
+	for _, c := range []struct{ systemMax, memory, want string }{
+		{"infinity", "", "30064771072"},
+		{"17179869184", "", "17179869184"},
+		{"60129542144", "", "30064771072"}, // (from when there was more memory)
+		{"17179869184", "auto", "30064771072"},
+		{"17179869184", "8G", "8589934592"},
+	} {
+		h, ran := fake(t, 0, c.systemMax)
+		if err := h.Setup(context.Background(), io.Discard, c.memory); err != nil || len(*ran) != 1 || !strings.Contains((*ran)[0], " MemoryMax="+c.want+" ") {
+			t.Errorf("%s, --memory %q: %v %q", c.systemMax, c.memory, err, *ran)
+		}
+	}
+}
+
 func TestProtectSelf(t *testing.T) {
 	h, _ := fake(t, 0, "infinity")
 	if got := h.ProtectSelf(); got != "-500" {

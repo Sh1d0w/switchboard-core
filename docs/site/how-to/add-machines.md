@@ -314,6 +314,8 @@ sudo ~/.local/bin/swbctl machine setup --limits                # what suits this
 sudo ~/.local/bin/swbctl machine setup --limits --memory 24G   # or your own: 24G, 2048M, 75%
 ```
 
+Setting the machine up again keeps your own ceiling; `--memory auto` goes back to the table's.
+
 It applies at once, to running chats in the slice too, and at every boot. A chat whose container was started by
 an older version joins the slice when its container next starts. To see it, and to undo it:
 

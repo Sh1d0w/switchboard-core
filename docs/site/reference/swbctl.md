@@ -1763,7 +1763,8 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
   nothing and prints one line: `ready`, `fix <why>` (the command above fixes it) or `none <why>`.
 - `machine setup --limits` (as root) sets [the memory all chats here share](../how-to/add-machines.md#the-memory-chats-share),
   now and at every boot: limits on `switchboard.slice` (`systemctl set-property`), nothing else.
-  `--memory` takes `24G`, `2048M` or `75%`; left out, it's what suits this computer. A size that leaves the computer under
+  `--memory` takes `24G`, `2048M`, `75%` or `auto` (what suits this computer); left out, a ceiling
+  set before is kept, else it's `auto`. A size that leaves the computer under
   1 GB is refused. It needs systemd with cgroup v2, and can be given together with `--kvm`.
 
 ## Usage

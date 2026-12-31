@@ -240,7 +240,7 @@ func kvmCheckLine(c chatvm.Capability) string {
 // needs on this computer (chatvm.SetupKVM). The apps show it, with this swbctl's path, as the
 // fix of a machine that can't run it yet. With --check (as the machine service's user) it only
 // says whether that is all there. With --limits: the memory ceiling all chats here share
-// (hostlimit), what suits this computer or --memory.
+// (hostlimit): --memory, or the one it has, or what suits this computer (--memory auto).
 func machineSetup(args []string) error {
 	fs := flag.NewFlagSet("machine setup", flag.ContinueOnError)
 	kvm := fs.Bool("kvm", false, "")
