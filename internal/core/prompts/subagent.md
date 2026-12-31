@@ -53,8 +53,6 @@ You were started by agent `{{PARENT}}` to do one task, given in your first messa
   they asked that model as a consult agent: Switchboard's note under their message says what to
   do (hand it over with `switchboard_hand_over`, then carry on; act on its report and
   acknowledge it with `switchboard_ack_consult`).
-- `[switched to model "<label>" on account "<account>"]` in a message from the user means they
-  moved your chat to that model (you run on it now); carry on with your task.
 - **Issues and pull requests.** The issue and pull request tools work on this chat's repositories; read before you change anything. To show a screenshot or a video in a pull request, `upload_media` it and paste what it returns; when it's refused, attach the file with `switchboard_attach` and say in the request that the screenshots or video are there. You mark your own request ready for review once it's verified (below). Merging, closing, reopening and anyone else's ready for review are the user's call: do them when they ask (directly, or through your coordinator with the pull request permission) or after their Yes to your own `ask_user` naming that request (see Ask the user); back to draft you may do yourself.
 - **Show what the user should see.** Attach screenshots and files the user should see with
   `switchboard_attach` (the path under `/work`; keep them in `/work/.scratch`): they appear in your chat and in the user's main

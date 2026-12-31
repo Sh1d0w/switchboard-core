@@ -1,0 +1,1097 @@
+{
+ "about": "The @model mention rules both apps and the server keep: client-contract.md, \"@model mentions in the composer\". Copied by hand into the apps' tests.",
+ "limit": 120,
+ "whole": [
+  {
+   "before": "",
+   "after": "",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "ask ",
+   "after": " now",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "(",
+   "after": ")",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "“",
+   "after": "”",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ".",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ". Done",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ", then",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ": go",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "\nnext",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ".5",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ",5",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ",x",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ".x",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "-mini",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "- mini",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "/x",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "/",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ":free",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ";x",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "0",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "x",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "_x",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "é",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "日",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "٣",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": ",٣",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "²",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "Ⅷ",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "́",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "𝐀",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "-𝐀",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "😀",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "…",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "",
+   "after": "’s",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "x",
+   "after": "",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "5",
+   "after": "",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "_",
+   "after": "",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "é",
+   "after": "",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "日",
+   "after": "",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "𝐀",
+   "after": "",
+   "whole": false,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "😀",
+   "after": "",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "²",
+   "after": "",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "-",
+   "after": "",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "/",
+   "after": "",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": ".",
+   "after": "",
+   "whole": true,
+   "token": "@Opus 5"
+  },
+  {
+   "before": "@",
+   "after": "",
+   "whole": true,
+   "token": "@Opus 5"
+  }
+ ],
+ "tokens": [
+  {
+   "name": "one label on two accounts",
+   "accounts": [
+    {
+     "id": "pv_w",
+     "name": "Work"
+    },
+    {
+     "id": "pv_p",
+     "name": "Personal"
+    },
+    {
+     "id": "pv_o",
+     "name": "OpenRouter"
+    }
+   ],
+   "models": [
+    {
+     "id": "pv_w/claude-opus-5-5",
+     "provider_id": "pv_w",
+     "name": "claude-opus-5-5",
+     "label": "Claude Opus 5.5",
+     "token": "@Claude Opus 5.5 · Work"
+    },
+    {
+     "id": "pv_p/claude-opus-5-5",
+     "provider_id": "pv_p",
+     "name": "claude-opus-5-5",
+     "label": "Claude Opus 5.5",
+     "token": "@Claude Opus 5.5 · Personal"
+    },
+    {
+     "id": "pv_w/claude-haiku-5",
+     "provider_id": "pv_w",
+     "name": "claude-haiku-5",
+     "label": "Claude Haiku 5",
+     "token": "@Claude Haiku 5"
+    },
+    {
+     "id": "pv_o/openai/gpt-6",
+     "provider_id": "pv_o",
+     "name": "openai/gpt-6",
+     "label": "OpenAI: GPT-6",
+     "token": "@GPT-6"
+    },
+    {
+     "id": "pv_o/qwen3-coder",
+     "provider_id": "pv_o",
+     "name": "qwen3-coder",
+     "token": "@qwen3-coder"
+    }
+   ]
+  },
+  {
+   "name": "one label twice on an account, case and vendor aside",
+   "accounts": [
+    {
+     "id": "pv_w",
+     "name": "Work"
+    },
+    {
+     "id": "pv_p",
+     "name": "Personal"
+    },
+    {
+     "id": "pv_o",
+     "name": "OpenRouter"
+    }
+   ],
+   "models": [
+    {
+     "id": "pv_o/amazon/claude-opus-5.5",
+     "provider_id": "pv_o",
+     "name": "amazon/claude-opus-5.5",
+     "label": "Amazon: Claude Opus 5.5",
+     "token": "@Claude Opus 5.5 (amazon/claude-opus-5.5) · OpenRouter"
+    },
+    {
+     "id": "pv_o/anthropic/claude-opus-5.5",
+     "provider_id": "pv_o",
+     "name": "anthropic/claude-opus-5.5",
+     "label": "Anthropic: claude opus 5.5",
+     "token": "@claude opus 5.5 (anthropic/claude-opus-5.5) · OpenRouter"
+    },
+    {
+     "id": "pv_w/claude-opus-5-5",
+     "provider_id": "pv_w",
+     "name": "claude-opus-5-5",
+     "label": "Claude Opus 5.5",
+     "token": "@Claude Opus 5.5 · Work"
+    }
+   ]
+  },
+  {
+   "name": "the user's own names, whole",
+   "accounts": [
+    {
+     "id": "pv_w",
+     "name": "Work"
+    },
+    {
+     "id": "pv_p",
+     "name": "Personal"
+    },
+    {
+     "id": "pv_o",
+     "name": "OpenRouter"
+    }
+   ],
+   "models": [
+    {
+     "id": "pv_w/a",
+     "provider_id": "pv_w",
+     "name": "a",
+     "label_user": "Team: Opus",
+     "label": "Team: Opus",
+     "token": "@Team: Opus · Work"
+    },
+    {
+     "id": "pv_w/b",
+     "provider_id": "pv_w",
+     "name": "b",
+     "label_user": "Lab  big",
+     "label": "Lab  big",
+     "token": "@Lab  big"
+    },
+    {
+     "id": "pv_p/c",
+     "provider_id": "pv_p",
+     "name": "c",
+     "label_user": "team: opus",
+     "label": "team: opus",
+     "token": "@team: opus · Personal"
+    }
+   ]
+  },
+  {
+   "name": "a vendor's label tidied, or none left",
+   "accounts": [
+    {
+     "id": "pv_w",
+     "name": "Work"
+    },
+    {
+     "id": "pv_p",
+     "name": "Personal"
+    },
+    {
+     "id": "pv_o",
+     "name": "OpenRouter"
+    }
+   ],
+   "models": [
+    {
+     "id": "pv_o/d",
+     "provider_id": "pv_o",
+     "name": "d",
+     "label": "A: B: Big   Model ",
+     "token": "@Big Model"
+    },
+    {
+     "id": "pv_o/e",
+     "provider_id": "pv_o",
+     "name": "e",
+     "label": "Vendor: ",
+     "token": "@e"
+    }
+   ]
+  },
+  {
+   "name": "at the limit, whole",
+   "accounts": [
+    {
+     "id": "pv_w",
+     "name": "Work"
+    },
+    {
+     "id": "pv_p",
+     "name": "Personal"
+    },
+    {
+     "id": "pv_o",
+     "name": "OpenRouter"
+    }
+   ],
+   "models": [
+    {
+     "id": "pv_w/at",
+     "provider_id": "pv_w",
+     "name": "at",
+     "label": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+     "token": "@xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+   ]
+  },
+  {
+   "name": "past the limit: told apart by what the end says",
+   "accounts": [
+    {
+     "id": "pv_w",
+     "name": "Shared team account for the design and research departments!"
+    },
+    {
+     "id": "pv_p",
+     "name": "Work"
+    }
+   ],
+   "models": [
+    {
+     "id": "pv_w/long-a",
+     "provider_id": "pv_w",
+     "name": "long-a",
+     "label": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyya",
+     "token": "@yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy… (3e701a1e)"
+    },
+    {
+     "id": "pv_w/long-b",
+     "provider_id": "pv_w",
+     "name": "long-b",
+     "label": "yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyb",
+     "token": "@yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy… (3d70188b)"
+    }
+   ]
+  },
+  {
+   "name": "names too long to stand in the token",
+   "accounts": [
+    {
+     "id": "pv_w",
+     "name": "Shared team account for the design and research departments!"
+    },
+    {
+     "id": "pv_p",
+     "name": "Work"
+    }
+   ],
+   "models": [
+    {
+     "id": "pv_w/research/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn-a",
+     "provider_id": "pv_w",
+     "name": "research/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn-a",
+     "label_user": "Research assistant for the long quarterly planning documents",
+     "label": "Research assistant for the long quarterly planning documents",
+     "token": "@Research assistant for the long quarterly planning documents (3f3ac156)"
+    },
+    {
+     "id": "pv_w/research/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn-b",
+     "provider_id": "pv_w",
+     "name": "research/nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn-b",
+     "label_user": "Research assistant for the long quarterly planning documents",
+     "label": "Research assistant for the long quarterly planning documents",
+     "token": "@Research assistant for the long quarterly planning documents (3e3abfc3)"
+    }
+   ]
+  },
+  {
+   "name": "a long name on long accounts, some alike in their first 40 characters",
+   "accounts": [
+    {
+     "id": "pv_w",
+     "name": "Shared team account for the design and research departments!"
+    },
+    {
+     "id": "pv_p",
+     "name": "Shared team account for the design and research departments?"
+    }
+   ],
+   "models": [
+    {
+     "id": "pv_w/m",
+     "provider_id": "pv_w",
+     "name": "m",
+     "label_user": "Research assistant for the long quarterly planning documents",
+     "label": "Research assistant for the long quarterly planning documents",
+     "token": "@Research assistant for the long quarterly planning documents (9c5b48e5) · Shared team account for the design and…"
+    },
+    {
+     "id": "pv_p/m",
+     "provider_id": "pv_p",
+     "name": "m",
+     "label_user": "Research assistant for the long quarterly planning documents",
+     "label": "Research assistant for the long quarterly planning documents",
+     "token": "@Research assistant for the long quarterly planning documents (053333c4) · Shared team account for the design and…"
+    }
+   ]
+  },
+  {
+   "name": "counted in characters, not in UTF-16 units",
+   "accounts": [
+    {
+     "id": "pv_w",
+     "name": "Work"
+    },
+    {
+     "id": "pv_p",
+     "name": "😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀"
+    }
+   ],
+   "models": [
+    {
+     "id": "pv_w/fits",
+     "provider_id": "pv_w",
+     "name": "fits",
+     "label": "𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀",
+     "token": "@𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀𝐀"
+    },
+    {
+     "id": "pv_w/cut",
+     "provider_id": "pv_w",
+     "name": "cut",
+     "label": "𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁",
+     "token": "@𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁𝐁… (96e2266a)"
+    },
+    {
+     "id": "pv_p/face",
+     "provider_id": "pv_p",
+     "name": "face",
+     "label": "Opus 🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀",
+     "token": "@Opus 🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀… (33ba8ec8) · 😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀…"
+    },
+    {
+     "id": "pv_w/face",
+     "provider_id": "pv_w",
+     "name": "face",
+     "label": "Opus 🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀",
+     "token": "@Opus 🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀🚀… (b4a9a623) · Work"
+    }
+   ]
+  },
+  {
+   "name": "no space left at the cut",
+   "accounts": [
+    {
+     "id": "pv_w",
+     "name": "Work"
+    },
+    {
+     "id": "pv_p",
+     "name": "Personal"
+    },
+    {
+     "id": "pv_o",
+     "name": "OpenRouter"
+    }
+   ],
+   "models": [
+    {
+     "id": "pv_w/space",
+     "provider_id": "pv_w",
+     "name": "space",
+     "label": "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz  zzzzzzzzzzzzzzzzzzzz",
+     "token": "@zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz… (d737ac44)"
+    }
+   ]
+  }
+ ],
+ "sends": {
+  "accounts": [
+   {
+    "id": "pv_w",
+    "name": "Work"
+   },
+   {
+    "id": "pv_p",
+    "name": "Personal"
+   },
+   {
+    "id": "pv_o",
+    "name": "OpenRouter"
+   }
+  ],
+  "models": [
+   {
+    "id": "pv_w/claude-opus-5-5",
+    "provider_id": "pv_w",
+    "name": "claude-opus-5-5",
+    "label": "Claude Opus 5.5"
+   },
+   {
+    "id": "pv_p/claude-opus-5-5",
+    "provider_id": "pv_p",
+    "name": "claude-opus-5-5",
+    "label": "Claude Opus 5.5"
+   },
+   {
+    "id": "pv_w/claude-haiku-5",
+    "provider_id": "pv_w",
+    "name": "claude-haiku-5",
+    "label": "Claude Haiku 5"
+   },
+   {
+    "id": "pv_o/openai/gpt-6",
+    "provider_id": "pv_o",
+    "name": "openai/gpt-6",
+    "label": "OpenAI: GPT-6"
+   },
+   {
+    "id": "pv_o/qwen3-coder",
+    "provider_id": "pv_o",
+    "name": "qwen3-coder"
+   },
+   {
+    "id": "pv_w/long",
+    "provider_id": "pv_w",
+    "name": "long",
+    "label": "Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long "
+   }
+  ],
+  "own": "pv_w/claude-haiku-5",
+  "messages": [
+   {
+    "name": "one model, its account named",
+    "text": "@Claude Opus 5.5 · Personal, review it",
+    "drafted": [
+     {
+      "model_id": "pv_p/claude-opus-5-5",
+      "text": "@Claude Opus 5.5 · Personal"
+     }
+    ],
+    "mentions": [
+     {
+      "model_id": "pv_p/claude-opus-5-5",
+      "text": "@Claude Opus 5.5 · Personal"
+     }
+    ],
+    "coordinator": {
+     "reads": "[model \"Claude Opus 5.5\" on account \"Personal\", id \"pv_p/claude-opus-5-5\"], review it",
+     "names": [
+      "pv_p/claude-opus-5-5"
+     ]
+    },
+    "chat": {
+     "consult": "pv_p/claude-opus-5-5",
+     "reads": "[consult agent on model \"Claude Opus 5.5\", account \"Personal\"], review it"
+    },
+    "first": {
+     "model": "pv_p/claude-opus-5-5",
+     "reads": "[model \"Claude Opus 5.5\" on account \"Personal\"], review it"
+    }
+   },
+   {
+    "name": "two models",
+    "text": "@Claude Opus 5.5 · Personal reviews, @Claude Haiku 5 fixes",
+    "drafted": [
+     {
+      "model_id": "pv_p/claude-opus-5-5",
+      "text": "@Claude Opus 5.5 · Personal"
+     },
+     {
+      "model_id": "pv_w/claude-haiku-5",
+      "text": "@Claude Haiku 5"
+     }
+    ],
+    "mentions": [
+     {
+      "model_id": "pv_p/claude-opus-5-5",
+      "text": "@Claude Opus 5.5 · Personal"
+     },
+     {
+      "model_id": "pv_w/claude-haiku-5",
+      "text": "@Claude Haiku 5"
+     }
+    ],
+    "coordinator": {
+     "reads": "[model \"Claude Opus 5.5\" on account \"Personal\", id \"pv_p/claude-opus-5-5\"] reviews, [model \"Claude Haiku 5\" on account \"Work\", id \"pv_w/claude-haiku-5\"] fixes",
+     "names": [
+      "pv_p/claude-opus-5-5",
+      "pv_w/claude-haiku-5"
+     ]
+    },
+    "chat": {
+     "error": "mention one model"
+    },
+    "first": {
+     "error": "mention one model"
+    }
+   },
+   {
+    "name": "the chat's own model",
+    "text": "@Claude Haiku 5 again",
+    "drafted": [
+     {
+      "model_id": "pv_w/claude-haiku-5",
+      "text": "@Claude Haiku 5"
+     }
+    ],
+    "mentions": [
+     {
+      "model_id": "pv_w/claude-haiku-5",
+      "text": "@Claude Haiku 5"
+     }
+    ],
+    "coordinator": {
+     "reads": "[model \"Claude Haiku 5\" on account \"Work\", id \"pv_w/claude-haiku-5\"] again",
+     "names": [
+      "pv_w/claude-haiku-5"
+     ]
+    },
+    "chat": {
+     "reads": "[model \"Claude Haiku 5\" on account \"Work\"] again"
+    },
+    "first": {
+     "model": "pv_w/claude-haiku-5",
+     "reads": "[model \"Claude Haiku 5\" on account \"Work\"] again"
+    }
+   },
+   {
+    "name": "one token twice, sent once",
+    "text": "@GPT-6 then @GPT-6",
+    "drafted": [
+     {
+      "model_id": "pv_o/openai/gpt-6",
+      "text": "@GPT-6"
+     }
+    ],
+    "mentions": [
+     {
+      "model_id": "pv_o/openai/gpt-6",
+      "text": "@GPT-6"
+     }
+    ],
+    "coordinator": {
+     "reads": "[model \"OpenAI: GPT-6\" on account \"OpenRouter\", id \"pv_o/openai/gpt-6\"] then [model \"OpenAI: GPT-6\" on account \"OpenRouter\", id \"pv_o/openai/gpt-6\"]",
+     "names": [
+      "pv_o/openai/gpt-6"
+     ]
+    },
+    "chat": {
+     "consult": "pv_o/openai/gpt-6",
+     "reads": "[consult agent on model \"OpenAI: GPT-6\", account \"OpenRouter\"] then [consult agent on model \"OpenAI: GPT-6\", account \"OpenRouter\"]"
+    },
+    "first": {
+     "model": "pv_o/openai/gpt-6",
+     "reads": "[model \"OpenAI: GPT-6\" on account \"OpenRouter\"] then [model \"OpenAI: GPT-6\" on account \"OpenRouter\"]"
+    }
+   },
+   {
+    "name": "run into a word: plain text",
+    "text": "@Claude Haiku 5-mini and x@Claude Haiku 5",
+    "drafted": [
+     {
+      "model_id": "pv_w/claude-haiku-5",
+      "text": "@Claude Haiku 5"
+     }
+    ],
+    "mentions": [],
+    "coordinator": {
+     "reads": "@Claude Haiku 5-mini and x@Claude Haiku 5",
+     "names": []
+    },
+    "chat": {
+     "reads": "@Claude Haiku 5-mini and x@Claude Haiku 5"
+    },
+    "first": {
+     "model": "pv_w/claude-haiku-5",
+     "reads": "@Claude Haiku 5-mini and x@Claude Haiku 5"
+    }
+   },
+   {
+    "name": "a shorter token inside a longer one",
+    "text": "@Claude Opus 5.5 · Work, not @Claude Opus 5",
+    "drafted": [
+     {
+      "model_id": "pv_w/claude-opus-5-5",
+      "text": "@Claude Opus 5.5 · Work"
+     },
+     {
+      "model_id": "pv_w/claude-haiku-5",
+      "text": "@Claude Opus 5"
+     }
+    ],
+    "mentions": [
+     {
+      "model_id": "pv_w/claude-opus-5-5",
+      "text": "@Claude Opus 5.5 · Work"
+     },
+     {
+      "model_id": "pv_w/claude-haiku-5",
+      "text": "@Claude Opus 5"
+     }
+    ],
+    "coordinator": {
+     "reads": "[model \"Claude Opus 5.5\" on account \"Work\", id \"pv_w/claude-opus-5-5\"], not [model \"Claude Haiku 5\" on account \"Work\", id \"pv_w/claude-haiku-5\"]",
+     "names": [
+      "pv_w/claude-opus-5-5",
+      "pv_w/claude-haiku-5"
+     ]
+    },
+    "chat": {
+     "error": "mention one model"
+    },
+    "first": {
+     "error": "mention one model"
+    }
+   },
+   {
+    "name": "a restored draft whose model was renamed since",
+    "text": "@Old name please",
+    "drafted": [
+     {
+      "model_id": "pv_o/openai/gpt-6",
+      "text": "@Old name"
+     }
+    ],
+    "mentions": [
+     {
+      "model_id": "pv_o/openai/gpt-6",
+      "text": "@Old name"
+     }
+    ],
+    "coordinator": {
+     "reads": "[model \"OpenAI: GPT-6\" on account \"OpenRouter\", id \"pv_o/openai/gpt-6\"] please",
+     "names": [
+      "pv_o/openai/gpt-6"
+     ]
+    },
+    "chat": {
+     "consult": "pv_o/openai/gpt-6",
+     "reads": "[consult agent on model \"OpenAI: GPT-6\", account \"OpenRouter\"] please"
+    },
+    "first": {
+     "model": "pv_o/openai/gpt-6",
+     "reads": "[model \"OpenAI: GPT-6\" on account \"OpenRouter\"] please"
+    }
+   },
+   {
+    "name": "a token cut to its limit",
+    "text": "use @Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Lo… (8b4e3144).",
+    "drafted": [
+     {
+      "model_id": "pv_w/long",
+      "text": "@Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Lo… (8b4e3144)"
+     }
+    ],
+    "mentions": [
+     {
+      "model_id": "pv_w/long",
+      "text": "@Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Lo… (8b4e3144)"
+     }
+    ],
+    "coordinator": {
+     "reads": "use [model \"Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long \" on account \"Work\", id \"pv_w/long\"].",
+     "names": [
+      "pv_w/long"
+     ]
+    },
+    "chat": {
+     "consult": "pv_w/long",
+     "reads": "use [consult agent on model \"Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long \", account \"Work\"]."
+    },
+    "first": {
+     "model": "pv_w/long",
+     "reads": "use [model \"Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long \" on account \"Work\"]."
+    }
+   },
+   {
+    "name": "a canvas comment",
+    "text": "Feedback on [Checkout](artifact:ar_0123456789) v2, A1 \"Pay\":\n\n@Claude Opus 5.5 · Personal shorten it",
+    "drafted": [
+     {
+      "model_id": "pv_p/claude-opus-5-5",
+      "text": "@Claude Opus 5.5 · Personal"
+     }
+    ],
+    "mentions": [
+     {
+      "model_id": "pv_p/claude-opus-5-5",
+      "text": "@Claude Opus 5.5 · Personal"
+     }
+    ],
+    "coordinator": {
+     "reads": "Feedback on [Checkout](artifact:ar_0123456789) v2, A1 \"Pay\":\n\n[model \"Claude Opus 5.5\" on account \"Personal\", id \"pv_p/claude-opus-5-5\"] shorten it",
+     "names": [
+      "pv_p/claude-opus-5-5"
+     ]
+    },
+    "chat": {
+     "consult": "pv_p/claude-opus-5-5",
+     "reads": "Feedback on [Checkout](artifact:ar_0123456789) v2, A1 \"Pay\":\n\n[consult agent on model \"Claude Opus 5.5\", account \"Personal\"] shorten it"
+    },
+    "first": {
+     "model": "pv_p/claude-opus-5-5",
+     "reads": "Feedback on [Checkout](artifact:ar_0123456789) v2, A1 \"Pay\":\n\n[model \"Claude Opus 5.5\" on account \"Personal\"] shorten it"
+    }
+   },
+   {
+    "name": "video notes",
+    "text": "Review of [Demo](artifact:ar_0123456789) v1: 2 changes\n\n1. At 0:05.0:\n   @GPT-6 redo this\n2. At 0:09.0:\n   and @GPT-62 not",
+    "drafted": [
+     {
+      "model_id": "pv_o/openai/gpt-6",
+      "text": "@GPT-6"
+     }
+    ],
+    "mentions": [
+     {
+      "model_id": "pv_o/openai/gpt-6",
+      "text": "@GPT-6"
+     }
+    ],
+    "coordinator": {
+     "reads": "Review of [Demo](artifact:ar_0123456789) v1: 2 changes\n\n1. At 0:05.0:\n   [model \"OpenAI: GPT-6\" on account \"OpenRouter\", id \"pv_o/openai/gpt-6\"] redo this\n2. At 0:09.0:\n   and @GPT-62 not",
+     "names": [
+      "pv_o/openai/gpt-6"
+     ]
+    },
+    "chat": {
+     "consult": "pv_o/openai/gpt-6",
+     "reads": "Review of [Demo](artifact:ar_0123456789) v1: 2 changes\n\n1. At 0:05.0:\n   [consult agent on model \"OpenAI: GPT-6\", account \"OpenRouter\"] redo this\n2. At 0:09.0:\n   and @GPT-62 not"
+    },
+    "first": {
+     "model": "pv_o/openai/gpt-6",
+     "reads": "Review of [Demo](artifact:ar_0123456789) v1: 2 changes\n\n1. At 0:05.0:\n   [model \"OpenAI: GPT-6\" on account \"OpenRouter\"] redo this\n2. At 0:09.0:\n   and @GPT-62 not"
+    }
+   },
+   {
+    "name": "a model removed since",
+    "text": "@Gone model go",
+    "drafted": [
+     {
+      "model_id": "pv_w/gone",
+      "text": "@Gone model"
+     }
+    ],
+    "mentions": [
+     {
+      "model_id": "pv_w/gone",
+      "text": "@Gone model"
+     }
+    ],
+    "coordinator": {
+     "error": "is no longer available"
+    },
+    "chat": {
+     "error": "is no longer available"
+    },
+    "first": {
+     "error": "is no longer available"
+    }
+   }
+  ]
+ },
+ "swbctl": [
+  {
+   "name": "appended",
+   "text": "review it with",
+   "models": [
+    "pv_p/claude-opus-5-5"
+   ],
+   "sent": "review it with @Claude Opus 5.5 · Personal",
+   "mentions": [
+    {
+     "model_id": "pv_p/claude-opus-5-5",
+     "text": "@Claude Opus 5.5 · Personal"
+    }
+   ]
+  },
+  {
+   "name": "no text",
+   "text": "",
+   "models": [
+    "pv_o/openai/gpt-6"
+   ],
+   "sent": "@GPT-6",
+   "mentions": [
+    {
+     "model_id": "pv_o/openai/gpt-6",
+     "text": "@GPT-6"
+    }
+   ]
+  },
+  {
+   "name": "there already",
+   "text": "@Claude Opus 5.5 · Personal looks",
+   "models": [
+    "pv_p/claude-opus-5-5"
+   ],
+   "sent": "@Claude Opus 5.5 · Personal looks",
+   "mentions": [
+    {
+     "model_id": "pv_p/claude-opus-5-5",
+     "text": "@Claude Opus 5.5 · Personal"
+    }
+   ]
+  },
+  {
+   "name": "there only as a part of a word",
+   "text": "@Claude Haiku 5-x",
+   "models": [
+    "pv_w/claude-haiku-5"
+   ],
+   "sent": "@Claude Haiku 5-x @Claude Haiku 5",
+   "mentions": [
+    {
+     "model_id": "pv_w/claude-haiku-5",
+     "text": "@Claude Haiku 5"
+    }
+   ]
+  },
+  {
+   "name": "a long label",
+   "text": "use",
+   "models": [
+    "pv_w/long"
+   ],
+   "sent": "use @Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Lo… (8b4e3144)",
+   "mentions": [
+    {
+     "model_id": "pv_w/long",
+     "text": "@Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Long Lo… (8b4e3144)"
+    }
+   ]
+  }
+ ]
+}
