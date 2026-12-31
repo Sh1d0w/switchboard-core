@@ -301,7 +301,7 @@ share of CPU and disk when they are short:
 | 32 GB | 4 GB | 28 GB |
 | 64 GB and more | 8 GB | the rest |
 
-Just below the ceiling (1 GB, less on a small computer) the kernel slows chats' work and takes memory back; at
+In the last 1/64 below the ceiling (at most 512 MB) the kernel slows chats' work and takes memory back; at
 the ceiling it ends the biggest process among them. The server, the machine agent and Docker
 aren't in the slice, and their OOM scores make them the last to go. No chat is stopped, paused or
 held back by Switchboard.

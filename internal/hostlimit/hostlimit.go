@@ -38,15 +38,16 @@ const (
 const Changed = "/etc/systemd/system.control/" + Slice + ".d"
 
 // Budget is the ceiling for a computer with total bytes of memory. high: the kernel reclaims
-// and slows the slice; most: it ends something in it. The gap is small on purpose: a VM's
-// memory can't be reclaimed, so a wide one is only a longer stall.
+// and slows the slice; most: it ends something in it. The gap is small on purpose: past high
+// every chat's allocations are slowed (at a gap of 1/16, one runaway process kept them crawling
+// for minutes before it was ended; at 1/64 it's seconds).
 func Budget(total uint64) (high, most uint64) {
 	reserve := min(max(total/8, 3*gib/2), 8*gib, total/2)
 	most = total - reserve
 	return highFor(most), most
 }
 
-func highFor(most uint64) uint64 { return most - min(gib, most/16) }
+func highFor(most uint64) uint64 { return most - min(gib/2, most/64) }
 
 // ceilingHolds: a ceiling that leaves the computer something for itself.
 func ceilingHolds(most, total uint64) bool {
@@ -118,7 +119,8 @@ func (h Host) userSlice() string {
 	return filepath.Join(h.Cgroup, "user.slice", "user-"+u+".slice", "user@"+u+".service", Slice)
 }
 
-// Read is what chat work takes in both slices together; false when there is neither.
+// Read is what chat work takes in both slices together, and the ceiling; false when there is
+// neither slice.
 func (h Host) Read() (Usage, bool) {
 	var u Usage
 	found := false
@@ -127,12 +129,12 @@ func (h Host) Read() (Usage, bool) {
 		if err != nil {
 			continue
 		}
-		found = true
 		// (what the kernel can drop at once isn't in the way of anything, as in MemAvailable)
 		u.Memory += cur - min(cur, statOf(filepath.Join(dir, "memory.stat"), "inactive_file"))
-		if m, err := readBytes(filepath.Join(dir, "memory.max")); err == nil && (u.Max == 0 || m < u.Max) {
-			u.Max = m
+		if !found { // (the system's, where the containers are, comes first; a user's follows it)
+			u.Max, _ = readBytes(filepath.Join(dir, "memory.max"))
 		}
+		found = true
 	}
 	return u, found
 }

@@ -17,7 +17,7 @@ func TestBudget(t *testing.T) {
 		if float64(got)/gib != most {
 			t.Errorf("%d GB: a ceiling of %.2f GB, want %.2f", total, float64(got)/gib, most)
 		}
-		if high >= got || got-high > gib || high < got/2 {
+		if high >= got || got-high > gib/2 || got-high > got/64 || high < got/2 {
 			t.Errorf("%d GB: high %d, max %d", total, high, got)
 		}
 		if !ceilingHolds(got, total*gib) {
@@ -79,7 +79,7 @@ func put(t *testing.T, dir, name, text string) {
 }
 
 // What chats take is both slices' together, without what the kernel can drop at once; the
-// ceiling is the lower one.
+// ceiling is the system's where it has a slice.
 func TestRead(t *testing.T) {
 	h, _ := fake(t, 1000, "infinity")
 	if u, ok := h.Read(); ok {
@@ -93,13 +93,23 @@ func TestRead(t *testing.T) {
 	}
 	put(t, h.Cgroup, "user.slice/user-1000.slice/user@1000.service/switchboard.slice/memory.current", "300")
 	put(t, h.Cgroup, "user.slice/user-1000.slice/user@1000.service/switchboard.slice/memory.max", "9000")
-	if u, _ := h.Read(); u != (Usage{Memory: 4300, Max: 9000}) {
+	if u, _ := h.Read(); u != (Usage{Memory: 4300}) { // (the containers have no ceiling)
 		t.Fatalf("both: %+v", u)
+	}
+	put(t, h.Cgroup, "switchboard.slice/memory.max", "8000\n")
+	if u, _ := h.Read(); u != (Usage{Memory: 4300, Max: 8000}) {
+		t.Fatalf("both, limited: %+v", u)
+	}
+	if err := os.RemoveAll(filepath.Join(h.Cgroup, Slice)); err != nil {
+		t.Fatal(err)
+	}
+	if u, ok := h.Read(); !ok || u != (Usage{Memory: 300, Max: 9000}) {
+		t.Fatalf("the user's: %+v", u)
 	}
 }
 
 func TestEnsure(t *testing.T) {
-	const limits28 = "MemoryHigh=28991029248 MemoryMax=30064771072 CPUWeight=50"
+	const limits28 = "MemoryHigh=29595009024 MemoryMax=30064771072 CPUWeight=50"
 	for _, c := range []struct {
 		name      string
 		uid       int
@@ -107,7 +117,7 @@ func TestEnsure(t *testing.T) {
 		want      []string
 	}{
 		{"a user without a system ceiling", 1000, "infinity", []string{"--user set-property --runtime switchboard.slice " + limits28}},
-		{"a user follows the system's", 1000, "17179869184", []string{"--user set-property --runtime switchboard.slice MemoryHigh=16106127360 MemoryMax=17179869184 CPUWeight=50"}},
+		{"a user follows the system's", 1000, "17179869184", []string{"--user set-property --runtime switchboard.slice MemoryHigh=16911433728 MemoryMax=17179869184 CPUWeight=50"}},
 		{"a ceiling from when there was more memory", 1000, "60129542144", []string{"--user set-property --runtime switchboard.slice " + limits28}},
 		{"root", 0, "infinity", []string{"set-property switchboard.slice " + limits28 + " IOWeight=50"}},
 		{"root keeps one set by hand", 0, "17179869184", nil},
