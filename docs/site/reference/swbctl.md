@@ -595,7 +595,8 @@ This builds the project's image with `POST /api/v1/projects/{id}/build` (`?force
 `GET /api/v1/stream` until the build is ready or fails. (It first notes the project's latest
 event with `GET /api/v1/projects/{id}/last_event`. While the stream is quiet, it checks
 `GET /api/v1/projects/{id}` in case the build already finished. When a build fails, it checks there
-that it was the saved script's: a replaced script's failure doesn't end it.) `--force` rebuilds even an
+that it was the saved script's: a replaced script's failure doesn't end it, unless no machine is
+online for the next build.) `--force` rebuilds even an
 up-to-date image.
 
 It exits `0` once the image is ready, and `1` with the reason on stderr when the build fails, or

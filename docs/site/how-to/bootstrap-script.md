@@ -108,7 +108,7 @@ From the terminal:
 
 ```sh
 swbctl project set <project-id> --bootstrap-file bootstrap.sh
-swbctl project build <project-id>          # follow the build; --force to rebuild
+swbctl project build <project-id>          # follow the build (exits 1 if it fails); --force to rebuild
 ```
 
 ### Tips
