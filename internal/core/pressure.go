@@ -139,10 +139,10 @@ func pressureOf(u *HostUsage, busy float64) *Pressure {
 	if p.Chats != nil && p.Chats.MemoryMax > 0 {
 		chats = float64(p.Chats.Memory) / float64(p.Chats.MemoryMax)
 	}
-	freeText := fmt.Sprintf("%s of %s memory available", opGB(p.MemoryAvailable), opGB(p.MemoryTotal))
+	freeText := ofGB(p.MemoryAvailable, p.MemoryTotal) + " memory available"
 	chatText := ""
 	if p.Chats != nil {
-		chatText = fmt.Sprintf("chats use %s of the %s of memory they may", opGB(p.Chats.Memory), opGB(p.Chats.MemoryMax))
+		chatText = "chats' memory at " + ofGB(p.Chats.Memory, p.Chats.MemoryMax)
 	}
 	for _, r := range []struct {
 		when          bool
@@ -166,6 +166,9 @@ func pressureOf(u *HostUsage, busy float64) *Pressure {
 	}
 	return p
 }
+
+// ofGB: "5.1 of 32.0 GB".
+func ofGB(n, total uint64) string { return strings.TrimSuffix(opGB(n), " GB") + " of " + opGB(total) }
 
 func countWord(n int, one, many string) string {
 	if n == 1 {

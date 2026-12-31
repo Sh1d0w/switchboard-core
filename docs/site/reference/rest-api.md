@@ -1171,7 +1171,7 @@ A **machine** in the list is `{id, name, labels, capacity, state, info, created,
 `pressure` (absent offline, before the first sample, and from an older server) is how hard the machine is pressed, from its last sample (every 30 s):
 
 ```json
-{"level": "busy", "reason": "5.1 GB of 32.0 GB memory available", "taken": 1798700000000,
+{"level": "busy", "reason": "5.1 of 32.0 GB memory available", "taken": 1798700000000,
  "cpu_percent": 71.5, "load": 9.2, "cores": 8, "memory_available": 5476083302, "memory_total": 34359738368,
  "cpu": {"some": 12.4, "full": 0}, "memory": {"some": 3.1, "full": 1.2}, "io": {"some": 3, "full": 0.4},
  "chats": {"memory": 19327352832, "memory_max": 30064771072}}

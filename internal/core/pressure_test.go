@@ -37,13 +37,13 @@ func TestPressureLevels(t *testing.T) {
 		{"no figures from an older machine", 0.1, 28, func(_ *Pressure, u *HostUsage) { u.Pressure = nil }, "ok", ""},
 		{"CPU", 0.9, 28, nil, "busy", "CPU 90% busy"},
 		{"load", 0.5, 28, func(_ *Pressure, u *HostUsage) { u.CPU.Load[0] = 12.4 }, "busy", "load 12.4 on 8 cores"},
-		{"little memory", 0.1, 6, nil, "busy", "6.0 GB of 32.0 GB memory available"},
-		{"no memory", 0.1, 2, nil, "high", "2.0 GB of 32.0 GB memory available"},
+		{"little memory", 0.1, 6, nil, "busy", "6.0 of 32.0 GB memory available"},
+		{"no memory", 0.1, 2, nil, "high", "2.0 of 32.0 GB memory available"},
 		{"memory waits", 0.1, 28, func(p *Pressure, _ *HostUsage) { p.Memory = &Stall{Some: 6} }, "busy", "work waits for memory 6% of the time"},
 		{"memory waits long", 0.1, 28, func(p *Pressure, _ *HostUsage) { p.Memory = &Stall{Some: 14, Full: 10} }, "high", "work waits for memory 14% of the time"},
 		{"disk", 0.1, 28, func(p *Pressure, _ *HostUsage) { p.IO = &Stall{Some: 31, Full: 9} }, "busy", "work waits for the disk 31% of the time"},
 		{"disk stops everything", 0.1, 28, func(p *Pressure, _ *HostUsage) { p.IO = &Stall{Some: 70, Full: 45} }, "high", "everything waits for the disk 45% of the time"},
-		{"chats near their ceiling", 0.1, 28, func(p *Pressure, _ *HostUsage) { p.Chats = &ChatMemory{Memory: 26 << 30, MemoryMax: 28 << 30} }, "high", "chats use 26.0 GB of the 28.0 GB of memory they may"},
+		{"chats near their ceiling", 0.1, 28, func(p *Pressure, _ *HostUsage) { p.Chats = &ChatMemory{Memory: 26 << 30, MemoryMax: 28 << 30} }, "high", "chats' memory at 26.0 of 28.0 GB"},
 		{"chats without a ceiling", 0.1, 28, func(p *Pressure, _ *HostUsage) { p.Chats = &ChatMemory{Memory: 26 << 30} }, "ok", ""},
 		// (some work nearly always waits for a CPU on a machine in use)
 		{"CPU waits", 0.5, 28, func(p *Pressure, _ *HostUsage) { p.CPU = &Stall{Some: 80} }, "ok", ""},
@@ -137,10 +137,10 @@ func TestPressureTidy(t *testing.T) {
 }
 
 func TestPressureText(t *testing.T) {
-	p := &Pressure{Level: "high", Reason: "2.0 GB of 32.0 GB memory available", CPUPercent: 71.4, Load: 9.2, Cores: 8, MemoryAvailable: 2 << 30, MemoryTotal: 32 << 30,
+	p := &Pressure{Level: "high", Reason: "2.0 of 32.0 GB memory available", CPUPercent: 71.4, Load: 9.2, Cores: 8, MemoryAvailable: 2 << 30, MemoryTotal: 32 << 30,
 		Memory: &Stall{Some: 6.1}, Chats: &ChatMemory{Memory: 21 << 30, MemoryMax: 28 << 30}}
 	got := pressureText(p, 3)
-	for _, want := range []string{"Pressure: high (2.0 GB of 32.0 GB memory available)", "CPU: 71% busy, load 9.2 on 8 cores", "21.0 GB of at most 28.0 GB",
+	for _, want := range []string{"Pressure: high (2.0 of 32.0 GB memory available)", "CPU: 71% busy, load 9.2 on 8 cores", "21.0 GB of at most 28.0 GB",
 		"last 10 s: memory 6%", "3 chats, yours included", "Don't start another heavy build"} {
 		if !strings.Contains(got, want) {
 			t.Errorf("no %q in:\n%s", want, got)
@@ -203,7 +203,7 @@ func TestMachineStatusTool(t *testing.T) {
 	e.usageReads.Store(store.LocalMachine, &usageRead{u: u, at: time.Now().Add(time.Hour)}) // (a fresh reading)
 	h.MachineID = store.LocalMachine
 	out, err := e.callTool(context.Background(), nil, h, "machine_status", json.RawMessage(`{}`))
-	if err != nil || !strings.HasPrefix(out, "Pressure: high (2.0 GB of 32.0 GB memory available)\n") {
+	if err != nil || !strings.HasPrefix(out, "Pressure: high (2.0 of 32.0 GB memory available)\n") {
 		t.Fatalf("%q %v", out, err)
 	}
 
