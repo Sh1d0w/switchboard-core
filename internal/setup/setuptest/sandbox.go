@@ -90,6 +90,10 @@ esac
 		"LANG":            "C.UTF-8",
 		"TERM":            "dumb",
 	}
+	for _, run := range []string{"run-local", "run-remote"} { // (the user's message bus is up)
+		os.MkdirAll(filepath.Join(d, run), 0o700)
+		os.WriteFile(filepath.Join(d, run, "bus"), nil, 0o600)
+	}
 	return s
 }
 
@@ -294,7 +298,7 @@ case " $* " in *" is-active "*|*" is-enabled "*)
   [ -f "$SB_FAKE/unit-${last%.service}" ] && exit 0
   exit 3 ;;
 esac
-case "$*" in "--user start switchboard-machine")
+case "$*" in "--user start switchboard-machine"|"--user restart switchboard-machine")
   [ -f "$SB_FAKE/offline" ] || { mkdir -p "$XDG_RUNTIME_DIR/sbm" && : > "$XDG_RUNTIME_DIR/sbm/online"; } ;;
 "--user show-environment") [ ! -f "$SB_FAKE/no-user-systemd" ] || { echo "Failed to connect to user scope bus via local transport: Operation not permitted" >&2; exit 1; } ;;
 "start user@"*) rm -f "$SB_FAKE/no-user-systemd" ;;

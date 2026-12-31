@@ -94,6 +94,65 @@ func TestScriptIgnoresAnotherUsersRuntimeFolder(t *testing.T) {
 	}
 }
 
+// A Debian whose user has no message bus yet (the chats' VMs start over it): it is installed and
+// started, with nothing left to restart.
+func TestScriptUserBus(t *testing.T) {
+	h := newMachine(t)
+	if err := os.Remove(filepath.Join(h.sb.Dir, "run-remote/bus")); err != nil {
+		t.Fatal(err)
+	}
+	h.sb.WriteBin(t, "apt-get", "#!/bin/sh\necho \"$*\" >> \"$SB_FAKE/apt-get.log\"\n")
+	h.sb.WriteBin(t, "dpkg-query", "#!/bin/sh\nexit 1\n")
+	h.sb.WriteBin(t, "dpkg", "#!/bin/sh\nexit 0\n")
+	if ev, err := h.joinOverSSH(); err != nil {
+		t.Fatalf("%v %s\n%s", err, lastErr(ev), h.sb.Logs())
+	}
+	if !strings.Contains(h.sb.Log("apt-get"), "install -y -qq dbus-user-session\n") || !strings.Contains(h.sb.Log("systemctl"), "--user start dbus.socket\n") {
+		t.Errorf("apt-get:\n%s\nsystemctl:\n%s", h.sb.Log("apt-get"), h.sb.Log("systemctl"))
+	}
+}
+
+// dhcpcd hands over DNS servers per protocol, systemd-resolved keeps the last list of an
+// interface: a router advert without any must leave the ones DHCP gave.
+func TestDhcpcdHookKeepsEveryProtocolsServers(t *testing.T) {
+	src, err := os.ReadFile("setup-host.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, hook, ok := strings.Cut(string(src), "dhcpcd-hook\" <<'EOF'\n")
+	hook, _, ok2 := strings.Cut(hook, "\nEOF\n")
+	if !ok || !ok2 {
+		t.Fatal("no hook in setup-host.sh")
+	}
+	d := t.TempDir()
+	for name, body := range map[string]string{
+		"hook":       hook + "\n",
+		"resolvectl": "#!/bin/sh\necho \"$1 $2 $([ \"$1\" = -d ] || tr '\\n' ' ')\" >> \"" + d + "/calls\"\n",
+		"run": `PATH="` + d + `:$PATH" SB_RESOLVCONF_DIR="` + d + `/state"
+. "` + d + `/hook"
+"$resolvconf" -d ens3.ra
+echo "nameserver 10.0.0.1" | "$resolvconf" -a ens3.dhcp
+"$resolvconf" -d ens3.ra
+echo "nameserver fd00::1" | "$resolvconf" -a ens3.ra
+"$resolvconf" -d ens3.dhcp
+`} {
+		if err := os.WriteFile(filepath.Join(d, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink("resolvectl", filepath.Join(d, "resolvconf")); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("sh", filepath.Join(d, "run")).CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	got, _ := os.ReadFile(filepath.Join(d, "calls"))
+	const want = "-d ens3 \n-a ens3 nameserver 10.0.0.1 \n-a ens3 nameserver 10.0.0.1 \n-a ens3 nameserver 10.0.0.1 nameserver fd00::1 \n-a ens3 nameserver fd00::1 \n"
+	if string(got) != want {
+		t.Errorf("resolvconf got:\n%swant:\n%s", got, want)
+	}
+}
+
 func TestScriptMachineNeverOnline(t *testing.T) {
 	h := newMachine(t)
 	h.sb.Switch(t, "offline", "")

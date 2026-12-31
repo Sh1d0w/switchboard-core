@@ -364,10 +364,44 @@ EOF
 # dns_for_tailscale STEP: that move, where it's needed. DNS_TEXT is what came of it ("" when
 # there was nothing to do); it fails when the DNS was left as it was. A move that failed once is
 # tried again only by `setup-host.sh dns`: each try stops Tailscale.
+# dhcpcd_hook: systemd-resolved keeps one list of DNS servers per interface, and dhcpcd hands over
+# one per protocol (eth0.dhcp, eth0.ra): a router advert without DNS servers, minutes later,
+# would drop the ones DHCP gave. dhcpcd's hook merges them.
+has_dhcpcd_hook() { grep -q sb_resolvconf "$ETC/dhcpcd.enter-hook" 2>/dev/null; }
+dhcpcd_hook() {
+  has_dhcpcd_hook && return 0
+  cat >"$TMP/dhcpcd-hook" <<'EOF'
+# Switchboard: systemd-resolved's resolvconf takes one list of DNS servers per interface, and
+# dhcpcd has one per protocol (eth0.dhcp, eth0.ra): merged here, or the last would replace the rest
+case "$(readlink -f "$(command -v resolvconf 2>/dev/null)" 2>/dev/null)" in */resolvectl)
+  sb_resolvconf() {
+    case "$1" in -a|-d) ;; *) resolvconf "$@"; return ;; esac
+    sb_d="${SB_RESOLVCONF_DIR:-/run/switchboard-resolvconf}" sb_i="${2%.*}"
+    mkdir -p "$sb_d"
+    if [ "$1" = -a ]; then cat >"$sb_d/$2"; else rm -f "$sb_d/$2"; fi
+    set -- "$sb_d/$sb_i".*
+    if [ -e "$1" ]; then cat "$@" | resolvconf -a "$sb_i"; else resolvconf -d "$sb_i"; fi
+  }
+  resolvconf=sb_resolvconf ;;
+esac
+EOF
+  # shellcheck disable=SC2016 # (expanded by root's sh)
+  as_root sh -c 'cat "$1" >>"$2" && chmod 644 "$2"' sh "$TMP/dhcpcd-hook" "$ETC/dhcpcd.enter-hook"
+}
+# dhcpcd_repair: a move from before the hook, whose DNS may be gone already
+dhcpcd_repair() {
+  pgrep -x dhcpcd >/dev/null 2>&1 && systemctl is-active --quiet systemd-resolved && ! has_dhcpcd_hook || return 0
+  as_root true
+  dhcpcd_hook || return 0
+  for i in $(ip -o route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | sort -u); do as_root dhcpcd -n "$i" >/dev/null 2>&1 || true; done
+  n=0
+  until getent ahosts deb.debian.org >/dev/null 2>&1 || [ "$n" -ge 20 ]; do n=$((n + 1)); sleep 1; done
+  DNS_TEXT="DNS servers from DHCP and router adverts are kept together now"
+}
 dns_for_tailscale() {
   DNS_TEXT="" n=0
   while systemctl is-active --quiet switchboard-dns && [ "$n" -lt 800 ]; do n=$((n + 1)); sleep 1; done # (an earlier run's)
-  dns_conflict || return 0
+  dns_conflict || { dhcpcd_repair; return 0; }
   if [ "$1" != dns ] && [ -e "$ETC/resolv.conf.switchboard-failed" ]; then
     DNS_TEXT="DNS left as it is, moving it to systemd-resolved failed before (to try again: setup-host.sh dns)"
     return 1
@@ -376,6 +410,7 @@ dns_for_tailscale() {
   step "$1" run "Moving DNS to systemd-resolved: dhcpcd and Tailscale overwrite each other's settings. If the connection drops, wait a minute and set up again"
   apt_ready
   dns_script >"$TMP/dns.sh"
+  dhcpcd_hook || true
   as_root rm -f "$RUND/switchboard-dns.result"
   if as_root install -m 700 "$TMP/dns.sh" "$RUND/switchboard-dns.sh" &&
     as_root systemd-run --quiet --collect --wait --unit=switchboard-dns -p RuntimeMaxSec=600 -p TimeoutStopSec=180 sh "$RUND/switchboard-dns.sh" "$ETC" "$RUND" >/dev/null 2>&1; then
@@ -391,9 +426,21 @@ dk() { if docker info >/dev/null 2>&1; then docker "$@"; else as_root docker "$@
 
 # user_systemd: this user's own systemd answers (lingering starts it, but doesn't wait for it)
 user_systemd() {
-  systemctl --user show-environment >/dev/null 2>&1 && return 0
-  as_root systemctl start "user@$(id -u).service" >/dev/null 2>&1 || true
-  systemctl --user show-environment >/dev/null 2>&1
+  systemctl --user show-environment >/dev/null 2>&1 || {
+    as_root systemctl start "user@$(id -u).service" >/dev/null 2>&1 || true
+    systemctl --user show-environment >/dev/null 2>&1 || return 1
+  }
+  user_bus
+}
+# user_bus: and its message bus, which starting the chats' VMs needs. A new Debian may have none,
+# and one installed since (Docker brings it) isn't running yet.
+user_bus() {
+  if [ "$(id -u)" = 0 ] || [ -e "$XDG_RUNTIME_DIR/bus" ]; then return 0; fi
+  if command -v apt-get >/dev/null 2>&1 && ! dpkg-query -W -f='${Status}\n' dbus-user-session 2>/dev/null | grep -q 'ok installed'; then
+    apt_get install -y -qq dbus-user-session >/dev/null 2>&1 || true
+  fi
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  systemctl --user start dbus.socket >/dev/null 2>&1 || true
 }
 
 # ---- Docker for agents: a VM per chat, where this computer has KVM ----
@@ -404,6 +451,8 @@ SBCTL="$HOME/.local/bin/swbctl"
 vm_check() {
   if [ "$(id -u)" = 0 ]; then VC="$("$SBCTL" machine setup --kvm --check 2>/dev/null)" || VC=""
   else VC="$(systemd-run --user --quiet --collect --pipe --wait "$SBCTL" machine setup --kvm --check 2>/dev/null </dev/null)" || VC=""; fi
+  # (no answer that way: asked with this shell's groups)
+  [ -n "$VC" ] || VC="$("$SBCTL" machine setup --kvm --check 2>/dev/null)" || VC=""
   case "$VC" in ready|"fix "*|"none "*) return 0 ;; esac
   # (a swbctl from before --check)
   if [ -e "$DEVKVM" ]; then VC="fix this swbctl can't check it"; else VC="none no KVM: no /dev/kvm"; fi
@@ -431,7 +480,13 @@ docker_for_agents() {
   fi
   vm_check
   case "$VC" in
-    ready) step kvm ok "Ready"; echo "@result docker=ready" ;;
+    ready)
+      # (the service looks again only every 10 minutes)
+      rm -f "$XDG_RUNTIME_DIR/sbm/online"
+      systemctl --user restart switchboard-machine >/dev/null 2>&1 || true
+      n=0
+      until [ -e "$XDG_RUNTIME_DIR/sbm/online" ] || [ "$n" -ge 120 ]; do n=$((n + 1)); sleep 1; done
+      step kvm ok "Ready"; echo "@result docker=ready" ;;
     *) step kvm skip "Installed, and it counts once this computer restarts (${VC#* })"; echo "@result docker=restart" ;;
   esac
 }
