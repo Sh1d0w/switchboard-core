@@ -1,6 +1,8 @@
 package chatvm
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -59,8 +61,36 @@ func TestVMPackagesPerCPU(t *testing.T) {
 		{"dnf", "amd64", "qemu-system-x86-core"}, {"dnf", "arm64", "qemu-system-aarch64-core"},
 		{"pacman", "amd64", "qemu-base"}, {"pacman", "arm64", "qemu-system-aarch64"},
 	} {
-		if p := vmPackages(c.pm, c.arch); len(p) != 4 || p[0] != c.qemu || p[1] != "virtiofsd" {
+		if p := vmPackages(c.pm, c.arch); len(p) != 3 || p[0] != c.qemu || p[1] != "virtiofsd" {
 			t.Errorf("%s on %s: %v", c.pm, c.arch, p)
 		}
+	}
+}
+
+// The service's user owns the VMs' devices until the next boot, by a rule udev keeps to.
+func TestOwnUntilBoot(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("PATH", d+":"+os.Getenv("PATH"))
+	udevadm := func(exit string) {
+		if err := os.WriteFile(filepath.Join(d, "udevadm"), []byte("#!/bin/sh\necho \"$*\" >> "+d+"/log\nexit "+exit+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	udevadm("0")
+	rules := filepath.Join(d, "rules.d")
+	if err := ownUntilBoot(rules, "1000"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(rules, "99-switchboard-kvm.rules"))
+	if want := "KERNEL==\"kvm\", OWNER=\"1000\"\nKERNEL==\"vhost-vsock\", OWNER=\"1000\"\n"; string(got) != want {
+		t.Errorf("rules: %s", got)
+	}
+	log, _ := os.ReadFile(filepath.Join(d, "log"))
+	if want := "control --reload\ntrigger --settle --action=change /dev/kvm /dev/vhost-vsock\n"; string(log) != want {
+		t.Errorf("udevadm ran with:\n%s", log)
+	}
+	udevadm("1")
+	if ownUntilBoot(rules, "1000") == nil {
+		t.Error("a udevadm that fails says nothing")
 	}
 }

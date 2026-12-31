@@ -53,8 +53,8 @@ sudo ~/.local/bin/swbctl machine setup --kvm --user <the user Switchboard runs a
 
 It installs QEMU, virtiofsd and the subordinate id tools with the system's package manager
 (apt, dnf or pacman), loads `vhost_vsock` now and at every boot, adds the user to the
-`kvm` group, lets it use `/dev/kvm` and `/dev/vhost-vsock` right away (`setfacl`; the group counts
-from the next boot) and keeps its own systemd running
+`kvm` group, lets it use `/dev/kvm` and `/dev/vhost-vsock` right away (as their owner until
+the next boot, by a udev rule in `/run`; the group counts from then on) and keeps its own systemd running
 without a login (`loginctl enable-linger`: the VMs are its user units). It changes nothing
 else, and nothing has to restart. A machine
 with no `/dev/kvm` can't be fixed this way: the reason it gives says whether that is the computer's
