@@ -226,8 +226,7 @@ func TestGitActionNeedsGrantOrApproval(t *testing.T) {
 	if got := mustGit(t, remote, "log", "-1", "--format=%s", "refs/heads/release"); got != "Add feature" {
 		t.Fatalf("approved push published %q", got)
 	}
-	// the helper's orchestrator hears the result too (it reports to the user), before or after
-	// the notice that the woken helper couldn't run (it has no model here)
+	// its orchestrator hears it too, before or after the notice that the woken helper has no model
 	waitMail(t, e, th.ParentID, "[Agent "+th.ID+": its push branch for app was approved by the user and done]")
 }
 
