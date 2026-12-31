@@ -205,7 +205,7 @@ The command runs with `DISPLAY`, `SB_RECORDING=1`, `SB_RECORD_SIZE`, and `QT_QPA
 
 ### `switchboard_machine_status`
 
-How busy the machine the chat runs on is, measured now: the level (`ok`, `busy`, `high`) with its reason, CPU and load, memory available, all chats' memory against [the ceiling they share](../how-to/add-machines.md#the-memory-chats-share), how long work waited for CPU, memory and disk in the last 10 seconds, and how many chats run there. No parameters. At `high` it advises lighter work and another look in a few minutes; it's advice, nothing is locked or queued. When the machine doesn't answer, the last sample (under 2 minutes old) is used. Not offered to a chat without a shell or to the advisor's guest.
+How busy the machine the chat runs on is, measured now (or up to 10 seconds ago): the level (`ok`, `busy`, `high`) with its reason, CPU and load, memory available, all chats' memory against [the ceiling they share](../how-to/add-machines.md#the-memory-chats-share), how long work waited for CPU, memory and disk in the last 10 seconds, and how many chats run there. No parameters. At `high` it advises lighter work and another look in a few minutes; it's advice, nothing is locked or queued. When the machine doesn't answer, the last sample (under 2 minutes old) is used. Not offered to a chat without a shell or to the advisor's guest.
 
 <!-- source: internal/core/pressure.go (machineStatus, pressureText) -->
 
