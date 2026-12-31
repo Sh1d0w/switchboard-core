@@ -13,20 +13,24 @@ func TestProjectBuildExitCode(t *testing.T) {
 	for _, c := range []struct {
 		name   string
 		answer string // to POST /build
+		status string // the project's build_status when a build failed
 		events []string
 		code   int
 		stdout string
 		stderr string
 	}{
-		{"ready", `{"status":"building"}`, []string{building, `{"type":"build","payload":{"status":"ready","hash":"abc123"}}`},
+		{"ready", `{"status":"building"}`, "", []string{building, `{"type":"build","payload":{"status":"ready","hash":"abc123"}}`},
 			ExitOK, "image build: ready abc123", ""},
-		{"up to date", `{"status":"ready"}`, nil,
+		{"up to date", `{"status":"ready"}`, "", nil,
 			ExitOK, "image ready (up to date, nothing to build)\n", ""},
-		{"failed", `{"status":"building"}`, []string{building, `{"type":"build","payload":{"status":"failed","error":"exit status 7"}}`},
+		{"failed", `{"status":"building"}`, "failed", []string{building, `{"type":"build","payload":{"status":"failed","error":"exit status 7"}}`},
 			ExitFailed, "image build: failed  exit status 7", "error: image build failed: exit status 7\n"},
-		{"failed without a reason", `{"status":"building"}`, []string{`{"type":"build","payload":{"status":"failed"}}`},
+		{"failed without a reason", `{"status":"building"}`, "failed", []string{`{"type":"build","payload":{"status":"failed"}}`},
 			ExitFailed, "image build: failed", "error: image build failed\n"},
-		{"stream ends mid-build", `{"status":"building"}`, []string{building},
+		{"a replaced script's failure, then ready", `{"status":"building"}`, "none", []string{`{"type":"build","payload":{"status":"failed","error":"exit status 7"}}`,
+			building, `{"type":"build","payload":{"status":"ready","hash":"abc123"}}`},
+			ExitOK, "image build: ready abc123", ""},
+		{"stream ends mid-build", `{"status":"building"}`, "", []string{building},
 			ExitFailed, "image build: building", "error: lost the server's event stream before the image build ended (EOF): see swbctl project show p1\n"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -36,6 +40,8 @@ func TestProjectBuildExitCode(t *testing.T) {
 					fmt.Fprint(w, `{"id":4}`)
 				case "POST /api/v1/projects/p1/build":
 					fmt.Fprint(w, c.answer)
+				case "GET /api/v1/projects/p1":
+					fmt.Fprintf(w, `{"project":{"build_status":%q}}`, c.status)
 				case "GET /api/v1/stream":
 					for _, e := range c.events {
 						fmt.Fprintf(w, "data: %s\n\n", e)

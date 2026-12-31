@@ -488,6 +488,15 @@ func followBuild(projectID string, since int64) error {
 			case "ready":
 				return nil
 			case "failed":
+				// another script's failure (one replaced meanwhile, a chat's proposal) leaves the project's status alone
+				var r struct {
+					Project struct {
+						BuildStatus string `json:"build_status"`
+					} `json:"project"`
+				}
+				if call("GET", "/projects/"+projectID, nil, &r) == nil && r.Project.BuildStatus != "failed" {
+					continue
+				}
 				if why, _ := p["error"].(string); why != "" {
 					return fmt.Errorf("image build failed: %s", why)
 				}
