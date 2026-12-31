@@ -158,15 +158,17 @@ func runSetup(ctx context.Context, env *Env, args []string, hooks setupHooks) in
 
 	// Ctrl+C (outside the terminal UI, which reads it as a key) and SIGTERM: the first
 	// cancels (the SSH child is killed, the stream says where it stopped); a second leaves at
-	// once. SIGQUIT leaves at once too (exit 131), the terminal given back first.
+	// once. SIGQUIT leaves at once too (exit 131), the terminal given back first. SIGHUP (the
+	// terminal is gone) cancels, and leaves once the script has cleaned up: no one closes the view.
 	sigs := hooks.signals
 	if sigs == nil {
 		sigs = make(chan os.Signal, 2)
-		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT)
+		signal.Notify(sigs, os.Interrupt, syscall.SIGTERM, syscall.SIGQUIT, syscall.SIGHUP)
 		defer signal.Stop(sigs)
 	}
 	runEnded := make(chan struct{})
 	defer close(runEnded)
+	engineOver := make(chan struct{})
 	var quit atomic.Bool
 	go func() {
 		defer ui.Recover()
@@ -181,14 +183,23 @@ func runSetup(ctx context.Context, env *Env, args []string, hooks setupHooks) in
 			n++
 			if n == 1 && sig != syscall.SIGQUIT {
 				cancel(context.Canceled)
-				continue
+				if sig != syscall.SIGHUP {
+					continue
+				}
+				select {
+				case <-engineOver:
+				case <-time.After(10 * time.Second):
+				}
 			}
 			// the second (or SIGQUIT): out now, through the view (the terminal given back),
 			// and if the view doesn't leave within a second, out anyway
 			code := ui.ExitInterrupted
-			if sig == syscall.SIGQUIT {
+			switch sig {
+			case syscall.SIGQUIT:
 				quit.Store(true)
 				code = 128 + int(syscall.SIGQUIT)
+			case syscall.SIGHUP:
+				code = 128 + int(syscall.SIGHUP)
 			}
 			cancel(context.Canceled)
 			if in, ok := r.(interface{ Interrupt() }); ok {
@@ -222,6 +233,7 @@ func runSetup(ctx context.Context, env *Env, args []string, hooks setupHooks) in
 				sec.Zero()
 			}
 			close(events)
+			close(engineOver)
 			engineDone <- err
 		}()
 		if usageErr != "" {

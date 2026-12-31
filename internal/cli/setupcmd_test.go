@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"syscall"
@@ -342,6 +343,46 @@ func TestSetupSIGQUIT(t *testing.T) {
 		default:
 		}
 		break
+	}
+}
+
+// SIGHUP (the terminal closed, the connection dropped): the script gets to clean up, and nothing
+// waits for a view no one sees.
+func TestSetupSIGHUP(t *testing.T) {
+	sb := setuptest.New(t)
+	sb.NativeCPU(t)
+	t.Setenv("HOME", sb.Home)
+	runPID := filepath.Join(sb.Home, setup.RemoteDir, setup.RunPID)
+	sb.WriteBin(t, "docker", "#!/bin/sh\nexec sleep 60\n") // (the step it is stopped at)
+	inR, inW, _ := os.Pipe()
+	defer inW.Close()
+	fmt.Fprintln(inW, `{"type":"secrets","sudo":"","machine_token":"sbm_`+strings.Repeat("a", 64)+`"}`)
+	outR, outW, _ := os.Pipe()
+	errf, _ := os.CreateTemp(t.TempDir(), "err")
+	deps := setup.Deps{Env: sb.Env(), Host: setup.OSHost{}, SelfArch: runtime.GOARCH, PollEvery: time.Hour, CacheDir: sb.Home + "/c", SSHHosts: func() []string { return nil }}
+	sigs := make(chan os.Signal, 1)
+	done := make(chan int, 1)
+	go func() {
+		defer outW.Close()
+		done <- runSetup(context.Background(), &Env{Stdin: inR, Stdout: outW, Stderr: errf, Getenv: func(string) string { return "" }},
+			[]string{"--json", "--yes", "machine", "--here", "--server", "https://sb.example.com"}, setupHooks{deps: &deps, signals: sigs})
+	}()
+	var out strings.Builder
+	sc := bufio.NewScanner(outR)
+	for sc.Scan() {
+		out.WriteString(sc.Text() + "\n")
+		if strings.Contains(sc.Text(), `"id":"docker","state":"run"`) {
+			if _, err := os.Stat(runPID); err != nil {
+				t.Error(err)
+			}
+			sigs <- syscall.SIGHUP
+		}
+	}
+	if code := <-done; code != ExitInterrupted {
+		t.Fatalf("exit %d\n%s", code, out.String())
+	}
+	if _, err := os.Stat(runPID); !os.IsNotExist(err) {
+		t.Errorf("the script was killed before it cleaned up\n%s", out.String())
 	}
 }
 
