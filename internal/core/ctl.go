@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -1082,7 +1083,8 @@ func (e *Engine) formatMailOnly(mails []store.Mail, shown map[string]bool) strin
 		}
 	}
 	out := strings.Join(parts, "\n\n---\n\n")
-	if strings.HasPrefix(out, "/") { // OpenCode would take it for one of its commands and do nothing
+	// OpenCode would run it as one of its commands, outside the turn (it looks past what JavaScript's trim takes off, a BOM too).
+	if strings.HasPrefix(strings.TrimLeftFunc(out, func(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' }), "/") {
 		out = "[Switchboard] The user's message:\n" + out
 	}
 	return out
