@@ -172,7 +172,9 @@ func installerFakes(t *testing.T, bin string) (run string) {
 		"sleep":    "exit 0",
 		"systemctl": `echo "$*" >> "$XDG_RUNTIME_DIR/systemctl.log"
 [ "$*" != "--user start switchboard-machine" ] || [ -e "$XDG_RUNTIME_DIR/offline" ] || { mkdir -p "$XDG_RUNTIME_DIR/sbm" && : > "$XDG_RUNTIME_DIR/sbm/online"; }`,
-		"journalctl": "echo 'the server is not reachable'",
+		"systemd-run": `[ ! -e "$XDG_RUNTIME_DIR/no-docker" ]`,
+		"sg":          `[ "$1 $2 $3" = "docker -c docker info" ]`,
+		"journalctl":  "echo 'the server is not reachable'",
 	} {
 		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
@@ -242,6 +244,20 @@ func TestInstallMachineAgain(t *testing.T) {
 	}
 	if out, code := install("sbm_third"); code != 0 || token() != "sbm_third" {
 		t.Fatalf("a new token: exit %d, token %q: %s", code, token(), out)
+	}
+	// a login since has the docker group, but the user's systemd started without it
+	unit := func() string {
+		b, _ := os.ReadFile(filepath.Join(home, ".config/systemd/user/switchboard-machine.service"))
+		return string(b)
+	}
+	if strings.Contains(unit(), "sg docker") {
+		t.Errorf("through sg:\n%s", unit())
+	}
+	if err := os.WriteFile(filepath.Join(run, "no-docker"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := install(""); code != 0 || os.Getuid() != 0 && !strings.Contains(unit(), "sg docker -c 'exec ") {
+		t.Fatalf("no docker group: exit %d: %s\n%s", code, out, unit())
 	}
 	if err := os.WriteFile(filepath.Join(run, "offline"), nil, 0o600); err != nil {
 		t.Fatal(err)

@@ -306,8 +306,8 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 - **`The server refuses this machine token`**: the machine was removed from the pool, or its token was replaced. Add it
   again and give the setup the new token.
 
-- **`<server> didn't take this machine within 2 minutes`**: the service runs but isn't in the pool. The last lines of its log
-  are above that message; more with `journalctl --user -u switchboard-machine`.
+- **`<server> didn't take this machine within 2 minutes`**: the service runs but isn't in the pool. The message ends
+  with the last line of its log; more with `journalctl --user -u switchboard-machine`.
 
 - **Docker for agents: `Installed: restart this computer to finish`**: your user's new `kvm` group counts from the next start of
   its services, and something else of yours runs on them (a desktop, a chat, a service), so the setup didn't restart them.

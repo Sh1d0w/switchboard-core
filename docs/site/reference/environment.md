@@ -259,7 +259,7 @@ The desktop package from before the single binary shipped `switchboardd.service`
 The desktop app runs `swbctl setup server <target> --network … --yes --json --schema 1` when you choose **On a server**, and swbctl runs `setup-host.sh` over SSH. You can also run it on the server by hand: `swbctl setup server --here [--network …]` ([Install](../getting-started/install.md#by-hand-on-the-server)). It installs git, curl, Docker (and Tailscale, for the Tailscale and Headscale networks) when they're missing, moves DNS to `systemd-resolved` where `dhcpcd` overwrites Tailscale's ([DNS on Debian](../how-to/networks.md#dns-on-debian); `setup-host.sh dns` does only that), gives your user Docker access, turns on lingering so the service keeps running after you log out, then:
 
 - installs `swbctl` in `~/.local/bin`, keeping an installed version that is newer (`swbctl version --compare`),
-- writes `switchboard.service` (`swbctl serve` with the flags on its `ExecStart` line). No environment file is written. If your user has just been added to the `docker` group, the command runs through `sg docker` until your next login,
+- writes `switchboard.service` (`swbctl serve` with the flags on its `ExecStart` line). No environment file is written. While your user's own systemd doesn't have the `docker` group yet (it keeps the groups it started with), the command runs through `sg docker`,
 - restarts the service, with `Restart=on-failure` and `RestartSec=3`,
 - makes it reachable on the network chosen. It refuses to install while Tailscale Funnel is on, because Funnel would put Switchboard on the internet.
 

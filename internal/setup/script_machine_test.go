@@ -101,6 +101,18 @@ func TestScriptMachineNeverOnline(t *testing.T) {
 	}
 }
 
+// Run again from a login that has the docker group, while the user's systemd started without it.
+func TestScriptServiceThroughSg(t *testing.T) {
+	h := newMachine(t)
+	h.sb.Switch(t, "manager-no-docker", "")
+	if ev, err := h.joinOverSSH(); err != nil {
+		t.Fatalf("%v %s\n%s", err, lastErr(ev), h.sb.Logs())
+	}
+	if os.Getuid() != 0 && !strings.Contains(h.sb.Read("remote/.config/systemd/user/switchboard-machine.service"), "/sg docker -c 'exec ") {
+		t.Errorf("unit:\n%s", h.sb.Read("remote/.config/systemd/user/switchboard-machine.service"))
+	}
+}
+
 func TestScriptMachineDockerForAgents(t *testing.T) {
 	const missing = "fix no KVM access"
 	for _, c := range []struct {

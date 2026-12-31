@@ -945,6 +945,12 @@ LINGER=""
 loginctl show-user "$ME" -p Linger 2>/dev/null | grep -q yes || { as_root loginctl enable-linger "$ME" || fail linger "Couldn't turn on lingering for $ME."; LINGER=1; }
 user_systemd || fail linger "$ME's own systemd doesn't answer: $(systemctl --user show-environment 2>&1 | tail -1)"
 if [ -n "$LINGER" ]; then step linger ok "On"; else step linger skip "Already on"; fi
+# (a new login has the docker group, but the user's systemd keeps the groups it started with, and
+# with lingering it runs on)
+if [ -z "$SG" ] && [ "$(id -u)" != 0 ] && command -v sg >/dev/null &&
+  ! systemd-run --user --quiet --collect --pipe --wait docker info >/dev/null 2>&1 </dev/null && sg docker -c "docker info" >/dev/null 2>&1 </dev/null; then
+  SG="$(command -v sg)"
+fi
 
 # ---- the control plane ----
 if [ "$MODE" = server ]; then

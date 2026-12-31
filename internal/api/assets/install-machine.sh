@@ -145,7 +145,14 @@ if [ "$CODE" = 200 ]; then chmod 644 "$SIG"; mv "$SIG" "$BIN/swbctl.sig"; else r
   rm -f "$CONF/token.rotating" # (a rotation of the token before)
 ( umask 077; printf 'SB_SERVER=%s\nSB_TOKEN=%s\nSB_TOKEN_FILE=%s/token\n' "$SERVER" "$TOKEN" "$CONF" > "$CONF/env"; [ -z "$PLAIN" ] || echo SB_PLAIN_OK=1 >> "$CONF/env"; printf '%s\n' "$TOKEN" > "$CONF/token" )
 }
-# just added to the docker group (SB_SG is sg's path): run through sg until the next login
+# (before the service, whose systemd it keeps running)
+loginctl enable-linger "$(id -un)" 2>/dev/null || echo "Tip: 'sudo loginctl enable-linger $(id -un)' keeps it running while you're logged out."
+# The user's systemd doesn't have the docker group yet (SB_SG is sg's path; it keeps the groups it
+# started with, whatever this shell has): the service runs through sg
+if [ -z "${SB_SG:-}" ] && [ "$(id -u)" != 0 ] && command -v sg >/dev/null 2>&1 &&
+  ! systemd-run --user --quiet --collect --pipe --wait docker info >/dev/null 2>&1 </dev/null && sg docker -c "docker info" >/dev/null 2>&1 </dev/null; then
+  SB_SG="$(command -v sg)"
+fi
 RUN="$BIN/swbctl machine serve"
 [ -z "${SB_SG:-}" ] || RUN="$SB_SG docker -c 'exec $BIN/swbctl machine serve'"
 cat > "$UNIT" <<UNITEOF
@@ -164,8 +171,6 @@ RestartPreventExitStatus=3
 [Install]
 WantedBy=default.target
 UNITEOF
-# (before the service, whose systemd it keeps running)
-loginctl enable-linger "$(id -un)" 2>/dev/null || echo "Tip: 'sudo loginctl enable-linger $(id -un)' keeps it running while you're logged out."
 systemctl --user daemon-reload
 systemctl --user enable switchboard-machine
 # (stopped first, so the file below can only be the new one's)
@@ -178,8 +183,8 @@ n=0
 until [ -e "$ONLINE" ]; do
   n=$((n + 1))
   if [ "$n" -gt 120 ]; then
-    { journalctl --user -u switchboard-machine -n 5 --no-pager -o cat 2>/dev/null || :; } >&2
-    echo "$SERVER didn't take this machine within 2 minutes. Its log: journalctl --user -u switchboard-machine" >&2; exit 1
+    WHY="$(journalctl --user -q -u switchboard-machine -n 1 --no-pager -o cat 2>/dev/null)" || WHY=""
+    echo "$SERVER didn't take this machine within 2 minutes (its log: journalctl --user -u switchboard-machine)${WHY:+: $WHY}" >&2; exit 1
   fi
   sleep 1
 done

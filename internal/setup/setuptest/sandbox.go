@@ -305,10 +305,10 @@ esac
 exit 0
 `,
 	// systemd-run --user … swbctl machine setup --kvm --check: SB_FAKE/kvm-check (none: no
-	// /dev/kvm); as root it runs the command
+	// /dev/kvm); SB_FAKE/manager-no-docker: the user's systemd started without the docker group
 	"systemd-run": `#!/bin/sh
 printf '%s\n' "$*" >> "$SB_FAKE/systemd-run.log"
-case "$*" in *" --kvm --check") cat "$SB_FAKE/kvm-check" 2>/dev/null || echo "none no KVM: no /dev/kvm"; exit 0 ;; esac
+case "$*" in *" docker info") [ ! -f "$SB_FAKE/manager-no-docker" ]; exit $? ;; *" --kvm --check") cat "$SB_FAKE/kvm-check" 2>/dev/null || echo "none no KVM: no /dev/kvm"; exit 0 ;; esac
 exit 1
 `,
 	"loginctl": `#!/bin/sh
