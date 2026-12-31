@@ -1139,6 +1139,7 @@ type opMachineRow struct {
 	DiskLow  bool     `json:"disk_low,omitempty"`
 	Outdated bool     `json:"outdated,omitempty"`
 	LastSeen string   `json:"last_seen,omitempty"`
+	Pressure string   `json:"pressure,omitempty"`
 }
 
 func opListMachines(c *opCallCtx, _ opArgs) opResult {
@@ -1152,6 +1153,9 @@ func opListMachines(c *opCallCtx, _ opArgs) opResult {
 			Labels: nonNilStrings(m.Labels), CPUs: m.Info.CPUs, Outdated: m.Outdated != nil, LastSeen: opTime(m.LastSeen)}
 		if m.Info.MemoryMB > 0 {
 			r.Memory = fmt.Sprintf("%.1f GB", float64(m.Info.MemoryMB)/1024)
+		}
+		if m.Pressure != nil {
+			r.Pressure = m.Pressure.line()
 		}
 		if m.Disk != nil {
 			r.DiskFree, r.DiskLow = opGB(m.Disk.Free)+" of "+opGB(m.Disk.Total), m.Disk.Low
@@ -1189,6 +1193,9 @@ func opMachineUsage(c *opCallCtx, a opArgs) opResult {
 		"cpu":    map[string]any{"cores": u.CPU.Cores, "percent": u.CPU.Percent, "load": u.CPU.Load},
 		"memory": map[string]any{"total": opGB(u.Memory.Total), "used": opGB(u.Memory.Used), "available": opGB(u.Memory.Available), "swap_used": opGB(u.Memory.SwapUsed)},
 		"disks":  disks}
+	if u.Pressure != nil {
+		v["pressure"] = u.Pressure.line()
+	}
 	if u.Docker != nil {
 		v["docker"] = map[string]any{"chats": u.Docker.Chats, "containers": u.Docker.Containers, "images": u.Docker.Images,
 			"images_size": opGB(u.Docker.ImagesBytes), "build_cache": opGB(u.Docker.CacheBytes)}

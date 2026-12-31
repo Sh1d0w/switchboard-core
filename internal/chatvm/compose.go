@@ -22,6 +22,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 )
 
 // The compose tier, the host's side (the engine itself: engine_linux.go). A machine without
@@ -372,13 +374,18 @@ var enginePeerCheck = func(c net.Conn, uid int, unit string) error {
 }
 
 // inUnit: a process whose /proc/<pid>/cgroup reads so runs in the unit (a system unit: its
-// control group is system.slice's). The path starts with the unit's group: an engine names
+// control group is the chats' slice's, or system.slice's when an older build started it). The path starts with the unit's group: an engine names
 // the groups below its own, and one named as another chat's unit there isn't that unit.
 func inUnit(procCgroup, unit string) bool {
 	for _, l := range strings.Split(procCgroup, "\n") {
 		if p, ok := strings.CutPrefix(l, "0::"); ok {
-			own := "/system.slice/" + unit + ".service"
-			return p == own || strings.HasPrefix(p, own+"/")
+			for _, slice := range []string{hostlimit.Slice, "system.slice"} {
+				own := "/" + slice + "/" + unit + ".service"
+				if p == own || strings.HasPrefix(p, own+"/") {
+					return true
+				}
+			}
+			return false
 		}
 	}
 	return false

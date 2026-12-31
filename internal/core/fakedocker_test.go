@@ -149,7 +149,7 @@ func render(format string, v any) string {
 
 // flagsWithValue are the docker run/create/build flags that take a value.
 var flagsWithValue = []string{"--name", "--label", "-v", "--volume", "--network", "--user", "-u", "--cap-drop", "--security-opt",
-	"--pids-limit", "--memory", "--cpus", "--ulimit", "--env-file", "--hostname", "-w", "-e", "--tmpfs", "--mount", "-t", "--progress",
+	"--pids-limit", "--memory", "--memory-swap", "--oom-score-adj", "--cgroup-parent", "--cpus", "--ulimit", "--env-file", "--hostname", "-w", "-e", "--tmpfs", "--mount", "-t", "--progress",
 	"--secret", "--filter", "--format", "-f"}
 
 func fakeDocker(args []string) int {

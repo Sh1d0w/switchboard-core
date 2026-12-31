@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
+	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -1030,6 +1031,7 @@ type ChatPaths struct {
 	Cleaner                                                                  string // an image to remove root-owned leftovers with (RemoveTree)
 	Container                                                                string // the container's name (chatContainerName; "": sb-<thread>)
 	Cache                                                                    string // the project's package caches (caches.go; "": none)
+	Slice                                                                    string // the slice its container joins (ChatSlice; "": Docker's own)
 	Owner                                                                    Owner  // who the chat runs as (projectOwner: chatuser.go; unset: this process's user)
 	Docker                                                                   string // the Docker command's folder (chatvm's pub, mounted at /sb/docker; "": Docker is off)
 	Android                                                                  string // adb's folder (chatdev's pub, mounted at /sb/android; "": Android devices are off)
@@ -1086,7 +1088,8 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 		"--label", "switchboard.user=" + fmt.Sprintf("%d:%d", uid, gid), // (a project's older chats keep its files: ClaimProject)
 		"--network", "none", "--user", Owner{uid, gid}.RunAs(),
 		"--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-		"--pids-limit", "2048", "--memory", "8g", "--cpus", chatCPUs(),
+		"--pids-limit", "2048", "--memory", "8g", "--memory-swap", "10g", "--cpus", chatCPUs(), // (swap: 2 GB; left out, Docker gives as much again as the memory)
+		"--oom-score-adj", strconv.Itoa(hostlimit.ChatScore),
 		// No core dumps unless the agent asks (ulimit -c unlimited: the hard limit stays
 		// open). On a host whose kernel writes them to the working directory (core_pattern
 		// "core"), a crashing test binary left core.<pid> in /work, which isn't the chat's
@@ -1099,6 +1102,9 @@ func containerArgs(spec *ChatSpec, paths ChatPaths, host, image string, uid, gid
 		"-v", paths.Sock + ":/sb/sock:ro", // (sockets connect read-only; nothing in there is the agent's to write: the host's runtime tmpfs)
 		"-v", paths.Runner + ":/sb/runner:ro",
 		"-v", paths.Memory + ":/sb/memory:ro"}
+	if paths.Slice != "" {
+		args = append(args, "--cgroup-parent", paths.Slice)
+	}
 	if paths.Docker != "" { // Docker for agents: the command, and the chat's Docker at /sb/sock/docker.sock (internal/chatvm)
 		args = append(args, "-v", paths.Docker+":/sb/docker:ro", "-e", "DOCKER_HOST=unix:///sb/sock/docker.sock",
 			"-e", "DOCKER_CONFIG=/home/sb/.docker", // (the chat's own: its logins stay with it; the shim sets the VM's settings in it)
@@ -1529,6 +1535,7 @@ func (e *Engine) startContainer(ctx context.Context, threadID string, warm bool)
 	if err != nil {
 		return err
 	}
+	paths.Slice = ChatSlice(ctx)
 	paths.Container = chatContainerName(ctx, t.ID, e.hostLabel()) // (a name another server's doesn't have)
 	if _, err := docker(ctx, containerArgs(spec, paths, e.hostLabel(), image, paths.owner().UID, paths.owner().GID)...); err != nil {
 		return err

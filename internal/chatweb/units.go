@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
@@ -150,6 +151,7 @@ func unitArgs(p plan, name string, s sidecar.UnitSpec) []string {
 	// whole group is killed. The kernel's OOM kill takes a process of Chrome's; the launcher
 	// stays to say why.)
 	prop("Type=exec", "KillMode=mixed", "TimeoutStopSec="+strconv.Itoa(unitStopSecs), "OOMPolicy=continue",
+		"Slice="+hostlimit.Slice, "OOMScoreAdjust="+strconv.Itoa(hostlimit.ChatScore),
 		"MemoryMax="+strconv.FormatInt(s.MemoryMax, 10), "MemorySwapMax=0",
 		fmt.Sprintf("CPUQuota=%d%%", s.CPUQuotaPct), "TasksMax="+strconv.Itoa(unitTasks), "LimitCORE=0")
 	if p.mode == modeChain {

@@ -149,6 +149,9 @@ The user reads this chat between other things: make every message worth reading.
   notice with its mail id; its full text comes as a prompt at your next turn (a permission the
   user's message gives applies then), or read it now with `read_mail`.
 - **Wait** (`wait_for`): never `sleep N` for a build, test run or server.
+- **The machine's load** (`machine_status`): other chats share your machine. Look before a heavy
+  build, a full test run or a big stack; when it says `high`, do lighter work first and look
+  again in a few minutes (it's advice, not a lock).
 - **Check back later** (`set_timer`): never end a turn saying you'll check back without a timer:
   nothing else wakes you for what Switchboard can't see.
 - **Sub-agents with instructions** (`request_consult`): start a consult-style sub-agent in this

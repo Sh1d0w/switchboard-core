@@ -15,6 +15,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
@@ -182,6 +183,15 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 	if why := sharedDocker(dctx, anyServer); why != "" {
 		note("kept the base image and Switchboard's build cache: %s", why)
 	} else {
+		if exists(hostlimit.Changed) { // (the ceiling its chats shared)
+			if os.Geteuid() != 0 {
+				note("left the limits of %s; to remove them: sudo systemctl revert %s", hostlimit.Slice, hostlimit.Slice)
+			} else if err := hostlimit.Here().Remove(dctx); err != nil {
+				note("left the limits of %s: %v", hostlimit.Slice, err)
+			} else {
+				note("removed the limits of %s", hostlimit.Slice)
+			}
+		}
 		removeBase(dctx, func(what string, e error) { note("left %s: %v", what, e) }, note)
 	}
 

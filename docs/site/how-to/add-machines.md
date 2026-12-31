@@ -287,6 +287,52 @@ projects a label only trusted machines have.
 
 <!-- source: internal/core/machines.go:320-365; Sh1d0w/switchboard:src/ProjectDialog.qml ("Runs on") -->
 
+## The memory chats share
+
+Each chat may use up to 8 GB, so a few heavy ones together can want more memory than the computer has.
+All chats' work (containers, image builds, Docker VMs, Android devices and browsers) therefore runs in one
+systemd slice, `switchboard.slice`, with a memory ceiling below the computer's memory and half the usual
+share of CPU and disk when they are short:
+
+| Computer's memory | Kept free of chats | Chats' ceiling |
+|---|---|---|
+| 8 GB | 1.5 GB | 6.5 GB |
+| 16 GB | 2 GB | 14 GB |
+| 32 GB | 4 GB | 28 GB |
+| 64 GB and more | 8 GB | the rest |
+
+Just below the ceiling (1 GB, less on a small computer) the kernel slows chats' work and takes memory back; at
+the ceiling it ends the biggest process among them. The server, the machine agent and Docker
+aren't in the slice, and their OOM scores make them the last to go. No chat is stopped, paused or
+held back by Switchboard.
+
+The setup sets the ceiling when it may use sudo without asking again. Where it's missing, **Settings → Machines** says
+so with the command to run once there:
+
+```bash
+sudo ~/.local/bin/swbctl machine setup --limits                # what suits this computer
+sudo ~/.local/bin/swbctl machine setup --limits --memory 24G   # or your own: 24G, 2048M, 75%
+```
+
+It applies at once, to running chats in the slice too, and at every boot. A chat whose container was started by
+an older version joins the slice when its container next starts. To see it, and to undo it:
+
+```bash
+systemctl show switchboard.slice -p MemoryCurrent -p MemoryHigh -p MemoryMax
+sudo systemctl set-property switchboard.slice MemoryHigh=infinity MemoryMax=infinity
+sudo systemctl revert switchboard.slice
+```
+
+- **An install that isn't root's** has two slices of that name: the system's, with the containers, and the
+  user's own, with the VMs, devices and browsers. The server or machine agent gives the second the same
+  ceiling by itself. Together they can pass it: then the computer's own memory runs out, and the kernel
+  still picks a chat's process first.
+- **Docker must group containers with systemd on cgroup v2** (`docker info`: "Cgroup Driver: systemd",
+  "Cgroup Version: 2"), as on current Debian, Ubuntu and Fedora. Elsewhere containers stay outside the slice, with their own
+  limits and OOM score only.
+
+<!-- source: internal/hostlimit/hostlimit.go; internal/core/slice.go; internal/cli/machine.go (machineSetup); internal/setup/setup-host.sh (chat_limits) -->
+
 ## Watch a machine
 
 Press **ⓘ** next to a machine for a live view: CPU and load, memory and swap, disks (the root,
@@ -299,10 +345,16 @@ running, images, build cache) and host facts. The machine reads these itself fro
 API: `GET /api/v1/machines/{id}/usage`.
 
 The machine's row also shows its disk under its name ("120 GB of 475 GB disk free", or "low
-on disk: 3.4 GB free" below 5 GB), from the last reading placement took (every 30 seconds in a
-pool, every 5 minutes for a lone server, and each time this view reads it).
+on disk: 3.4 GB free" below 5 GB), from the last reading Switchboard took (every
+30 seconds, and each time this view reads it).
 
-<!-- source: internal/core/hostusage.go; internal/api/machines.go:86-97; internal/core/storagereport.go (machineDisk) -->
+A machine under **pressure** says so in its row: **busy** (another heavy run would be slow and slow the others) or **high**
+(work there is waiting for memory or the disk, or is about to run out of memory), with the reason. It is measured, from the CPU,
+the memory available, the chats' memory against [their ceiling](#the-memory-chats-share) and the time work stood still for want of
+CPU, memory or disk (the kernel's pressure figures), never a count of chats. This view has the figures, and an agent can ask for
+them before a heavy build (`machine_status`).
+
+<!-- source: internal/core/hostusage.go; internal/api/machines.go:86-97; internal/core/storagereport.go (machineDisk); internal/core/pressure.go -->
 
 ## See and free a machine's storage
 

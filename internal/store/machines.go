@@ -71,10 +71,13 @@ type DockerHost struct {
 	Pacman bool `json:"-"`
 	// Latest is Docker CE's newest version the package manager knows of, when it's newer
 	// than this one (an update Set up again would install)
-	Latest      string         `json:"latest,omitempty"`
-	LiveRestore bool           `json:"live_restore"`
-	Rootless    bool           `json:"rootless,omitempty"`
-	Notices     []DockerNotice `json:"notices,omitempty"`
+	Latest      string `json:"latest,omitempty"`
+	LiveRestore bool   `json:"live_restore"`
+	Rootless    bool   `json:"rootless,omitempty"`
+	// NoCeiling: the chats' slice has no memory ceiling there and only root can set it. Read on
+	// the computer itself, for its notices: never sent.
+	NoCeiling bool           `json:"-"`
+	Notices   []DockerNotice `json:"notices,omitempty"`
 }
 
 // DockerNotice is one thing to fix about a computer's Docker: what to say, the root command

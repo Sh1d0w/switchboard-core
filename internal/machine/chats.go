@@ -190,6 +190,7 @@ func (a *Agent) start(ctx context.Context, spec *core.ChatSpec) (*core.BuildResu
 		a.stop(spec.ThreadID)
 		return nil, err
 	}
+	paths.Slice = core.ChatSlice(ctx)
 	paths.Container = core.ChatContainerName(ctx, spec.ThreadID, a.hostLabel()) // (another host's may have sb-<thread>)
 	if _, err := core.Docker(ctx, core.ContainerArgs(spec, paths, a.hostLabel(), image, owner.UID, owner.GID)...); err != nil {
 		a.stop(spec.ThreadID)

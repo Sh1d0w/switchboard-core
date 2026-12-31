@@ -176,7 +176,11 @@ The container runs with:
   As a plain user, an agent can't `apt-get install` in the chat: packages belong in the
   bootstrap script, which runs as root when the image is built (a chat that runs as root
   still has the base image's `APT::Sandbox::User "root"`, so ordinary installs work there);
-- limits: 8 GB of memory, 2048 processes, and 4 CPUs (or all of a smaller machine's);
+- limits: 8 GB of memory and 2 GB of swap, 2048 processes, and 4 CPUs (or all of a smaller machine's);
+- a place among all chats' work, in `switchboard.slice`, which has
+  [one memory ceiling below the computer's memory](../how-to/add-machines.md#the-memory-chats-share),
+  and an OOM score of 500: when memory runs out, the kernel ends a chat's process, not the server, the
+  machine agent or Docker;
 - core dumps off (`--ulimit core=0:-1`): a crash leaves no `core.<pid>` file in `/work`
   to hold the workspace when the chat is done; an agent that wants one runs `ulimit -c unlimited`;
 - environment: your project's variables, **Chat** secrets, `HOME=/home/sb`, `SB_THREAD`,

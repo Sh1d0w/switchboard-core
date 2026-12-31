@@ -39,6 +39,8 @@ type HostUsage struct {
 	// DockerHost is the Docker itself (version, where it came from, what Set up again would
 	// change), from a reading of the last ten minutes; nil: Docker didn't answer
 	DockerHost *DockerHost `json:"docker_host,omitempty"`
+	// Pressure is how hard it is pressed (pressure.go)
+	Pressure *Pressure `json:"pressure,omitempty"`
 }
 
 type CPUUsage struct {
@@ -121,6 +123,7 @@ func (e *Engine) MachineUsage(ctx context.Context, id string) (*HostUsage, error
 				if d, ok := placementDisk(u.Disks); ok {
 					e.noteDisk(id, d.Free, d.Total)
 				}
+				u.Pressure = e.livePressure(id, u)
 			}
 			r.mu.Lock()
 			r.u, r.err, r.at, r.done = u, err, time.Now(), nil
@@ -265,6 +268,9 @@ func (u *HostUsage) tidy() {
 		d.Percent = min(max(0, d.Percent), 100)
 	}
 	u.DockerHost = tidyDockerHost(u.DockerHost)
+	if u.Pressure != nil {
+		u.Pressure.tidy()
+	}
 	if u.Docker != nil {
 		dk := u.Docker
 		dk.Root = clip(dk.Root, 300)
@@ -385,6 +391,7 @@ func collectCPUMem(ctx context.Context) (*HostUsage, error) {
 	if b, err := os.ReadFile("/proc/meminfo"); err == nil {
 		u.Memory = parseMeminfo(string(b))
 	}
+	u.Pressure = readPressure()
 	return u, nil
 }
 

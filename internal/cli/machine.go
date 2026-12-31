@@ -11,13 +11,15 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/daemon"
+	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 )
 
 const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacity N] | list | drain <id> | resume <id> | rotate <id> | rm <id> [--now]\n" +
 	"       swbctl machine docker-no-vm <id> on|off   (Docker for agents without a VM where it has no KVM: weaker isolation)\n" +
 	"       swbctl machine image-cache <id> SIZE|default   (how much its image cache keeps: 20GB by default)\n" +
 	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)\n" +
-	"       sudo swbctl machine setup --kvm [--user U] | swbctl machine setup --kvm --check   (what Docker for agents needs here)"
+	"       sudo swbctl machine setup --kvm [--user U] | swbctl machine setup --kvm --check   (what Docker for agents needs here)\n" +
+	"       sudo swbctl machine setup --limits [--memory SIZE]   (the most memory all chats here may use together)"
 
 // machineEntry is `swbctl machine …`: the pool through the API (add, list, drain, resume, rm),
 // and this computer as a machine (serve, check, uninstall: internal/daemon). The two sets of
@@ -237,18 +239,21 @@ func kvmCheckLine(c chatvm.Capability) string {
 // machineSetup is `swbctl machine setup --kvm [--user U]` (as root): what Docker for agents
 // needs on this computer (chatvm.SetupKVM). The apps show it, with this swbctl's path, as the
 // fix of a machine that can't run it yet. With --check (as the machine service's user) it only
-// says whether that is all there.
+// says whether that is all there. With --limits: the memory ceiling all chats here share
+// (hostlimit), what suits this computer or --memory.
 func machineSetup(args []string) error {
 	fs := flag.NewFlagSet("machine setup", flag.ContinueOnError)
 	kvm := fs.Bool("kvm", false, "")
 	who := fs.String("user", "", "")
 	check := fs.Bool("check", false, "")
+	limits := fs.Bool("limits", false, "")
+	memory := fs.String("memory", "", "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if !*kvm || len(pos) != 0 || *check && *who != "" {
-		return usagef("usage: sudo swbctl machine setup --kvm [--user U] | swbctl machine setup --kvm --check")
+	if !*kvm && !*limits || len(pos) != 0 || *check && (*who != "" || *limits) || !*kvm && *who != "" || !*limits && *memory != "" {
+		return usagef("usage: sudo swbctl machine setup --kvm [--user U] | swbctl machine setup --kvm --check | sudo swbctl machine setup --limits [--memory SIZE]")
 	}
 	if *check {
 		chatUser := ""
@@ -256,6 +261,14 @@ func machineSetup(args []string) error {
 			chatUser = core.ChatUserName
 		}
 		fmt.Fprintln(cmdOut, kvmCheckLine(chatvm.Probe(chatUser)))
+		return nil
+	}
+	if *limits {
+		if err := hostlimit.Here().Setup(context.Background(), os.Stdout, *memory); err != nil {
+			return err
+		}
+	}
+	if !*kvm {
 		return nil
 	}
 	return chatvm.SetupKVM(os.Stdout, *who)

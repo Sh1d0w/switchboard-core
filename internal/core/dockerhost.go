@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 	"fmt"
+	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 	"os"
 	"os/exec"
@@ -34,9 +35,9 @@ const dockerHostEvery = 10 * time.Minute
 
 // dockerChangeMarks change when Docker does: its settings (live-restore, which Docker reloads
 // without a restart), its binary (an update) and its socket (made again on every start). A
-// reading older than any of them is taken again at once, so "Set up again" shows within one
+// (and the chats' slice, when its limits do). A reading older than any of them is taken again at once, so "Set up again" shows within one
 // load sample (30 s) instead of up to ten minutes later.
-var dockerChangeMarks = []string{"/etc/docker/daemon.json", "/usr/bin/dockerd", "/usr/sbin/dockerd", "/run/docker.sock", "/var/run/docker.sock"}
+var dockerChangeMarks = []string{"/etc/docker/daemon.json", "/usr/bin/dockerd", "/usr/sbin/dockerd", "/run/docker.sock", "/var/run/docker.sock", hostlimit.Changed}
 
 // dockerChangedSince is whether one of dockerChangeMarks changed after t.
 func dockerChangedSince(t time.Time) bool {
@@ -109,15 +110,16 @@ func ForgetDockerHost() {
 func readDockerHost(ctx context.Context) *DockerHost {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := docker(ctx, "info", "--format", "{{.ServerVersion}}\t{{.LiveRestoreEnabled}}\t{{.SecurityOptions}}")
+	out, err := docker(ctx, "info", "--format", "{{.ServerVersion}}\t{{.LiveRestoreEnabled}}\t{{.SecurityOptions}}\t"+cgroupFormat)
 	if err != nil {
 		return nil
 	}
 	f := strings.Split(strings.TrimSpace(out), "\t")
-	if len(f) != 3 || f[0] == "" {
+	if len(f) != 5 || f[0] == "" {
 		return nil
 	}
 	h := &DockerHost{Version: f[0], LiveRestore: f[1] == "true", Rootless: strings.Contains(f[2], "rootless")}
+	h.NoCeiling = !h.Rootless && sliceFor(f[3], f[4]) != "" && hostlimit.Here().NeedsSetup(ctx)
 	h.Package, h.Source, h.Pacman = dockerPackage(ctx)
 	if h.Source == "ce" {
 		h.Latest = newerCE(ctx, h.Version)
@@ -230,9 +232,13 @@ const DockerDocs = "https://github.com/Sh1d0w/switchboard-core/blob/main/docs/si
 // (`swbctl docker-config update`), for exe (this swbctl).
 func dockerFixCommand(exe string) string { return "sudo " + exe + " docker-config update" }
 
-// noticeCommandRe is what a machine may report as a notice's command: that command, for some
-// swbctl of its own (a path of plain characters), nothing else to copy.
-var noticeCommandRe = regexp.MustCompile(`^sudo /[A-Za-z0-9._/+-]{1,200} docker-config update$`)
+// LimitsDocs is the how-to's part about the memory the chats share.
+const LimitsDocs = "https://github.com/Sh1d0w/switchboard-core/blob/main/docs/site/how-to/add-machines.md#the-memory-chats-share"
+
+// noticeCommandRe is what a machine may report as a notice's command: that command or the
+// chats' memory ceiling's, for some swbctl of its own (a path of plain characters), nothing
+// else to copy.
+var noticeCommandRe = regexp.MustCompile(`^sudo /[A-Za-z0-9._/+-]{1,200} (docker-config update|machine setup --limits)$`)
 
 // dockerNotices is what the machines list says about a computer's Docker: each one something
 // Set up again (or the command, run on that computer) fixes. exe: this swbctl.
@@ -261,6 +267,10 @@ func dockerNotices(h *DockerHost, pruneErr, exe string) []DockerNotice {
 	if pruneErr != "" {
 		out = append(out, fix(fmt.Sprintf("Switchboard's build cache couldn't be pruned on Docker %s (%s), so it keeps growing: Set up again updates Docker", h.Version, pruneErr)))
 	}
+	if h.NoCeiling {
+		out = append(out, DockerNotice{Text: "Chats here have no memory ceiling together: heavy work in several can use up this computer's memory. Run this once to set one",
+			Command: "sudo " + exe + " machine setup --limits", Docs: LimitsDocs})
+	}
 	return out
 }
 
@@ -282,7 +292,7 @@ func tidyDockerHost(h *DockerHost) *DockerHost {
 		if !noticeCommandRe.MatchString(n.Command) { // (the apps offer it to copy: only the one command)
 			n.Command = ""
 		}
-		if n.Docs != DockerDocs {
+		if n.Docs != DockerDocs && n.Docs != LimitsDocs {
 			n.Docs = ""
 		}
 	}

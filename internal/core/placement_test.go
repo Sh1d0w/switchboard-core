@@ -224,26 +224,26 @@ func placedEvent(t *testing.T, e *Engine, threadID string) map[string]any {
 	return m
 }
 
-func TestPlaceSingleMachineReadsNothing(t *testing.T) {
+func TestPlaceSingleMachine(t *testing.T) {
 	f, _ := newPool(t, map[string]*HostUsage{"local": hostUsage(0.99, 2, 0.1, 1)}, nil)
-	f.e.sampleMachines(context.Background())
 	p := f.project(t)
 	th := f.chat(t, p)
 	if got := f.place(t, th, p); got != store.LocalMachine {
 		t.Fatalf("placed on %s", got)
 	}
 	if n := f.calls.Load(); n != 0 {
-		t.Fatalf("usage read %d times with one machine", n)
+		t.Fatalf("a placement with no choice read usage %d times", n)
 	}
 	if ev := placedEvent(t, f.e, th.ID); ev["warning"] != nil || ev["reason"] != "the only machine available" {
 		t.Fatalf("event %v", ev)
 	}
-	// its disk is still looked at, one round in ten (a lone machine low on disk is tidied too)
-	for range 19 {
-		f.e.sampleMachines(context.Background())
+	// it is sampled all the same: its disk is tidied when low, and its pressure shown
+	f.e.sampleMachines(context.Background())
+	if n := f.calls.Load(); n != 1 {
+		t.Fatalf("read %d times in a round", n)
 	}
-	if n := f.calls.Load(); n != 2 {
-		t.Fatalf("usage read %d times in 20 rounds with one machine, want 2", n)
+	if p := f.e.machinePressure(store.LocalMachine); p == nil || p.Level != pressureHigh {
+		t.Fatalf("pressure %+v", p)
 	}
 }
 

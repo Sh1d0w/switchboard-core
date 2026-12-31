@@ -92,9 +92,9 @@ func TestEngineUnit(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := strings.Join(chatvm.EngineArgsForTests("sb-vm-0a0b0c-t1", us), " ")
-	for _, want := range []string{"User=sb-chat", "Slice=system.slice", "Delegate=yes", "DelegateSubgroup=supervisor", "PrivateNetwork=yes", "ProtectSystem=strict",
+	for _, want := range []string{"User=sb-chat", "Slice=switchboard.slice", "OOMScoreAdjust=500", "Delegate=yes", "DelegateSubgroup=supervisor", "PrivateNetwork=yes", "ProtectSystem=strict",
 		"ProtectHome=yes", "PrivatePIDs=yes", "PrivateDevices=yes", "TemporaryFileSystem=/run ", "TemporaryFileSystem=/dev/shm ",
-		"BindPaths=/sys/fs/cgroup/system.slice/sb-vm-0a0b0c-t1.service:/sys/fs/cgroup ",
+		"BindPaths=/sys/fs/cgroup/switchboard.slice/sb-vm-0a0b0c-t1.service:/sys/fs/cgroup ",
 		"TemporaryFileSystem=" + filepath.Join(dir, "data") + ":ro", "TemporaryFileSystem=/var:ro", "TemporaryFileSystem=/data:ro",
 		"BindPaths=/w/t1:/work", "BindReadOnlyPaths=/img/engine:/sbvm/engine"} {
 		if !strings.Contains(args+" ", want) {
@@ -131,15 +131,17 @@ func TestEngineUnitPaths(t *testing.T) {
 func TestInUnit(t *testing.T) {
 	const unit = "sb-vm-0a0b0c-t1"
 	for cg, want := range map[string]bool{
-		"0::/system.slice/sb-vm-0a0b0c-t1.service/supervisor\n":                                  true,
-		"0::/system.slice/sb-vm-0a0b0c-t1.service\n":                                             true,
-		"0::/system.slice/sb-vm-0a0b0c-t1.service/3f2a/x\n":                                      true,
-		"0::/system.slice/sb-vm-0a0b0c-t2.service/sb-vm-0a0b0c-t1.service/supervisor\n":          false,
-		"0::/system.slice/sb-vm-0a0b0c-t2.service/system.slice/sb-vm-0a0b0c-t1.service/x\n":      false,
-		"0::/system.slice/sb-vm-0a0b0c-t11.service/supervisor\n":                                 false,
-		"0::/system.slice/xsb-vm-0a0b0c-t1.service/supervisor\n":                                 false,
-		"0::/user.slice/user-996.slice/user@996.service/sb-vm-0a0b0c-t1.service/supervisor\n":    false,
-		"1:name=systemd:/system.slice/sb-vm-0a0b0c-t1.service\n0::/system.slice/other.service\n": false,
+		"0::/switchboard.slice/sb-vm-0a0b0c-t1.service/supervisor\n":                                  true,
+		"0::/switchboard.slice/sb-vm-0a0b0c-t2.service/switchboard.slice/sb-vm-0a0b0c-t1.service/x\n": false,
+		"0::/system.slice/sb-vm-0a0b0c-t1.service/supervisor\n":                                       true,
+		"0::/system.slice/sb-vm-0a0b0c-t1.service\n":                                                  true,
+		"0::/system.slice/sb-vm-0a0b0c-t1.service/3f2a/x\n":                                           true,
+		"0::/system.slice/sb-vm-0a0b0c-t2.service/sb-vm-0a0b0c-t1.service/supervisor\n":               false,
+		"0::/system.slice/sb-vm-0a0b0c-t2.service/system.slice/sb-vm-0a0b0c-t1.service/x\n":           false,
+		"0::/system.slice/sb-vm-0a0b0c-t11.service/supervisor\n":                                      false,
+		"0::/system.slice/xsb-vm-0a0b0c-t1.service/supervisor\n":                                      false,
+		"0::/user.slice/user-996.slice/user@996.service/sb-vm-0a0b0c-t1.service/supervisor\n":         false,
+		"1:name=systemd:/system.slice/sb-vm-0a0b0c-t1.service\n0::/system.slice/other.service\n":      false,
 		"": false,
 	} {
 		if got := chatvm.InUnitForTests(cg, unit); got != want {

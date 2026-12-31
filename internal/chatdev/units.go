@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
@@ -53,7 +54,7 @@ func (u systemdUnits) unitArgs(name string, s UnitSpec) []string {
 		// (a stop's SIGTERM goes to the launcher alone, which powers the guest off cleanly
 		// within 35 s; then the whole group is killed. The kernel's OOM kill takes the
 		// emulator, at the top score; the launcher stays to say why.)
-		"-p", "OOMPolicy=continue",
+		"-p", "OOMPolicy=continue", "-p", "Slice=" + hostlimit.Slice,
 		"-p", "MemoryMax=" + strconv.FormatInt(s.MemoryMax, 10), "-p", "MemorySwapMax=0",
 		"-p", fmt.Sprintf("CPUQuota=%d%%", s.CPUQuotaPct), "-p", "TasksMax=512", "-p", "IOWeight=50",
 		"-p", "LimitCORE=0", "-p", "Nice=5"}
