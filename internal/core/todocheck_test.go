@@ -354,7 +354,9 @@ func TestTodoIgnoredFactReminded(t *testing.T) {
 		t.Fatalf("not ticked: %+v", it)
 	}
 	d.e.todosIgnored(d.thread(t, d.main.ID), "end_turn")
-	d.woken("a list only the tick changed", "Write the changelog")
+	if got := d.mail(); len(got) != 1 || !strings.Contains(got[0].Body, "Write the changelog") {
+		t.Fatalf("a list only the tick changed: %+v", got)
+	}
 }
 
 // A linked item is ticked once its agent is done with every request merged; never one that
