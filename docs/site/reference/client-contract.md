@@ -99,7 +99,17 @@ Where the choice is stored: the desktop keeps it in files, not in its settings s
 
 ### Startup and connection state
 
-After a server is chosen, the desktop asks `GET /whoami` first (while the app and the server can't work together nothing else is asked: see "Health, whoami and versions"), then loads, in parallel: `GET /projects` (then opens the project with the latest created if none is open; a kept selection is never changed), `GET /models`, `GET /providers`, `GET /machines`, `GET /inbox` and `GET /connections`, then starts the event stream (section 2).
+After a server is chosen, both apps ask `GET /whoami` first (while the app and the server can't work together nothing else is asked: see "Health, whoami and versions"). It also says this device's scope, which decides what is asked next. Then, in parallel:
+
+- **The chats' lists:** `GET /projects` (then a project opens if none is open: the last one used, else the newest; a kept selection is never changed), `GET /models` and `GET /providers`.
+- **The event stream's start** (section 2), always in this order: `GET /last_event`, then `GET /threads`, then the stream from that event. The desktop starts it at once; Android once `GET /projects`, `/models` and `/providers` have answered.
+- **The rest:** `GET /inbox`, `/connections`, `/automations`, `/uploads/limits`, `/feed` (when `/whoami` says `feed`) and, for an Owner only, `/machines` and `/mcp/servers` (the desktop: `/backup` too). The chats never wait for these. Android asks again for one that couldn't be reached, alone; the desktop retries the whole load, below. One that is refused is left out.
+
+**The Owner's lists.** `/machines` and `/mcp/servers` answer 403 to a Device-scope device, so an app paired as one never asks for them: not at the start, nor when an event says they changed. An Owner's app does, and so does an unpaired one on a server that serves it. When `/whoami` says the scope changed, a promotion loads them and a demotion drops what's shown, answers still on their way included.
+
+**An answer that events overtook is dropped.** The stream runs while these lists load, so an event can be newer than the answer. When a `project`, `project_deleted`, `automation` or `feed` event came after its list was asked for, the app drops the answer and asks again: a rename or a delete is never undone by an older list. The same goes for an answer from a server the app has since left.
+
+Both apps allow 16 requests at once to the server over HTTP/1.1 (their libraries' own limits are 5 and 6), so slow lists don't hold the chats back.
 
 The client is **connected** after any successful REST call or the stream's `ready` frame (Android: the stream's first frame, so a long replay already counts). A refused connection or unknown host sets it to disconnected, shows "Can't reach Switchboard at URL. Is the server running?", and retries the whole load 1.5 s later, again and again. The sidebar shows a green or red dot with the error as its tooltip.
 
@@ -636,6 +646,16 @@ In the last column, **state** is what the desktop updates, **tidy** is the defau
 | `warning` | yes | `message` | A notice on a chat, for example: a repository couldn't be updated from upstream when the chat started or began a turn (it may work from older commits; once per chat until the remote answers again), a repository left the project (once per removal to the project's coordinator, plus a follow-up when a shared copy a running chat held could finally move), or OpenRouter refused a request for lack of credits (at most once a minute). A system line with the `warning` icon (yellow triangle) and the message. |
 
 **After a reconnect** (every `ready` after the first: a timeout, a sleep, the server restarted) both apps read `GET /threads`, `GET /inbox` and `GET /projects` again. The chat list is merged as at start (a chat the stream told a newer `updated` of keeps its `status`, `updated` and `pending`; the rest is the list's), and a chat the app knew before asking that the list no longer has is dropped as on `thread_deleted` (one created while the list was on its way stays). Opening a chat whose `GET /threads/{id}` answers 404 drops it too. This covers an older server's unstored `thread_deleted` and a replay that started after it. The inbox is read one load at a time, one more after, so two answers can't land out of order.
+
+Android reads only this again. The desktop resumes a dropped stream through its whole load (above), so there every row is read again:
+
+| Changed while the stream was away | Read again (Android) |
+|---|---|
+| Chats, inbox, projects, models and providers, upload limits, pending spawns, confirmations, resources, Work | After every reconnect |
+| The open chat's step, running command and use; the open project | After every reconnect, for the one that's open |
+| The feed | After every reconnect, once it has been read |
+| Machines, connected tools (MCP), Git connections, backups | When a screen that shows them opens, on the next event that says they changed, and at a full load (the start, or a server that couldn't be reached) |
+| Automations, pull requests (`pr_status`), artifacts, timers | By the replay: their events are stored |
 
 <!-- source: internal/core/tools.go:222, 278, 291, 319, 342, 390, 483, 526-545, 579, 606, 632; internal/core/permissions.go:27, 45, 82, 88; internal/core/artifacts.go:49-51; internal/core/cleanup.go:295, 371; internal/core/net.go:241; internal/core/env.go:170-193, 580, 614; internal/core/retention.go:115-139, 342-345; internal/core/skills.go:520-521, 553, 685-686, 694; internal/core/titles.go:88, 115; internal/core/done.go:137, 153, 161, 306, 329-333; internal/core/runtime.go:215, 285, 317, 663, 900, 916, 950, 995, 1070; internal/core/stats.go:13-22, 96, 112; internal/core/upstream.go:81, 138-143, 312, 365-374, 429; internal/core/repocleanup.go (the removal notice); internal/core/machineapi.go:220, 264; internal/core/machines.go:506; internal/core/usage.go:73; internal/core/automations.go (automation, automation_ran, automation_notice); internal/core/ctl.go:40, 238; internal/api/api.go:563, 697, 704, 886, 923, 999; internal/api/machines.go:82, 105; internal/store/store.go:602-620; Sh1d0w/switchboard:src/backend.cpp:1418-1600; Sh1d0w/switchboard:src/chatmodel.cpp:404-588; timer: Sh1d0w/switchboard:src/chatmodel.cpp:247-267, 743-763; Sh1d0w/switchboard:src/backend.cpp:84-96, 2846-2848; Sh1d0w/switchboard:src/MessageDelegate.qml:801-803; mediaGroup: Sh1d0w/switchboard:src/Ui.qml (isImage, isVideo); Sh1d0w/switchboard:src/chatmodel.cpp (tileableMedia, the merge); switchboard-android core/src/main/java/app/switchboard/core/store/Blobs.kt (isPicture, isVideo); switchboard-android core/src/main/java/app/switchboard/core/chat/Transcript.kt (the merge) -->
 
