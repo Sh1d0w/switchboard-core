@@ -3,27 +3,185 @@ package machine
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm/chatvmtest"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
-// A report that couldn't be sent leaves its notes, gone ids and failures for the next one,
-// which must stay within what the control plane takes: the newest are kept.
+// What the three managers and the failed preparations tell stays within what the control plane
+// takes, through a report that fails while more comes in: the newest are kept, oldest first.
 func TestReportQueuesBounded(t *testing.T) {
-	l := make([]int, 0, 250)
-	for i := range 250 {
-		l = append(l, i)
+	var a *Agent
+	var got core.MachineResourceReport
+	meanwhile, status := func() {}, http.StatusServiceUnavailable
+	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = core.MachineResourceReport{}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got.TooLarge() {
+			http.Error(w, "report too large", http.StatusBadRequest)
+			return
+		}
+		meanwhile()
+		w.WriteHeader(status)
+	}))
+	defer cp.Close()
+	vms, err := chatvm.New(chatvm.Config{Dir: t.TempDir(), Program: "/bin/true", Units: chatvmtest.New()})
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got := lastN(l, maxRepNotes); len(got) != maxRepNotes || got[0] != 150 || got[len(got)-1] != 249 {
-		t.Fatalf("%d kept, from %d to %d", len(got), got[0], got[len(got)-1])
+	a = &Agent{Server: cp.URL, Token: testTokOld, DataDir: t.TempDir(), client: cp.Client(), vms: vms}
+	a.rep.kick = make(chan struct{}, 1)
+	docker, android, browser := a.vmConfig("/bin/true"), a.deviceConfig("/bin/true"), a.browserConfig("/bin/true")
+	writers := []struct {
+		kind string
+		gone func(string)
+		note func(string, string)
+	}{{core.KindDocker, docker.Gone, docker.Note}, {core.KindAndroid, android.Gone, android.Note}, {core.KindBrowser, browser.Gone, browser.Note}}
+	for _, w := range writers {
+		t.Run(w.kind, func(t *testing.T) {
+			tell := func(from, to int) {
+				for i := from; i < to; i++ {
+					w.gone(fmt.Sprintf("t%d", i))
+					w.note("t1", fmt.Sprint(i))
+				}
+				for i := max(from, to-30); i < to; i++ {
+					s := []string{fmt.Sprint(i)}
+					a.rep.add(repLines{failed: s, failedAndroid: s, failedBrowser: s})
+				}
+			}
+			tell(0, 6000)
+			status, meanwhile = http.StatusServiceUnavailable, func() { tell(6000, 6040) } // (in flight)
+			if err := a.sendResources(context.Background()); err == nil {
+				t.Fatal("the refused report passed")
+			}
+			tell(6040, 6050) // (before the retry)
+			status, meanwhile = http.StatusNoContent, func() {}
+			if err := a.sendResources(context.Background()); err != nil {
+				t.Fatalf("the report after the failed one: %v", err)
+			}
+			if len(got.Gone) != core.MaxReportGone || len(got.Notes) != core.MaxReportNotes {
+				t.Fatalf("%d gone, %d notes", len(got.Gone), len(got.Notes))
+			}
+			for i, id := range got.Gone {
+				if want := core.ResourceID(fmt.Sprintf("t%d", 6050-core.MaxReportGone+i), w.kind); id != want {
+					t.Fatalf("gone %d: %s, want %s", i, id, want)
+				}
+			}
+			for i, n := range got.Notes {
+				if n.Text != fmt.Sprint(6050-core.MaxReportNotes+i) {
+					t.Fatalf("note %d: %+v", i, n)
+				}
+			}
+			for _, l := range [][]string{got.Failed, got.FailedAndroid, got.FailedBrowser} {
+				if len(l) != core.MaxReportFailed || l[0] != "6040" || l[len(l)-1] != "6049" {
+					t.Fatalf("failures: %v", l)
+				}
+			}
+			if err := a.sendResources(context.Background()); err != nil || len(got.Gone)+len(got.Notes)+len(got.Failed) != 0 {
+				t.Fatalf("told twice: %v %+v", err, got)
+			}
+		})
 	}
-	if got := lastN(l[:3], maxRepFailed); len(got) != 3 {
-		t.Fatalf("%v", got)
+}
+
+// A preparation that fails is queued by the command that ran it, for the next report.
+func TestFailedPreparationQueued(t *testing.T) {
+	a, _, _, _ := testWebs(t, nil)
+	a.rep.kick = make(chan struct{}, 1)
+	if err := a.webs.RemoveRoot(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
+	a.prepareBrowserRoot()
+	for { // (it reports its progress too)
+		<-a.rep.kick
+		if l := a.rep.drain(); len(l.failedBrowser) == 1 {
+			break
+		}
+	}
+}
+
+// The probe comes every 10 minutes by the clock, whatever changes are reported between the
+// minutes' ticks (counted in reports, a busy machine's came too soon or, skipped, too late).
+func TestProbeByTheClock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var probes []time.Duration
+		sent := 0
+		kick := make(chan struct{}, 1)
+		ctx, cancel := context.WithCancel(context.Background())
+		go reportLoop(ctx, kick, func() { probes = append(probes, time.Since(start)) }, func() { sent++ })
+		kicks := 0
+		for time.Since(start) < 65*time.Minute { // (never on a minute: 7 s apart, past the second a burst waits)
+			time.Sleep(7*time.Second + 13*time.Millisecond)
+			kick <- struct{}{}
+			kicks++
+		}
+		synctest.Wait()
+		cancel()
+		synctest.Wait()
+		if len(probes) != 7 {
+			t.Fatalf("probes at %v", probes)
+		}
+		for i, p := range probes {
+			if d := p - time.Duration(i)*10*time.Minute; d < 0 || d > 2*time.Second {
+				t.Errorf("probe %d at %v", i, p)
+			}
+		}
+		if sent < kicks-1 || sent > kicks+65 {
+			t.Errorf("%d reports for %d kicks and 65 ticks", sent, kicks)
+		}
+	})
+}
+
+// One report makes one list of the VMs, and counts the image's users from it.
+func TestReportListsOnce(t *testing.T) {
+	defer chatvm.SetProbeForTests(chatvm.Capability{Tier: chatvm.TierVM})()
+	dir, err := os.MkdirTemp("", "mvm") // (a short folder: the sockets' paths must fit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	var reads atomic.Int64
+	f := chatvmtest.New()
+	m, err := chatvm.New(chatvm.Config{Dir: filepath.Join(dir, "vm"), Program: "/bin/true", Units: f, Dial: f.Dial, MemMB: 4096, CPUs: 2,
+		Memory: func(string) int64 { reads.Add(1); return 1 << 20 }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := chatvmtest.Image(filepath.Join(dir, "vm")); err != nil {
+		t.Fatal(err)
+	}
+	for _, th := range []string{"t1", "t2"} {
+		sock, work := filepath.Join(dir, th), filepath.Join(dir, th+"w")
+		_, _ = os.MkdirAll(sock, 0o700), os.MkdirAll(work, 0o700)
+		if err := m.Attach(th, "p1", sock, work, chatvm.Owner{UID: os.Getuid(), GID: os.Getgid()}); err != nil {
+			t.Fatal(err)
+		}
+		c := &http.Client{Transport: &http.Transport{DisableKeepAlives: true, DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", filepath.Join(sock, "docker.sock"))
+		}}}
+		resp, err := c.Get("http://docker/_ping")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+	}
+	a := &Agent{vms: m}
+	reads.Store(0)
+	rep := a.resourceReport()
+	if len(rep.Resources) != 2 || len(rep.Shared) == 0 || rep.Shared[0].UsedBy != 2 || reads.Load() != 2 {
+		t.Fatalf("%d memory reads for a report of 2 VMs: %+v", reads.Load(), rep)
 	}
 }
 

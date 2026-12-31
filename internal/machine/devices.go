@@ -53,18 +53,12 @@ func (a *Agent) deviceConfig(exe string) chatdev.Config {
 		Egress:  a.deviceEgress,
 		Changed: func(chatdev.Status) { a.kickReport() },
 		Gone: func(t string) {
-			a.rep.mu.Lock()
-			a.rep.gone = append(a.rep.gone, core.ResourceID(t, core.KindAndroid))
-			a.rep.mu.Unlock()
+			a.rep.add(repLines{gone: []string{core.ResourceID(t, core.KindAndroid)}})
 			a.kickReport()
 		},
 		Shared: a.kickReport,
 		Note: func(t, text string) {
-			a.rep.mu.Lock()
-			if len(a.rep.notes) < 100 {
-				a.rep.notes = append(a.rep.notes, core.ResourceNote{ThreadID: t, Text: text, Kind: core.KindAndroid})
-			}
-			a.rep.mu.Unlock()
+			a.rep.add(repLines{notes: []core.ResourceNote{{ThreadID: t, Text: text, Kind: core.KindAndroid}}})
 			a.kickReport()
 		},
 		Rotation: func(ctx context.Context, t string) (int, error) { return core.DeviceRotation(ctx, a.hostLabel(), t) },
@@ -206,9 +200,7 @@ func (a *Agent) androidResource(ctx context.Context, payload json.RawMessage) er
 				}
 			})
 			if err != nil {
-				a.rep.mu.Lock()
-				a.rep.failedAndroid = append(a.rep.failedAndroid, err.Error())
-				a.rep.mu.Unlock()
+				a.rep.add(repLines{failedAndroid: []string{err.Error()}})
 			}
 			a.kickReport()
 		}()

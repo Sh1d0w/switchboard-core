@@ -58,17 +58,11 @@ func (a *Agent) browserConfig(exe string) chatweb.Config {
 		Egress:  a.browserEgress,
 		Changed: func(chatweb.Status) { a.kickReport() },
 		Gone: func(t string) {
-			a.rep.mu.Lock()
-			a.rep.gone = lastN(append(a.rep.gone, core.ResourceID(t, core.KindBrowser)), maxRepGone)
-			a.rep.mu.Unlock()
+			a.rep.add(repLines{gone: []string{core.ResourceID(t, core.KindBrowser)}})
 			a.kickReport()
 		},
 		Note: func(t, text string) {
-			a.rep.mu.Lock()
-			if len(a.rep.notes) < 100 {
-				a.rep.notes = append(a.rep.notes, core.ResourceNote{ThreadID: t, Text: text, Kind: core.KindBrowser})
-			}
-			a.rep.mu.Unlock()
+			a.rep.add(repLines{notes: []core.ResourceNote{{ThreadID: t, Text: text, Kind: core.KindBrowser}}})
 			a.kickReport()
 		},
 		LazyStart: a.browserLazyStart,
@@ -145,10 +139,11 @@ func (a *Agent) browserReport(rep *core.MachineResourceReport) {
 		rep.Capability.Browser = &core.BrowserCapability{Tier: core.TierNoBrowser, Reason: "the browser couldn't start on this machine (its agent's log says why)"}
 		return
 	}
-	for _, s := range a.webs.List() {
+	list := a.webs.List()
+	for _, s := range list {
 		rep.Resources = append(rep.Resources, core.BrowserResource("", "", s))
 	}
-	rep.Shared = append(rep.Shared, core.BrowserShared(a.webs, "", "")...)
+	rep.Shared = append(rep.Shared, core.BrowserShared(a.webs, chatweb.UsersOf(list), "", "")...)
 	rep.Capability.Browser = core.BrowserCapabilityOf(a.webs.Capability(), os.Geteuid() == 0)
 }
 
@@ -278,9 +273,7 @@ func (a *Agent) prepareBrowserRoot() {
 			}
 		})
 		if err != nil {
-			a.rep.mu.Lock()
-			a.rep.failedBrowser = append(a.rep.failedBrowser, err.Error())
-			a.rep.mu.Unlock()
+			a.rep.add(repLines{failedBrowser: []string{err.Error()}})
 		}
 		a.kickReport()
 	}()
