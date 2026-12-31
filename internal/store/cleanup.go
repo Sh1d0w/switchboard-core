@@ -35,6 +35,8 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 		`DELETE FROM events WHERE thread_id IN ` + in,
 		`DELETE FROM mailbox WHERE thread_id IN ` + in,
 		`DELETE FROM todos WHERE thread_id IN ` + in,
+		`DELETE FROM todo_links WHERE thread_id IN ` + in, // (todolinks.go)
+		`DELETE FROM todo_facts WHERE thread_id IN ` + in,
 		`DELETE FROM grants WHERE thread_id IN ` + in,
 		`DELETE FROM grant_mail WHERE thread_id IN ` + in,
 		`DELETE FROM grant_base WHERE thread_id IN ` + in,
@@ -101,6 +103,8 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		`DELETE FROM pending_uploads WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM blob_holds WHERE project_id=?`,
 		`DELETE FROM todos WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
+		`DELETE FROM todo_links WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
+		`DELETE FROM todo_facts WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM review_replies WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM review_comments WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,
 		`DELETE FROM grants WHERE thread_id IN (SELECT id FROM threads WHERE project_id=?)`,

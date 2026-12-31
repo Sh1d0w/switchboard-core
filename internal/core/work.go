@@ -1254,6 +1254,7 @@ func (e *Engine) workChanged(projectID, typ string) {
 		n.mu.Unlock()
 		if e.bgCtx.Err() == nil {
 			e.Emit(projectID, "", "work", map[string]string{"project": projectID}, true)
+			e.goBG(func() { e.emitTodoChecks(projectID) })
 		}
 	})
 }

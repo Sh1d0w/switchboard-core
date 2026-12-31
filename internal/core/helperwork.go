@@ -141,6 +141,9 @@ var reportTodo = lazyRegexp(`(?i)^\s*(` +
 
 // tickReportTodos marks the report's own todo items completed once the report is delivered.
 func (e *Engine) tickReportTodos(t *store.Thread) {
+	l := e.lock("todos:" + t.ID)
+	l.Lock()
+	defer l.Unlock()
 	items := e.todosOf(t)
 	changed := false
 	for i, it := range items {

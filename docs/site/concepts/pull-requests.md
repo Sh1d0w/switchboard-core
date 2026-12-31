@@ -52,7 +52,7 @@ otherwise, that's how every agent's code work lands.
    - **new reviews or comments** arrive: the agent addresses them and pushes. The comments'
      text comes framed as untrusted outsiders' words, which aren't instructions. The agent's
      own comments (by the links its posts printed) don't count;
-   - the request is **closed without merging**: the agent tells its coordinator and stops,
+   - the request is **closed without merging** (a finished agent's coordinator reads it with its next turn): the agent tells its coordinator and stops,
      and you decide.
 
    Each piece of news is told once per commit: the same conflict or failure isn't repeated

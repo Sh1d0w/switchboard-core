@@ -171,9 +171,13 @@ func (e *Engine) contextWasCleared(t *store.Thread) {
 // its next prompt (the ack is handled before the events call returns), so the new session's
 // first request doesn't carry the old items.
 func (e *Engine) clearTodos(t *store.Thread) {
+	l := e.lock("todos:" + t.ID)
+	l.Lock()
+	defer l.Unlock()
 	if prev, _ := e.st.Todos(t.ID); len(prev) <= 2 { // (none: "[]" or nothing)
 		return
 	}
+	e.keepTicks(t, nil) // (its items' links go)
 	if err := e.st.SetTodos(t.ID, []byte("[]")); err != nil {
 		log.Printf("clear %s: todos: %v", t.ID, err)
 		return

@@ -687,7 +687,7 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		if err != nil {
 			return err
 		}
-		todos, _ := a.st.Todos(t.ID)
+		todos, _ := a.e.CheckedTodos(t)
 		if q, err := a.st.QueuedEvents(t.ID); err == nil { // (the bubbles still "Queued")
 			t.Queued = q[t.ID]
 		}

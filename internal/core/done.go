@@ -406,6 +406,7 @@ func (e *Engine) completeDone(ctx context.Context, id string, mark int64) bool {
 	e.Emit(t.ProjectID, t.ID, "chat_done", payload, false)
 	if t.ParentID != "" {
 		e.Emit(t.ProjectID, t.ParentID, "chat_done", payload, false)
+		e.tickMerged(t.ParentID) // (the item it was linked to: todocheck.go)
 	}
 	return true
 }

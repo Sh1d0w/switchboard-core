@@ -37,8 +37,9 @@ list first, then carries on.
   soon as they find it, in a line or two, rather than saving everything for the report; routine
   steps aren't narrated.
 - **The coordinator** is encouraged to keep one item per agent (named after what it
-  delivers), plus integrate and report. It isn't forced to: without a list of its own, the
-  plan ribbon shows its agents instead (below).
+  delivers), for work an agent is doing or has a request open for, and nothing else. It isn't
+  forced to: without a list of its own, the plan ribbon shows its agents instead (below).
+  Switchboard checks it against its own records (next).
 
 The todo tool is the agent harness's own (OpenCode's). The runner picks up any tool call
 whose title mentions "todo" and whose input has a `todos` list, and ACP plan updates, and
@@ -51,6 +52,44 @@ cleared conversation's plan, and the agent's fresh session starts without one.
 
 <!-- source: internal/core/prompts/common.md "Todos"; internal/core/prompts/subagent.md; internal/core/todowatch.go; internal/core/helperwork.go (reportTodo); internal/core/prompts/orchestrator.md item 4; runner/main.ts:204-227; internal/core/ctl.go:349-368; internal/store/store.go:1255-1269; internal/core/agentcfg.go:204-207 -->
 
+## A coordinator's list is checked against the records
+
+A list is text its agent writes, so a merge or a stopped agent doesn't change it. Switchboard
+compares each open item with what it knows, without a model:
+
+| What the records say of the item's agent | The item reads |
+|---|---|
+| At work (or one of its own agents is), or a message is about to start it | as usual |
+| It waits for your answer, a timer, its model or a free slot, or its request is open | **waiting**, with what for |
+| It was stopped, failed, or went idle without a report | **paused**, with why |
+| Its request was merged or closed, it finished or was deleted, or no agent is on the item | **outdated**, with why |
+
+**Which agent is an item's:** the coordinator links them when it starts the agent (`todo`, the
+item's text, on `spawn_agent`). Without a link, an agent's id in the item counts, or a pull request's
+number or address (a number two repositories have counts only when the item names the
+repository).
+
+**Ticked on merge.** Switchboard completes a linked item itself once each of its agents is done and
+all their requests are merged. An item that only names a request is never ticked ("Release after
+PR #9" isn't done when #9 lands), nor is anything ever cancelled for the coordinator. If the
+coordinator then rewrites its list from an older copy, the tick stays; in a later turn it may
+reopen the item. Rewording an item drops its link.
+
+**Telling the coordinator.** Its state note shows the fact beside the item (`Fix login (records: PR #9
+was merged)`), and so does the brief after a context refresh. When a turn that was shown one ends
+with the list untouched, it's reminded once. Every 5 minutes Switchboard also looks at the lists of
+idle coordinators, and wakes one when an item has been paused or outdated for 10 minutes and it
+hasn't been told that yet: once per fact, all in one message, at most one an hour. It
+never wakes one that waits for your answer (a question, or last words that end in a question
+mark), for a timer or for a message, that you stopped or archived, that an automation
+started, or that has been quiet for a week; nor for an agent whose request is open; nor, for an
+item with no agent, while anything else of its agents' is under way (that starts a turn anyway) or
+again before your next message. A project where nothing changes starts no turn.
+
+In any other chat, the step it's on says why it stands still while the chat isn't working.
+
+<!-- source: internal/core/todocheck.go; internal/store/todolinks.go -->
+
 ## The plan ribbon
 
 The open chat's plan is a one-line **ribbon** above the composer: a progress ring, the
@@ -61,7 +100,8 @@ current step, and "Step 3 of 4 · 1 dropped" under it. Click (or tap) it to open
 
 - The stepper shows "2 of 4 done" and a segmented bar (green done, accent current), then every
   step in order: done ones checked and muted, the current one bold and marked **now**, the
-  rest as open circles.
+  rest as open circles. A step the records say stands still is marked **waiting**, **paused** or
+  **outdated** instead, with the reason under it; the ribbon says so for the current step.
 - Dropped steps don't count as steps: they're folded behind one line ("1 dropped step
   folded") that shows them on a click.
 - The desktop opens the stepper as a popover over the transcript; the Android app as a bottom
@@ -99,6 +139,9 @@ coordinator reads the same lists with `switchboard_team_status` to answer "how's
 ## Over the API
 
 `GET /api/v1/threads/{id}` returns the chat with its `todos`; later changes arrive as
-`todo_update` events on the stream.
+`todo_update` events on the stream. An open item that stands still carries `check`:
+`{"state": "waiting" | "paused" | "outdated", "why": "PR #9 is open"}`. When only that changes, the
+`todo_update` is transient (not stored); a stored one, the list as its agent wrote it, has no
+`check`, which follows a moment later.
 
 <!-- source: internal/api/api.go:391-403 -->

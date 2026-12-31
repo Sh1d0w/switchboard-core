@@ -295,6 +295,9 @@ func (e *Engine) leadTodosLeftOpen(t *store.Thread, stopReason string) {
 		"didn't update since: %s. Update it now with your todo tool for what those changes settled: completed, cancelled, or still "+
 		"open with what's left (if nothing changed, save it as it is). Don't redo any work: just update the list.", strings.Join(open, "; "))
 	if err := e.st.PutMail(&store.Mail{ThreadID: cur.ID, FromThread: "system", Kind: "system", Body: body}); err == nil {
+		if v, ok := e.todoTold.LoadAndDelete(cur.ID); ok { // (one reminder is enough: todocheck.go)
+			_ = e.st.TellTodoFacts(cur.ID, v.([]string), e.now().UnixMilli())
+		}
 		e.wake(cur.ID)
 	}
 }

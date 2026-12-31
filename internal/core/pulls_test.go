@@ -465,11 +465,16 @@ func TestMergeNoticeReachesCoordinatorOnce(t *testing.T) {
 		}
 		_ = d.e.st.PutPullRequest(&store.PullRequest{ThreadID: h.ID, Repo: "app", ProjectID: p.ID, Kind: "pull_request", Number: 9,
 			URL: "https://github.com/me/app/pull/9", Branch: h.Branch, Base: "main", State: "open"})
+		_ = d.e.st.SetTodos(d.main.ID, []byte(`[{"content":"Fix login","status":"in_progress"}]`))
+		_ = d.e.st.LinkTodo(d.main.ID, "Fix login", h.ID)
 		look := func() {
 			pr, _ := d.e.st.PullRequest(h.ID, "app")
 			d.e.checkPull(context.Background(), pr)
 		}
 		look()
+		if it := d.e.todosOf(d.main); it[0].Status != "completed" {
+			t.Errorf("done first %v: the linked item wasn't ticked: %+v", doneFirst, it)
+		}
 		mails, _ := d.e.st.TakeMail(d.main.ID, 10, false)
 		if len(mails) != 1 || !strings.Contains(mails[0].Body, "#9 of your agent") || !strings.Contains(mails[0].Body, "was merged") ||
 			!strings.Contains(mails[0].Body, "mark that item completed") {

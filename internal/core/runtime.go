@@ -1742,6 +1742,9 @@ func (e *Engine) Reconcile(ctx context.Context, idleStop time.Duration) {
 		e.opExpireProposals() // (Operator's proposals past their 24 hours: operatorproposals.go)
 		e.sweepHeld()
 		e.sweepFreeSlots()
+		if n%20 == 0 { // every 5 minutes: todo lists the records contradict (todocheck.go)
+			e.sweepTodos()
+		}
 		if n%8 == 0 { // every 2 minutes: how the open pull requests stand (pulls.go)
 			e.watchPulls()
 		}

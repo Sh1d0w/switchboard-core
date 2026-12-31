@@ -113,6 +113,9 @@ type Engine struct {
 	// todoEndAsked: chats asked to update their list at a turn's end, with the user's latest
 	// message then (thread id → its event id; todoend.go)
 	todoEndAsked sync.Map
+	// todoTold: what a coordinator's state note showed of its list this turn (thread id →
+	// []string); todoShown: the list as the apps were last told of it, with its checks (todocheck.go)
+	todoTold, todoShown sync.Map
 	// devTurnEnded: when each chat's last turn ended (an Android device stops sooner while its
 	// chat isn't working: devicequiet.go); devReminded: the device start each chat was last
 	// reminded to stop, at a turn's end
@@ -462,6 +465,7 @@ func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bo
 		log.Printf("emit %s: %v", typ, err)
 	}
 	e.hub.Publish(ev)
+	e.listPublished(ev)
 	return ev
 }
 
@@ -525,6 +529,7 @@ func (e *Engine) flushEmits(b *emitBatch) {
 	}
 	for _, ev := range evs {
 		e.hub.Publish(ev)
+		e.listPublished(ev)
 	}
 }
 
