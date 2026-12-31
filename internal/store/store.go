@@ -1378,12 +1378,12 @@ func (s *Store) browserDefaultOffLocked() bool {
 }
 
 func (s *Store) Projects() ([]Project, error) {
+	off := s.Setting(BrowserDefaultKey) == "0" // before the rows: a second connection while they're open can deadlock the pool
 	rows, err := s.db.Query(`SELECT ` + projectCols + ` FROM projects ORDER BY created`)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	off := s.Setting(BrowserDefaultKey) == "0"
 	var out []Project
 	for rows.Next() {
 		p, err := scanProject(rows)
