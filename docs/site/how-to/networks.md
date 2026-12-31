@@ -63,7 +63,8 @@ Keep your tailnet to your own devices, or limit who reaches the server with Tail
 On a Debian 13 with `dhcpcd` and no DNS manager, `dhcpcd` and Tailscale (or Headscale) both write `/etc/resolv.conf`. Tailscale
 gives up after a few rounds, and names like `<server>.<tailnet>.ts.net` stop resolving. Where the
 setup finds that, it installs `systemd-resolved`, which both work with, and restarts Docker if that
-stops no containers. Tailscale stops for a minute or two meanwhile, so an SSH session through the
+stops no containers. It also adds a few lines to `/etc/dhcpcd.enter-hook`, so the servers from DHCP
+stay when a router advert brings none. Tailscale stops for a minute or two meanwhile, so an SSH session through the
 tailnet may drop: the change finishes anyway, set up again then. If `systemd-resolved` gets no
 working DNS server, the setup puts the old DNS back, says so and goes on. It tries again only when
 you run `setup-host.sh dns` ([Troubleshooting](../troubleshooting.md#machines)).

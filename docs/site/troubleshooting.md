@@ -303,6 +303,10 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 
 - **`<user>'s own systemd doesn't answer`**: restart the computer and run the setup again.
 
+- **Names stop resolving on a Debian machine a few minutes after its setup** (`Could not resolve host`): an older setup
+  lost the router's DNS servers when an IPv6 router advert without any came. `sudo dhcpcd -n <its interface>`
+  brings them back for a while: run the install command from Settings → Machines right after it, and they stay.
+
 - **`The server refuses this machine token`**: the machine was removed from the pool, or its token was replaced. Add it
   again and give the setup the new token.
 
