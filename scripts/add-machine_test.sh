@@ -47,7 +47,7 @@ run() { # CPU args…
   cpu="$1"; shift
   rm -f "$T/ran.log" "$T/stdin" "$T/env"
   rc=0
-  setsid -w env T="$T" CPU="$cpu" TMPDIR="$T" PATH="$T/bin:$PATH" SB_TOKEN="${TOKEN-sbm_x}" SETUP_EXIT="${SETUP_EXIT:-0}" \
+  setsid -w env T="$T" CPU="$cpu" HOME="$T/home" PATH="$T/bin:$PATH" SB_TOKEN="${TOKEN-sbm_x}" SETUP_EXIT="${SETUP_EXIT:-0}" \
     sh -s -- "$@" <"$T/add-machine.sh" >"$T/out" 2>&1 || rc=$?
 }
 SETUP='setup machine --here --server https://box.ts.net'
@@ -57,7 +57,7 @@ run aarch64 1.2.3 https://box.ts.net/
 [ "$(tail -1 "$T/ran.log")" = "$SETUP --token-stdin" ] || fail "ran: $(cat "$T/ran.log")"
 [ "$(cat "$T/stdin")" = sbm_x ] || fail "the token isn't on stdin"
 ! grep -q sbm_x "$T/env" "$T/curl.log" "$T/ran.log" || fail "the token leaked"
-[ -z "$(ls -d "$T"/tmp.* 2>/dev/null)" ] || fail "left its temporary folder"
+[ -z "$(ls -d "$T"/home/.cache/* 2>/dev/null)" ] || fail "left its temporary folder"
 
 run aarch64 1.2.3 --plain-ok http://10.8.0.1:7777
 [ "$(tail -1 "$T/ran.log")" = "setup machine --here --server http://10.8.0.1:7777 --plain-ok --token-stdin" ] || fail "ran: $(cat "$T/ran.log")"

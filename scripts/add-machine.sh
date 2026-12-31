@@ -40,7 +40,9 @@ main() { # (all of it, so a download cut short runs nothing)
     die "there is no terminal to ask for the machine token on: give it in SB_TOKEN"
   fi
 
-  TMP="$(mktemp -d)"
+  # (not /tmp, which may be mounted noexec)
+  mkdir -p "$HOME/.cache"
+  TMP="$(mktemp -d "$HOME/.cache/switchboard-add.XXXXXX")"
   trap 'rm -rf "$TMP"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP

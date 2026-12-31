@@ -221,8 +221,9 @@ func addMachineURL() string {
 // network (and setup-host.sh checks the route to a mesh address then). A development build's
 // fetches this server's own installer, for a computer that is on the network and has Docker.
 //
-// The install command allows plain http (--plain-ok, SB_PLAIN_OK=1) only when the primary URL is a mesh listener's address; plain_ok tells
-// clients that set the machine up themselves (the desktop over SSH) to pass it on. Over plain
+// The install command allows plain http (--plain-ok, SB_PLAIN_OK=1) only when the primary URL is
+// a mesh listener's address; plain_ok tells clients that set the machine up themselves (the
+// desktop over SSH) to pass it on. Over plain
 // http to a mesh address the command first checks (sbmesh) that the route to it goes out of a
 // mesh interface and fetches install.sh bound to it, never through a proxy, so a LAN or a VPN
 // that uses the same range can't serve the installer.

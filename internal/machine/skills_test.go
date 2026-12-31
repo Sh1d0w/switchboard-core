@@ -29,7 +29,7 @@ func TestSyncSkills(t *testing.T) {
 		_, _ = w.Write(buf.Bytes())
 	}))
 	defer cp.Close()
-	a := &Agent{Server: cp.URL, Token: "sbm_x", client: cp.Client(), DataDir: t.TempDir()}
+	a := &Agent{Server: cp.URL, Token: "sbm_x", client: cp.Client(), DataDir: t.TempDir(), RunDir: t.TempDir()}
 	dir := a.skillsDir("p0123456789")
 	if err := os.MkdirAll(filepath.Join(dir, "gone"), 0o755); err != nil {
 		t.Fatal(err)
