@@ -110,7 +110,7 @@ run without Docker meanwhile. After changing the VM, run the install command aga
 
 - **Images:** one made only for x86-64 fails there with "exec format error". Use one that has arm64
   too; agents are told so.
-- **Memory:** a chat's Docker may take up to three quarters of the VM's memory (20 GB at most),
+- **Memory:** a chat's Docker may take up to three quarters of the VM's memory (at least 4 GB, at most 20),
   beside the chat's own 8 GB. It gives back what its containers free. There is no setting for this
   limit: it follows the VM's memory, so give the VM less (in UTM or Lima) to lower it.
   **Settings → Docker & devices** has the memory per browser, and whether new machines set Docker up.
