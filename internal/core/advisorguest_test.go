@@ -42,7 +42,7 @@ func adviseAsync(t *testing.T, e *Engine, agent *store.Thread) (<-chan [2]string
 // report is the advise call's answer — not mail, no consult card, nothing to acknowledge.
 func TestAdvisorGuest(t *testing.T) {
 	e, opus, _, agent := consultSetup(t)
-	e.consultSeams = &consultSeams{config: (&configLog{}).add}
+	e.consultSeams = &consultSeams{start: func(string) {}, config: (&configLog{}).add} // (no real start: with no container it fails, and could end the guest before its report)
 	consultEndWait.setFor(t, 100*time.Millisecond)
 	setAdvisor(t, e, agent.ProjectID, opus)
 	done, g := adviseAsync(t, e, agent)
@@ -122,7 +122,7 @@ func TestAdvisorGuest(t *testing.T) {
 // whose turn fails: the call says so.
 func TestAdvisorGuestTurnEnds(t *testing.T) {
 	e, opus, _, agent := consultSetup(t)
-	e.consultSeams = &consultSeams{config: (&configLog{}).add}
+	e.consultSeams = &consultSeams{start: func(string) {}, config: (&configLog{}).add} // (no real start: with no container it fails, and could end the guest before its report)
 	consultEndWait.setFor(t, 100*time.Millisecond)
 	setAdvisor(t, e, agent.ProjectID, opus)
 	done, g := adviseAsync(t, e, agent)
