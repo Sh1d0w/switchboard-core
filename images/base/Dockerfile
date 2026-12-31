@@ -18,10 +18,10 @@ ARG NODE=node:24.22.3-trixie-slim@sha256:4d00acb4bcc42c454c4eb801526f7ad7f772ea3
 # change OPENCODE and both sums together.
 FROM ${NODE} AS sbbase-opencode
 SHELL ["/usr/bin/env", "SBBASE_IMAGE=1", "/bin/sh", "-c"]
-ARG OPENCODE=2.6.6
+ARG OPENCODE=2.6.7
 RUN case "$(uname -m)" in \
-      x86_64) v=x64-baseline sum=66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e ;; \
-      aarch64) v=arm64 sum=503b9673ef2d38ff0ac9253388b9eb51a239d7d11af2fc8388d9872e0a67bba2 ;; \
+      x86_64) v=x64-baseline sum=528ca8f31e1260ac12e3a1898227637fec5254fd0286f0b56dbe740b8ba87217 ;; \
+      aarch64) v=arm64 sum=0dfa90d9c80b232d017b6d14432306e47ed491eb9e99efdf2a8c2b4e261ee184 ;; \
       *) echo "unsupported CPU: $(uname -m)" >&2; exit 1 ;; esac \
  && NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/opencode.tgz", Buffer.from(b)))' \
       "https://github.com/anomalyco/opencode/releases/download/v${OPENCODE}/opencode-linux-$v.tar.gz" \
