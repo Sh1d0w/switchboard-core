@@ -207,7 +207,7 @@ func (s *SSH) Stop(ctx context.Context) error {
 	return command(ctx, s.Env, "ssh", sargs...).Run()
 }
 
-// Local runs the script on this computer (setup server --here --network …).
+// Local runs the script on this computer (setup machine --here, setup server --here --network …).
 type Local struct {
 	Home string
 	Env  []string
@@ -216,6 +216,44 @@ type Local struct {
 func (l *Local) Where() string { return "this computer" }
 
 func (l *Local) dir() string { return filepath.Join(l.Home, RemoteDir) }
+
+// lock keeps a second setup on this computer out: they share dir, and would install side by
+// side. It waits a little, as one that was just stopped is still cleaning up. The lock goes with
+// this process.
+func (l *Local) lock(ctx context.Context, wait time.Duration, waiting func()) (func(), error) {
+	p := l.dir() + ".lock"
+	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	said := false
+	for end := time.Now().Add(wait); ; {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			return func() { f.Close() }, nil
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(end) {
+			f.Close()
+			if errors.Is(err, syscall.EWOULDBLOCK) {
+				err = errors.New("another setup is running on this computer: finish or stop that one, then run this again")
+			}
+			return nil, err
+		}
+		if !said {
+			said = true
+			waiting()
+		}
+		select {
+		case <-ctx.Done():
+			f.Close()
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
 
 func (l *Local) Connect(ctx context.Context) (string, error) {
 	cmd := command(ctx, l.Env, "uname", "-m")
@@ -248,7 +286,13 @@ func (l *Local) Copy(ctx context.Context, files []File) error {
 
 func (l *Local) Run(ctx context.Context, args []string, stdin []byte, lines chan<- string) (int, string, error) {
 	cargs := append([]string{filepath.Join(l.dir(), "setup-host.sh")}, args...)
-	return runLines(ctx, command(ctx, l.Env, "sh", cargs...), stdin, lines)
+	cmd := command(ctx, l.Env, "sh", cargs...)
+	// a session of its own, as over SSH: sudo with a terminal it isn't in the foreground of would
+	// be stopped by it (and its remembered password runs out during a long sign-in)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL}
+	// (as StopCommand: the script removes its temporary folder; killed after WaitDelay)
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
+	return runLines(ctx, cmd, stdin, lines)
 }
 
 // runLines runs cmd with stdin, sending its stdout line by line; lines is closed at the end.

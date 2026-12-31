@@ -209,7 +209,7 @@ func TestAgentSessionSaysHelloAgain(t *testing.T) {
 	}
 	rehelloEvery = 100 * time.Millisecond
 	t.Cleanup(func() { runningChats, chatsRunning, rehelloEvery = oldRunning, oldChats, oldEvery })
-	a := &Agent{Server: srv.URL, Token: testTokOld, DataDir: t.TempDir(), client: srv.Client()}
+	a := &Agent{Server: srv.URL, Token: testTokOld, DataDir: t.TempDir(), RunDir: t.TempDir(), client: srv.Client()}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"time"
 
@@ -183,6 +184,18 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		defer cancel()
 		return a.e.MachineRelease(ctx, arch)
 	}
+	// machineCPU: the other CPU to serve, "" for this server's own. A new machine names its CPU
+	// (?arch=), since it hasn't said hello yet; one that updates is known by its refused hello.
+	machineCPU := func(r *http.Request, m *store.Machine) string {
+		switch arch := r.URL.Query().Get("arch"); arch {
+		case "":
+			return a.e.RefusedMachineCPU(m.ID)
+		case runtime.GOARCH:
+			return ""
+		default:
+			return arch
+		}
+	}
 	// the release's manifest and signature for the binary below (the swbctl.sig upload's form):
 	// a machine that isn't a development build runs the binary only when it checks out. 404 when
 	// the running build has none (a development build, or its swbctl.sig wasn't kept).
@@ -194,7 +207,7 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		}
 		defer done()
 		sig := a.up.runningSig() // (its manifest names every CPU's binary)
-		if arch := a.e.RefusedMachineCPU(m.ID); sig == nil && arch != "" {
+		if arch := machineCPU(r, m); sig == nil && arch != "" {
 			if got, err := forCPU(r, arch); err == nil {
 				sig, _ = os.ReadFile(got.UpdateSig)
 			}
@@ -214,7 +227,7 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		}
 		defer done()
 		open := runningBinary
-		if arch := a.e.RefusedMachineCPU(m.ID); arch != "" {
+		if arch := machineCPU(r, m); arch != "" {
 			got, err := forCPU(r, arch)
 			if err != nil {
 				code := http.StatusServiceUnavailable

@@ -120,25 +120,34 @@ func ProbeWith(chatUser string, noVM bool) Capability {
 
 var baseProbe = probe // (tests: a machine of their own)
 
-// noKVMArm is what an arm64 machine without /dev/kvm needs: most are VMs on a Mac.
-const noKVMArm = "it needs hardware virtualisation; in a VM on a Mac: an M3 or later, macOS 15 or later, and nested virtualisation on"
+// whyNoKVM is whose setting a missing /dev/kvm is: no setup on this computer can add it.
+func whyNoKVM(arch string, vm bool) string {
+	switch {
+	case !vm:
+		return "this computer's processor has no hardware virtualisation, or it is off in its firmware settings"
+	case arch == "arm64": // (most are on a Mac)
+		return "this is a virtual machine without nested virtualisation, which is a setting of the VM on the computer it runs on; on a Mac that takes an M3 or later, macOS 15 or later and, in UTM, Apple Virtualization"
+	}
+	return "this is a virtual machine without nested virtualisation, which is a setting of the VM on the computer it runs on; a VPS rarely has it"
+}
 
-// kvmProbe is probe's first step, for a CPU and whether the machine has /dev/kvm.
-func kvmProbe(arch string, kvm bool) (Capability, bool) {
+func inVM() bool { return exec.Command("systemd-detect-virt", "--vm", "--quiet").Run() == nil }
+
+// kvmProbe is probe's first step, for a CPU, whether the machine has /dev/kvm and whether it
+// is a virtual machine itself.
+func kvmProbe(arch string, kvm, vm bool) (Capability, bool) {
 	switch {
 	case arch != "amd64" && arch != "arm64":
 		return Capability{Tier: TierNone, Reason: "Docker for agents needs an x86-64 or arm64 machine"}, false
-	case !kvm && arch == "arm64":
-		return Capability{Tier: TierNone, Reason: "no KVM: no /dev/kvm (" + noKVMArm + ")"}, false
-	case !kvm:
-		return Capability{Tier: TierNone, Reason: "no KVM: no /dev/kvm (this machine has no hardware virtualisation, or it is off)", noKVM: true}, false
+	case !kvm: // (Docker without a VM hasn't run on arm64 yet)
+		return Capability{Tier: TierNone, Reason: "no KVM: no /dev/kvm (" + whyNoKVM(arch, vm) + ")", noKVM: arch == "amd64"}, false
 	}
 	return Capability{}, true
 }
 
 func probe(chatUser string) Capability {
 	_, err := os.Stat("/dev/kvm")
-	if c, ok := kvmProbe(runtime.GOARCH, err == nil); !ok {
+	if c, ok := kvmProbe(runtime.GOARCH, err == nil, err != nil && inVM()); !ok {
 		return c
 	}
 	if _, err := os.Stat("/dev/vhost-vsock"); err != nil {

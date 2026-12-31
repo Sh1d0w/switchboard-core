@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // Docker CE and live-restore (setup-host.sh's docker step), on a Debian with apt: the fake
@@ -472,6 +473,27 @@ func TestScriptDockerWaitsForOthers(t *testing.T) {
 		return stepTexts(ev)["docker"]
 	}
 
+	m := newHereMachine(t)
+	debian(t, m, "docker.io")
+	m.sb.Switch(t, "docker-ps-all", others)
+	ev, err := m.joinHere(token1)
+	if err != nil {
+		t.Fatalf("%v %s", err, lastErr(ev))
+	}
+	next := func(ev []ui.Event) (out string) {
+		for _, e := range ev {
+			if e.Type == ui.EventResult {
+				for _, n := range e.Result.Next {
+					out += n.Title + "\n"
+				}
+			}
+		}
+		return out
+	}
+	if !strings.Contains(next(ev), "web, db. Stop them and set up again, or set up again with --move-docker-anyway at the end of the command") {
+		t.Errorf("the closing words don't say what holds Docker back:\n%s", next(ev))
+	}
+
 	h := newHarness(t)
 	h.sb.InstallDocker(t)
 	debian(t, h, "docker.io")
@@ -489,6 +511,18 @@ func TestScriptDockerWaitsForOthers(t *testing.T) {
 	}
 	if !strings.Contains(h.sb.Log("ssh"), "--move-docker-anyway") {
 		t.Fatalf("the flag didn't reach the script:\n%s", h.sb.Log("ssh"))
+	}
+
+	m = newHereMachine(t)
+	debian(t, m, "docker.io")
+	m.sb.Switch(t, "docker-ps-all", others)
+	m.sb.Switch(t, "docker-names", "db\n")
+	ev, err = m.run(setup.Options{Mode: "machine", Here: true, Network: "none", ServerURL: poolServer, MoveDocker: true}, &setup.Secrets{Token: []byte(token1)})
+	if err != nil {
+		t.Fatalf("%v %s", err, lastErr(ev))
+	}
+	if n := next(ev); !strings.Contains(n, "if you need them: web\n") {
+		t.Errorf("the closing words don't name what the restart stopped:\n%s", n)
 	}
 
 	// all kept running through it (live-restore): said so

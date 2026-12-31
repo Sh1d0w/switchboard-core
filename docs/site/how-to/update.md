@@ -231,7 +231,7 @@ Machines and `swbctl machine list` say so, and it is tried again. A server on a 
 has no release to download: when an update changes the runner or the machine protocol, such a
 machine shows `outdated … update it by hand`: put a `swbctl` built from the server's commit
 (`make dist ARCH=arm64`) in its `~/.local/bin` and restart `switchboard-machine`
-([Add an arm64 machine](arm-machines.md#after-a-server-update)).
+([after a server update](arm-machines.md#after-a-server-update)).
 
 When the update brings a new base image, the server builds it (and the project images on
 next use); machines don't build anything (except one with another kind of CPU than the

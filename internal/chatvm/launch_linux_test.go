@@ -1,6 +1,8 @@
 package chatvm
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -30,17 +32,25 @@ func TestQEMUArgsPerCPU(t *testing.T) {
 
 func TestKVMProbePerCPU(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
-		if c, ok := kvmProbe(arch, true); !ok {
+		if c, ok := kvmProbe(arch, true, false); !ok {
 			t.Errorf("%s with KVM: %+v", arch, c)
 		}
 	}
-	if c, ok := kvmProbe("amd64", false); ok || !c.noKVM {
+	if c, ok := kvmProbe("amd64", false, false); ok || !c.noKVM {
 		t.Errorf("amd64 without KVM isn't offered Docker without a VM: %+v", c)
 	}
-	if c, ok := kvmProbe("arm64", false); ok || c.noKVM || !strings.Contains(c.Reason, "/dev/kvm") || !strings.Contains(c.Reason, "M3 or later") {
+	if c, ok := kvmProbe("arm64", false, true); ok || c.noKVM || !strings.Contains(c.Reason, "/dev/kvm") || !strings.Contains(c.Reason, "M3 or later") {
 		t.Errorf("arm64 without KVM: %+v", c)
 	}
-	if c, ok := kvmProbe("riscv64", true); ok || c.noKVM || !strings.Contains(c.Reason, "x86-64 or arm64") {
+	for _, c := range []struct {
+		vm   bool
+		want string
+	}{{true, "a setting of the VM"}, {false, "firmware settings"}} {
+		if p, _ := kvmProbe("amd64", false, c.vm); !strings.Contains(p.Reason, c.want) {
+			t.Errorf("vm %v: %s", c.vm, p.Reason)
+		}
+	}
+	if c, ok := kvmProbe("riscv64", true, false); ok || c.noKVM || !strings.Contains(c.Reason, "x86-64 or arm64") {
 		t.Errorf("riscv64: %+v", c)
 	}
 }
@@ -54,5 +64,33 @@ func TestVMPackagesPerCPU(t *testing.T) {
 		if p := vmPackages(c.pm, c.arch); len(p) != 3 || p[0] != c.qemu || p[1] != "virtiofsd" {
 			t.Errorf("%s on %s: %v", c.pm, c.arch, p)
 		}
+	}
+}
+
+// The service's user owns the VMs' devices until the next boot, by a rule udev keeps to.
+func TestOwnUntilBoot(t *testing.T) {
+	d := t.TempDir()
+	t.Setenv("PATH", d+":"+os.Getenv("PATH"))
+	udevadm := func(exit string) {
+		if err := os.WriteFile(filepath.Join(d, "udevadm"), []byte("#!/bin/sh\necho \"$*\" >> "+d+"/log\nexit "+exit+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	udevadm("0")
+	rules := filepath.Join(d, "rules.d")
+	if err := ownUntilBoot(rules, "1000"); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := os.ReadFile(filepath.Join(rules, "99-switchboard-kvm.rules"))
+	if want := "KERNEL==\"kvm\", OWNER=\"1000\"\nKERNEL==\"vhost-vsock\", OWNER=\"1000\"\n"; string(got) != want {
+		t.Errorf("rules: %s", got)
+	}
+	log, _ := os.ReadFile(filepath.Join(d, "log"))
+	if want := "control --reload\ntrigger --settle --action=change /dev/kvm /dev/vhost-vsock\n"; string(log) != want {
+		t.Errorf("udevadm ran with:\n%s", log)
+	}
+	udevadm("1")
+	if ownUntilBoot(rules, "1000") == nil {
+		t.Error("a udevadm that fails says nothing")
 	}
 }

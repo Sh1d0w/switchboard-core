@@ -6,10 +6,13 @@
 #                                     swbctl.sig next to it (its release's manifest and
 #                                     signature) goes beside it, for its machines to follow it
 #   setup-host.sh machine [network]   a machine in a control plane's pool (the server's address
-#                                     and the machine token come on stdin)
+#                                     and the machine token come on stdin; no token: the one
+#                                     this computer keeps for that server)
 #   setup-host.sh docker              only this computer's Docker (the Docker step, then stop):
 #                                     `swbctl docker-config update`, as root
 #   setup-host.sh dns                 only this computer's DNS (dns_for_tailscale, then stop)
+#   setup-host.sh kvm                 only what Docker for agents needs on a machine that is set
+#                                     up (docker_for_agents, then stop), as the machine's user
 # The network (default tailscale; never a LAN or the internet: the server speaks plain HTTP):
 #   tailscale                         Tailscale (installed and signed in if needed); tailscale serve
 #   headscale <https://login.server>  the same with your Headscale server; serve's HTTPS when it
@@ -23,8 +26,9 @@
 # `swbctl setup` (and the desktop app through it) runs it over SSH and shows its progress; it
 # can also be run by hand. The first line of stdin may carry the sudo password (swbctl asks
 # for it only if sudo needs one); by hand, sudo asks for itself. Progress lines start with @:
-#   @step <id> <run|ok|skip|fail> <text>    @auth <url>    @need sudo    @result <k>=<v>
-# It exits 10 when it needs the sudo password (and has none), 1 on failure.
+#   @step <id> <run|ok|skip|fail> <text>    @auth <url>    @need sudo|token    @result <k>=<v>
+# It exits 10 when it needs the sudo password (none given, or a wrong one), 11 when the server
+# refuses the machine token, 1 on failure. A run that was stopped is continued by the next one.
 set -eu
 
 # --move-docker-anyway (anywhere among the arguments): the move to Docker CE, or an update
@@ -39,9 +43,18 @@ MODE="${1:-}"
 NET="${2:-tailscale}" NETARG="${3:-}" NETCIDR="${4:-}"
 HERE="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ME="$(id -un)"
-export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}" # systemctl --user over ssh
+# (systemctl --user over ssh has none, and su without the dash keeps another user's: "Operation
+# not permitted")
+if [ "$(stat -c %u "${XDG_RUNTIME_DIR:-/nonexistent}" 2>/dev/null)" != "$(id -u)" ]; then
+  XDG_RUNTIME_DIR="/run/user/$(id -u)"
+  export XDG_RUNTIME_DIR
+  unset DBUS_SESSION_BUS_ADDRESS
+fi
 ETC="${SB_TEST_ETC:-/etc}" # (the tests' own /etc)
 RUND="${SB_TEST_ETC:+$SB_TEST_ETC/../run}" && RUND="${RUND:-/run}"
+VARLIB="${SB_TEST_ETC:+$SB_TEST_ETC/../var-lib}" && VARLIB="${VARLIB:-/var/lib}"
+LOCKS="${SB_TEST_ETC:+$SB_TEST_ETC/../locks}" && LOCKS="${LOCKS:-/proc/locks}"
+DEVKVM="${SB_TEST_ETC:+$SB_TEST_ETC/../dev-kvm}" && DEVKVM="${DEVKVM:-/dev/kvm}"
 TMP="" # (made below, once its cleanup is in place)
 # this run's process id (its process group under setsid): a stopped `swbctl setup` ends it
 # with a second connection (setup.StopCommand). swbctl's command wrote it already, before this
@@ -57,8 +70,11 @@ stopped() {
   exit "$1"
 }
 trap 'stopped 143' TERM; trap 'stopped 130' INT; trap 'stopped 129' HUP
-TMP="$(mktemp -d)" # downloads: private to this run
-step() { printf '@step %s %s %s\n' "$1" "$2" "$3"; }
+# downloads: private to this run. In the folder that goes at the end where there is one: a run
+# killed while sudo's child still works (it takes no signal from here) can't clean up itself.
+case "$HERE" in */.cache/switchboard-setup) TMP="$(mktemp -d "$HERE/tmp.XXXXXX")" ;; *) TMP="$(mktemp -d)" ;; esac
+CUR=os # the step under way
+step() { CUR="$1"; printf '@step %s %s %s\n' "$1" "$2" "$3"; }
 fail() { step "$1" fail "$2"; exit 1; }
 
 # The app sends the sudo password (maybe empty) and, for a machine, the server, the token and
@@ -72,11 +88,24 @@ fi
 
 as_root() {
   if [ "$(id -u)" = 0 ]; then "$@"
+  elif ! command -v sudo >/dev/null 2>&1; then
+    fail "$CUR" "sudo isn't installed. Run this, sign in again and set up again: su -c 'apt-get install -y sudo && /usr/sbin/usermod -aG sudo $ME' (your system's own package manager and group, wheel say, if it isn't a Debian)"
   elif sudo -n true 2>/dev/null; then sudo "$@"
   elif [ -n "$SUDO_PASS" ]; then printf '%s\n' "$SUDO_PASS" | sudo -S -p '' "$@"
   elif [ -t 0 ]; then sudo "$@"
   else echo "@need sudo"; exit 10
   fi
+}
+
+# check_sudo: the password given, before anything relies on it
+check_sudo() {
+  if [ -z "$SUDO_PASS" ] || [ "$(id -u)" = 0 ] || ! command -v sudo >/dev/null 2>&1 || sudo -n true 2>/dev/null; then return 0; fi
+  printf '%s\n' "$SUDO_PASS" | LC_ALL=C sudo -S -p '' true 2>"$TMP/sudo.err" && return 0
+  if grep -Eq 'not in the sudoers|may not run sudo|not allowed to' "$TMP/sudo.err"; then
+    G=sudo; grep -q '^sudo:' /etc/group || G=wheel
+    fail os "$ME may not use sudo. Run this, sign in again and set up again: su -c '/usr/sbin/usermod -aG $G $ME'"
+  fi
+  echo "@need sudo"; exit 10
 }
 
 # The network's arguments are checked before anything runs: they end up in commands and in
@@ -86,7 +115,7 @@ valid_net() {
   case "$NET$NETARG$NETCIDR" in *"
 "*) return 1 ;; esac # (grep checks line by line)
   case "$MODE/$NET" in
-    server/tailscale|machine/tailscale|server/local|machine/none|docker/tailscale|dns/tailscale) [ -z "$NETARG" ] ;;
+    server/tailscale|machine/tailscale|server/local|machine/none|docker/tailscale|dns/tailscale|kvm/tailscale) [ -z "$NETARG" ] ;;
     server/headscale|machine/headscale) printf '%s' "$NETARG" | grep -Eq '^https://[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(:[0-9]{1,5})?/?$' ;;
     server/mesh) printf '%s' "$NETARG" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9_.-]{0,14}$' &&
       { [ -z "$NETCIDR" ] || printf '%s' "$NETCIDR" | grep -Eq '^[0-9a-fA-F.:]+/[0-9]{1,3}$'; } ;;
@@ -198,8 +227,44 @@ tailscale_auto_update() {
   fi
 }
 
+# apt on a new computer: its automatic updates hold the locks for minutes. apt waits for dpkg's
+# only when told to (APT_CONFIG: Docker's and Tailscale's installers inherit it), and never for
+# its package lists', so apt_ready waits first. The locks are looked up in /proc/locks: a
+# container's apt-get has the same name but not the same lock.
+apt_busy() {
+  for f in "$VARLIB/apt/lists/lock" "$VARLIB/dpkg/lock-frontend" "$VARLIB/dpkg/lock"; do
+    i="$(stat -c %i "$f" 2>/dev/null)" && grep -Eq "POSIX .*:$i " "$LOCKS" 2>/dev/null && return 0
+  done
+  systemctl is-active apt-daily.service apt-daily-upgrade.service 2>/dev/null | grep -q '^activating'
+}
+apt_ready() {
+  command -v apt-get >/dev/null 2>&1 || return 0
+  a=0
+  while apt_busy && [ "$a" -lt 300 ]; do # (15 minutes at most)
+    [ "$a" != 0 ] || step "$CUR" run "Waiting for this computer's automatic updates to finish"
+    a=$((a + 1)); sleep 3
+  done
+  # (a run stopped in the middle of an install: nothing installs until this is done)
+  if [ -n "$(ls "$VARLIB/dpkg/updates" 2>/dev/null)" ] || [ -n "$(dpkg --audit 2>/dev/null)" ]; then
+    as_root env DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true
+  fi
+}
+apt_get() { apt_ready; as_root env DEBIAN_FRONTEND=noninteractive APT_CONFIG="$TMP/apt.conf" apt-get "$@"; }
+printf 'DPkg::Lock::Timeout "300";\n' >"$TMP/apt.conf"
+# with_apt LOG COMMAND…: as root; once more when apt was locked after all (automatic updates that
+# started meanwhile)
+with_apt() {
+  L="$1"; shift
+  t=0
+  while apt_ready; do
+    as_root env APT_CONFIG="$TMP/apt.conf" "$@" >"$L" 2>&1 && return 0
+    t=$((t + 1))
+    [ "$t" -lt 5 ] && grep -Eq 'Could not get lock|Unable to (acquire|lock)|is held by process' "$L" || return 1
+  done
+}
+
 pkg_install() { # git, curl…
-  if command -v apt-get >/dev/null; then as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq && as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
+  if command -v apt-get >/dev/null; then apt_get update -qq && apt_get install -y -qq "$@"
   elif command -v dnf >/dev/null; then as_root dnf install -y -q "$@"
   elif command -v pacman >/dev/null; then as_root pacman -S --noconfirm --needed "$@"
   else return 1; fi
@@ -234,7 +299,24 @@ said "it was interrupted"
 rm -f "$0"
 apt update -qq
 apt install -y -qq --download-only systemd-resolved || { said "systemd-resolved couldn't be downloaded"; exit 1; }
-DID="" TS="" TS_UP="" SAVED=""
+DID="" TS="" TS_UP="" SAVED="" MOVING=""
+undo() {
+  systemctl stop systemd-resolved 2>/dev/null
+  dpkg --configure -a >/dev/null 2>&1 # (stopped in the middle of the install)
+  # (removed: its resolvconf would keep dhcpcd from writing the file)
+  apt remove -y -qq systemd-resolved
+  [ -z "$SAVED" ] || { rm -f "$R"; cp "$OLD" "$R"; }
+  : >"$FAILED"
+}
+# (its time is up: systemd-run's RuntimeMaxSec)
+timed_out() {
+  trap '' TERM
+  [ -z "$MOVING" ] || undo
+  [ -z "$TS" ] || systemctl start tailscaled
+  said "it took too long, so it was left as it was"
+  exit 1
+}
+trap timed_out TERM
 resolves && DID=1
 if systemctl is-active --quiet tailscaled; then
   TS=1
@@ -242,6 +324,7 @@ if systemctl is-active --quiet tailscaled; then
   # (stopped first: running, it would replace the link below and keep writing the file)
   systemctl stop tailscaled
 fi
+MOVING=1
 move() {
   cp "$R" "$OLD" && SAVED=1 && apt install -y -qq systemd-resolved &&
     ln -sf ../run/systemd/resolve/stub-resolv.conf "$R" || return 1
@@ -260,19 +343,14 @@ move() {
   done
 }
 OK=1
-move || {
-  OK=""
-  systemctl stop systemd-resolved 2>/dev/null
-  # (removed: its resolvconf would keep dhcpcd from writing the file)
-  apt remove -y -qq systemd-resolved
-  [ -z "$SAVED" ] || { rm -f "$R"; cp "$OLD" "$R"; }
-}
+move || { OK=""; undo; }
+MOVING=""
 if [ -n "$TS" ]; then
   systemctl start tailscaled
   n=0
   while [ -n "$TS_UP" ] && ! ts_running && [ "$n" -lt 30 ]; do n=$((n + 1)); sleep 1; done
 fi
-[ -n "$OK" ] || { : >"$FAILED"; said "systemd-resolved got no working DNS server, so it was put back as it was"; exit 1; }
+[ -n "$OK" ] || { said "systemd-resolved got no working DNS server, so it was put back as it was"; exit 1; }
 rm -f "$FAILED"
 TEXT="DNS goes through systemd-resolved now"
 # Docker looks for systemd-resolved only when it starts. Restarted only when that stops no
@@ -286,23 +364,59 @@ fi
 said "$TEXT"
 EOF
 }
+# dhcpcd_hook: systemd-resolved keeps one list of DNS servers per interface, and dhcpcd hands over
+# one per protocol (eth0.dhcp, eth0.ra): a router advert without DNS servers, minutes later,
+# would drop the ones DHCP gave. dhcpcd's hook merges them.
+has_dhcpcd_hook() { grep -q sb_resolvconf "$ETC/dhcpcd.enter-hook" 2>/dev/null; }
+dhcpcd_hook() {
+  has_dhcpcd_hook && return 0
+  cat >"$TMP/dhcpcd-hook" <<'EOF'
+# Switchboard: systemd-resolved's resolvconf takes one list of DNS servers per interface, and
+# dhcpcd has one per protocol (eth0.dhcp, eth0.ra): merged here, or the last would replace the rest
+case "$(readlink -f "$(command -v resolvconf 2>/dev/null)" 2>/dev/null)" in */resolvectl)
+  sb_resolvconf() {
+    case "$1" in -a|-d) ;; *) resolvconf "$@"; return ;; esac
+    sb_d="${SB_RESOLVCONF_DIR:-/run/switchboard-resolvconf}" sb_i="${2%.*}"
+    mkdir -p "$sb_d"
+    if [ "$1" = -a ]; then cat >"$sb_d/$2"; else rm -f "$sb_d/$2"; fi
+    set -- "$sb_d/$sb_i".*
+    if [ -e "$1" ]; then cat "$@" | resolvconf -a "$sb_i"; else resolvconf -d "$sb_i"; fi
+  }
+  resolvconf=sb_resolvconf ;;
+esac
+EOF
+  # shellcheck disable=SC2016 # (expanded by root's sh)
+  as_root sh -c '[ -e "$2" ] || { : >"$2" && chmod 644 "$2"; }; cat "$1" >>"$2"' sh "$TMP/dhcpcd-hook" "$ETC/dhcpcd.enter-hook"
+}
+# dhcpcd_repair: a move from before the hook, whose DNS may be gone already
+dhcpcd_repair() {
+  pgrep -x dhcpcd >/dev/null 2>&1 && systemctl is-active --quiet systemd-resolved && ! has_dhcpcd_hook || return 0
+  as_root true
+  dhcpcd_hook || return 0
+  for i in $(ip -o route show default 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p' | sort -u); do as_root dhcpcd -n "$i" >/dev/null 2>&1 || true; done
+  n=0
+  until getent ahosts deb.debian.org >/dev/null 2>&1 || [ "$n" -ge 20 ]; do n=$((n + 1)); sleep 1; done
+  DNS_TEXT="DNS servers from DHCP and router adverts are kept together now"
+}
 # dns_for_tailscale STEP: that move, where it's needed. DNS_TEXT is what came of it ("" when
 # there was nothing to do); it fails when the DNS was left as it was. A move that failed once is
 # tried again only by `setup-host.sh dns`: each try stops Tailscale.
 dns_for_tailscale() {
   DNS_TEXT="" n=0
-  while systemctl is-active --quiet switchboard-dns && [ "$n" -lt 180 ]; do n=$((n + 1)); sleep 1; done # (an earlier run's)
-  dns_conflict || return 0
+  while systemctl is-active --quiet switchboard-dns && [ "$n" -lt 800 ]; do n=$((n + 1)); sleep 1; done # (an earlier run's)
+  dns_conflict || { dhcpcd_repair; return 0; }
   if [ "$1" != dns ] && [ -e "$ETC/resolv.conf.switchboard-failed" ]; then
     DNS_TEXT="DNS left as it is, moving it to systemd-resolved failed before (to try again: setup-host.sh dns)"
     return 1
   fi
   as_root true || { DNS_TEXT="DNS left as it is: sudo refused"; return 1; }
   step "$1" run "Moving DNS to systemd-resolved: dhcpcd and Tailscale overwrite each other's settings. If the connection drops, wait a minute and set up again"
+  apt_ready
   dns_script >"$TMP/dns.sh"
+  dhcpcd_hook || true
   as_root rm -f "$RUND/switchboard-dns.result"
   if as_root install -m 700 "$TMP/dns.sh" "$RUND/switchboard-dns.sh" &&
-    as_root systemd-run --quiet --collect --wait --unit=switchboard-dns sh "$RUND/switchboard-dns.sh" "$ETC" "$RUND" >/dev/null 2>&1; then
+    as_root systemd-run --quiet --collect --wait --unit=switchboard-dns -p RuntimeMaxSec=600 -p TimeoutStopSec=180 sh "$RUND/switchboard-dns.sh" "$ETC" "$RUND" >/dev/null 2>&1; then
     DNS_TEXT="$(cat "$RUND/switchboard-dns.result")"
   else
     DNS_TEXT="DNS left as it is, names on the tailnet may stop working: $(cat "$RUND/switchboard-dns.result" 2>/dev/null || echo "systemd-run failed")"
@@ -310,18 +424,94 @@ dns_for_tailscale() {
   fi
 }
 
+# dk: docker as this user, or as root while the user can't use it yet
+dk() { if docker info >/dev/null 2>&1; then docker "$@"; else as_root docker "$@"; fi; }
+
+# user_systemd: this user's own systemd answers (lingering starts it, but doesn't wait for it)
+user_systemd() {
+  systemctl --user show-environment >/dev/null 2>&1 || {
+    as_root systemctl start "user@$(id -u).service" >/dev/null 2>&1 || true
+    systemctl --user show-environment >/dev/null 2>&1 || return 1
+  }
+  user_bus
+}
+# can_root: as_root works without asking (the whole setup may ask, `kvm` alone has nobody to)
+can_root() { [ "$MODE" != kvm ] || [ "$(id -u)" = 0 ] || [ -n "$SUDO_PASS" ] || sudo -n true 2>/dev/null; }
+# user_bus: and its message bus, which starting the chats' VMs needs. A new Debian may have none,
+# and one installed since (Docker brings it) isn't running yet.
+user_bus() {
+  if [ "$(id -u)" = 0 ] || [ -e "$XDG_RUNTIME_DIR/bus" ]; then return 0; fi
+  if command -v apt-get >/dev/null 2>&1 && ! dpkg-query -W -f='${Status}\n' dbus-user-session 2>/dev/null | grep -q 'ok installed' && can_root; then
+    as_root true # (asks for the password here, not into /dev/null)
+    apt_get install -y -qq dbus-user-session >/dev/null 2>&1 || true
+  fi
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  systemctl --user start dbus.socket >/dev/null 2>&1 || true
+}
+
+# ---- Docker for agents: a VM per chat, where this computer has KVM ----
+SBCTL="$HOME/.local/bin/swbctl"
+# vm_check: "ready", "fix <why>" or "none <why>" (swbctl machine setup --kvm --check), asked as
+# a service of the user's own systemd: with the groups the machine's service has, not this
+# shell's
+vm_check() {
+  if [ "$(id -u)" = 0 ]; then VC="$("$SBCTL" machine setup --kvm --check 2>/dev/null)" || VC=""
+  else VC="$(systemd-run --user --quiet --collect --pipe --wait "$SBCTL" machine setup --kvm --check 2>/dev/null </dev/null)" || VC=""; fi
+  case "$VC" in ready|"fix "*|"none "*) return 0 ;; esac
+  # (a swbctl from before --check)
+  if [ -e "$DEVKVM" ]; then VC="fix this swbctl can't check it"; else VC="none no KVM: no /dev/kvm"; fi
+}
+# docker_for_agents never fails the setup: the machine is in the pool without it
+docker_for_agents() {
+  step kvm run "Docker for agents"
+  vm_check
+  case "$VC" in
+    ready) step kvm ok "Ready"; echo "@result docker=ready"; return ;;
+    "none "*) step kvm skip "Not here: ${VC#none }"; echo "@result docker=none"; return ;;
+  esac
+  AGAIN="sudo $SBCTL machine setup --kvm"
+  [ "$(id -u)" = 0 ] || AGAIN="$AGAIN --user $ME"
+  if ! can_root; then
+    step kvm skip "Not ready (${VC#fix }). Run on that computer: $AGAIN"; echo "@result docker=none"; return
+  fi
+  as_root true
+  step kvm run "Installing what Docker for agents needs"
+  if [ "$(id -u)" = 0 ]; then set -- ; else set -- --user "$ME"; fi
+  if ! with_apt "$TMP/kvm.log" "$SBCTL" machine setup --kvm "$@"; then
+    step kvm skip "Not ready: $(tail -1 "$TMP/kvm.log" | sed 's/^error: //' | cut -c1-300)"; echo "@result docker=none"; return
+  fi
+  vm_check
+  case "$VC" in
+    ready)
+      # (the service looks again only every 10 minutes)
+      rm -f "$XDG_RUNTIME_DIR/sbm/online"
+      systemctl --user restart switchboard-machine >/dev/null 2>&1 || true
+      n=0
+      until [ -e "$XDG_RUNTIME_DIR/sbm/online" ] || [ "$n" -ge 120 ] || systemctl --user is-failed --quiet switchboard-machine; do n=$((n + 1)); sleep 1; done
+      if [ -e "$XDG_RUNTIME_DIR/sbm/online" ]; then step kvm ok "Ready"; echo "@result docker=ready"
+      else step kvm skip "Installed, but the machine isn't back online yet"; echo "@result docker=offline"; fi ;;
+    *) step kvm skip "Installed, and it counts once this computer restarts (${VC#* })"; echo "@result docker=restart" ;;
+  esac
+}
+
 # ---- this computer ----
 step os run "Checking the system"
 valid_net || fail os "Unknown network for $MODE: $NET $NETARG (see the top of setup-host.sh)."
 [ "$(uname -s)" = Linux ] || fail os "Switchboard needs Linux (this is $(uname -s))."
 command -v systemctl >/dev/null || fail os "Switchboard runs as a systemd service; this system has no systemd."
-case "$(uname -m)" in x86_64) ARCH=amd64 ;; aarch64|arm64) ARCH=arm64 ;; *) fail os "Unsupported processor: $(uname -m)." ;; esac
-[ "$MODE" = machine ] && [ "$ARCH" != amd64 ] && fail os "Machines in the pool are x86-64 for now (this is $(uname -m))."
+case "$(uname -m)" in x86_64|aarch64|arm64) ;; *) fail os "Unsupported processor: $(uname -m)." ;; esac
 # a server from before the single binary (switchboardd.service) would hold port 7777 and leave
 # the new unit restarting: it is moved over by hand (stop it, keep its data), not here; said
 # before anything is installed. Kept for the migration from pre-1.0 builds.
 if [ "$MODE" = server ] && { systemctl --user is-active --quiet switchboardd 2>/dev/null || systemctl --user is-enabled --quiet switchboardd 2>/dev/null; }; then fail os "An older Switchboard server (switchboardd.service) is set up here: stop it first (systemctl --user disable --now switchboardd), then run this again. Its data stays."; fi
+check_sudo
 step os ok "Linux, $(uname -m)"
+if [ "$MODE" = kvm ]; then
+  [ -x "$SBCTL" ] || fail os "$ME has no machine set up here ($SBCTL is missing)."
+  user_systemd || fail os "$ME's own systemd doesn't answer: $(systemctl --user show-environment 2>&1 | tail -1)"
+  docker_for_agents
+  exit 0
+fi
 if [ "$MODE" = dns ]; then
   dns_for_tailscale dns || fail dns "$DNS_TEXT"
   if [ -n "$DNS_TEXT" ]; then step dns ok "$DNS_TEXT"; else step dns skip "Nothing to change"; fi
@@ -330,7 +520,7 @@ fi
 
 step git run "git"
 if command -v git >/dev/null && command -v curl >/dev/null; then step git skip "git and curl are there"
-else pkg_install git curl ca-certificates >/dev/null 2>&1 || fail git "Couldn't install git and curl (no apt, dnf or pacman?)."; step git ok "Installed git and curl"; fi
+else as_root true; apt_ready; pkg_install git curl ca-certificates >/dev/null 2>&1 || fail git "Couldn't install git and curl (no apt, dnf or pacman?)."; step git ok "Installed git and curl"; fi
 
 # ---- Docker ----
 # Docker CE, from Docker's own repository (its script, get.docker.com, sets the repository up
@@ -344,8 +534,6 @@ DJ="$ETC/docker/daemon.json"
 CE_PKGS="docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin"
 # what a distribution's Docker comes as (Docker's own uninstall lists): removed before Docker CE
 DISTRO_PKGS="docker.io docker-doc docker-compose docker-compose-v2 docker-buildx podman-docker containerd runc moby-engine moby-cli moby-buildx moby-compose moby-containerd moby-runc docker docker-client docker-client-latest docker-common docker-latest docker-latest-logrotate docker-logrotate docker-engine"
-# dk: docker as this user, or as root while the user can't use it yet
-dk() { if docker info >/dev/null 2>&1; then docker "$@"; else as_root docker "$@"; fi; }
 # docker_source: none, ce, distro <package>, arch, snap or other (a static install, Docker
 # Desktop…: left as it is)
 docker_source() {
@@ -357,6 +545,8 @@ docker_source() {
     for p in docker.io moby-engine docker-engine; do
       dpkg-query -W -f='${Status}\n' "$p" 2>/dev/null | grep -q 'ok installed' && { echo "distro $p"; return; }
     done
+    # (Docker CE's install stopped half way: its client without its daemon)
+    dpkg-query -W -f='${Status}\n' docker-ce-cli 2>/dev/null | grep -q 'ok installed' && { echo none; return; }
   fi
   if command -v rpm >/dev/null 2>&1; then
     rpm -q docker-ce >/dev/null 2>&1 && { echo ce; return; }
@@ -415,14 +605,14 @@ ce_missing() {
 # ce_update: Docker CE's newer version in its repository ("" when none)
 ce_update() {
   if command -v apt-get >/dev/null 2>&1; then
-    as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq >/dev/null 2>&1 || true
+    apt_get update -qq >&2 || true
     apt-cache policy docker-ce 2>/dev/null | awk '/Installed:/{i=$2} /Candidate:/{c=$2} END{if (c != "" && c != "(none)" && c != i) print c}' | sed 's/^[0-9]*://; s/[-~].*//'
   elif command -v dnf >/dev/null 2>&1; then
     as_root dnf -q check-update docker-ce 2>/dev/null | awk '$1 ~ /^docker-ce\./{print $2}' | sed 's/^[0-9]*://; s/-.*//'
   fi
 }
 ce_install() { # PACKAGES: installs or updates them from Docker's repository
-  if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq "$@"
+  if command -v apt-get >/dev/null 2>&1; then apt_get install -y -qq "$@"
   else as_root dnf install -y -q "$@" && as_root dnf upgrade -y -q "$@"; fi
 }
 # ctd_same_line: Docker's containerd.io stays on its release line (2.4.x) through the update
@@ -454,13 +644,13 @@ docker_answers() {
 # Docker's script (its repository, then Docker CE), in two parts: fetched before anything on
 # this computer changes, run after
 fetch_docker() {
-  if ! curl -fsSL https://get.docker.com -o "$TMP/get-docker.sh" || ! [ -s "$TMP/get-docker.sh" ]; then
+  if ! curl -fsSL --retry 3 https://get.docker.com -o "$TMP/get-docker.sh" || ! [ -s "$TMP/get-docker.sh" ]; then
     fail docker "Couldn't download Docker's installer (https://get.docker.com): nothing was changed."
   fi
   # (and Docker's repository answers: the packages come from there)
-  curl -fsSL -o /dev/null https://download.docker.com/linux/ || fail docker "Docker's repository (https://download.docker.com) doesn't answer: nothing was changed."
+  curl -fsSL --retry 3 -o /dev/null https://download.docker.com/linux/ || fail docker "Docker's repository (https://download.docker.com) doesn't answer: nothing was changed."
 }
-run_docker() { as_root sh "$TMP/get-docker.sh" >"$TMP/get-docker.log" 2>&1; }
+run_docker() { with_apt "$TMP/get-docker.log" sh "$TMP/get-docker.sh"; }
 get_docker() {
   fetch_docker
   run_docker || fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log") (see: curl -fsSL https://get.docker.com | sudo sh)."
@@ -469,7 +659,7 @@ get_docker() {
 # this computer isn't left without a Docker
 distro_back() {
   # shellcheck disable=SC2086 # ($1: package names, split on purpose)
-  if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq $1 >/dev/null 2>&1 || true
+  if command -v apt-get >/dev/null 2>&1; then apt_get install -y -qq $1 >/dev/null 2>&1 || true
   else as_root dnf install -y -q $1 >/dev/null 2>&1 || true; fi
   as_root systemctl start containerd.service docker.service >/dev/null 2>&1 || as_root systemctl start docker.service >/dev/null 2>&1 || true
   # (said as it went: BACK is the failure line's last sentence)
@@ -488,8 +678,7 @@ step docker run "Docker"
 SRC="$(docker_source)" DOCKER_TEXT="" WAITS="" CHANGED=""
 # (root first, out of the command substitutions below: asking for the password ends this run)
 case "$SRC" in
-  none) ;;
-  ce|distro*) as_root true ;;
+  none|ce|distro*) as_root true; apt_ready ;;
   *) docker info >/dev/null 2>&1 || as_root true ;;
 esac
 case "$SRC" in
@@ -517,7 +706,7 @@ case "$SRC" in
       as_root systemctl stop docker.socket docker.service containerd.service >/dev/null 2>&1 || true
       # (removed, not purged: /var/lib/docker, its images and volumes, stays for Docker CE)
       # shellcheck disable=SC2086 # (RM: package names, split on purpose)
-      if command -v apt-get >/dev/null 2>&1; then as_root env DEBIAN_FRONTEND=noninteractive apt-get remove -y -qq $RM >/dev/null 2>&1
+      if command -v apt-get >/dev/null 2>&1; then apt_get remove -y -qq $RM >/dev/null 2>&1
       else as_root dnf remove -y -q $RM >/dev/null 2>&1; fi || { distro_back "$RM"; fail docker "Couldn't remove the distribution's Docker. $BACK"; }
       # (Docker CE didn't install: the distribution's Docker comes back, rather than none)
       run_docker || { distro_back "$RM"; fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log" | cut -c1-200). $BACK"; }
@@ -721,9 +910,11 @@ if uses_tailscale; then
   step tailscale run "$WHAT"
   dns_for_tailscale tailscale || true # (before the sign-in, and before anything needs a tailnet name)
   if ! command -v tailscale >/dev/null; then
-    curl -fsSL https://tailscale.com/install.sh -o "$TMP/ts-install.sh" || fail tailscale "Couldn't download Tailscale's installer."
-    as_root sh "$TMP/ts-install.sh" >/dev/null 2>&1 || fail tailscale "Tailscale's installer failed."
+    curl -fsSL --retry 3 https://tailscale.com/install.sh -o "$TMP/ts-install.sh" || fail tailscale "Couldn't download Tailscale's installer."
+    with_apt "$TMP/ts-install.log" sh "$TMP/ts-install.sh" || fail tailscale "Tailscale's installer failed: $(tail -1 "$TMP/ts-install.log" | cut -c1-200)"
   fi
+  # (an install that was stopped before it started it)
+  systemctl is-active --quiet tailscaled || as_root systemctl enable --now tailscaled >/dev/null 2>&1 || true
   if ! tailscale status >/dev/null 2>&1; then
     as_root true # (asks for the password here, not inside the wait below)
     if [ "$NET" = headscale ]; then
@@ -791,8 +982,16 @@ docker_dns
 [ -z "$DD" ] || docker_said
 
 step linger run "Staying up after logout"
-if loginctl show-user "$ME" -p Linger 2>/dev/null | grep -q yes; then step linger skip "Already on"
-else as_root loginctl enable-linger "$ME" || fail linger "Couldn't turn on lingering for $ME."; step linger ok "On"; fi
+LINGER=""
+loginctl show-user "$ME" -p Linger 2>/dev/null | grep -q yes || { as_root loginctl enable-linger "$ME" || fail linger "Couldn't turn on lingering for $ME."; LINGER=1; }
+user_systemd || fail linger "$ME's own systemd doesn't answer: $(systemctl --user show-environment 2>&1 | tail -1)"
+if [ -n "$LINGER" ]; then step linger ok "On"; else step linger skip "Already on"; fi
+# (a new login has the docker group, but the user's systemd keeps the groups it started with, and
+# with lingering it runs on)
+if [ -z "$SG" ] && [ "$(id -u)" != 0 ] && command -v sg >/dev/null &&
+  ! systemd-run --user --quiet --collect --pipe --wait docker info >/dev/null 2>&1 </dev/null && sg docker -c "docker info" >/dev/null 2>&1 </dev/null; then
+  SG="$(command -v sg)"
+fi
 
 # ---- the control plane ----
 if [ "$MODE" = server ]; then
@@ -900,7 +1099,10 @@ fi
 if [ "$MODE" = machine ]; then
   # (the step id stays "agent", the app's checklist row; the text says what it is)
   step agent run "Joining your server"
-  [ -n "${SERVER:-}" ] && [ -n "${TOKEN:-}" ] || fail agent "The server's address and the machine token are needed."
+  # (no token: the installer takes the one kept here for that server)
+  if [ -z "${SERVER:-}" ] || { [ -z "${TOKEN:-}" ] && ! [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/switchboard-machine/token" ]; }; then
+    fail agent "The server's address and the machine token are needed."
+  fi
   SERVER="${SERVER%/}"
   # https to a name, or http to this computer or a mesh IP address; nothing else reaches curl
   # or a shell
@@ -930,11 +1132,19 @@ if [ "$MODE" = machine ]; then
   # server's mesh address only when the server said so (SB_PLAIN_OK)
   [ "${PLAIN_OK:-}" = 1 ] && export SB_PLAIN_OK=1
   export SB_TOKEN="$TOKEN" SB_SG="$SG" SB_INSTALLER="$TMP/sb-machine.sh" SB_SERVER_URL="$SERVER"
+  rc=0
   # shellcheck disable=SC2016 # (expanded by sg's shell, from the environment above)
-  if [ -n "$SG" ]; then sg docker -c 'sh "$SB_INSTALLER" "$SB_SERVER_URL"' >"$TMP/sb-machine.log" 2>&1
-  else sh "$TMP/sb-machine.sh" "$SERVER" >"$TMP/sb-machine.log" 2>&1; fi || { unset SB_TOKEN; tail -3 "$TMP/sb-machine.log" | sed 's/^/  /'; fail agent "The machine installer from $SERVER failed."; }
+  if [ -n "$SG" ]; then sg docker -c 'sh "$SB_INSTALLER" "$SB_SERVER_URL"' >"$TMP/sb-machine.log" 2>&1 || rc=$?
+  else sh "$TMP/sb-machine.sh" "$SERVER" >"$TMP/sb-machine.log" 2>&1 || rc=$?; fi
   unset SB_TOKEN; TOKEN=""
-  step agent ok "Connected to $SERVER"
+  case "$rc" in
+    0) ;;
+    4) echo "@need token"; exit 11 ;;
+    *) fail agent "The machine installer from $SERVER failed: $(tail -1 "$TMP/sb-machine.log" | cut -c1-300)" ;;
+  esac
+  # (its name there: a computer still in the pool keeps its entry, not one just added)
+  NAME="$(head -c 200 "$XDG_RUNTIME_DIR/sbm/online" 2>/dev/null | tr -d '\000-\037')" || NAME=""
+  step agent ok "Online${NAME:+ as $NAME}: connected to $SERVER"
 fi
 # Docker's settings, when there was no swbctl to merge daemon.json with (now installed)
 if [ -n "${LR_LATER:-}${DD_LATER:-}" ]; then
@@ -948,6 +1158,7 @@ if [ -n "${LR_LATER:-}${DD_LATER:-}" ]; then
   fi
   docker_said
 fi
+[ "$MODE" != machine ] || docker_for_agents
 # Keeping Tailscale up to date comes last: by then nothing of the setup still depends on the
 # SSH session, so a tailscaled restart acting on the pref cannot break it (the docs' "don't
 # update while a setup runs" is about exactly that). It runs where Tailscale is in play: a

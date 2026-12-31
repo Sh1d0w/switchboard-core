@@ -60,17 +60,15 @@ func qemuProgram(arch string) string {
 
 // SetupKVM is `swbctl machine setup --kvm [--user U]`, as root: the VM packages, the
 // vhost_vsock module (now and at boot), and the service's user in the kvm group, with its own
-// systemd running without a login (lingering: the VMs are its user units). Each step
-// says what it did on out.
+// systemd running without a login (lingering: the VMs are its user units). The user's systemd
+// keeps the groups it started with, so the user owns the devices until the next boot:
+// nothing has to restart. Each step says what it did on out.
 func SetupKVM(out io.Writer, serviceUser string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run it as root (sudo)")
 	}
 	if _, err := os.Stat("/dev/kvm"); err != nil {
-		if runtime.GOARCH == "arm64" {
-			return errors.New("this computer has no /dev/kvm (" + noKVMArm + "); nothing to set up")
-		}
-		return errors.New("this computer has no /dev/kvm: turn on virtualisation in its firmware (a VPS rarely has it); nothing to set up")
+		return errors.New("no /dev/kvm (" + whyNoKVM(runtime.GOARCH, inVM()) + "); nothing to set up")
 	}
 	installed := false
 	for _, pm := range []string{"apt-get", "dnf", "pacman"} {
@@ -119,14 +117,40 @@ func SetupKVM(out io.Writer, serviceUser string) error {
 				return fmt.Errorf("usermod -aG %s %s: %v: %s", g, serviceUser, err, lastLines(b))
 			}
 		}
-		// (its services get their groups from its own systemd, which keeps those it started with)
-		fmt.Fprintf(out, "added %s to the kvm group: if Switchboard still can't open /dev/kvm, restart this computer, or run: sudo systemctl restart user@%s (it restarts everything %s's own systemd runs)\n", serviceUser, su.Uid, serviceUser)
+		if err := ownUntilBoot("/run/udev/rules.d", su.Uid); err != nil {
+			fmt.Fprintf(out, "added %s to the kvm group, which counts once this computer restarts (%v)\n", serviceUser, err)
+		} else {
+			fmt.Fprintf(out, "added %s to the kvm group, and let it use /dev/kvm from now on\n", serviceUser)
+		}
 		if b, err := exec.Command("loginctl", "enable-linger", serviceUser).CombinedOutput(); err != nil {
 			return fmt.Errorf("loginctl enable-linger %s: %v: %s", serviceUser, err, lastLines(b))
 		}
 		fmt.Fprintf(out, "%s's own systemd runs without a login (it runs the VMs)\n", serviceUser)
 	}
 	fmt.Fprintln(out, "done: press Check again in Switchboard")
+	return nil
+}
+
+// kvmRules makes uid the owner of the VMs' devices. An access list wouldn't last: udev resets it
+// at each VM's start and stop.
+func kvmRules(uid string) string {
+	return `KERNEL=="kvm", OWNER="` + uid + `"` + "\n" + `KERNEL=="vhost-vsock", OWNER="` + uid + `"` + "\n"
+}
+
+// ownUntilBoot lets uid use the VMs' devices now: its running systemd gets the kvm group only at
+// the next boot, which also clears the rules in dir (/run).
+func ownUntilBoot(dir, uid string) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(dir, "99-switchboard-kvm.rules"), []byte(kvmRules(uid)), 0o644); err != nil {
+		return err
+	}
+	for _, args := range [][]string{{"control", "--reload"}, {"trigger", "--settle", "--action=change", "/dev/kvm", "/dev/vhost-vsock"}} {
+		if b, err := exec.Command("udevadm", args...).CombinedOutput(); err != nil {
+			return fmt.Errorf("udevadm %s: %v: %s", args[0], err, lastLines(b))
+		}
+	}
 	return nil
 }
 

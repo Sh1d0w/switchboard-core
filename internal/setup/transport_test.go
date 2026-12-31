@@ -95,10 +95,10 @@ func TestStopEndsTheRealScript(t *testing.T) {
 	h := newHarness(t)
 	h.sb.Switch(t, "nopasswd", "")
 	h.sb.WriteBin(t, "pacman", "#!/bin/sh\necho $$ > \"$SB_FAKE/pacman.pid\"\nexec sleep 60 >/dev/null 2>&1\n")
-	tmp := filepath.Join(h.sb.Fake, "tmp") // (the script's temporary folder, where the test sees it)
-	os.MkdirAll(tmp, 0o755)
-	h.sb.Set("TMPDIR", tmp)
-	h.deps.Env = h.sb.Env()
+	tmp := func() []string { // the script's temporary folder, in the one that goes at the end anyway
+		in, _ := filepath.Glob(filepath.Join(h.sb.Remote, setup.RemoteDir, "tmp.*"))
+		return in
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	h.ctx = ctx
@@ -108,8 +108,7 @@ func TestStopEndsTheRealScript(t *testing.T) {
 			for i := 0; h.sb.Read("fake/pacman.pid") == "" && i < 1000; i++ { // (the install has started)
 				time.Sleep(10 * time.Millisecond)
 			}
-			in, _ := os.ReadDir(tmp)
-			madeTmp = len(in) == 1
+			madeTmp = len(tmp()) == 1
 			cancel()
 		}
 	}
@@ -126,10 +125,10 @@ func TestStopEndsTheRealScript(t *testing.T) {
 	}
 	gone(t, pid)
 	if !madeTmp {
-		t.Fatal("the script's temporary folder wasn't in TMPDIR while it ran")
+		t.Fatal("the script's temporary folder wasn't in its own while it ran")
 	}
 	for i := 0; ; i++ {
-		left, _ := os.ReadDir(tmp)
+		left := tmp()
 		if len(left) == 0 {
 			break
 		}

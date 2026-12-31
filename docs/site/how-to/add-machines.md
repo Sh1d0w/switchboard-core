@@ -1,6 +1,6 @@
 ---
 title: Add machines
-description: Add Linux computers with Docker to the pool that runs chats, label them, watch their load, and pause or remove (uninstall) them.
+description: Add Linux computers (x86-64 or arm64) to the pool that runs chats, label them, watch their load, and pause or remove (uninstall) them.
 sidebar_position: 6
 tags: [how-to, machines, operations]
 ---
@@ -17,9 +17,11 @@ run more chats at once, or to give some projects bigger hardware.
 
 ## Before you start
 
-- The machine runs **Linux x86-64** with systemd (an arm64 one, for example a VM on an Apple
-  Silicon Mac, is set up by hand: [Add an arm64 machine](arm-machines.md)). Docker and git are installed by the setup
-  if missing, and Tailscale too when the server is on Tailscale.
+- The machine runs **Linux on x86-64 or arm64** with systemd, and your user there can use `sudo`.
+  The setup installs what's missing: git, Docker, Tailscale when the server is on Tailscale, and
+  what [Docker for agents](docker-for-agents.md) needs where the hardware has it. It is tried on
+  Debian 13 and Ubuntu 24.04. A Mac runs one in a VM: [Run a machine on an Apple Silicon
+  Mac](arm-machines.md).
 - Agents never run as root. Where the machine agent runs as root, it makes the `sb-chat`
   system user (no login, no home, no sudo) at start, and chats run as it; otherwise they run
   as the user the agent runs as. See [Containers](../concepts/containers.md).
@@ -34,9 +36,9 @@ run more chats at once, or to give some projects bigger hardware.
     `PUBLIC_URL=https://<server>.<tailnet>.ts.net`).
   - **Headscale, WireGuard, NetBird, ZeroTier, Nebula:** join the machine to the same mesh
     first. It then reaches the server at its mesh address over plain http (the mesh encrypts
-    it): the install command carries `SB_PLAIN_OK=1`, which allows http to that **IP
+    it): the install command carries `--plain-ok`, which allows http to that **IP
     address** only, and only because the server's main address is one of its mesh
-    listeners. A name is never allowed over plain http. The command, the installer and the
+    listeners. A name is never allowed over plain http. The setup, the installer and the
     agent (before every connection) check that the route to that address goes out of a mesh
     interface (WireGuard or tun/tap, no default route) and bind to it: while the mesh is down,
     or if the machine's LAN uses the same range, nothing is sent. Check it by hand with
@@ -80,7 +82,7 @@ date.
 - **Other containers on that Docker** (your own, not Switchboard's) hold the move, and an
   update that would stop them, back too: the step names them (the first 10) and says how to
   go on: stop them and **Set up again**, or run the setup again with `--move-docker-anyway`
-  (`swbctl setup … --move-docker-anyway`, or `sudo swbctl docker-config update
+  (at the end of the install command, `swbctl setup … --move-docker-anyway`, or `sudo swbctl docker-config update
   --move-docker-anyway`), which goes ahead; the step then names those the restart stopped
   (live-restore can keep them running through it; those with a restart policy come back). A patch update with live-restore on keeps them running, so it doesn't wait for them.
   Chats still make it wait, flag or not.
@@ -119,7 +121,12 @@ again fixed goes away within about 30 seconds, draining or not.
 
 <!-- source: internal/setup/setup-host.sh (docker step, docker_restart); internal/api/network.go (machineCreated, plainOK); internal/machine/agent.go (secureServer); internal/api/assets/install-machine.sh; internal/core/dockerhost.go; internal/cli/setupcmd.go (docker-config) -->
 
-## Add a machine from the app
+## Add a machine
+
+Two ways, with the same result. **Over SSH** the app does everything, if you can reach the computer
+with `ssh`. **With the install command** you paste one line into the computer's own terminal.
+
+### Over SSH, from the app
 
 1. **Settings → Machines → Add a machine**: a name, optional labels (for example `gpu`), and
    its SSH address (`user@host`).
@@ -144,29 +151,41 @@ again fixed goes away within about 30 seconds, draining or not.
    and hold their secrets: approve it on another Owner device, or enter the bootstrap secret.
 3. Within seconds the machine shows **online** with its CPUs and memory.
 
-### Or by hand
+### With the install command
 
-Press **Install it by hand** (or use `swbctl`). You get a one-time **machine token** and a
-command to run on the machine:
+1. **Settings → Machines → Add a machine**, a name and optional labels, then **Install it by hand**.
+   Confirm it on another Owner device or with the bootstrap secret. You get a **machine token**
+   (`sbm_…`, shown once) and a command. `swbctl machine add big-box --label gpu --capacity 8` prints
+   the same two.
+2. Paste the command into a terminal on the new computer, as your own user:
 
-```sh
-swbctl machine add big-box --label gpu --capacity 8
-# prints the token (shown once) and:
-curl -fsSL https://<server>.<tailnet>.ts.net/machine/install.sh | sh -s -- https://<server>.<tailnet>.ts.net
-# on a mesh listener:
-sbmesh() { …the interface check… }; { d=$(sbmesh 10.8.0.1) || { echo "…" >&2; false; }; } && curl -fsSL --noproxy '*' --interface 'if!'"$d" http://10.8.0.1:7777/machine/install.sh | SB_PLAIN_OK=1 sh -s -- http://10.8.0.1:7777
-```
+   ```sh
+   if command -v curl >/dev/null; then curl -fsSL https://raw.githubusercontent.com/Sh1d0w/switchboard-core/v<version>/scripts/add-machine.sh; else wget -nv -O- https://raw.githubusercontent.com/Sh1d0w/switchboard-core/v<version>/scripts/add-machine.sh; fi | sh -s -- <version> https://<server>.<tailnet>.ts.net
+   ```
 
-(Copy the whole command from **Add a machine**: its beginning, `sbmesh`, checks that the route
-to the server goes out of a mesh interface that can carry nothing else, the same check the
-server applies to its own listeners, and binds the download to it, never through a proxy.)
+3. Answer what it asks: the token, your `sudo` password if you have one, and Tailscale's sign-in
+   link. If your tailnet uses device approval or Tailnet Lock, approve or sign the computer too: it
+   waits up to 30 minutes for each.
+4. It ends with **It's ready** once the machine is online, with [Docker for agents](docker-for-agents.md)
+   working where the hardware allows. Nothing is left to do or to restart. Where Docker for agents can't
+   run, it says why and where to change that.
 
-The installer asks for the token, downloads this control plane's own binary (`swbctl`, into
-`~/.local/bin`), and runs `swbctl machine serve` as a user service.
+**Run the same command again** whenever it stopped, and to repair a machine. What is done is skipped,
+the token isn't asked for again, and a machine that is already in the pool keeps its own. If the
+server refuses the kept token (the machine was removed), it asks for a new one.
 
-On a tailnet with Tailnet Lock, sign the machine before you run the command: until then it
-can't reach the server. `tailscale lock status` on the machine prints the `tailscale lock sign`
-command to run on a signing device.
+- **Only one setup at a time** runs on a computer: a second command says so and changes nothing.
+- **Automatic updates** on a new computer lock `apt` for a few minutes: it waits, and says so.
+- **Where it comes from:** the server's own release on GitHub, since a new computer can't reach the
+  server yet. It checks the program against the release's signed manifest before running it, then
+  installs the server's `swbctl` for this computer's CPU in `~/.local/bin`, with the machine service
+  (`switchboard-machine`, a systemd user unit).
+- **Another mesh than Tailscale:** join the computer to it first. The setup checks that the route to
+  the server goes out of a mesh interface that can carry nothing else, and binds to it.
+- **Without a terminal** (a script): put the token in `SB_TOKEN`, and let the user run `sudo` without a
+  password.
+- **A command that starts with `curl … /machine/install.sh`** is from a server that is older or a
+  development build. It only installs the machine service: Docker and the network must be there.
 
 <!-- source: internal/api/machines.go (POST /machines); internal/api/network.go (machineCreated); internal/cli (machine add); internal/setup/setup-host.sh (machine); internal/core/machineapi.go (bye); internal/core/machines.go (machineGrace, takeBackStatus); internal/machine/agent.go (bye, busy) -->
 
@@ -381,8 +400,8 @@ uninstalls itself:
 - its token (`~/.config/switchboard-machine`) and the setup files (`~/.cache/switchboard-setup`);
 - its service (`switchboard-machine`) and its binary (`~/.local/bin/swbctl`).
 
-It leaves Docker, Tailscale (or your mesh), git and curl, the docker group membership and
-lingering alone, and the `sb-chat` user an agent that ran as root made (a control plane or
+It leaves Docker, Tailscale (or your mesh), git and curl, the docker and kvm group memberships,
+lingering and the DNS lines in `/etc/dhcpcd.enter-hook` ([DNS on Debian](networks.md#dns-on-debian)) alone, and the `sb-chat` user an agent that ran as root made (a control plane or
 another agent on the computer may run its chats as it; `userdel sb-chat` removes it once
 none does). When the same Docker also serves a control plane or another machine agent
 (or a control plane is enabled there for the same user), only this agent's containers and images go.
@@ -403,9 +422,11 @@ Turn **Runs chats** off on **This machine** to keep the server's CPU and memory 
 
 ## Known limits
 
-- Pool machines run Linux. The setup and the installer take x86-64 only; an arm64 machine is
-  [set up by hand](arm-machines.md), without Android devices. A Mac runs
-  chats in a Linux VM, not in macOS itself.
+- Pool machines run Linux, on x86-64 or arm64. A Mac runs chats in a
+  [Linux VM](arm-machines.md), not in macOS itself.
+- An arm64 machine has no Android devices.
+- Run one machine service on a computer, for one user: preparing Docker for agents for a second
+  user takes `/dev/kvm` from the first until the next restart.
 - Branch deletions don't propagate between copies.
 - A machine removed before this release (its agent stopped) doesn't uninstall itself: run
   `~/.local/bin/switchboardd machine uninstall` on it (a machine from before the single

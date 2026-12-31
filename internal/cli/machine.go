@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/daemon"
 )
 
@@ -16,7 +17,7 @@ const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacit
 	"       swbctl machine docker-no-vm <id> on|off   (Docker for agents without a VM where it has no KVM: weaker isolation)\n" +
 	"       swbctl machine image-cache <id> SIZE|default   (how much its image cache keeps: 20GB by default)\n" +
 	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)\n" +
-	"       sudo swbctl machine setup --kvm [--user U]   (what Docker for agents needs here)"
+	"       sudo swbctl machine setup --kvm [--user U] | swbctl machine setup --kvm --check   (what Docker for agents needs here)"
 
 // machineEntry is `swbctl machine …`: the pool through the API (add, list, drain, resume, rm),
 // and this computer as a machine (serve, check, uninstall: internal/daemon). The two sets of
@@ -65,7 +66,7 @@ func machineCmd(args []string) error {
 		if err := call("POST", "/machines", map[string]any{"name": strings.Join(pos, " "), "labels": []string(labels), "capacity": *capacity}, &r); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmdOut, "machine %v added. On it (Linux with Docker), run:\n\n  %s\n\nand give it this token when asked (shown only now):\n\n  %s\n", r.Machine["id"], r.Install, r.Token)
+		fmt.Fprintf(cmdOut, "machine %v added. On it (Linux, x86-64 or arm64), run:\n\n  %s\n\nand give it this token when asked (shown only now):\n\n  %s\n", r.Machine["id"], r.Install, r.Token)
 		if strings.Contains(r.Install, "127.0.0.1") || strings.Contains(r.Install, "localhost") {
 			fmt.Fprintln(cmdOut, "\nNote: that address only works on this computer. Make the server reachable on your mesh\n(swbctl setup server, or -public-url / -listen-iface: see the docs, Networks) for the right one,\nor forward the port to the machine over SSH (ssh -N -L 7777:127.0.0.1:7777 <server>).")
 		}
@@ -219,19 +220,43 @@ rotates itself at its hello.
 `
 }
 
+// kvmCheckLine is what setup-host.sh reads: "ready", "fix <reason>" (setup --kvm can fix it) or
+// "none <reason>".
+func kvmCheckLine(c chatvm.Capability) string {
+	switch {
+	case c.Tier == chatvm.TierVM:
+		return "ready"
+	case c.Fix != "":
+		return "fix " + c.Reason
+	case c.Offer == chatvm.TierCompose:
+		return "none " + c.Reason + "; Docker without a VM can be turned on for it in Settings > Machines"
+	}
+	return "none " + c.Reason
+}
+
 // machineSetup is `swbctl machine setup --kvm [--user U]` (as root): what Docker for agents
 // needs on this computer (chatvm.SetupKVM). The apps show it, with this swbctl's path, as the
-// fix of a machine that can't run it yet.
+// fix of a machine that can't run it yet. With --check (as the machine service's user) it only
+// says whether that is all there.
 func machineSetup(args []string) error {
 	fs := flag.NewFlagSet("machine setup", flag.ContinueOnError)
 	kvm := fs.Bool("kvm", false, "")
 	who := fs.String("user", "", "")
+	check := fs.Bool("check", false, "")
 	pos, err := parse(fs, args)
 	if err != nil {
 		return err
 	}
-	if !*kvm || len(pos) != 0 {
-		return usagef("usage: sudo swbctl machine setup --kvm [--user U]")
+	if !*kvm || len(pos) != 0 || *check && *who != "" {
+		return usagef("usage: sudo swbctl machine setup --kvm [--user U] | swbctl machine setup --kvm --check")
+	}
+	if *check {
+		chatUser := ""
+		if os.Geteuid() == 0 {
+			chatUser = core.ChatUserName
+		}
+		fmt.Fprintln(cmdOut, kvmCheckLine(chatvm.Probe(chatUser)))
+		return nil
 	}
 	return chatvm.SetupKVM(os.Stdout, *who)
 }

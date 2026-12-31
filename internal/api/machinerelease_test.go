@@ -162,6 +162,39 @@ func TestOtherCPUMachineIsServedItsOwnBinary(t *testing.T) {
 	}
 }
 
+// A new machine says which CPU it has (?arch=) before its first hello: it is served that
+// release's swbctl, or this server's own when it has the same CPU.
+func TestNewMachineIsServedTheBinaryItAsksFor(t *testing.T) {
+	p := newOtherCPUPool(t, "1.1.0")
+	sig := p.send("GET", "/machine/v1/binary.sig?arch="+p.arch, "")
+	bin := p.send("GET", "/machine/v1/binary?arch="+p.arch, "")
+	if sig.Code != 200 || bin.Code != 200 || bin.Body.String() != p.bin {
+		t.Fatalf("another CPU: %d, %d %.200s", sig.Code, bin.Code, bin.Body)
+	}
+	sum := sha256.Sum256(bin.Body.Bytes())
+	if _, err := release.CheckFollow("1.0.0", hex.EncodeToString(sum[:]), int64(bin.Body.Len()), p.arch, sig.Body.Bytes()); err != nil {
+		t.Errorf("the machine's check: %v", err)
+	}
+	asked := p.asked.Load()
+	if w := p.send("GET", "/machine/v1/binary?arch="+runtime.GOARCH, ""); w.Code != 200 || w.Body.String() == p.bin {
+		t.Errorf("this CPU: %d", w.Code)
+	}
+	if w := p.send("GET", "/machine/v1/binary?arch=riscv64", ""); w.Code != 409 || w.Body.Len() > 1000 {
+		t.Errorf("an unknown CPU: %d %.200s", w.Code, w.Body)
+	}
+	if p.asked.Load() != asked {
+		t.Error("asked GitHub for this CPU's or an unknown one's")
+	}
+	p.token = "sbm_wrong"
+	if w := p.send("GET", "/machine/v1/binary?arch="+p.arch, ""); w.Code != 401 {
+		t.Errorf("without the machine's token: %d", w.Code)
+	}
+	p = newOtherCPUPool(t, "1.1.1-dev.3+gabcdef0")
+	if w := p.send("GET", "/machine/v1/binary?arch="+p.arch, ""); w.Code != 409 || !strings.Contains(w.Body.String(), "development build") {
+		t.Errorf("a development server: %d %.200s", w.Code, w.Body)
+	}
+}
+
 // One that still fits keeps working while its update is downloaded, then is told to say hello
 // again (its poll is refused, once no chat is mid-turn) and updates. A newer one is left alone.
 func TestOtherCPUMachineThatFitsUpdatesWhenReady(t *testing.T) {

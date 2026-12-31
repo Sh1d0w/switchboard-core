@@ -79,11 +79,12 @@ func TestPruneBuildCacheOnDocker(t *testing.T) {
 // records are pruned: the pattern is narrowed to its token.)
 func TestImageMarksOnDocker(t *testing.T) {
 	needDocker(t)
-	// Docker's filter parser takes the whole pattern (an age nothing has: nothing is pruned)
+	// Docker's filter parser takes the whole pattern (narrowed to a token nothing has: other test
+	// processes build the images it matches on this Docker)
 	t.Run("pattern", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
-		if n, err := pruneMatching(ctx, switchboardBuildSteps, 100*365*24*time.Hour); err != nil || n != 0 {
+		if n, err := pruneMatching(ctx, switchboardBuildSteps+fmt.Sprintf("sbnone%d", time.Now().UnixNano()), 100*365*24*time.Hour); err != nil || n != 0 {
 			t.Fatalf("freed %d: %v", n, err)
 		}
 	})

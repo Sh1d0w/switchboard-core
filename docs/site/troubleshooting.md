@@ -289,13 +289,33 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 
 - **`SB_SERVER must be https …, or http to a mesh address`**: The machine was given a plain-http address the agent won't send
   its token to: a name, a public address, or a mesh address without `SB_PLAIN_OK=1`. Use the install command from **Add a
-  machine** as shown (it includes `SB_PLAIN_OK=1` when the server's main address is a mesh listener's).
+  machine** as shown (it includes `--plain-ok` when the server's main address is a mesh listener's).
 
 - **Settings → Machines says this server is reachable on its own computer only**: It's a Local only or SSH-tunnel server. See
   [Add machines](how-to/add-machines.md#before-you-start).
 
-- **`Machines in the pool are x86-64 for now`** (or `Switchboard machines are Linux x86-64 for now`): the setup and the
-  installer take x86-64 only. An arm64 Linux machine is set up by hand: [Add an arm64 machine](how-to/arm-machines.md).
+- **`Machines in the pool are x86-64 for now`** (or `Switchboard machines are Linux x86-64 for now`): the server is older
+  than the setup for arm64. Update it, then add the machine again.
+
+- **`Failed to connect to user scope bus via local transport: Operation not permitted`**: an older installer, started from
+  another user's session (`su` without `-`) or before your user's own systemd ran. Update the server and run the install
+  command it shows again.
+
+- **`<user>'s own systemd doesn't answer`**: restart the computer and run the setup again.
+
+- **Names stop resolving on a Debian machine a few minutes after its setup** (`Could not resolve host`): an older setup
+  lost the router's DNS servers when an IPv6 router advert without any came. `sudo dhcpcd -n <its interface>`
+  brings them back for a while: run the install command from Settings → Machines right after it, and they stay.
+
+- **`The server refuses this machine token`**: the machine was removed from the pool, or its token was replaced. Add it
+  again and give the setup the new token.
+
+- **`<server> didn't take this machine within 2 minutes`**: the service runs but isn't in the pool. The message ends
+  with the last line of its log; more with `journalctl --user -u switchboard-machine`.
+
+- **Docker for agents: `Not here: no KVM: no /dev/kvm (…)`** at the end of the setup: the machine is in the pool, and only
+  Docker inside its chats is missing. In the brackets is what to change: a setting of the VM on the computer it runs on, or
+  of the computer's firmware. Run the setup again after that.
 
 - **A machine doesn't finish its update**: when it couldn't put the server's version in place (its folder isn't writable,
   the signature doesn't check out), it tries again every 5 minutes, and Settings → Machines says why from

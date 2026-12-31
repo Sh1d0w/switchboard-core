@@ -261,6 +261,7 @@ Setting up
   swbctl setup server --here [--network local|tailscale|headscale|mesh]   a server on this computer
   swbctl setup machine <ssh-target> [--network tailscale|none] [--server URL] [--name N | --token-stdin]
                        [--plain-ok]                    a machine for the server at SB_ADDR (or --server)
+  swbctl setup machine --here [--server URL] [--token-stdin] [--plain-ok]   this computer, for that server
       answers: --yes --sudo-stdin --token-stdin --sign-here --no-open   (a missing one: exit 2, naming it)
       output:  --json [--schema 1] | --plain | --no-input | --no-color   (swbctl setup -h)
 
@@ -1498,6 +1499,7 @@ swbctl setup server <ssh-target> [--network tailscale|headscale|mesh|local] [--l
                     [--iface IF] [--cidr CIDR] [--binary PATH]
 swbctl setup server --here [--network local|tailscale|headscale|mesh]
 swbctl setup machine <ssh-target> [--network tailscale|none] [--server URL] [--name N | --token-stdin] [--plain-ok]
+swbctl setup machine --here [--server URL] [--network tailscale|none] [--token-stdin] [--plain-ok]
 answers:  --yes --sudo-stdin --token-stdin --sign-here --no-open
 docker:   --move-docker-anyway
 output:   --json [--schema 1] | --plain | --no-input | --no-color
@@ -1559,6 +1561,12 @@ runs on the other computer: swbctl copies it there with itself and shows its pro
   names the machine left over and the `swbctl machine rm <id> --now` that removes it); one that
   joined stays. Running the same command again adds
   a new one.
+- **`setup machine --here`** does the same on this computer, without a summary first: it is what the
+  install command in Settings → Machines runs. The network is Tailscale for a `*.ts.net` server,
+  else one this computer is on already. The token is kept in
+  `~/.config/switchboard-machine/token.setup` until the machine has joined, so a run after one that
+  stopped doesn't ask for it; a machine that joined before keeps its own token, and one the server
+  refuses is asked for again.
 - **Missing answers** are asked for on a terminal (the wizard: what to set up, the computer, the
   network, a summary with the equivalent command line). Without one, a missing answer is exit 2
   naming its flag, never a wait.
@@ -1717,6 +1725,7 @@ swbctl machine serve [-data DIR] [-run DIR]
 swbctl machine check
 swbctl machine uninstall [-data DIR] [-run DIR]
 sudo swbctl machine setup --kvm [--user U]
+swbctl machine setup --kvm --check
 ```
 
 These run on a pool machine, not through the API. The machine's installer writes a user unit,
@@ -1743,10 +1752,12 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
   [Docker for agents](../how-to/docker-for-agents.md#machines-that-cant-run-it): it installs
   QEMU, virtiofsd and the subordinate id tools (apt, dnf or pacman), loads `vhost_vsock` now and
   at every boot (`/etc/modules-load.d/switchboard-vm.conf`), adds `--user` to the `kvm`
-  group (it takes effect once this computer, or the user's own systemd, restarts) and turns on
+  group, makes it the owner of `/dev/kvm` and `/dev/vhost-vsock` until the next boot (a udev rule
+  in `/run`; the group counts from then on) and turns on
   lingering for it (its own systemd, which runs the VMs, without a login). The apps show it, with this computer's path to swbctl, where a machine can't run
   Docker for agents for a cause it fixes. It changes nothing else, and does nothing on a
-  computer without `/dev/kvm`.
+  computer without `/dev/kvm`. With `--check` (as the user the machine service runs as) it changes
+  nothing and prints one line: `ready`, `fix <why>` (the command above fixes it) or `none <why>`.
 
 ## Usage
 

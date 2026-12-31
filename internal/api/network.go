@@ -7,7 +7,9 @@ import (
 	"net/url"
 	"strings"
 
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/listen"
+	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
 
 // Network is how the server is reached, from its flags: the loopback address, its public URLs
@@ -206,9 +208,22 @@ func (a *API) ownOrigin(o string) bool {
 // on the computer. The machine installer and setup-host.sh carry the same line (a test checks).
 const meshCheckSh = `sbmesh() { d=$(ip route get "$1" 2>/dev/null | sed -n 's/.* dev \([^ ]*\).*/\1/p;q'); case "$d" in ""|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*|docker*|br-*|veth*|virbr*|cni*|podman*|flannel*|cali*|kube*|vnet*|lxc*|lxd*) return 1 ;; esac; s=/sys/class/net/$d; e=$(printf '%s' "$d" | sed 's/[.]/\\./g'); r='10\.[0-9.]+(/([89]|[12][0-9]|3[0-2]))?|172\.(1[6-9]|2[0-9]|3[01])\.[0-9.]+(/(1[2-9]|2[0-9]|3[0-2]))?|192\.168\.[0-9.]+(/(1[6-9]|2[0-9]|3[0-2]))?|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9.]+(/(1[0-9]|2[0-9]|3[0-2]))?|169\.254\.[0-9.]+(/(1[6-9]|2[0-9]|3[0-2]))?|2(2[4-9]|3[0-9])\.[0-9.]+(/([4-9]|[12][0-9]|3[0-2]))?|f[cd][0-9a-f]*:[0-9a-f:]*(/([7-9]|[1-9][0-9]|1[01][0-9]|12[0-8]))?|fe[89ab][0-9a-f]*:[0-9a-f:]*(/(1[0-9]|[2-9][0-9]|1[01][0-9]|12[0-8]))?|ff[0-9a-f]*:[0-9a-f:]*(/([89]|[1-9][0-9]|1[01][0-9]|12[0-8]))?'; a='(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.|169\.254\.)[0-9.]+|(f[cd]|fe[89ab])[0-9a-f]*:[0-9a-f:]*'; [ -d "$s" ] && [ ! -e "$s/device" ] && [ ! -e "$s/bridge" ] && [ ! -e "$s/brport" ] && { [ -e "$s/tun_flags" ] || grep -qx DEVTYPE=wireguard "$s/uevent" 2>/dev/null; } || return 1; t=$({ ip -o route show table all && ip -o -6 route show table all; } 2>/dev/null) || return 1; u=$(printf '%s\n' "$t" | grep -vE '^(local|broadcast|multicast|anycast|unreachable|prohibit|blackhole|throw|nat) '); printf '%s\n' "$u" | grep -qE " dev $e( |\$)" || return 1; printf '%s\n' "$t" | grep -q nhid && return 1; printf '%s\n' "$u" | grep -qv ' dev ' && return 1; printf '%s\n' "$u" | grep -E " dev $e( |\$)" | grep -qvE "^($r)( |\$)" && return 1; m=$(ip -o addr show dev "$d" 2>/dev/null | sed -n 's/.* inet6* \([^/ ]*\).*/\1/p'); printf '%s\n' "$m" | grep -qvE "^($a)\$" && return 1; printf '%s\n' "$m" | grep -qvE '^(169\.254\.|fe[89ab])' || return 1; printf '%s\n' "$d"; }`
 
-// machineCreated: what POST /machines answers. The install command allows plain http
-// (SB_PLAIN_OK=1) only when the primary URL is a mesh listener's address; plain_ok tells
-// clients that set the machine up themselves (the desktop over SSH) to pass it on. Over plain
+// addMachineURL is this release's scripts/add-machine.sh, "" for a build that has none.
+func addMachineURL() string {
+	if !release.IsRelease(core.Build) {
+		return ""
+	}
+	return "https://raw.githubusercontent.com/" + release.Repo + "/v" + core.Build + "/scripts/add-machine.sh"
+}
+
+// machineCreated: what POST /machines answers. A release's install command starts from GitHub,
+// not from here: a new computer reaches this server only once the setup has put it on the
+// network (and setup-host.sh checks the route to a mesh address then). A development build's
+// fetches this server's own installer, for a computer that is on the network and has Docker.
+//
+// The install command allows plain http (--plain-ok, SB_PLAIN_OK=1) only when the primary URL is
+// a mesh listener's address; plain_ok tells clients that set the machine up themselves (the
+// desktop over SSH) to pass it on. Over plain
 // http to a mesh address the command first checks (sbmesh) that the route to it goes out of a
 // mesh interface and fetches install.sh bound to it, never through a proxy, so a LAN or a VPN
 // that uses the same range can't serve the installer.
@@ -224,7 +239,27 @@ func machineCreated(a *API, m any, token string) map[string]any {
 	if plain {
 		run = "SB_PLAIN_OK=1 sh -s -- "
 	}
-	return map[string]any{"machine": m, "token": token, "install": fetch + " | " + run + a.base, "server": a.base, "plain_ok": plain}
+	install := fetch + " | " + run + a.base
+	if u := addMachineURL(); u != "" {
+		install = "if command -v curl >/dev/null; then curl -fsSL " + u + "; else wget -nv -O- " + u + "; fi | sh -s -- " + core.Build + " "
+		if plain {
+			install += "--plain-ok "
+		}
+		// (the setup knows a tailnet by its name only)
+		if a.net != nil && a.net.Kind == "tailscale" && !strings.HasSuffix(strings.ToLower(hostOf(a.base)), ".ts.net") {
+			install += "--network=tailscale "
+		}
+		install += a.base
+	}
+	return map[string]any{"machine": m, "token": token, "install": install, "server": a.base, "plain_ok": plain}
+}
+
+func hostOf(base string) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // plainMeshIP: the base URL is plain http to an IP address that isn't loopback.

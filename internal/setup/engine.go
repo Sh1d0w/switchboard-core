@@ -30,7 +30,7 @@ var Script []byte
 // naming its flag when nobody can answer.
 type Options struct {
 	Mode        string // "server" | "machine" | "" (ask)
-	Here        bool   // setup server --here
+	Here        bool   // --here: this computer
 	Target      string // the SSH target
 	Network     string
 	LoginServer string // headscale
@@ -120,6 +120,7 @@ type Deps struct {
 	ServerAddr string          // SB_ADDR, the default for --server
 	PollEvery  time.Duration   // Tailnet Lock's look at this computer (3 s)
 	HealthWait time.Duration   // how long the light path waits for /health (15 s)
+	LockWait   time.Duration   // how long --here waits for another setup on this computer to end
 	// NewTransport reaches the target; nil: system ssh/scp, or this computer for --here.
 	NewTransport func(target string) Transport
 }
@@ -141,6 +142,7 @@ func DefaultDeps() Deps {
 		SSHHosts:   func() []string { return SSHHosts(home) },
 		ServerAddr: os.Getenv("SB_ADDR"),
 		PollEvery:  3 * time.Second,
+		LockWait:   15 * time.Second, // (one just stopped cleans up in less)
 	}
 }
 
@@ -187,7 +189,9 @@ func Run(ctx context.Context, opts Options, sec *Secrets, deps Deps, events chan
 	if err := e.resolve(ctx); err != nil {
 		return err
 	}
-	e.command = CommandLine(e.opts)
+	if !e.hereMachine() { // (started by add-machine.sh from a temporary folder: its command is the one to run again)
+		e.command = CommandLine(e.opts)
+	}
 	var err error
 	if e.opts.Mode == "server" && e.opts.Here && e.opts.Network == "local" {
 		err = e.runHere(ctx)
@@ -198,6 +202,9 @@ func Run(ctx context.Context, opts Options, sec *Secrets, deps Deps, events chan
 		return err
 	}
 	e.made = nil // (it joined: it stays)
+	if e.hereMachine() {
+		_ = os.Remove(e.pendingToken())
+	}
 	if ctx.Err() != nil {
 		return e.stopped(ctx)
 	}
@@ -264,6 +271,9 @@ func (e *Engine) ask(ctx context.Context, p ui.Prompt) (ui.Answer, error) {
 				if p.ID == PromptSudo {
 					code = ui.ExitNeedsSudo
 				}
+				if e.hereMachine() && p.ID == PromptSudo && !e.opts.JSON { // (add-machine.sh takes no --sudo-stdin)
+					return a, e.failCode("", "This computer needs the sudo password and there is no terminal to ask on: run the command in a terminal, or as a user whose sudo asks for none", code, true)
+				}
 				m := &MissingError{Command: e.commandName(), Prompt: p, JSON: e.opts.JSON}
 				return a, e.failCode("", m.Error(), code, p.ID == PromptSudo)
 			}
@@ -287,9 +297,6 @@ func (e *Engine) resolve(ctx context.Context) error {
 	if o.Mode != "" && o.Mode != "server" && o.Mode != "machine" {
 		return e.usage("Set up a server or a machine: swbctl setup server|machine.")
 	}
-	if o.Mode == "machine" && o.Here {
-		return e.usage("A machine is set up over SSH (swbctl setup machine <ssh-target>); to add this computer, use the install command from your server's Settings > Machines.")
-	}
 	if o.Here && o.Target != "" {
 		return e.usage("Give either --here or an SSH target, not both.")
 	}
@@ -297,7 +304,7 @@ func (e *Engine) resolve(ctx context.Context) error {
 		return e.usage("Give either --name (swbctl adds the machine on your server) or --token-stdin (a token you made), not both.")
 	}
 	if o.Name != "" && (o.Mode == "server" || o.Here) {
-		return e.usage("--name goes with setup machine: it names the machine added to your server.")
+		return e.usage("--name goes with setup machine <ssh-target>: it names the machine added to your server.")
 	}
 	if o.Mode == "" || (o.Mode == "server" && !o.Here && o.Target == "") {
 		e.asked = true
@@ -332,6 +339,18 @@ func (e *Engine) resolve(ctx context.Context) error {
 		}
 		if ValidateTarget(o.Target) != nil {
 			return e.usage("Enter the computer's SSH address, like user@host or a name from your SSH config.")
+		}
+	}
+	if e.hereMachine() {
+		if strings.TrimSpace(o.ServerURL) == "" {
+			a, err := e.ask(ctx, promptServerURL(e.deps.ServerAddr))
+			if err != nil {
+				return err
+			}
+			o.ServerURL, o.PlainOK = a.Value, o.PlainOK || a.PlainOK
+		}
+		if o.Network == "" {
+			o.Network = networkFor(strings.TrimSpace(o.ServerURL))
 		}
 	}
 	if o.Network == "" {
@@ -421,7 +440,11 @@ func (e *Engine) resolve(ctx context.Context) error {
 		if !strings.HasPrefix(o.ServerURL, "https://") && !strings.HasPrefix(o.ServerURL, "http://") || strings.ContainsAny(o.ServerURL, " \n\r\t") {
 			return e.usage("The server's address is a URL: https://… (or http:// to its mesh address).")
 		}
-		if len(e.sec.Token) == 0 && !makeMachine {
+		if o.Here {
+			if err := e.resolveHereToken(ctx); err != nil {
+				return err
+			}
+		} else if len(e.sec.Token) == 0 && !makeMachine {
 			e.asked = true
 			a, err := e.ask(ctx, promptToken())
 			if err != nil {
@@ -719,7 +742,7 @@ func (e *Engine) scriptRows(local bool) []planRow {
 		rows = append(rows, planRow{"install", "Installing Switchboard"}, planRow{"publish", publish})
 	} else {
 		// (the step id stays "agent", the script's; the text says what it is)
-		rows = append(rows, planRow{"agent", "Joining your server"})
+		rows = append(rows, planRow{"agent", "Joining your server"}, planRow{"kvm", "Docker for agents"})
 	}
 	// Tailscale's auto-update is turned on last wherever Tailscale is in play: the rows
 	// mirror setup-host.sh's case list, so no network shows "Not a Tailscale network".
@@ -744,6 +767,18 @@ func (e *Engine) runScript(ctx context.Context) error {
 	e.plan(e.scriptRows(e.opts.Here))
 
 	e.step("connect", "run", "")
+	if l, ok := tr.(*Local); ok {
+		unlock, err := l.lock(ctx, e.deps.LockWait, func() {
+			e.step("connect", "run", "Another setup is running on this computer: waiting for it to end")
+		})
+		if ctx.Err() != nil {
+			return e.stopped(ctx)
+		}
+		if err != nil {
+			return e.fail("connect", sentence(err.Error()), ui.ExitFailed)
+		}
+		defer unlock()
+	}
 	arch, err := tr.Connect(ctx)
 	if ctx.Err() != nil {
 		return e.stopped(ctx)
@@ -806,6 +841,7 @@ func (e *Engine) runScript(ctx context.Context) error {
 	}
 	e.step("copy", "ok", "")
 
+	tokens := 0
 	for attempt := 0; ; attempt++ {
 		code, stderr, err := e.runOnce(ctx, tr)
 		if ctx.Err() != nil {
@@ -819,13 +855,20 @@ func (e *Engine) runScript(ctx context.Context) error {
 		if err != nil {
 			return e.fail("", sentence(err.Error()), ui.ExitFailed)
 		}
-		if code == ui.ExitNeedsSudo && attempt < 3 { // it needs the sudo password
+		if code == ui.ExitNeedsSudo { // it needs the sudo password
+			why := ""
+			if len(e.sec.Sudo) > 0 {
+				why = "sudo didn't take that password: try again."
+			}
+			if attempt >= 3 {
+				return e.fail("os", "sudo didn't take the password", ui.ExitFailed)
+			}
 			for _, r := range e.rows {
 				if e.states[r.id] == "run" {
 					e.states[r.id] = "wait"
 				}
 			}
-			a, err := e.ask(ctx, promptSudo(tr.Where()))
+			a, err := e.ask(ctx, promptSudo(tr.Where(), why))
 			if err != nil {
 				return err
 			}
@@ -834,6 +877,18 @@ func (e *Engine) runScript(ctx context.Context) error {
 				return err
 			}
 			continue // (the copied files are still there)
+		}
+		if code == exitNeedsToken {
+			const refused = "The server refuses this machine token: was the machine removed, or its token replaced?"
+			if tokens++; !e.opts.Here || tokens > 3 {
+				return e.fail("agent", refused+" Add the machine again for a new token.", ui.ExitFailed)
+			}
+			_ = os.Remove(e.pendingToken())
+			if err := e.askHereToken(ctx, refused); err != nil {
+				return err
+			}
+			attempt--
+			continue
 		}
 		if code != 0 {
 			why, at := "", ""
@@ -1042,9 +1097,31 @@ func (e *Engine) nextSteps() []ui.NextStep {
 	url := e.result["url"]
 	var n []ui.NextStep
 	if o.Mode == "machine" {
-		return []ui.NextStep{
-			{Title: "It shows up in your server's Settings > Machines within a few seconds", Command: "swbctl machine list"},
+		n = []ui.NextStep{{Title: "It is online in your server's Settings > Machines", Command: "swbctl machine list"}}
+		if o.Here { // (that command is for a paired computer)
+			n[0].Command = ""
 		}
+		// (the steps' own lines may be cut to the screen's width)
+		if t := e.texts["docker"]; strings.Contains(strings.ToLower(t), "set up again") {
+			if o.Here {
+				t = strings.Replace(t, "with --move-docker-anyway", "with --move-docker-anyway at the end of the command", 1)
+			}
+			n = append(n, ui.NextStep{Title: t})
+		}
+		if _, gone, ok := strings.Cut(e.texts["docker"], "stopped by the restart: "); ok {
+			gone, _, _ = strings.Cut(gone, ";")
+			n = append(n, ui.NextStep{Title: "Docker's restart stopped these containers, start them again if you need them: " + gone})
+		}
+		switch e.result["docker"] {
+		case "offline":
+			n[0] = ui.NextStep{Title: "The machine isn't back online yet: if it stays offline in Settings > Machines, look at its log there", Command: "journalctl --user -u switchboard-machine -n 50"}
+		case "restart":
+			n = append(n, ui.NextStep{Title: "Restart that computer when you can, to finish Docker for agents", Command: "sudo systemctl reboot"})
+		case "none":
+			_, why, _ := strings.Cut(e.texts["kvm"], ": ")
+			n = append(n, ui.NextStep{Title: "Chats run there, but without Docker for agents: " + why + ". Once that is changed, run this setup again"})
+		}
+		return n
 	}
 	local := strings.HasPrefix(url, "http://127.0.0.1")
 	if local && !o.Here {

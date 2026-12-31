@@ -391,7 +391,8 @@ when the token is due. There, `GET /machine/v1/binary` serves the program the se
 **runs** (`/proc/self/exe`), even after the file at its path was replaced without a restart,
 and `GET /machine/v1/binary.sig` the release's `{"manifest": "<base64>", "signature": "<line>"}`
 for it (`404` when it has none). A machine on another CPU gets the server's release for its own CPU
-there ([REST reference](rest-api.md)). A machine that isn't a development build takes that binary only
+there, and a new one, which hasn't said hello, the one it names with `?arch=`
+([REST reference](rest-api.md)). A machine that isn't a development build takes that binary only
 when it verifies against the signature (no version floor for machines); the machine installer
 checks its first download the same way (hash and size, then `swbctl release verify --update-sig`),
 keeps `swbctl.sig`, and warns when a non-development build comes unsigned. A machine's build
