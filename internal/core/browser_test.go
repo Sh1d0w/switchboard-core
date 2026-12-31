@@ -28,6 +28,11 @@ import (
 // that runs browsers (restricted: one whose AppArmor needs Switchboard's profile).
 func fakeWebs(t *testing.T, e *Engine, restricted bool) *chatweb.FakeUnits {
 	t.Helper()
+	return fakeWebsWith(t, e, restricted, func(*chatweb.Config) {})
+}
+
+func fakeWebsWith(t *testing.T, e *Engine, restricted bool, set func(*chatweb.Config)) *chatweb.FakeUnits {
+	t.Helper()
 	if os.Geteuid() == 0 {
 		t.Skip("runs as a non-root install")
 	}
@@ -37,7 +42,7 @@ func fakeWebs(t *testing.T, e *Engine, restricted bool) *chatweb.FakeUnits {
 	}
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	f := chatweb.NewFakeUnits()
-	m, err := chatweb.New(chatweb.Config{Dir: dir, Program: "/bin/true", Units: f, Machine: "This machine", IdleAfter: browserWatchedIdle,
+	cfg := chatweb.Config{Dir: dir, Program: "/bin/true", Units: f, Machine: "This machine", IdleAfter: browserWatchedIdle,
 		Facts: chatweb.FactsForTests(restricted), Egress: e.browserEgress,
 		Changed: func(s chatweb.Status) {
 			e.resourceChanged(store.LocalMachine, e.browserResource(store.LocalMachine, e.localMachineName(), s))
@@ -45,7 +50,9 @@ func fakeWebs(t *testing.T, e *Engine, restricted bool) *chatweb.FakeUnits {
 		Gone:      func(t string) { e.resourceGone(store.LocalMachine, ResourceID(t, KindBrowser)) },
 		Note:      e.browserNote,
 		LazyStart: e.browserLazyStart,
-		Refused:   e.browserRefused})
+		Refused:   e.browserRefused}
+	set(&cfg)
+	m, err := chatweb.New(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

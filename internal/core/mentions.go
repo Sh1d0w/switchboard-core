@@ -1,8 +1,10 @@
 package core
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"sort"
 	"strings"
 	"unicode"
@@ -12,10 +14,12 @@ import (
 )
 
 // @model mentions: the user picks a model (and so its account) in the message they write.
-// In the coordinator a mention means "run that work on exactly this model"; in any other
-// chat it switches the chat to the model before the message is delivered. Either way the
-// transcript keeps the text as typed, with a snapshot of each mention, and the agent gets
-// each token replaced by what it names (never a bare "@x" OpenCode could take for a file).
+// In the coordinator a mention means "run that work on exactly this model"; a new chat's
+// first message starts the chat on it; in any other chat it asks a consult agent on it
+// (consult.go), and the chat keeps its own model. Either way the transcript keeps the text
+// as typed, with a snapshot of each mention, and the agent gets each token replaced by what
+// it names (never a bare "@x" OpenCode could take for a file). What a token is, and where it
+// counts, the apps and this file read off one table: docs/site/reference/fixtures/mentions.json.
 
 // Mention is a model the user mentioned: its id and the token as it is in the message
 // ("@Opus 5.5 · Work"). An empty Text (swbctl) has the server write the token and append it.
@@ -65,14 +69,8 @@ func (e *Engine) planMentions(t *store.Thread, text string, ms []Mention) (*ment
 		return nil, err
 	}
 	byID := map[string]modelChoice{}
-	labels := map[string]map[string]bool{} // label → providers that have it
 	for _, c := range choices {
 		byID[c.ID] = c
-		l := strings.ToLower(c.label())
-		if labels[l] == nil {
-			labels[l] = map[string]bool{}
-		}
-		labels[l][c.ProviderID] = true
 	}
 	tokenOf := map[string]string{} // token → model id
 	for _, m := range ms {
@@ -88,16 +86,8 @@ func (e *Engine) planMentions(t *store.Thread, text string, ms []Mention) (*ment
 			return nil, fmt.Errorf("%s can't run an agent (no tools, or an embedding model); pick another", c.label())
 		}
 		tok := m.Text
-		if tok == "" { // the server writes it: the label, and the account when another has that label
-			suffix := ""
-			if len(labels[strings.ToLower(c.label())]) > 1 {
-				suffix = " · " + c.provider
-			}
-			label := []rune(c.label()) // (cut to fit a token's length)
-			if room := maxMentionText - 1 - len([]rune(suffix)); len(label) > room {
-				label = []rune(strings.TrimSpace(string(label[:room])))
-			}
-			tok = "@" + string(label) + suffix
+		if tok == "" { // the server writes it, as the apps do
+			tok = mentionToken(c, choices)
 			if !hasToken(plan.text, tok) {
 				plan.text = strings.TrimLeft(strings.TrimRight(plan.text, " ")+" "+tok, " ")
 			}
@@ -133,13 +123,12 @@ type mentionForm int
 
 const (
 	mentionCoordinator mentionForm = iota // the model, its account and id: start work on it
-	mentionSwitched                       // this chat moved to it
 	mentionNamed                          // the model and its account (the chat was on it already; a handoff brief)
 	mentionConsult                        // a consult agent asked on it (consult.go)
 )
 
 // rewriteMentions replaces each mention's token with what it names, for the agent. A token
-// counts only where it ends as a word (tokenEnds), and longer tokens go first.
+// counts only where it is whole (tokenWhole), and longer tokens go first.
 func rewriteMentions(text string, snaps []MentionSnap, form mentionForm) string {
 	if len(snaps) == 0 {
 		return text
@@ -151,12 +140,10 @@ func rewriteMentions(text string, snaps []MentionSnap, form mentionForm) string 
 		matched := false
 		if text[i] == '@' {
 			for _, s := range sorted {
-				if strings.HasPrefix(text[i:], s.Text) && tokenEnds(text, i+len(s.Text)) {
+				if strings.HasPrefix(text[i:], s.Text) && tokenWhole(text, i, i+len(s.Text)) {
 					switch form {
 					case mentionCoordinator:
 						fmt.Fprintf(&b, "[model %q on account %q, id %q]", s.Label, s.Provider, s.ModelID)
-					case mentionSwitched:
-						fmt.Fprintf(&b, "[switched to model %q on account %q]", s.Label, s.Provider)
 					case mentionConsult:
 						fmt.Fprintf(&b, "[consult agent on model %q, account %q]", s.Label, s.Provider)
 					default:
@@ -176,33 +163,84 @@ func rewriteMentions(text string, snaps []MentionSnap, form mentionForm) string 
 	return b.String()
 }
 
-// tokenEnds: a token that ends at text[end] ends there as a word: what follows isn't a
-// letter, digit or _, nor . - / : joined to one ("@Opus 5" isn't in "@Opus 5.5").
-func tokenEnds(text string, end int) bool {
-	r, n := utf8.DecodeRuneInString(text[end:])
-	if n == 0 {
-		return true
-	}
+// tokenWhole: the token at text[start:end] stands there as a word: no letter, digit or _
+// right before or after it, nor after a . - / : behind it, nor a digit after a comma ("@Opus 5"
+// isn't in "@Opus 5.5", "@Opus 5-mini" or "@Opus 5,5").
+func tokenWhole(text string, start, end int) bool {
 	word := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' }
+	if r, _ := utf8.DecodeLastRuneInString(text[:start]); word(r) {
+		return false
+	}
+	r, n := utf8.DecodeRuneInString(text[end:])
 	if word(r) {
 		return false
 	}
-	if strings.ContainsRune(".-/:", r) {
-		if r2, n2 := utf8.DecodeRuneInString(text[end+n:]); n2 > 0 && word(r2) {
-			return false
-		}
-	}
-	return true
+	next, _ := utf8.DecodeRuneInString(text[end+n:])
+	return !(strings.ContainsRune(".-/:", r) && word(next)) && !(r == ',' && unicode.IsDigit(next))
 }
 
-// hasToken: tok is in text, ending as a word.
+// mentionToken is the token of model c among all: "@" and its label, its name when its account
+// has the label twice, its account when another has it too. Past a token's length the label is
+// cut and the model's id, hashed, says which it is.
+func mentionToken(c modelChoice, all []modelChoice) string {
+	label := tokenLabel(c)
+	name, account := "", ""
+	for _, o := range all {
+		if o.ID == c.ID || !strings.EqualFold(tokenLabel(o), label) {
+			continue
+		}
+		if o.ProviderID == c.ProviderID {
+			name = " (" + c.Name + ")"
+		} else if c.provider != "" {
+			account = " · "
+		}
+	}
+	full := "@" + label + name
+	if account != "" {
+		full += account + c.provider
+	}
+	if utf8.RuneCountInString(full) <= maxMentionText {
+		return full
+	}
+	h := fnv.New32a()
+	h.Write([]byte(c.ID))
+	tail := fmt.Sprintf(" (%08x)", h.Sum32())
+	if account != "" {
+		tail += account + clipToken(c.provider, 40)
+	}
+	return "@" + clipToken(label, maxMentionText-1-utf8.RuneCountInString(tail)) + tail
+}
+
+// tokenLabel is a model's name in a token: the user's own whole, else the vendor's without
+// its "Vendor: " and spaced once, else the model's.
+func tokenLabel(c modelChoice) string {
+	if c.Caps.LabelUser != "" {
+		return c.Caps.LabelUser
+	}
+	l := c.Caps.Label
+	if i := strings.LastIndex(l, ": "); i >= 0 {
+		l = l[i+2:]
+	}
+	return cmp.Or(strings.Join(strings.Fields(l), " "), c.Name)
+}
+
+// clipToken is s in at most n characters, "…" for what's cut.
+func clipToken(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return strings.TrimRight(string(r[:n-1]), " ") + "…"
+}
+
+// hasToken: tok is whole somewhere in text.
 func hasToken(text, tok string) bool {
 	for from := 0; ; {
 		i := strings.Index(text[from:], tok)
 		if i < 0 {
 			return false
 		}
-		if tokenEnds(text, from+i+len(tok)) {
+		if tokenWhole(text, from+i, from+i+len(tok)) {
 			return true
 		}
 		from += i + 1

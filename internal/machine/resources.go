@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sync"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
@@ -22,15 +21,8 @@ import (
 // can run, and the transcript notes and failed preparations since the last report.
 
 type resReports struct {
-	mu     sync.Mutex
-	gone   []string
-	notes  []core.ResourceNote
-	failed []string
-	// failedAndroid: the Android preparations that failed
-	failedAndroid []string
-	// failedBrowser: the browser root's preparations that failed
-	failedBrowser []string
-	kick          chan struct{}
+	repQueue
+	kick chan struct{}
 }
 
 // startVMs starts the manager (nil when it can't: the chats run without Docker).
@@ -41,7 +33,23 @@ func (a *Agent) startVMs(ctx context.Context) {
 		return
 	}
 	a.rep.kick = make(chan struct{}, 1)
-	cfg := chatvm.Config{
+	cfg := a.vmConfig(exe)
+	if os.Geteuid() == 0 {
+		cfg.User, cfg.Group = core.ChatUserName, core.ChatUserName
+		cfg.SubUID, cfg.SubGID = chatvm.EnsureSubIDs(core.ChatUserName)
+	}
+	m, err := chatvm.New(cfg)
+	if err != nil {
+		log.Printf("docker for agents: %v", err)
+		return
+	}
+	a.vms = m
+	go m.Run(ctx)
+}
+
+// vmConfig is this machine's VM manager's: its reports, notes and egress.
+func (a *Agent) vmConfig(exe string) chatvm.Config {
+	return chatvm.Config{
 		Dir: filepath.Join(a.DataDir, "vm"), Program: exe,
 		Hide: []string{a.DataDir, a.RunDir}, // (the compose tier's engines: every chat's workspace, sockets and secrets are the same user's)
 		Egress: func(t string) http.Handler {
@@ -54,30 +62,15 @@ func (a *Agent) startVMs(ctx context.Context) {
 		},
 		Changed: func(chatvm.Status) { a.kickReport() },
 		Gone: func(t string) {
-			a.rep.mu.Lock()
-			a.rep.gone = lastN(append(a.rep.gone, core.ResourceID(t, core.KindDocker)), maxRepGone)
-			a.rep.mu.Unlock()
+			a.rep.add(repLines{gone: []string{core.ResourceID(t, core.KindDocker)}})
 			a.kickReport()
 		},
 		Note: func(t, text string) {
-			a.rep.mu.Lock()
-			a.rep.notes = lastN(append(a.rep.notes, core.ResourceNote{ThreadID: t, Text: text}), maxRepNotes)
-			a.rep.mu.Unlock()
+			a.rep.add(repLines{notes: []core.ResourceNote{{ThreadID: t, Text: text}}})
 			a.kickReport()
 		},
 		Build: chatvm.DockerBuild,
 	}
-	if os.Geteuid() == 0 {
-		cfg.User, cfg.Group = core.ChatUserName, core.ChatUserName
-		cfg.SubUID, cfg.SubGID = chatvm.EnsureSubIDs(core.ChatUserName)
-	}
-	m, err := chatvm.New(cfg)
-	if err != nil {
-		log.Printf("docker for agents: %v", err)
-		return
-	}
-	a.vms = m
-	go m.Run(ctx)
 }
 
 // startReports starts the resource reports, once both managers are set: a report's first act
@@ -96,30 +89,39 @@ func (a *Agent) kickReport() {
 	}
 }
 
-// reportResources sends the reports until ctx ends; the capability is probed again every
-// 10 minutes.
+// reportResources sends the reports until ctx ends.
 func (a *Agent) reportResources(ctx context.Context) {
-	a.recheck()
+	reportLoop(ctx, a.rep.kick, a.recheck, func() {
+		if err := a.sendResources(ctx); err != nil && ctx.Err() == nil {
+			log.Printf("docker for agents: report: %v", err)
+		}
+	})
+}
+
+// reportLoop calls send a second after a kick and every minute, and recheck (what this
+// machine can run, probed again) at the start and every 10 minutes, however many kicks come.
+func reportLoop(ctx context.Context, kick <-chan struct{}, recheck, send func()) {
+	recheck()
+	probed := time.Now()
 	full := time.NewTicker(time.Minute)
 	defer full.Stop()
-	for n := 1; ; n++ {
+	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-a.rep.kick:
+		case <-kick:
 			select { // (a burst of changes: one report)
 			case <-time.After(time.Second):
 			case <-ctx.Done():
 				return
 			}
 		case <-full.C:
-			if n%10 == 0 {
-				a.recheck()
+			if time.Since(probed) > 10*time.Minute-30*time.Second { // (a tick heard late doesn't put the next probe off)
+				probed = time.Now()
+				recheck()
 			}
 		}
-		if err := a.sendResources(ctx); err != nil && ctx.Err() == nil {
-			log.Printf("docker for agents: report: %v", err)
-		}
+		send()
 	}
 }
 
@@ -128,10 +130,11 @@ func (a *Agent) resourceReport() core.MachineResourceReport {
 	var rep core.MachineResourceReport
 	rep.Full = true
 	if a.vms != nil {
-		for _, s := range a.vms.List() {
+		list := a.vms.List()
+		for _, s := range list {
 			rep.Resources = append(rep.Resources, core.VMResource("", "", s))
 		}
-		rep.Shared = core.VMShared(a.vms, "", "")
+		rep.Shared = core.VMShared(a.vms, chatvm.UsersOf(list), "", "")
 		rep.Capability = core.ToCapability(a.vms.Capability())
 	}
 	a.deviceReport(&rep)
@@ -146,11 +149,8 @@ func (a *Agent) sendResources(ctx context.Context) error {
 	if a.vms == nil && a.devs == nil && a.webs == nil {
 		return nil
 	}
-	rep := a.resourceReport()
-	a.rep.mu.Lock()
-	rep.Gone, rep.Notes, rep.Failed, rep.FailedAndroid, rep.FailedBrowser = a.rep.gone, a.rep.notes, a.rep.failed, a.rep.failedAndroid, a.rep.failedBrowser
-	a.rep.gone, a.rep.notes, a.rep.failed, a.rep.failedAndroid, a.rep.failedBrowser = nil, nil, nil, nil, nil
-	a.rep.mu.Unlock()
+	rep, l := a.resourceReport(), a.rep.drain()
+	rep.Gone, rep.Notes, rep.Failed, rep.FailedAndroid, rep.FailedBrowser = l.gone, l.notes, l.failed, l.failedAndroid, l.failedBrowser
 	rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	code, body, err := a.post(rctx, "/machine/v1/resources", rep, nil)
@@ -160,32 +160,10 @@ func (a *Agent) sendResources(ctx context.Context) error {
 	if err == nil && code/100 != 2 {
 		err = fmt.Errorf("%d %s", code, body)
 	}
-	if err != nil { // (the gone ids and notes go with the next one)
-		a.rep.mu.Lock()
-		a.rep.gone = lastN(append(rep.Gone, a.rep.gone...), maxRepGone)
-		a.rep.notes = lastN(append(rep.Notes, a.rep.notes...), maxRepNotes)
-		a.rep.failed = lastN(append(rep.Failed, a.rep.failed...), maxRepFailed)
-		a.rep.failedAndroid = lastN(append(rep.FailedAndroid, a.rep.failedAndroid...), maxRepFailed)
-		a.rep.failedBrowser = lastN(append(rep.FailedBrowser, a.rep.failedBrowser...), maxRepFailed)
-		a.rep.mu.Unlock()
+	if err != nil {
+		a.rep.requeue(l)
 	}
 	return err
-}
-
-// What a report carries at most (the control plane refuses a longer one whole, core's
-// machineapi.go: a report that failed mustn't grow the next past that, or none would ever
-// arrive again): the newest are kept.
-const (
-	maxRepGone   = 5000
-	maxRepNotes  = 100
-	maxRepFailed = 10
-)
-
-func lastN[T any](l []T, n int) []T {
-	if len(l) > n {
-		return l[len(l)-n:]
-	}
-	return l
 }
 
 // resource runs the control plane's "resource" command: stop, free, forget or detach (no
@@ -268,9 +246,7 @@ func (a *Agent) resource(ctx context.Context, payload json.RawMessage) error {
 			}()
 			a.vms.RetryPrepare() // (asked for: a failed build is tried again now)
 			if err := a.vms.Prepare(pctx); err != nil {
-				a.rep.mu.Lock()
-				a.rep.failed = lastN(append(a.rep.failed, err.Error()), maxRepFailed)
-				a.rep.mu.Unlock()
+				a.rep.add(repLines{failed: []string{err.Error()}})
 			}
 			close(done)
 			a.kickReport()

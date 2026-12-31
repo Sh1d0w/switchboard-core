@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -14,6 +15,9 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
+
+// webSizes counts the folders testWebs' managers measured.
+var webSizes atomic.Int64
 
 // testWebs gives the agent a browser manager on fake units, its root built, and a chat of it
 // served with the options its start brought (nil: none).
@@ -29,6 +33,7 @@ func testWebs(t *testing.T, opts *core.BrowserOpts) (*Agent, *chatweb.Manager, s
 	t.Cleanup(func() { os.RemoveAll(dir) })
 	a := &Agent{DataDir: dir, RunDir: dir + "/run", id: "mc_7", instance: "0123456789abcdef", chats: map[string]*chat{}}
 	cfg := a.browserConfig("/bin/true")
+	cfg.Size = func(string, string) int64 { webSizes.Add(1); return 4096 }
 	f := chatweb.NewFakeUnits()
 	cfg.Units, cfg.Facts, cfg.Egress, cfg.Refused = f, chatweb.FactsForTests(false), nil, nil
 	m, err := chatweb.New(cfg)
@@ -85,8 +90,14 @@ func TestMachineBrowser(t *testing.T) {
 	if o, err := a.browserLazyStart(ctx, th); err != nil || o.Width != 820 || o.Limit != 0 {
 		t.Fatalf("lazy start: %+v %v", o, err)
 	}
-	var rep core.MachineResourceReport
-	a.browserReport(&rep)
+	webSizes.Store(0)
+	rep := a.resourceReport()
+	if n := webSizes.Load(); n != 2 { // (its profile and its share)
+		t.Fatalf("%d folders measured for a report of one browser", n)
+	}
+	if len(rep.Shared) != 1 || rep.Shared[0].UsedBy != 1 || rep.Resources[0].Disk.Own != 8192 {
+		t.Fatalf("report: %+v %+v", rep.Shared, rep.Resources)
+	}
 	if len(rep.Resources) != 1 || rep.Resources[0].Kind != core.KindBrowser || rep.Capability.Browser == nil || rep.Capability.Browser.Tier != core.TierBrowser {
 		t.Fatalf("report: %+v %+v", rep.Resources, rep.Capability.Browser)
 	}

@@ -29,6 +29,8 @@ type FakeUnits struct {
 	// FailStart: the next starts end at once, failed with this reason ("": they run)
 	FailStart string
 	lastUse   time.Time // (SetLastUse)
+	// Group is the control group every unit says it has ("": unknown)
+	Group string
 }
 
 // SetLastUse makes every running launcher say the agent last used its browser at t.
@@ -43,6 +45,15 @@ func (m *Manager) SetUsedForTests(thread string, t time.Time) {
 	m.mu.Lock()
 	if b := m.webs[thread]; b != nil {
 		b.used = t
+	}
+	m.mu.Unlock()
+}
+
+// SetStateForTests puts the chat's browser in a state it passes through too briefly to catch.
+func (m *Manager) SetStateForTests(thread, state string) {
+	m.mu.Lock()
+	if b := m.webs[thread]; b != nil {
+		b.state = state
 	}
 	m.mu.Unlock()
 }
@@ -278,7 +289,7 @@ func (f *FakeUnits) List(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
-func (f *FakeUnits) Cgroup(ctx context.Context, name string) string { return "" }
+func (f *FakeUnits) Cgroup(ctx context.Context, name string) string { return f.Group }
 
 // Log adds a line (an A record's payload) to a fake unit's action log.
 func (f *FakeUnits) Log(name string, a sidecar.BrowserAction) {

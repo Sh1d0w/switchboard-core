@@ -639,15 +639,9 @@ func (e *Engine) browserIdleFor(t *store.Thread, r *Resource, inTurn bool) (time
 }
 
 // BrowserShared is a browser manager's machine-wide item: its root (none while not built nor
-// building).
-func BrowserShared(m *chatweb.Manager, machineID, machineName string) []SharedItem {
-	running := 0
-	for _, s := range m.List() {
-		if s.State == ResRunning || s.State == ResStarting {
-			running++
-		}
-	}
-	it := SharedItem{ID: "browser-root", Kind: "browser-root", MachineID: machineID, Machine: machineName, UsedBy: running, Chrome: chatweb.Pins().Chrome.Version}
+// building). users: the chats using it now.
+func BrowserShared(m *chatweb.Manager, users int, machineID, machineName string) []SharedItem {
+	it := SharedItem{ID: "browser-root", Kind: "browser-root", MachineID: machineID, Machine: machineName, UsedBy: users, Chrome: chatweb.Pins().Chrome.Version}
 	switch p := m.Preparing(); {
 	case p != nil:
 		it.State, it.Progress = "preparing", &ResProgress{Step: p.Step, Text: p.Text, Done: p.Done, Total: p.Total, Unit: p.Unit}

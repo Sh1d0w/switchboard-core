@@ -432,7 +432,7 @@ func (e *Engine) MachineAPI() http.Handler {
 			http.Error(w, "bad report", http.StatusBadRequest)
 			return
 		}
-		if len(rep.Resources) > 5000 || len(rep.Shared) > 100 || len(rep.Notes) > 100 || len(rep.Gone) > 5000 || len(rep.Failed) > 10 || len(rep.FailedAndroid) > 10 || len(rep.FailedBrowser) > 10 {
+		if rep.TooLarge() {
 			http.Error(w, "report too large", http.StatusBadRequest)
 			return
 		}
@@ -1102,4 +1102,21 @@ func (w *countingWriter) ReadFrom(r io.Reader) (int64, error) {
 	n, err := io.Copy(w.ResponseWriter, r)
 	w.n += n
 	return n, err
+}
+
+// What a machine's resource report carries at most: a longer one is refused whole. The
+// machine keeps the newest of its queued lines within these (machine/repqueue.go); its
+// resources and shared items are its whole inventory, never cut.
+const (
+	MaxReportResources = 5000
+	MaxReportShared    = 100
+	MaxReportGone      = 5000
+	MaxReportNotes     = 100
+	MaxReportFailed    = 10
+)
+
+// TooLarge: the report is past what the control plane takes.
+func (r MachineResourceReport) TooLarge() bool {
+	return len(r.Resources) > MaxReportResources || len(r.Shared) > MaxReportShared || len(r.Notes) > MaxReportNotes || len(r.Gone) > MaxReportGone ||
+		len(r.Failed) > MaxReportFailed || len(r.FailedAndroid) > MaxReportFailed || len(r.FailedBrowser) > MaxReportFailed
 }

@@ -102,7 +102,7 @@ func TestSharedFailed(t *testing.T) {
 	if err := e.vms.Prepare(context.Background()); err == nil {
 		t.Fatal("built")
 	}
-	items := VMShared(e.vms, store.LocalMachine, "here")
+	items := VMShared(e.vms, e.vms.Users(), store.LocalMachine, "here")
 	if len(items) != 1 || items[0].Kind != "docker-image" || items[0].State != "failed" || !strings.Contains(items[0].Reason, "no room") {
 		t.Fatalf("items: %+v", items)
 	}
