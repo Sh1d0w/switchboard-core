@@ -19,6 +19,9 @@ func TestConcurrentProjectsDontExhaustThePool(t *testing.T) {
 		t.Fatal(err)
 	}
 	size := s.db.Stats().MaxOpenConnections
+	if size < 1 {
+		t.Fatal("the pool has no limit: this test would check nothing")
+	}
 	var held []*sql.Conn
 	release := func() {
 		for _, c := range held {
