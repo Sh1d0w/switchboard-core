@@ -226,16 +226,8 @@ func TestGitActionNeedsGrantOrApproval(t *testing.T) {
 	if got := mustGit(t, remote, "log", "-1", "--format=%s", "refs/heads/release"); got != "Add feature" {
 		t.Fatalf("approved push published %q", got)
 	}
-	// the helper's orchestrator hears the result too (it reports to the user)
-	for i := 0; i < 500; i++ {
-		if n, _ := e.st.PendingMail(th.ParentID); n > 0 {
-			break
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
-	if mails, _ := e.st.TakeMail(th.ParentID, 10, false); len(mails) == 0 || mails[0].Body != "[Agent "+th.ID+": its push branch for app was approved by the user and done]" {
-		t.Errorf("the orchestrator didn't hear about its helper's approval: %+v", mails)
-	}
+	// its orchestrator hears it too, before or after the notice that the woken helper has no model
+	waitMail(t, e, th.ParentID, "[Agent "+th.ID+": its push branch for app was approved by the user and done]")
 }
 
 func TestGitHubPRCreateAndExisting(t *testing.T) {

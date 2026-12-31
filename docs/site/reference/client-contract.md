@@ -1845,7 +1845,7 @@ The feed is a column beside the Dashboard's cards (on the desktop cards to feed 
 
 ### Usage page
 
-Settings → Usage draws one answer of `GET /usage/report?days=` (7 at first), without the `provider` and `model` filters: the page needs what's filtered out too, so it filters `rows`, `today` and `previous.rows` itself. It reads again every minute while it shows; an older answer never replaces a newer one's.
+Settings → Usage draws one answer of `GET /usage/report?days=` (1, today, at first), without the `provider` and `model` filters: the page needs what's filtered out too, so it filters `rows`, `today` and `previous.rows` itself. It reads again every minute while it shows; an older answer never replaces a newer one's.
 
 - **Names.** An account is a provider; one that was removed reads "Removed account". Models are grouped across accounts by their short name ("Model picker", above). Operator's rows are a project of their own, **Operator**.
 - **Colours.** Accounts take the chart colours in order of their tokens in the whole period, filters aside, so a filter never recolours them. The chart colours are the theme's own, leaving out any too like an earlier one; once they run out, the other accounts share grey.
