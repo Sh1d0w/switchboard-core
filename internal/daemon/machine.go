@@ -15,6 +15,7 @@ import (
 	"syscall"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 	"github.com/Sh1d0w/switchboard-core/internal/machine"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
@@ -72,6 +73,7 @@ func MachineServe(args []string) error {
 		}
 	}
 	a := &machine.Agent{Server: os.Getenv("SB_SERVER"), Token: tok, TokenFile: tokenFile, DataDir: *data, RunDir: *run, PlainOK: os.Getenv("SB_PLAIN_OK") == "1"}
+	go hostlimit.Here().Keep(ctx) // the chats' slice's memory ceiling, and this process out of the OOM killer's way
 	err := a.Run(ctx)
 	if errors.Is(err, machine.ErrRemoved) {
 		log.Print(err)

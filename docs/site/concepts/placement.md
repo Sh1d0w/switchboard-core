@@ -46,8 +46,7 @@ If only one machine qualifies, the chat goes there, and nothing is measured.
 ## How the best machine is chosen
 
 With more than one candidate, each gets a score from its latest usage sample. The server
-reads every machine's CPU, load, memory and disks every 30 seconds while there is a choice
-of machines. It never reads them at the moment of placement, so a placement takes no
+reads every online machine's CPU, load, memory and disks every 30 seconds. It never reads them at the moment of placement, so a placement takes no
 extra time.
 
 | Part | Weight | What counts |
@@ -100,9 +99,13 @@ disk, then the most memory), and the chat shows a warning saying so.
 A machine found below the disk floor is also tidied at once (at most every 10 minutes): the
 server sweeps its own images and package caches, another machine runs its tidy-up (what it no
 longer needs, earlier images, oversized caches, the build cache), and the stopped Docker,
-browser and device disks of done and archived chats there are freed. A lone server is checked every
-5 minutes for this, though placement has nothing to choose. See a machine's storage item by item
+browser and device disks of done and archived chats there are freed. A lone server is checked
+as often, though placement has nothing to choose. See a machine's storage item by item
 in [Add machines](../how-to/add-machines.md#see-and-free-a-machines-storage).
+
+The same samples give each machine's **pressure** (ok, busy or high, with the reason): the apps show it
+on the Machines page and an agent can ask for its own machine's with `machine_status`. It changes
+no placement and holds no chat back.
 
 A machine without a recent sample counts as half free: an older agent, a machine that
 isn't Linux, or one that just connected. It is never skipped for its floors.

@@ -61,6 +61,7 @@ There are three kinds of chat. The **main chat** (kind `orchestrator`, no parent
 | `advise` | no | when the project has an advisor | when the project has an advisor |
 | `skill`, `skill_save`, `skill_import`, `skill_delete` | yes | yes | yes |
 | `wait_for` | no (no shell) | yes | yes |
+| `machine_status` | no (no shell) | yes | yes |
 | `design_kit`, `record`, `motion`, `video`, `graphic` | no (no shell) | once a skill that uses it is loaded (below) | the same |
 | `device_start`, `device_status`, `device_stop` | no (no shell) | when the project's Android devices are on | the same |
 | `browser_start`, `browser_status`, `browser_stop` | no (no shell) | when the project's browser is on (on a machine that can't run it, they answer its reason) | the same |
@@ -201,6 +202,12 @@ The command runs with `DISPLAY`, `SB_RECORDING=1`, `SB_RECORD_SIZE`, and `QT_QPA
 **Pacing** (default; `pace: false` turns it off). A flow a script or a test drives runs faster than anyone can follow: each click's result is replaced within milliseconds, and between two tests the window closes, so the empty screen flashes before the next opens. The paced video, in the same single encode: changes closer than 0.25 s are one step and play at their own speed; the state each step settles into stays on screen at least 0.7 s before the next step, and 1.5 s before the screen changes over to the next window (topped up, never added to: a script that already waits gets nothing more); a stretch of empty screen (less than 0.035 % of the pixels drawn, on the empty screen's own shade: a sparse page of the app on another background stays) of up to 2 s is cut out, and a longer one is cut to 1 s (a blank screen that lasts may be the bug); the last state is held 1.5 s. The holds add at most 90 s. Nothing is paced when every frame is empty (the check says so). The answer says what pacing did (`Paced for viewing (the state after each step held at least 0.7 s, 1.5 s before the next window and at the end, 6 empty stretches between windows cut; 14.5 s in real time). Pass pace: false for real time.`) and the sheet's times are the paced video's. Pacing only holds what the flow shows: steps with no pause between them are one change, so `browser.ts` and the Qt Test delays above pause after each action while recording. Measured on a recording of six Qt tests (14.5 s, 1280×960, 25 fps): 21.7 s paced, the 6 flashes of empty screen between the tests gone; on a ten-step `browser.ts` flow in the chat image, every state stays 0.72–0.92 s, the last 1.7 s. Measured with 40 animated boxes in Chromium: ffmpeg used 14 % of a core, 25 fps with no frame dropped.
 
 <!-- source: internal/core/tools.go:86-97, runner/record.ts, runner/browser.ts, internal/core/skills/record-flows.md -->
+
+### `switchboard_machine_status`
+
+How busy the machine the chat runs on is, measured now (or up to 10 seconds ago): the level (`ok`, `busy`, `high`) with its reason, CPU and load, memory available, all chats' memory against [the ceiling they share](../how-to/add-machines.md#the-memory-chats-share), how long work waited for CPU, memory and disk in the last 10 seconds, and how many chats run there. No parameters. At `high` it advises lighter work and another look in a few minutes; it's advice, nothing is locked or queued. When the machine doesn't answer, the last sample (under 2 minutes old) is used. Not offered to a chat without a shell or to the advisor's guest.
+
+<!-- source: internal/core/pressure.go (machineStatus, pressureText) -->
 
 ### `switchboard_device_start`, `switchboard_device_status`, `switchboard_device_stop`
 

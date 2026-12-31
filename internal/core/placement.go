@@ -12,7 +12,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -85,6 +84,7 @@ type usageSample struct {
 	memAvail, memTotal  uint64
 	diskFree, diskTotal uint64
 	hasDisk             bool
+	pressure            *Pressure
 }
 
 // placeCandidate is one machine as placement sees it.
@@ -289,7 +289,6 @@ type placer struct {
 	reserved map[string]reservation // thread id -> where it was just placed
 	// usage reads a machine's load (readLoad: no Docker counts or sizes); tests replace it
 	usage func(ctx context.Context, id string) (*HostUsage, error)
-	lone  atomic.Int64 // rounds with a single machine (its disk is looked at every tenth)
 }
 
 type reservation struct {
@@ -304,8 +303,8 @@ func (e *Engine) readMachineUsage(ctx context.Context, id string) (*HostUsage, e
 	return e.readLoad(ctx, id)
 }
 
-// SampleMachines keeps a recent usage sample of every machine a chat could start on, while
-// there is a choice (one machine or none: nothing is read).
+// SampleMachines keeps a recent usage sample of every online machine: for placement, and for
+// the pressure the apps and agents see (a lone or draining machine's too).
 func (e *Engine) SampleMachines(ctx context.Context) {
 	tick := time.NewTicker(sampleEvery)
 	defer tick.Stop()
@@ -327,21 +326,9 @@ func (e *Engine) sampleMachines(ctx context.Context) {
 	}
 	var ids []string
 	for _, m := range ms {
-		if m.State == "active" && e.machineOnline(m.ID) {
+		if e.machineOnline(m.ID) {
 			ids = append(ids, m.ID)
 		}
-	}
-	if len(ids) < 2 { // nothing to rank; one low on disk is still tidied (noteDisk), looked at every 5 minutes
-		if len(ids) == 1 && e.place.lone.Add(1)%10 == 0 { // (the tenth round: 5 minutes in)
-			rctx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			defer cancel()
-			if u, err := e.readMachineUsage(rctx, ids[0]); err == nil && u != nil {
-				if d, ok := placementDisk(u.Disks); ok {
-					e.noteDisk(ids[0], d.Free, d.Total)
-				}
-			}
-		}
-		return
 	}
 	var wg sync.WaitGroup
 	for _, id := range ids {
@@ -363,6 +350,12 @@ func (e *Engine) recordSample(id string, u *HostUsage, now time.Time) {
 	s := &usageSample{at: now, taken: u.Taken, busy: clamp01(u.CPU.Percent / 100), cores: max(1, u.CPU.Cores),
 		memAvail: u.Memory.Available, memTotal: u.Memory.Total}
 	s.load = u.CPU.Load[0] / float64(s.cores)
+	level := ""
+	defer func() {
+		if level != "" { // (outside place.mu)
+			e.machinesChanged()
+		}
+	}()
 	if d, ok := placementDisk(u.Disks); ok {
 		s.diskFree, s.diskTotal, s.hasDisk = d.Free, d.Total, true
 		e.noteDisk(id, d.Free, d.Total) // (low: tidied now, not only ranked lower)
@@ -372,11 +365,19 @@ func (e *Engine) recordSample(id string, u *HostUsage, now time.Time) {
 	if e.place.samples == nil {
 		e.place.samples = map[string]*usageSample{}
 	}
-	if prev := e.place.samples[id]; prev != nil && now.Sub(prev.at) < sampleStale {
+	prev := e.place.samples[id]
+	if prev != nil && now.Sub(prev.at) >= sampleStale { // (the apps were told nothing meanwhile: machinePressure)
+		prev = nil
+	}
+	if prev != nil {
 		if prev.taken == u.Taken && u.Taken != 0 {
 			return // the same reading
 		}
 		s.busy = (prev.busy + s.busy) / 2
+	}
+	s.pressure = pressureOf(u, s.busy)
+	if prev == nil || prev.pressure.Level != s.pressure.Level {
+		level = s.pressure.Level
 	}
 	e.place.samples[id] = s
 }

@@ -411,7 +411,7 @@ func TestUnitArgs(t *testing.T) {
 	for _, want := range []string{"PrivateNetwork=yes", "CapabilityBoundingSet=", "NoNewPrivileges=yes", "DeviceAllow=/dev/kvm rw",
 		"DevicePolicy=closed", "KillMode=mixed", "OOMPolicy=continue", "MemorySwapMax=0", "ProtectHome=yes", "ProtectSystem=strict",
 		"ExecStartPre=+/usr/sbin/sysctl -q -w net.ipv4.ip_unprivileged_port_start=0", "BindPaths=/d/dev:/sbdev/dev",
-		"BindReadOnlyPaths=/d/shared:/sbdev/shared", "SupplementaryGroups=kvm", "User=sb-chat", "OOMScoreAdjust=-1000",
+		"BindReadOnlyPaths=/d/shared:/sbdev/shared", "SupplementaryGroups=kvm", "User=sb-chat", "OOMScoreAdjust=-1000", "Slice=switchboard.slice",
 		"PrivatePIDs=yes"} { // (another device's processes, the same user's: out of sight)
 		if !strings.Contains(args, want) {
 			t.Errorf("the unit lacks %q", want)
@@ -425,7 +425,7 @@ func TestUnitArgs(t *testing.T) {
 		t.Errorf("systemd 255 has no PrivatePIDs=, and the device's namespaces stay refused: %s", old)
 	}
 	user := strings.Join(systemdUnits{user: true, systemd: 257}.unitArgs("sb-dev-x", UnitSpec{MemoryMax: 1}), " ")
-	if !strings.HasPrefix(user, "--user") || strings.Contains(user, "User=") || strings.Contains(user, "OOMScoreAdjust") || strings.Contains(user, "TemporaryFileSystem") || strings.Contains(user, "PrivatePIDs") {
+	if !strings.HasPrefix(user, "--user") || !strings.Contains(user, "Slice=switchboard.slice") || strings.Contains(user, "User=") || strings.Contains(user, "OOMScoreAdjust") || strings.Contains(user, "TemporaryFileSystem") || strings.Contains(user, "PrivatePIDs") {
 		t.Fatalf("a user unit: %s", user)
 	}
 }

@@ -838,8 +838,8 @@ type MachineDisk struct {
 	Low   bool   `json:"low"` // below the floor: it is tidied at once and placement avoids it
 }
 
-// machineDisk is a machine's disk from a reading in the last half hour (placement reads
-// every machine of a pool every 30 s, a lone one every 5 minutes), or nil.
+// machineDisk is a machine's disk from a reading in the last half hour (every
+// machine is read every 30 s), or nil.
 func (e *Engine) machineDisk(mid string) *MachineDisk {
 	v, ok := e.diskSeen.Load(mid)
 	if !ok {

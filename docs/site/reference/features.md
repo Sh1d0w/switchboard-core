@@ -1565,7 +1565,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### MACH-001 · Machine list
 
-- **Behaviour:** Each machine with online state (offline at once when its service stops or restarts: its agent says so, and nothing new is placed there until its next hello; otherwise after 45 s without a poll), labels, its facts under the name (hostname, CPUs, memory, its disk's free space from the last reading — "120 GB of 475 GB disk free", "low on disk: 3.4 GB free" below 5 GiB — and the Tailscale version it runs when it has one — reported by its agent, read by the server for "This machine"), load (N of capacity chats, with a bar; stopped and done chats don't count, even while their container is still up), its live usage, an edit (pencil) button and the Runs chats switch, in columns that line up from row to row. A machine whose hello is refused for another build or runner carries `outdated` `{build, arch, self_update, reason, since}`: "updating itself to the server's", with the `reason` when the machine's last try, or the server's download, failed, or "update it by hand" with the `reason` (another CPU, and the server is a development build or older than the machine). A machine on another CPU takes the server's own release for that CPU, which the server downloads from GitHub, verifies and serves; until it is there, one that still fits (same runner and protocol) keeps working on its older build. The state is shown offline again 15 minutes after its last refused hello; memory-only (after a server restart it is outdated again from its next hello). A machine takes the server's binary only when it verifies against the release's signature (`GET /machine/v1/binary.sig`), and keeps `swbctl.sig` and the replaced build as `swbctl.old` (+ `.old.sig`), like a server. A machine from before the single binary (`switchboardd machine` in `switchboard-machine.service`) takes the new binary over `~/.local/bin/switchboardd` and keeps running: started as `switchboardd`, swbctl reads `machine [flags]` as `machine serve` and bare flags as `serve`; `switchboardd machine uninstall` removes the old unit and file.
+- **Behaviour:** Each machine with online state (offline at once when its service stops or restarts: its agent says so, and nothing new is placed there until its next hello; otherwise after 45 s without a poll), labels, its facts under the name (hostname, CPUs, memory, its disk's free space from the last reading — "120 GB of 475 GB disk free", "low on disk: 3.4 GB free" below 5 GiB — and the Tailscale version it runs when it has one — reported by its agent, read by the server for "This machine"), load (N of capacity chats, with a bar; stopped and done chats don't count, even while their container is still up), its live usage, its pressure when busy or high (MACH-011), an edit (pencil) button and the Runs chats switch, in columns that line up from row to row. A machine whose hello is refused for another build or runner carries `outdated` `{build, arch, self_update, reason, since}`: "updating itself to the server's", with the `reason` when the machine's last try, or the server's download, failed, or "update it by hand" with the `reason` (another CPU, and the server is a development build or older than the machine). A machine on another CPU takes the server's own release for that CPU, which the server downloads from GitHub, verifies and serves; until it is there, one that still fits (same runner and protocol) keeps working on its older build. The state is shown offline again 15 minutes after its last refused hello; memory-only (after a server restart it is outdated again from its next hello). A machine takes the server's binary only when it verifies against the release's signature (`GET /machine/v1/binary.sig`), and keeps `swbctl.sig` and the replaced build as `swbctl.old` (+ `.old.sig`), like a server. A machine from before the single binary (`switchboardd machine` in `switchboard-machine.service`) takes the new binary over `~/.local/bin/switchboardd` and keeps running: started as `switchboardd`, swbctl reads `machine [flags]` as `machine serve` and bare flags as `serve`; `switchboardd machine uninstall` removes the old unit and file.
 - **Acceptance:** online state and load update while the screen is open.
 - **API / events / tools:** API: `GET /machines`; events: `machines`.
 - **Desktop:** Settings → Machines.
@@ -1589,7 +1589,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### MACH-004 · Live machine usage
 
-- **Behaviour:** CPU, memory, swap, disks, Docker and host facts, refreshed while open (the **Usage** tab; **Storage** is MACH-007).
+- **Behaviour:** CPU, memory, swap, disks, Docker, host facts and pressure (MACH-011), refreshed while open (the **Usage** tab; **Storage** is MACH-007).
 - **Acceptance:** the values refresh every few seconds while Usage is open and stop when closed or on Storage.
 - **API / events / tools:** API: `GET /machines/{id}/usage`.
 - **Desktop:** Settings → Machines → ⓘ.
@@ -1661,6 +1661,24 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **API / events / tools:** `docker` on `GET /machines`, `docker_host` on `GET /machines/{id}/usage`; `swbctl docker-config live-restore|dns`.
 - **Desktop:** the machine's Docker line and its notices with Set up again.
 - **Parity:** Desktop ☐ · Android ◐ · swbctl ✅ (`setup`, `docker-config`)
+- **Status:** in review
+
+### MACH-010 · The memory chats share
+
+- **Behaviour:** All chat work on a machine (containers, image builds, Docker VMs, Android devices, browsers) runs in `switchboard.slice`, with a memory ceiling below the computer's memory and half the usual CPU and disk weight; chat containers have 8 GB and 2 GB of swap. Chat work has an OOM score of 500; the server and the machine agent lower their own (to −500 as root, else to 100; never raised). Setup sets the ceiling as root when it may without asking; otherwise the machine carries a notice with the command. A user's own slice (VMs, devices, browsers of an install that isn't root's) follows the system's ceiling. Without systemd's cgroup v2 driver containers stay outside the slice.
+- **Acceptance:** a memory hog in chats ends in a chat's process being killed while the server, the machine agent and Docker keep running; no running chat is stopped or paused; `--memory` set by hand is kept.
+- **API / events / tools:** `docker.notices` on `GET /machines`; `swbctl machine setup --limits [--memory SIZE]`.
+- **Desktop:** the notice on the machine's row, with the command.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`machine setup --limits`)
+- **Status:** in review
+
+### MACH-011 · Machine pressure
+
+- **Behaviour:** Each online machine's measured pressure: `ok`, `busy` or `high` with the reason, from CPU, load, available memory, the chats' memory against their ceiling and the kernel's pressure figures, sampled every 30 seconds. The row shows busy and high; the usage view the figures. An agent asks for its own machine's with `machine_status` before heavy work. It changes no placement and queues nothing.
+- **Acceptance:** a level change shows without a reload; an older server or machine shows no pressure, and nothing breaks.
+- **API / events / tools:** `pressure` on `GET /machines` and `GET /machines/{id}/usage`; event `machines`; tools `machine_status`, Operator's `list_machines` and `machine_usage`.
+- **Desktop:** Settings → Machines: a chip on the row, and Pressure on ⓘ → Usage.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ☐
 - **Status:** in review
 
 ---

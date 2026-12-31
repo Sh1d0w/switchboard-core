@@ -136,6 +136,11 @@ make status                                # running? which chat containers are 
   or a preset to the allowlist, or switch to **Full internet**. Private, LAN and tailnet
   addresses are always refused.
 
+- **A build or test in a chat ends with "Killed" or exit code 137**: memory ran out and the kernel ended it: the chat passed its own
+  8 GB, or all chats together passed [the ceiling they share](how-to/add-machines.md#the-memory-chats-share). `journalctl -k` on
+  the machine names the group that ran out (`docker-….scope` or `switchboard.slice`). Run fewer workers, fewer
+  heavy chats on that machine, or raise the shared ceiling.
+
 - **The agent is stuck asking to run a command**: The project is in **Ask me first** mode: answer the card in the chat or under **Needs you**
  . Unanswered requests are denied after 30 minutes.
 

@@ -226,7 +226,7 @@ func TestScriptMachineDockerForAgents(t *testing.T) {
 			} else if c.after != "" {
 				setup = "echo " + c.after + " > \"$SB_FAKE/kvm-check\""
 			}
-			h.sb.Switch(t, "serve/swbctl", "#!/bin/sh\ncase \"$1 $2\" in \"machine setup\") echo \"$*\" >> \"$SB_FAKE/kvm-setup.log\"; "+setup+" ;; version*) echo 0.2.0 ;; esac\n")
+			h.sb.Switch(t, "serve/swbctl", "#!/bin/sh\ncase \"$1 $2 $3\" in \"machine setup --limits\") echo \"$*\" >> \"$SB_FAKE/limits.log\"; echo 'error: no cgroup v2' >&2; exit 1 ;; \"machine setup --kvm\") echo \"$*\" >> \"$SB_FAKE/kvm-setup.log\"; "+setup+" ;; version*) echo 0.2.0 ;; esac\n")
 			ev, err := h.joinOverSSH()
 			if err != nil { // (the machine is in the pool whatever becomes of this)
 				t.Fatalf("%v %s\n%s", err, lastErr(ev), h.sb.Logs())
@@ -236,6 +236,9 @@ func TestScriptMachineDockerForAgents(t *testing.T) {
 			}
 			if ran := h.sb.Log("kvm-setup") == "machine setup --kvm --user me\n"; ran != c.ran {
 				t.Errorf("setup --kvm: %q", h.sb.Log("kvm-setup"))
+			}
+			if ran := h.sb.Log("limits"); ran != "machine setup --limits\n" { // (and its failure, above, stops nothing)
+				t.Errorf("setup --limits: %q", ran)
 			}
 			if strings.Contains(h.sb.Log("systemctl"), "restart user@") {
 				t.Error("restarted everything the user runs")
@@ -259,8 +262,8 @@ func TestScriptDockerForAgentsAptLocked(t *testing.T) {
 	h := newMachine(t)
 	h.sb.Switch(t, "kvm-check", "fix no KVM access\n")
 	h.sb.Switch(t, "serve/swbctl", `#!/bin/sh
-case "$1 $2" in
-"machine setup")
+case "$1 $2 $3" in
+"machine setup --kvm")
   echo "$*" >> "$SB_FAKE/kvm-setup.log"
   [ "$(wc -l < "$SB_FAKE/kvm-setup.log")" -gt 1 ] || { echo "error: apt-get update: exit status 100: E: Could not get lock /var/lib/apt/lists/lock" >&2; exit 1; }
   echo ready > "$SB_FAKE/kvm-check" ;;

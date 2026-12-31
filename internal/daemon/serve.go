@@ -25,6 +25,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/api"
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 	"github.com/Sh1d0w/switchboard-core/internal/listen"
 	"github.com/Sh1d0w/switchboard-core/internal/logring"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
@@ -159,8 +160,9 @@ func Serve(args []string) error {
 	go eng.RunAutomations(ctx)
 	go eng.RunOperatorFollow(ctx) // news of the chats Operator gave work to
 	go eng.RunMemoryTidies(ctx)
-	go eng.RunMcpKeepAlive(ctx) // connected tools' sign-ins, renewed weekly
-	// usage samples for placing new chats, while there's a choice of machines
+	go eng.RunMcpKeepAlive(ctx)   // connected tools' sign-ins, renewed weekly
+	go hostlimit.Here().Keep(ctx) // the chats' slice's memory ceiling, and this process out of the OOM killer's way
+	// usage samples, for placing new chats and for each machine's pressure
 	go eng.SampleMachines(ctx)
 	// backups run only once the user turned them on
 	go eng.RunBackups(ctx)

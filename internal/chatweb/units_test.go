@@ -38,9 +38,9 @@ func TestPlanFor(t *testing.T) {
 
 // spikeUnit is the unit that passed every check of the browser spikes (files/
 // bspike-web.service, S1 to S5), as properties: the system unit on systemd 257 must be
-// exactly it, the binds and program aside.
+// exactly it, the binds, program, slice and OOM score aside.
 var spikeUnit = []string{
-	"Type=exec", "KillMode=mixed", "TimeoutStopSec=10", "OOMPolicy=continue",
+	"Type=exec", "KillMode=mixed", "TimeoutStopSec=10", "OOMPolicy=continue", "Slice=switchboard.slice", "OOMScoreAdjust=500",
 	"MemoryMax=2147483648", "MemorySwapMax=0", "CPUQuota=200%", "TasksMax=1024", "IOWeight=50", "LimitCORE=0", "Nice=5",
 	"User=sb-chat", "Group=sb-chat", "NoNewPrivileges=yes", "CapabilityBoundingSet=",
 	"PrivateNetwork=yes", "PrivateTmp=yes", "PrivateIPC=yes", "ProtectSystem=strict", "ProtectHome=yes",
@@ -139,7 +139,7 @@ func TestUnitIsTheSpikes(t *testing.T) {
 	// non-root elsewhere: the chain's unit has the limits only (the launcher builds the walls)
 	chain := sidecar.UnitSpec{MemoryMax: unitMem, CPUQuotaPct: unitCPUPct, AppArmor: AppArmorName, Argv: []string{"/usr/bin/swbctl", "browser", "launch", "/d/s.json"}}
 	head, ps = props(unitArgs(plan{mode: modeChain, apparmor: true}, "sb-web-x", chain))
-	sameSet(t, "chain", ps, []string{"Type=exec", "KillMode=mixed", "TimeoutStopSec=10", "OOMPolicy=continue", "MemoryMax=2147483648",
+	sameSet(t, "chain", ps, []string{"Type=exec", "KillMode=mixed", "TimeoutStopSec=10", "OOMPolicy=continue", "Slice=switchboard.slice", "OOMScoreAdjust=500", "MemoryMax=2147483648",
 		"MemorySwapMax=0", "CPUQuota=200%", "TasksMax=1024", "LimitCORE=0", "AppArmorProfile=switchboard-browser"})
 	if head[0] != "--user" {
 		t.Errorf("the chain's unit is a user unit: %v", head)

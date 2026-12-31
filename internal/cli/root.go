@@ -225,7 +225,9 @@ swbctl machine check                                can this computer reach SB_S
 swbctl machine uninstall [-data DIR] [-run DIR]     remove what Switchboard put here as a machine
                                                        (for a machine whose server is gone)
 sudo swbctl machine setup --kvm [--user U]          what Docker for agents needs here: QEMU, virtiofsd,
-                                                       the vsock module, U in the kvm group`, machineEntry},
+                                                       the vsock module, U in the kvm group
+sudo swbctl machine setup --limits [--memory SIZE]  the most memory all chats here may use together
+                                                       (24G, 75%; left out: what suits this computer)`, machineEntry},
 
 		{"auth", "The server (on its own computer)", `swbctl auth claim [--secret-file F | --secret-stdin] [--name N]   claim a new server (the bootstrap secret)
 swbctl auth pair --code XXXX-XXXX [--name N]                       pair with a code from the server's screen

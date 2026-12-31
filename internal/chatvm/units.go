@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 )
 
 // Units runs the VMs as transient systemd units: a reboot leaves none running, and stopping
@@ -48,11 +50,18 @@ func (u systemdUnits) ctl(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error {
-	args := []string{"--unit=" + name, "--collect", "--quiet",
+// baseArgs are systemd-run's arguments every unit has: its limits, and its place among the
+// chats' work (hostlimit).
+func baseArgs(name string, s UnitSpec) []string {
+	return []string{"--unit=" + name, "--collect", "--quiet",
 		"-p", "Type=exec", "-p", "KillMode=control-group", "-p", "TimeoutStopSec=10",
+		"-p", "Slice=" + hostlimit.Slice, "-p", "OOMScoreAdjust=" + strconv.Itoa(hostlimit.ChatScore),
 		"-p", "MemoryMax=" + strconv.FormatInt(s.MemoryMax, 10), "-p", "MemorySwapMax=0",
 		"-p", fmt.Sprintf("CPUQuota=%d%%", s.CPUQuotaPct), "-p", "TasksMax=" + tasksMax(s), "-p", "LimitCORE=0"}
+}
+
+func (u systemdUnits) Start(ctx context.Context, name string, s UnitSpec) error {
+	args := baseArgs(name, s)
 	if u.user {
 		args = append([]string{"--user"}, args...)
 	} else if s.Engine {
@@ -140,8 +149,8 @@ func tasksMax(s UnitSpec) string {
 // applies its own seccomp profile to the containers).
 func engineArgs(name string, s UnitSpec) []string {
 	args := []string{"-p", "User=" + s.User, "-p", "Group=" + s.Group,
-		"-p", "Slice=system.slice", "-p", "Delegate=yes", "-p", "DelegateSubgroup=" + engineSubgroup,
-		"-p", "PrivatePIDs=yes", "-p", "BindPaths=/sys/fs/cgroup/system.slice/" + name + ".service:/sys/fs/cgroup",
+		"-p", "Delegate=yes", "-p", "DelegateSubgroup=" + engineSubgroup,
+		"-p", "PrivatePIDs=yes", "-p", "BindPaths=/sys/fs/cgroup/" + hostlimit.Slice + "/" + name + ".service:/sys/fs/cgroup",
 		"-p", "PrivateNetwork=yes", "-p", "PrivateTmp=yes", "-p", "PrivateIPC=yes",
 		"-p", "ProtectSystem=strict", "-p", "ProtectHome=yes", "-p", "ProtectKernelModules=yes",
 		// (the host's /run: its sockets, D-Bus's and systemd's among them, which any user may

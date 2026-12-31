@@ -212,6 +212,7 @@ var allTools = []ToolDef{
 	mcpToolsDef, // connected tools (mcp.go)
 	mcpCallDef,
 	adviseTool, // (advisor.go)
+	machineStatusTool,
 	{"ask_user", "Ask the user a question; the answer arrives later as a message (carry on with other work meanwhile). " +
 		"It stays open until it's answered or closed, whatever else the user writes meanwhile: don't ask it again or reworded. " +
 		"With a few clear choices, give them as options: the user picks with a click. If the user answers in a plain message instead, close the question with close_question " +
@@ -346,6 +347,10 @@ func (e *Engine) toolSet(t *store.Thread, everySkill bool) []ToolDef {
 			}
 		case "browser_start", "browser_status", "browser_stop": // a working chat in a project with the browser on (browser.go)
 			if !e.browserFor(t) {
+				continue
+			}
+		case machineStatusTool.Name: // (a chat without a shell starts nothing heavy itself)
+			if e.leanNow(t) {
 				continue
 			}
 		case adviseTool.Name: // a working chat whose project has an advisor (advisor.go)
@@ -998,6 +1003,8 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 	case "advise":
 		return e.advise(ctx, rt, t, raw)
 
+	case machineStatusTool.Name: // (pressure.go)
+		return e.machineStatus(ctx, rt, t)
 	case "device_start", "device_status", "device_stop": // (devices.go)
 		return e.deviceTool(ctx, rt, t, name, raw)
 	case "browser_start", "browser_status", "browser_stop": // (browser.go)

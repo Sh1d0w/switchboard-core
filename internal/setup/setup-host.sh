@@ -993,6 +993,17 @@ if [ -z "$SG" ] && [ "$(id -u)" != 0 ] && command -v sg >/dev/null &&
   SG="$(command -v sg)"
 fi
 
+# chat_limits: all chats' work together gets a memory ceiling below this computer's (as root,
+# without asking for a password just for this; the app shows the command where it's missing)
+chat_limits() {
+  if [ "$(id -u)" != 0 ]; then
+    command -v sudo >/dev/null 2>&1 || return 0
+    [ -n "$SUDO_PASS" ] || sudo -n true 2>/dev/null || return 0
+  fi
+  W="$(as_root "$HOME/.local/bin/swbctl" machine setup --limits 2>&1)" ||
+    echo "The memory ceiling for chats wasn't set: $(printf '%s\n' "$W" | tail -1 | cut -c1-300)"
+}
+
 # ---- the control plane ----
 if [ "$MODE" = server ]; then
   # FLAGS: how the server is reached (tailscale keeps today's flags exactly); SERVE: publish
@@ -1051,6 +1062,7 @@ if [ "$MODE" = server ]; then
     fi
     INSTALLED="$NEW"
   fi
+  chat_limits
   UNIT="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/switchboard.service"
   mkdir -p "$(dirname "$UNIT")"
   RUN="%h/.local/bin/swbctl serve -addr 127.0.0.1:7777 $FLAGS"
@@ -1142,6 +1154,7 @@ if [ "$MODE" = machine ]; then
     4) echo "@need token"; exit 11 ;;
     *) fail agent "The machine installer from $SERVER failed: $(tail -1 "$TMP/sb-machine.log" | cut -c1-300)" ;;
   esac
+  chat_limits
   # (its name there: a computer still in the pool keeps its entry, not one just added)
   NAME="$(head -c 200 "$XDG_RUNTIME_DIR/sbm/online" 2>/dev/null | tr -d '\000-\037')" || NAME=""
   step agent ok "Online${NAME:+ as $NAME}: connected to $SERVER"

@@ -280,6 +280,8 @@ Machines
                                                        (for a machine whose server is gone)
 sudo swbctl machine setup --kvm [--user U]          what Docker for agents needs here: QEMU, virtiofsd,
                                                        the vsock module, U in the kvm group
+sudo swbctl machine setup --limits [--memory SIZE]  the most memory all chats here may use together
+                                                       (24G, 75%; left out: what suits this computer)
 
 The server (on its own computer)
   swbctl serve [-addr 127.0.0.1:7777] [-public-url URL]... [-listen-iface IF]... [-allow-cidr CIDR]...
@@ -1726,6 +1728,7 @@ swbctl machine check
 swbctl machine uninstall [-data DIR] [-run DIR]
 sudo swbctl machine setup --kvm [--user U]
 swbctl machine setup --kvm --check
+sudo swbctl machine setup --limits [--memory SIZE]
 ```
 
 These run on a pool machine, not through the API. The machine's installer writes a user unit,
@@ -1758,6 +1761,11 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
   Docker for agents for a cause it fixes. It changes nothing else, and does nothing on a
   computer without `/dev/kvm`. With `--check` (as the user the machine service runs as) it changes
   nothing and prints one line: `ready`, `fix <why>` (the command above fixes it) or `none <why>`.
+- `machine setup --limits` (as root) sets [the memory all chats here share](../how-to/add-machines.md#the-memory-chats-share),
+  now and at every boot: limits on `switchboard.slice` (`systemctl set-property`), nothing else.
+  `--memory` takes `24G`, `2048M`, `75%` or `auto` (what suits this computer); left out, a ceiling
+  set before is kept, else it's `auto`. A size that leaves the computer under
+  1 GB is refused. It needs systemd with cgroup v2, and can be given together with `--kvm`.
 
 ## Usage
 

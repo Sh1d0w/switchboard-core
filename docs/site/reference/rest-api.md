@@ -1168,6 +1168,17 @@ An expired or reused `state` shows "Link expired".
 
 A **machine** in the list is `{id, name, labels, capacity, state, info, created, last_seen, online, running, removing}`. `state` is `active` or `draining`; `running` counts the chats live there, idle ones too, but not stopped or done ones whose container is still up (the machine's usage counts every chat container); `disk` (absent until there is one) is `{free, total, low}` in bytes from a reading in the last half hour, of the disk its images and chats go on, `low` below 5 GiB free; `info` is what the machine reported (`hostname`, `os`, `arch`, `cpus`, `memory_mb`, `version`, `build`, `tailscale_version` — the Tailscale installed there, empty when there is none or it can't be read). This computer is always in the pool, as `local`: it never says hello, so the server fills its `tailscale_version` in when it answers (reading this computer's own Tailscale); that value is not stored.
 
+`pressure` (absent offline, before the first sample, and from an older server) is how hard the machine is pressed, from its last sample (every 30 s):
+
+```json
+{"level": "busy", "reason": "5.1 of 32.0 GB memory available", "taken": 1798700000000,
+ "cpu_percent": 71.5, "load": 9.2, "cores": 8, "memory_available": 5476083302, "memory_total": 34359738368,
+ "cpu": {"some": 12.4, "full": 0}, "memory": {"some": 3.1, "full": 1.2}, "io": {"some": 3, "full": 0.4},
+ "chats": {"memory": 19327352832, "memory_max": 30064771072}}
+```
+
+`level` is `ok`, `busy` or `high` and `reason` says why, to show as is (`""` when `ok`). `cpu_percent` is smoothed. `cpu`, `memory` and `io` are the kernel's pressure figures: the percent of the last 10 seconds in which some task, or all of them (`full`), stood still for want of it (absent where the kernel has none, and from an older machine). `chats` is the memory all chats' work takes there and [its ceiling](../how-to/add-machines.md#the-memory-chats-share), `0` for none (absent where it can't be read); where an install that isn't root's has two slices, the one nearest to its ceiling. It changes no placement. A `machines` event says when a level changes.
+
 `outdated` (absent while the machine fits) is `{build, arch, self_update, reason, since}`: the machine said hello with another build or runner than the server's, and was refused and told to update itself. `build` is what it runs, `arch` its CPU, `since` the Unix time of the first refused hello. `self_update` is `false` for a machine on another CPU than the server's when the server has no release to download for it (a development build), or the machine runs a newer release than the server (it never goes back on its own): it must be updated by hand. `reason` (absent when there is nothing to say) is why, in a sentence to show; with `self_update` `true` it is why the machine's last try to update failed, or why the server couldn't download that CPU's release (both are tried again every 5 minutes). The next hello that fits clears it.
 
 <!-- source: internal/core/machines.go (MachineOutdated, MachineView) -->
@@ -1182,7 +1193,7 @@ The token is shown this once; the server keeps only its hash. Run the install co
 
 `PATCH /api/v1/machines/{id}` takes any of `{"name", "labels", "capacity", "state", "price", "docker_no_vm", "docker_cache_max"}`. `capacity` is 1 to 256; labels are lower-cased and de-duplicated. Setting `state` back to `active` cancels a pending removal. `docker_no_vm` (bool, off by default) turns on [Docker without a VM](../how-to/docker-for-agents.md#docker-without-a-vm) where the machine has no KVM; turning it off stops the machine's compose engines. `docker_cache_max` is how much the machine's [image cache](../how-to/docker-for-agents.md#the-image-cache) keeps, in bytes: `0` (the default, 20 GiB) or 1 GiB to 64 TiB.
 
-`GET /api/v1/machines/{id}/usage` answers `{taken, hostname, os, kernel, arch, uptime_s, cpu, memory, disks, docker}`. It answers `503` when the machine can't be read now (offline, restarting, out of date, or not Linux).
+`GET /api/v1/machines/{id}/usage` answers `{taken, hostname, os, kernel, arch, uptime_s, cpu, memory, disks, docker, pressure}` (`pressure` as on a machine in the list, read now). It answers `503` when the machine can't be read now (offline, restarting, out of date, or not Linux).
 
 ### A machine's storage
 
