@@ -512,17 +512,24 @@ func (e *Engine) todosIgnored(t *store.Thread, stopReason string) {
 	if len(shown) == 0 {
 		return
 	}
-	last := func(typ string) int64 {
-		if evs, _ := e.st.RecentEvents(t.ID, []string{typ}, 1); len(evs) > 0 {
-			return evs[0].ID
-		}
-		return 0
+	var turn int64
+	if evs, _ := e.st.RecentEvents(t.ID, []string{"run_started"}, 1); len(evs) > 0 {
+		turn = evs[0].ID
 	}
-	if last("todo_update") > last("run_started") {
+	if e.updatedList(t.ID, turn) {
 		_ = e.st.TellTodoFacts(t.ID, shown, todoSeen)
 		return
 	}
 	e.tellTodos(t.ID, func(fact string, _ store.TodoFact) bool { return slices.Contains(shown, fact) })
+}
+
+// updatedList: the chat wrote its list since that event (a tick made for it doesn't count).
+func (e *Engine) updatedList(threadID string, since int64) bool {
+	evs, _ := e.st.RecentEvents(threadID, []string{"todo_update"}, 20)
+	links, _ := e.st.TodoLinks(threadID)
+	return slices.ContainsFunc(evs, func(ev store.Event) bool {
+		return ev.ID > since && !slices.ContainsFunc(links, func(l store.TodoLink) bool { return l.Ticked == ev.ID })
+	})
 }
 
 // sweepTodos looks at every coordinator's list: a tick a merge still owes it, then what it

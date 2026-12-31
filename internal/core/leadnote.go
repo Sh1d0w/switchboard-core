@@ -284,7 +284,7 @@ func (e *Engine) leadTodosLeftOpen(t *store.Thread, stopReason string) {
 	if n, _ := e.st.PendingMail(cur.ID); n > 0 {
 		return // a turn comes anyway (a plain chat's own todo reminder, maybe: one is enough)
 	}
-	if evs, _ := e.st.RecentEvents(cur.ID, []string{"todo_update"}, 1); len(evs) > 0 && evs[len(evs)-1].ID > e.handedOver(cur.ID, note) {
+	if e.updatedList(cur.ID, e.handedOver(cur.ID, note)) {
 		return // it updated the list after it read the note
 	}
 	open := e.openTodoLines(cur)

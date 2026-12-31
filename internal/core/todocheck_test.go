@@ -335,6 +335,26 @@ func TestTodoIgnoredFactReminded(t *testing.T) {
 	d.link("Fix login")
 	turn(d, true)
 	d.quiet("it updated its list after it was shown the fact")
+
+	// a tick made during its turn isn't its own update
+	d = newTodoTree(t)
+	d.list(d.main.ID, "> Fix login", "Write the changelog")
+	d.link("Fix login")
+	d.pr(d.helper.ID, "app", 9, "merged")
+	if _, err := d.e.stateNote(d.thread(t, d.main.ID)); err != nil {
+		t.Fatal(err)
+	}
+	d.e.Emit(d.p.ID, d.main.ID, "run_started", map[string]any{}, false)
+	_ = d.e.st.SetArchived(d.helper.ID, true)
+	if ok, err := d.e.st.SetThreadDone(d.helper.ID, "user"); !ok || err != nil {
+		t.Fatal("mark done", err)
+	}
+	d.e.tickMerged(d.main.ID)
+	if it := d.e.todosOf(d.main); it[0].Status != "completed" {
+		t.Fatalf("not ticked: %+v", it)
+	}
+	d.e.todosIgnored(d.thread(t, d.main.ID), "end_turn")
+	d.woken("a list only the tick changed", "Write the changelog")
 }
 
 // A linked item is ticked once its agent is done with every request merged; never one that
