@@ -266,7 +266,7 @@ A mesh listener is allowed only on an interface that can carry nothing but the m
 
 ## Machines
 
-Any other Linux computer with Docker can run chats for the server:
+Any other Linux computer (x86-64 or arm64) can run chats for the server. Paste the command that **Settings → Machines → Add a machine** shows into its terminal, or set it up over SSH:
 
 ```sh
 swbctl setup machine orion --name orion     # adds it on the server at SB_ADDR, then sets it up over SSH
@@ -309,7 +309,7 @@ The apps pair with a server by its client API level, not by its version.
 
 | | |
 |---|---|
-| **Setting up** | `setup` · `setup server <ssh-target>` · `setup server --here` · `setup machine <ssh-target>` |
+| **Setting up** | `setup` · `setup server <ssh-target>` · `setup server --here` · `setup machine <ssh-target>` · `setup machine --here` |
 | **Chats and agents** | `chat new` · `send` · `chats` · `log` · `watch` · `stop` · `compact` · `clear` · `model` · `effort` · `rm` · `end-consult` · `inbox` · `answer` · `approve` · `deny` |
 | **Projects** | `project create` · `set` · `list` · `show` · `secret` · `build` · `cache-clear` · `rm` · `mcp` |
 | **Models** | `provider add` · `enable` · `list` · `rm` · `models` |
