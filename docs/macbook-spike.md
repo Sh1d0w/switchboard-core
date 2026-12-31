@@ -1,14 +1,14 @@
 # Spike: a MacBook M3 as a Switchboard machine
 
 The checklist for trying an arm64 Linux VM on a MacBook. To add such a machine, follow the user
-guide instead: [Add an arm64 machine](site/how-to/arm-machines.md). What the spike has shown so far
+guide instead: [Run a machine on an Apple Silicon Mac](site/how-to/arm-machines.md). What the spike has shown so far
 (2026-12-29): `hand-install.sh` and chats work on an M3, in Debian 13 under UTM. Not confirmed yet:
 the Lima steps and the lid test.
 
 | File | What it is |
 |---|---|
 | [`lima.yaml`](../scripts/macbook-spike/lima.yaml) | the VM: Debian 13 arm64 on Apple's Virtualization framework, with Lima's default outbound-only network |
-| [`hand-install.sh`](../scripts/macbook-spike/hand-install.sh) | run inside the VM: Docker CE, Tailscale, the arm64 `swbctl`, the machine service |
+| [`hand-install.sh`](../scripts/macbook-spike/hand-install.sh) | the script from before the install command knew arm64; still how a VM joins a server that runs a development build |
 
 The server and its installers stay as they are, and nothing changes on macOS but Lima.
 
@@ -39,10 +39,9 @@ brew install lima
 REF=main
 MEM=8
 BASE=https://raw.githubusercontent.com/Sh1d0w/switchboard-core/$REF/scripts/macbook-spike
-curl -fsSLO "$BASE/lima.yaml" && curl -fsSLO "$BASE/hand-install.sh"
+curl -fsSLO "$BASE/lima.yaml"
 limactl create -y --name=switchboard --memory="$MEM" lima.yaml
 limactl start switchboard
-limactl copy hand-install.sh switchboard:hand-install.sh
 ```
 
 - [ ] `limactl shell switchboard uname -m` says `aarch64`
@@ -51,10 +50,9 @@ limactl copy hand-install.sh switchboard:hand-install.sh
 
 - [ ] In the app: **Settings → Machines → Add a machine**, name `macbook`, label `macbook`, then
       **Install it by hand**. Confirm it on another Owner device or with the bootstrap secret.
-- [ ] Copy the **token** (`sbm_…`, shown once) and keep it until step 4 says **Done**.
-      Leave the command beside it: that installer refuses arm64.
+- [ ] Copy the **token** (`sbm_…`, shown once) and the command beside it.
 
-### 4. Run the hand install
+### 4. Run the install command
 
 Open a shell inside the VM:
 
@@ -62,21 +60,16 @@ Open a shell inside the VM:
 limactl shell switchboard
 ```
 
-Then, in that shell:
-
-```sh
-bash ~/hand-install.sh https://<server>.<tailnet>.ts.net
-```
+Then paste the command there.
 
 - [ ] Paste the token when asked (it isn't shown).
 - [ ] Open the Tailscale link it prints and sign the VM in. If your tailnet uses device approval or
       Tailnet Lock, approve or sign the VM too; the script waits up to 30 minutes for each.
-- [ ] It ends with **Done**, and the machine is online in **Settings → Machines**.
-- [ ] Copy its last lines into the spike's notes: whether `/dev/kvm` is there, and whether
-      Tailscale reaches the server directly or relayed (`via DERP`).
+- [ ] It ends with **It's ready**, and the machine is online in **Settings → Machines**.
+- [ ] Note what it says about Docker for agents, and whether Tailscale reaches the server directly or
+      relayed (`tailscale ping <server>`: `via DERP`).
 
-If it stops, it says why. Run it again once that's fixed: it skips what is done. It saves the token
-only near the end, so an earlier stop means pasting it again.
+If it stops, it says why. Run the same command again once that's fixed: it goes on where it was.
 
 ### 5. Keep other work off it
 

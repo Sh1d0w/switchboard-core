@@ -205,6 +205,7 @@ swbctl setup server <ssh-target> [--network tailscale|headscale|mesh|local] [--l
 swbctl setup server --here [--network local|tailscale|headscale|mesh]   a server on this computer
 swbctl setup machine <ssh-target> [--network tailscale|none] [--server URL] [--name N | --token-stdin]
                        [--plain-ok]                    a machine for the server at SB_ADDR (or --server)
+swbctl setup machine --here [--server URL] [--token-stdin] [--plain-ok]   this computer, for that server
       answers: --yes --sudo-stdin --token-stdin --sign-here --no-open   (a missing one: exit 2, naming it)
       output:  --json [--schema 1] | --plain | --no-input | --no-color   (swbctl setup -h)`, setupEntry},
 

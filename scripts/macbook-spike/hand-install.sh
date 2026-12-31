@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Joins an arm64 Linux computer or VM to a Switchboard server as a machine, by hand
-# (docs/site/how-to/arm-machines.md), since the installers (internal/setup/setup-host.sh,
-# internal/api/assets/install-machine.sh) refuse arm64. It installs to the same places, so removing
+# (docs/site/how-to/arm-machines.md): one that runs a development build (--binary), or is older than
+# scripts/add-machine.sh, which every other server's install command uses. It installs to the same places, so removing
 # the machine in the app uninstalls it too. Run it again to repair it; it follows server updates
 # by itself, except those of a server that runs a development build (--binary).
 #

@@ -248,7 +248,7 @@ Switchboard runs as **user** services (`systemctl --user`), never as root. There
 | Unit | Installed by | Where | Runs |
 |---|---|---|---|
 | `switchboard.service` | `swbctl setup server` (`--here` or over SSH; the desktop app's **On this computer** and **On a server** run it; or by hand on the server, `swbctl setup server --here`) | `$XDG_CONFIG_HOME/systemd/user/` (default `~/.config/systemd/user/`) | `~/.local/bin/swbctl serve -addr 127.0.0.1:7777` plus the network's flags (below) |
-| `switchboard-machine.service` | the machine installer (`/machine/install.sh`) | `$XDG_CONFIG_HOME/systemd/user/` | `~/.local/bin/swbctl machine serve` |
+| `switchboard-machine.service` | the machine installer (`/machine/install.sh`, run by the setup) | `$XDG_CONFIG_HOME/systemd/user/` | `~/.local/bin/swbctl machine serve` |
 
 <!-- source: internal/setup/setup-host.sh, Sh1d0w/switchboard:src/backend.cpp (startLocalThen), Sh1d0w/switchboard:src/hostsetup.cpp, internal/api/assets/install-machine.sh:27-57 -->
 
@@ -272,7 +272,7 @@ The desktop app runs `swbctl setup server <target> --network … --yes --json --
 
 Network arguments are checked before anything runs (an `https://` host for Headscale, an interface name, no shell characters), and a sign-in link is passed on to the app only from `login.tailscale.com` or the Headscale server given. Its last lines report `@result url=<address>` and `@result network=<argument>`.
 
-The script reads `XDG_RUNTIME_DIR` (default `/run/user/<uid>`, so `systemctl --user` works over SSH) and `XDG_CONFIG_HOME`. When stdin isn't a terminal, its first line may carry the sudo password.
+The script reads `XDG_RUNTIME_DIR` (used only when it is this user's own, else `/run/user/<uid>`, so `systemctl --user` works over SSH and after `su`) and `XDG_CONFIG_HOME`. When stdin isn't a terminal, its first line may carry the sudo password.
 
 ```bash
 journalctl --user -u switchboard -f
@@ -297,20 +297,19 @@ systemctl --user edit switchboard
 
 ### A machine (setup-host.sh machine, or install.sh)
 
-`setup-host.sh machine [tailscale|none]` prepares the computer the same way (Tailscale only with `tailscale`, the default; `none` when it's on the server's mesh already; the DNS move wherever Tailscale runs), then runs the control plane's `/machine/install.sh` with `SB_TOKEN` (and `SB_SG`, the path of `sg` when Docker access is new, and `SB_PLAIN_OK=1` when the app passed the server's `plain_ok`) in its environment. Its stdin carries the sudo password, the server's address, the token and `1` or nothing for plain http, one per line. By hand, run the command Settings → Machines → Add a machine shows:
+`setup-host.sh machine [tailscale|none]` prepares the computer the same way (Tailscale only with `tailscale`, the default; `none` when it's on the server's mesh already; the DNS move wherever Tailscale runs), then runs the control plane's `/machine/install.sh` with `SB_TOKEN` (and `SB_SG`, the path of `sg` when Docker access is new, and `SB_PLAIN_OK=1` when the app passed the server's `plain_ok`) in its environment. Its stdin carries the sudo password, the server's address, the token and `1` or nothing for plain http, one per line; without a token the installer uses the one this computer keeps. Then it sets up [Docker for agents](../how-to/docker-for-agents.md) where there is `/dev/kvm` (`setup-host.sh kvm`, as the machine's user, does only that). It restarts the user's own systemd for the new `kvm` group only when nothing else of the user's runs on it, no chat runs and the setup isn't inside it; otherwise it reports `@result docker=restart`.
 
-```bash
-curl -fsSL https://box.your-tailnet.ts.net/machine/install.sh | sh -s -- https://box.your-tailnet.ts.net
-```
+By hand, run the command Settings → Machines → Add a machine shows. It downloads `scripts/add-machine.sh` of the server's release from GitHub, which checks and runs that release's `swbctl setup machine --here`. While it runs, the token is kept in `$XDG_CONFIG_HOME/switchboard-machine/token.setup` (mode `0600`), for a run that has to continue; it goes once the machine has joined. In a script, `SB_TOKEN` carries it.
 
 The installer:
 
 - refuses an address with a newline or a leading `-`, then accepts the server only over `https`, or `http` to loopback or a Tailscale/Headscale address, or, with `SB_PLAIN_OK=1`, `http` to a private or unique-local IP address (a mesh listener), so the token doesn't travel in the clear,
 - for plain `http` to anything but loopback, runs `sbmesh`, the server's interface check in shell: `ip route get <address>` must leave through a WireGuard or tun/tap device (not hardware, a bridge or a bridge port; a plain name, not one of Docker's, Podman's, libvirt's or Kubernetes' interfaces) that has an address other than link-local, no address and no route in any table (`ip -o route show table all`, IPv4 and IPv6) outside the private, CGNAT and unique-local ranges; the route dump must succeed and list the device, every unicast route in it must name its device (an `ip` that hides multipath nexthops, like busybox's, refuses), and no nexthop-object routes may exist; it then downloads with `curl --noproxy '*' --interface 'if!<it>'` (curl 7.24 or newer); otherwise it stops before sending the token. The same `sbmesh` line is in `setup-host.sh` and opens the server's install command,
-- reads the token from `SB_TOKEN`, or asks for it,
-- downloads the server's `swbctl` into `~/.local/bin` (the token goes to `curl` on its stdin, never on a command line),
+- keeps the token of a machine that is set up for this server already (the machine may have rotated it), else reads it from `SB_TOKEN`, or asks for it; exits 4 when the server refuses it and there is no terminal to ask on,
+- downloads the server's `swbctl` for this CPU (`?arch=`) into `~/.local/bin` (the token goes to `curl` on its stdin, never on a command line),
 - writes `SB_SERVER` and `SB_TOKEN` (and `SB_PLAIN_OK=1` when it was used) to `$XDG_CONFIG_HOME/switchboard-machine/env` (mode `0600`),
-- writes `switchboard-machine.service` running `~/.local/bin/swbctl machine serve`, with `EnvironmentFile=` pointing at that file, `Restart=always`, `RestartSec=5` and `RestartPreventExitStatus=3`, so a machine removed from the pool stays stopped.
+- writes `switchboard-machine.service` running `~/.local/bin/swbctl machine serve`, with `EnvironmentFile=` pointing at that file, `Restart=always`, `RestartSec=5` and `RestartPreventExitStatus=3`, so a machine removed from the pool stays stopped,
+- starts it and waits up to 2 minutes for `$XDG_RUNTIME_DIR/sbm/online`, which the machine service writes once the server took it.
 
 To take a machine out for good, remove it in Settings → Machines, then run:
 

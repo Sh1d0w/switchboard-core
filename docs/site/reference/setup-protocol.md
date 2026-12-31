@@ -5,7 +5,7 @@ sidebar_position: 12
 tags: [reference, swbctl, setup, clients]
 ---
 
-`swbctl setup` sets up Switchboard on this computer (`setup server --here`), on another computer over SSH (`setup server <ssh-target>`), or adds a machine to a server (`setup machine <ssh-target>`). People see a terminal UI or plain lines; the apps run it with `--json` and read this protocol. This page is the protocol's contract: every event, every field, the answers on stdin and the exit codes.
+`swbctl setup` sets up Switchboard on this computer (`setup server --here`), on another computer over SSH (`setup server <ssh-target>`), or adds a machine to a server (`setup machine <ssh-target>`, or `--here` for this computer). People see a terminal UI or plain lines; the apps run it with `--json` and read this protocol. This page is the protocol's contract: every event, every field, the answers on stdin and the exit codes.
 
 <!-- source: internal/ui/jsonui/jsonui.go (write, take, answer); internal/setup/engine.go; internal/setup/prompts.go; internal/core/version.go (SetupSchema) -->
 
@@ -47,7 +47,7 @@ The steps the setup will go through, in order, sent once before any step starts.
 | `steps[].title` | string | The title swbctl shows (English): the fallback for an id an app doesn't know. |
 | `steps[].network` | string | Only on the `tailscale` step: the chosen network (`tailscale`, `headscale`, `local`, `none` or `mesh`). |
 
-Step ids, over SSH: `connect`, `copy`, `os`, `git`, `docker`, `docker-access`, `tailscale` (the network, whichever it is), `linger`, `install` (server), `publish` (server), `agent` (machine: joining the server, its id kept from before), `tailscale-autoupdate`. On this computer (`setup server --here` with no network, or `--network local`): `install`, `start`, `check`.
+Step ids, over SSH: `connect`, `copy`, `os`, `git`, `docker`, `docker-access`, `tailscale` (the network, whichever it is), `linger`, `install` (server), `publish` (server), `agent` (machine: joining the server, its id kept from before), `kvm` (machine: Docker for agents; it never fails the setup, and is `skip` with the reason where it isn't ready), `tailscale-autoupdate`. On this computer (`setup server --here` with no network, or `--network local`): `install`, `start`, `check`.
 
 ### step
 

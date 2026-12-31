@@ -22,7 +22,7 @@ The server's computer and each [pool machine](add-machines.md) decide for themse
 machine can run Docker for agents when it has:
 
 - Linux on **x86-64** or **arm64** (a Mac runs one in a VM:
-  [Add an arm64 machine](arm-machines.md#5-docker-for-agents));
+  [Run a machine on an Apple Silicon Mac](arm-machines.md#4-docker-for-agents));
 - hardware virtualisation: `/dev/kvm` (a VPS without nested virtualisation has none), and
   `/dev/vhost-vsock` (`modprobe vhost_vsock`);
 - the packages `qemu-system-x86` and `virtiofsd` (Debian and Ubuntu:
@@ -43,8 +43,9 @@ Each machine says what it can do: **Settings → Machines** shows "Docker (VM)",
 
 ### Machines that can't run it
 
-Where a command fixes the cause (the packages, the vsock module, the `kvm` group), the app
-shows it with its copy button: run it on that computer, then **Check again**.
+Setting up a [pool machine](add-machines.md) installs all this where the hardware allows. Elsewhere (the
+server's computer, a machine set up earlier), and where a command fixes the cause (the packages, the vsock module, the `kvm` group), the app
+shows the command with its copy button: run it on that computer, then **Check again**.
 
 ```sh
 sudo ~/.local/bin/swbctl machine setup --kvm --user <the user Switchboard runs as>
@@ -397,7 +398,7 @@ machine's **Storage → Build cache → Clear** and the hourly tidy-up remove it
 
 | The agent sees | Why, and what to do |
 |---|---|
-| `Docker can't run on <machine>: no KVM: no /dev/kvm …` (and the agent's instructions say Docker is none there) | The machine has no hardware virtualisation (on a Mac's VM: [what it needs](arm-machines.md#5-docker-for-agents)). On x86-64, turn on [Docker without a VM](#docker-without-a-vm) for it, or run the project's chats elsewhere ([labels](add-machines.md)). |
+| `Docker can't run on <machine>: no KVM: no /dev/kvm …` (and the agent's instructions say Docker is none there) | The machine has no hardware virtualisation (on a Mac's VM: [what it needs](arm-machines.md#4-docker-for-agents)). On x86-64, turn on [Docker without a VM](#docker-without-a-vm) for it, or run the project's chats elsewhere ([labels](add-machines.md)). |
 | `exec format error` | The image, or a program in it, is for the other kind of CPU: on an arm64 machine, use an image that has arm64 too, or run the project's chats on an x86-64 one ([labels](add-machines.md)). |
 | `… Docker without a VM can't run either: <why>` | The machine has no KVM, and the compose tier's needs aren't met either (see [Docker without a VM](#docker-without-a-vm)). |
 | `Docker's engine exited while starting (…)` | Docker without a VM: the engine's own words follow. The engine's log is `<data>/vm/chats/<chat>/run/dockerd.log` on that machine. A start that failed isn't tried again for 10 seconds. |
