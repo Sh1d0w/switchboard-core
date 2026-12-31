@@ -1752,7 +1752,7 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
   [Docker for agents](../how-to/docker-for-agents.md#machines-that-cant-run-it): it installs
   QEMU, virtiofsd and the subordinate id tools (apt, dnf or pacman), loads `vhost_vsock` now and
   at every boot (`/etc/modules-load.d/switchboard-vm.conf`), adds `--user` to the `kvm`
-  group (it takes effect once this computer, or the user's own systemd, restarts) and turns on
+  group, gives it `/dev/kvm` and `/dev/vhost-vsock` until the next boot (`setfacl`; the group counts from then on) and turns on
   lingering for it (its own systemd, which runs the VMs, without a login). The apps show it, with this computer's path to swbctl, where a machine can't run
   Docker for agents for a cause it fixes. It changes nothing else, and does nothing on a
   computer without `/dev/kvm`. With `--check` (as the user the machine service runs as) it changes

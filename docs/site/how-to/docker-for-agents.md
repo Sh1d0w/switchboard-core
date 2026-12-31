@@ -53,12 +53,12 @@ sudo ~/.local/bin/swbctl machine setup --kvm --user <the user Switchboard runs a
 
 It installs QEMU, virtiofsd and the subordinate id tools with the system's package manager
 (apt, dnf or pacman), loads `vhost_vsock` now and at every boot, adds the user to the
-`kvm` group and keeps its own systemd running
+`kvm` group, lets it use `/dev/kvm` and `/dev/vhost-vsock` right away (`setfacl`; the group counts
+from the next boot) and keeps its own systemd running
 without a login (`loginctl enable-linger`: the VMs are its user units). It changes nothing
-else. If **Check again** then still says "can't open /dev/kvm", restart the computer, or run
-`sudo systemctl restart user@<its uid>`: restarting Switchboard's service alone doesn't give it the
-new group. A machine
-with no `/dev/kvm` can't be fixed this way: turn on virtualisation in its firmware, or run
+else, and nothing has to restart. A machine
+with no `/dev/kvm` can't be fixed this way: the reason it gives says whether that is the computer's
+firmware or, for a virtual machine, its VM's settings. Change it there, or run
 the project's chats elsewhere, or, on x86-64, turn on
 [Docker without a VM](#docker-without-a-vm) for it.
 
@@ -398,12 +398,12 @@ machine's **Storage → Build cache → Clear** and the hourly tidy-up remove it
 
 | The agent sees | Why, and what to do |
 |---|---|
-| `Docker can't run on <machine>: no KVM: no /dev/kvm …` (and the agent's instructions say Docker is none there) | The machine has no hardware virtualisation (on a Mac's VM: [what it needs](arm-machines.md#4-docker-for-agents)). On x86-64, turn on [Docker without a VM](#docker-without-a-vm) for it, or run the project's chats elsewhere ([labels](add-machines.md)). |
+| `Docker can't run on <machine>: no KVM: no /dev/kvm …` (and the agent's instructions say Docker is none there) | The machine has no hardware virtualisation, or it is off; the reason says where to turn it on (on a Mac's VM: [what it needs](arm-machines.md#4-docker-for-agents)). On x86-64, turn on [Docker without a VM](#docker-without-a-vm) for it, or run the project's chats elsewhere ([labels](add-machines.md)). |
 | `exec format error` | The image, or a program in it, is for the other kind of CPU: on an arm64 machine, use an image that has arm64 too, or run the project's chats on an x86-64 one ([labels](add-machines.md)). |
 | `… Docker without a VM can't run either: <why>` | The machine has no KVM, and the compose tier's needs aren't met either (see [Docker without a VM](#docker-without-a-vm)). |
 | `Docker's engine exited while starting (…)` | Docker without a VM: the engine's own words follow. The engine's log is `<data>/vm/chats/<chat>/run/dockerd.log` on that machine. A start that failed isn't tried again for 10 seconds. |
 | `… qemu isn't installed` / `virtiofsd isn't installed` | Run the [setup command](#machines-that-cant-run-it), then **Check again**. |
-| `… Switchboard's user can't open /dev/kvm` | The same command (it adds that user to the `kvm` group), then restart the computer and **Check again**. |
+| `… Switchboard's user can't open /dev/kvm` | The same command (it lets that user use `/dev/kvm`), then **Check again**. |
 | `… <user>'s own systemd isn't running` | Switchboard runs as your user and its VMs are that user's systemd units: the same command turns on lingering for it (`loginctl enable-linger <user>`), then **Check again**. |
 | `docker: command not found` | The project has Docker for agents off, or the chat's container started before it was turned on: it gets Docker when its container next starts (after it has been idle for 30 minutes), or start a new chat. |
 | `Docker for agents is off for this project …` | The project's Docker for agents was turned off while the chat ran. |

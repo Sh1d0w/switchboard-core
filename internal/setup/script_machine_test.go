@@ -144,33 +144,29 @@ func TestScriptServiceThroughSg(t *testing.T) {
 func TestScriptMachineDockerForAgents(t *testing.T) {
 	const missing = "fix no KVM access"
 	for _, c := range []struct {
-		name          string
-		check, after  string // what the check says, and once the user's systemd started anew
-		setupFails    bool
-		units         string // the user's other services
-		noSudo        bool   // (sudo would need a password, and the setup has none)
-		want, result  string
-		ran, restarts bool
+		name         string
+		check, after string // what the check says, and once the setup of KVM ran
+		setupFails   bool
+		want, result string
+		next         string // the closing words' extra step
+		ran          bool
 	}{
-		{name: "no KVM", check: "none no KVM: no /dev/kvm", want: "skip Not here: no KVM: no /dev/kvm", result: "none"},
+		{name: "no KVM", check: "none no KVM: no /dev/kvm (x)", want: "skip Not here: no KVM: no /dev/kvm (x)", result: "none", next: "without Docker for agents: no KVM: no /dev/kvm (x). Once"},
 		{name: "there already", check: "ready", want: "ok Ready", result: "ready"},
-		{name: "installed, its services started anew", check: missing, after: "ready", units: "switchboard-machine.service loaded active running x\ndbus.service loaded active running x\n", want: "ok Ready", result: "ready", ran: true, restarts: true},
-		{name: "another service of the user's runs", check: missing, after: "ready", units: "syncthing.service loaded active running x\n", want: "skip Installed: restart this computer to finish", result: "restart", ran: true},
-		{name: "still not ready after that", check: missing, want: "skip Installed: restart this computer to finish", result: "restart", ran: true, restarts: true},
-		{name: "it can't be installed", check: missing, setupFails: true, want: "skip Not ready: no package virtiofsd. To try again: sudo ", result: "none", ran: true},
+		{name: "installed", check: missing, after: "ready", want: "ok Ready", result: "ready", ran: true},
+		{name: "installed, but only the group helps", check: missing, want: "skip Installed, and it counts once this computer restarts (no KVM access)", result: "restart", next: "Restart that computer", ran: true},
+		{name: "it can't be installed", check: missing, setupFails: true, want: "skip Not ready: no package virtiofsd", result: "none", next: "without Docker for agents: no package virtiofsd. Once", ran: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			h := newMachine(t)
 			h.sb.Switch(t, "kvm-check", c.check+"\n")
-			if c.after != "" {
-				h.sb.Switch(t, "kvm-after", c.after+"\n")
-			}
-			h.sb.Switch(t, "user-units", c.units)
-			fail := ""
+			setup := ""
 			if c.setupFails {
-				fail = "echo 'error: no package virtiofsd' >&2; exit 1"
+				setup = "echo 'error: no package virtiofsd' >&2; exit 1"
+			} else if c.after != "" {
+				setup = "echo " + c.after + " > \"$SB_FAKE/kvm-check\""
 			}
-			h.sb.Switch(t, "serve/swbctl", "#!/bin/sh\ncase \"$1 $2\" in \"machine setup\") echo \"$*\" >> \"$SB_FAKE/kvm-setup.log\"; "+fail+" ;; version*) echo 0.2.0 ;; esac\n")
+			h.sb.Switch(t, "serve/swbctl", "#!/bin/sh\ncase \"$1 $2\" in \"machine setup\") echo \"$*\" >> \"$SB_FAKE/kvm-setup.log\"; "+setup+" ;; version*) echo 0.2.0 ;; esac\n")
 			ev, err := h.joinOverSSH()
 			if err != nil { // (the machine is in the pool whatever becomes of this)
 				t.Fatalf("%v %s\n%s", err, lastErr(ev), h.sb.Logs())
@@ -181,16 +177,16 @@ func TestScriptMachineDockerForAgents(t *testing.T) {
 			if ran := h.sb.Log("kvm-setup") == "machine setup --kvm --user me\n"; ran != c.ran {
 				t.Errorf("setup --kvm: %q", h.sb.Log("kvm-setup"))
 			}
-			if got := strings.Contains(h.sb.Log("systemctl"), "restart user@"); got != c.restarts {
-				t.Errorf("restarted the user's systemd: %v", got)
+			if strings.Contains(h.sb.Log("systemctl"), "restart user@") {
+				t.Error("restarted everything the user runs")
 			}
 			for _, e := range ev {
 				if e.Type == ui.EventResult {
 					if got := e.Result.Values["docker"]; got != c.result {
 						t.Errorf("docker=%q, want %q", got, c.result)
 					}
-					if asks := len(e.Result.Next) > 1; asks != (c.result == "restart") {
-						t.Errorf("next: %+v", e.Result.Next)
+					if n := e.Result.Next; (len(n) > 1) != (c.next != "") || !strings.Contains(n[len(n)-1].Title, c.next) {
+						t.Errorf("next: %+v", n)
 					}
 				}
 			}

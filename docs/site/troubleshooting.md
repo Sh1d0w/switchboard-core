@@ -309,8 +309,9 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 - **`<server> didn't take this machine within 2 minutes`**: the service runs but isn't in the pool. The message ends
   with the last line of its log; more with `journalctl --user -u switchboard-machine`.
 
-- **Docker for agents: `Installed: restart this computer to finish`**: your user's new `kvm` group counts from the next start of
-  its services, and something else of yours runs on them (a desktop, a chat, a service), so the setup didn't restart them.
+- **Docker for agents: `Not here: no KVM: no /dev/kvm (…)`** at the end of the setup: the machine is in the pool, and only
+  Docker inside its chats is missing. In the brackets is what to change: a setting of the VM on the computer it runs on, or
+  of the computer's firmware. Run the setup again after that.
 
 - **A machine doesn't finish its update**: when it couldn't put the server's version in place (its folder isn't writable,
   the signature doesn't check out), it tries again every 5 minutes, and Settings → Machines says why from

@@ -284,9 +284,8 @@ if [ "$1" = -S ]; then
 fi
 exec "$@"
 `,
-	// systemctl: the machine's service comes online unless SB_FAKE/offline; restarting the user's
-	// systemd makes SB_FAKE/kvm-after what the KVM check answers; SB_FAKE/no-user-systemd: it
-	// doesn't answer until it is started; everything succeeds, except is-active and is-enabled, which say yes only for
+	// systemctl: the machine's service comes online unless SB_FAKE/offline; SB_FAKE/no-user-systemd: the
+	// user's systemd doesn't answer until it is started; everything succeeds, except is-active and is-enabled, which say yes only for
 	// a unit switched on (Switch "unit-switchboardd": an older server set up here)
 	"systemctl": `#!/bin/sh
 printf '%s\n' "$*" >> "$SB_FAKE/systemctl.log"
@@ -295,12 +294,10 @@ case " $* " in *" is-active "*|*" is-enabled "*)
   [ -f "$SB_FAKE/unit-${last%.service}" ] && exit 0
   exit 3 ;;
 esac
-case "$*" in "--user start switchboard-machine"|"restart user@"*)
-  [ -f "$SB_FAKE/offline" ] || { mkdir -p "$XDG_RUNTIME_DIR/sbm" && : > "$XDG_RUNTIME_DIR/sbm/online"; }
-  [ "$2" = start ] || [ ! -f "$SB_FAKE/kvm-after" ] || cp "$SB_FAKE/kvm-after" "$SB_FAKE/kvm-check" ;;
+case "$*" in "--user start switchboard-machine")
+  [ -f "$SB_FAKE/offline" ] || { mkdir -p "$XDG_RUNTIME_DIR/sbm" && : > "$XDG_RUNTIME_DIR/sbm/online"; } ;;
 "--user show-environment") [ ! -f "$SB_FAKE/no-user-systemd" ] || { echo "Failed to connect to user scope bus via local transport: Operation not permitted" >&2; exit 1; } ;;
 "start user@"*) rm -f "$SB_FAKE/no-user-systemd" ;;
-"--user list-units "*) cat "$SB_FAKE/user-units" 2>/dev/null ;;
 esac
 exit 0
 `,

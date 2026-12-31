@@ -1077,8 +1077,12 @@ func (e *Engine) nextSteps() []ui.NextStep {
 		if o.Here { // (that command is for a paired computer)
 			n[0].Command = ""
 		}
-		if e.result["docker"] == "restart" {
+		switch e.result["docker"] {
+		case "restart":
 			n = append(n, ui.NextStep{Title: "Restart that computer when you can, to finish Docker for agents", Command: "sudo systemctl reboot"})
+		case "none": // (the step's own line may be cut to the screen's width)
+			_, why, _ := strings.Cut(e.texts["kvm"], ": ")
+			n = append(n, ui.NextStep{Title: "Chats run there, but without Docker for agents: " + why + ". Once that is changed, run this setup again"})
 		}
 		return n
 	}

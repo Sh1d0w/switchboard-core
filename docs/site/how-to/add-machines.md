@@ -166,8 +166,9 @@ with `ssh`. **With the install command** you paste one line into the computer's 
 3. Answer what it asks: the token, your `sudo` password if you have one, and Tailscale's sign-in
    link. If your tailnet uses device approval or Tailnet Lock, approve or sign the computer too: it
    waits up to 30 minutes for each.
-4. It ends with **It's ready** once the machine is online. In some cases it asks you to restart the
-   computer when you can, which finishes [Docker for agents](docker-for-agents.md).
+4. It ends with **It's ready** once the machine is online, with [Docker for agents](docker-for-agents.md)
+   working where the hardware allows. Nothing is left to do or to restart. Where Docker for agents can't
+   run, it says why and where to change that.
 
 **Run the same command again** whenever it stopped, and to repair a machine. What is done is skipped,
 the token isn't asked for again, and a machine that is already in the pool keeps its own. If the

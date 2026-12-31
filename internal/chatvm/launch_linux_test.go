@@ -30,17 +30,25 @@ func TestQEMUArgsPerCPU(t *testing.T) {
 
 func TestKVMProbePerCPU(t *testing.T) {
 	for _, arch := range []string{"amd64", "arm64"} {
-		if c, ok := kvmProbe(arch, true); !ok {
+		if c, ok := kvmProbe(arch, true, false); !ok {
 			t.Errorf("%s with KVM: %+v", arch, c)
 		}
 	}
-	if c, ok := kvmProbe("amd64", false); ok || !c.noKVM {
+	if c, ok := kvmProbe("amd64", false, false); ok || !c.noKVM {
 		t.Errorf("amd64 without KVM isn't offered Docker without a VM: %+v", c)
 	}
-	if c, ok := kvmProbe("arm64", false); ok || c.noKVM || !strings.Contains(c.Reason, "/dev/kvm") || !strings.Contains(c.Reason, "M3 or later") {
+	if c, ok := kvmProbe("arm64", false, true); ok || c.noKVM || !strings.Contains(c.Reason, "/dev/kvm") || !strings.Contains(c.Reason, "M3 or later") {
 		t.Errorf("arm64 without KVM: %+v", c)
 	}
-	if c, ok := kvmProbe("riscv64", true); ok || c.noKVM || !strings.Contains(c.Reason, "x86-64 or arm64") {
+	for _, c := range []struct {
+		vm   bool
+		want string
+	}{{true, "a setting of the VM"}, {false, "firmware settings"}} {
+		if p, _ := kvmProbe("amd64", false, c.vm); !strings.Contains(p.Reason, c.want) {
+			t.Errorf("vm %v: %s", c.vm, p.Reason)
+		}
+	}
+	if c, ok := kvmProbe("riscv64", true, false); ok || c.noKVM || !strings.Contains(c.Reason, "x86-64 or arm64") {
 		t.Errorf("riscv64: %+v", c)
 	}
 }
@@ -51,7 +59,7 @@ func TestVMPackagesPerCPU(t *testing.T) {
 		{"dnf", "amd64", "qemu-system-x86-core"}, {"dnf", "arm64", "qemu-system-aarch64-core"},
 		{"pacman", "amd64", "qemu-base"}, {"pacman", "arm64", "qemu-system-aarch64"},
 	} {
-		if p := vmPackages(c.pm, c.arch); len(p) != 3 || p[0] != c.qemu || p[1] != "virtiofsd" {
+		if p := vmPackages(c.pm, c.arch); len(p) != 4 || p[0] != c.qemu || p[1] != "virtiofsd" {
 			t.Errorf("%s on %s: %v", c.pm, c.arch, p)
 		}
 	}

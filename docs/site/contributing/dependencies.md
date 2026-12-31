@@ -122,7 +122,7 @@ RootlessKit was approved by the user for the compose tier (2026-12-12), from Doc
 release of the same version as the daemon rather than a separate project's.
 
 The machine's own packages, which Switchboard never installs silently: QEMU (`qemu-system-x86`;
-`qemu-system-arm` on arm64) and virtiofsd for VMs, installed by `swbctl machine setup --kvm` when
+`qemu-system-arm` on arm64) , virtiofsd and `setfacl` (acl) for VMs, installed by `swbctl machine setup --kvm` when
 its owner runs it; the
 subordinate id tools (`uidmap`: `newuidmap`, `newgidmap`) for a root install's VMs and for the
 compose tier, which also uses the machine's `ip`, `iptables` and `unshare` (its probe).

@@ -408,20 +408,6 @@ vm_check() {
   # (a swbctl from before --check)
   if [ -e "$DEVKVM" ]; then VC="fix this swbctl can't check it"; else VC="none no KVM: no /dev/kvm"; fi
 }
-# own_services_idle: nothing but the machine's service would notice the user's systemd restart
-own_services_idle() {
-  ! grep -q "/user@$(id -u)\.service/" /proc/self/cgroup 2>/dev/null || return 1 # (this setup itself)
-  for s in $(loginctl list-sessions --no-legend 2>/dev/null | awk -v u="$(id -u)" '$2 == u {print $1}'); do
-    case "$(loginctl show-session "$s" -p Type 2>/dev/null)" in *=x11|*=wayland|*=mir) return 1 ;; esac
-  done
-  C="$(dk ps -q --filter label=switchboard.thread 2>/dev/null)" && [ -z "$C" ] || return 1
-  R="$(systemctl --user list-units --type=service --state=running,activating --plain --no-legend 2>/dev/null)" || return 1
-  ! printf '%s\n' "$R" | awk 'NF {print $1}' | grep -Evq '^(switchboard-machine|dbus|dbus-broker|gpg-agent|ssh-agent|pipewire|pipewire-pulse|wireplumber)\.service$'
-}
-online() { # once the machine's service started anew: the server took it again
-  n=0
-  until [ -e "$XDG_RUNTIME_DIR/sbm/online" ]; do n=$((n + 1)); [ "$n" -le 120 ] || return 1; sleep 1; done
-}
 # docker_for_agents never fails the setup: the machine is in the pool without it
 docker_for_agents() {
   step kvm run "Docker for agents"
@@ -432,25 +418,22 @@ docker_for_agents() {
   esac
   AGAIN="sudo $SBCTL machine setup --kvm"
   [ "$(id -u)" = 0 ] || AGAIN="$AGAIN --user $ME"
-  if [ "$(id -u)" != 0 ] && [ -z "$SUDO_PASS" ] && ! sudo -n true 2>/dev/null; then
-    step kvm skip "Not ready (${VC#fix }). Run on this computer: $AGAIN"; echo "@result docker=none"; return
+  # (the whole setup asks for the password; `kvm` alone has nobody to ask)
+  if [ "$MODE" = kvm ] && [ "$(id -u)" != 0 ] && [ -z "$SUDO_PASS" ] && ! sudo -n true 2>/dev/null; then
+    step kvm skip "Not ready (${VC#fix }). Run on that computer: $AGAIN"; echo "@result docker=none"; return
   fi
+  as_root true
   step kvm run "Installing what Docker for agents needs"
   apt_ready
   if [ "$(id -u)" = 0 ]; then set -- ; else set -- --user "$ME"; fi
   if ! as_root env APT_CONFIG="$TMP/apt.conf" "$SBCTL" machine setup --kvm "$@" >"$TMP/kvm.log" 2>&1; then
-    step kvm skip "Not ready: $(tail -1 "$TMP/kvm.log" | sed 's/^error: //' | cut -c1-300). To try again: $AGAIN"
-    echo "@result docker=none"; return
+    step kvm skip "Not ready: $(tail -1 "$TMP/kvm.log" | sed 's/^error: //' | cut -c1-300)"; echo "@result docker=none"; return
   fi
   vm_check
-  # (its services get the kvm group only when the user's systemd starts anew)
-  if [ "$VC" != ready ] && [ "$(id -u)" != 0 ] && own_services_idle; then
-    step kvm run "Restarting $ME's services, so they may use KVM"
-    rm -f "$XDG_RUNTIME_DIR/sbm/online"
-    if as_root systemctl restart "user@$(id -u).service" >/dev/null 2>&1 && user_systemd && online; then vm_check; fi
-  fi
-  if [ "$VC" = ready ]; then step kvm ok "Ready"; echo "@result docker=ready"
-  else step kvm skip "Installed: restart this computer to finish"; echo "@result docker=restart"; fi
+  case "$VC" in
+    ready) step kvm ok "Ready"; echo "@result docker=ready" ;;
+    *) step kvm skip "Installed, and it counts once this computer restarts (${VC#* })"; echo "@result docker=restart" ;;
+  esac
 }
 
 # ---- this computer ----

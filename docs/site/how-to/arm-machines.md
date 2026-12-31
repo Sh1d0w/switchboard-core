@@ -61,7 +61,7 @@ Don't turn on Rosetta or other x86 emulation in the VM: Switchboard doesn't use 
    window can't.
 
 Set a root password after all? Then your user can't use `sudo` yet: run
-`su -c "/usr/sbin/usermod -aG sudo $USER"` and restart the VM.
+`su -c "/usr/sbin/usermod -aG sudo $USER"` and sign in again.
 
 ### With Lima
 

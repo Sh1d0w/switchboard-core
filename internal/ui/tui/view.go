@@ -774,7 +774,7 @@ func (m *model) resultPage() []string {
 	if len(m.result.Next) > 0 {
 		lines = append(lines, margin+m.st.bold.Render("Next steps"))
 		for _, n := range m.result.Next {
-			lines = append(lines, margin+"  "+m.st.option.Render(n.Title))
+			lines = append(lines, indent(m.wrap(n.Title, m.inner()-2, m.st.option), margin+"  ")...)
 			if n.Command != "" {
 				lines = append(lines, m.command(n.Command, m.inner()-2, margin+"  ")...)
 			}

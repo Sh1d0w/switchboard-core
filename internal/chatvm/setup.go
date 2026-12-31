@@ -32,22 +32,22 @@ func SetupCommand() string {
 }
 
 // vmPackages are the packages the VMs need on a CPU, for a package manager (approved: QEMU,
-// virtiofsd, the subordinate id tools).
+// virtiofsd, the subordinate id tools), and setfacl.
 func vmPackages(pm, arch string) []string {
 	arm := arch == "arm64"
 	switch {
 	case pm == "apt-get" && arm:
-		return []string{"qemu-system-arm", "virtiofsd", "uidmap"}
+		return []string{"qemu-system-arm", "virtiofsd", "uidmap", "acl"}
 	case pm == "apt-get":
-		return []string{"qemu-system-x86", "virtiofsd", "uidmap"}
+		return []string{"qemu-system-x86", "virtiofsd", "uidmap", "acl"}
 	case pm == "dnf" && arm:
-		return []string{"qemu-system-aarch64-core", "virtiofsd", "shadow-utils"}
+		return []string{"qemu-system-aarch64-core", "virtiofsd", "shadow-utils", "acl"}
 	case pm == "dnf":
-		return []string{"qemu-system-x86-core", "virtiofsd", "shadow-utils"}
+		return []string{"qemu-system-x86-core", "virtiofsd", "shadow-utils", "acl"}
 	case pm == "pacman" && arm:
-		return []string{"qemu-system-aarch64", "virtiofsd", "shadow"}
+		return []string{"qemu-system-aarch64", "virtiofsd", "shadow", "acl"}
 	}
-	return []string{"qemu-base", "virtiofsd", "shadow"}
+	return []string{"qemu-base", "virtiofsd", "shadow", "acl"}
 }
 
 // qemuProgram is the QEMU that runs a CPU's VMs.
@@ -60,17 +60,16 @@ func qemuProgram(arch string) string {
 
 // SetupKVM is `swbctl machine setup --kvm [--user U]`, as root: the VM packages, the
 // vhost_vsock module (now and at boot), and the service's user in the kvm group, with its own
-// systemd running without a login (lingering: the VMs are its user units). Each step
+// systemd running without a login (lingering: the VMs are its user units). The user's systemd
+// keeps the groups it started with, so the user gets the devices by name too, until the next
+// boot: nothing has to restart. Each step
 // says what it did on out.
 func SetupKVM(out io.Writer, serviceUser string) error {
 	if os.Geteuid() != 0 {
 		return errors.New("run it as root (sudo)")
 	}
 	if _, err := os.Stat("/dev/kvm"); err != nil {
-		if runtime.GOARCH == "arm64" {
-			return errors.New("this computer has no /dev/kvm (" + noKVMArm + "); nothing to set up")
-		}
-		return errors.New("this computer has no /dev/kvm: turn on virtualisation in its firmware (a VPS rarely has it); nothing to set up")
+		return errors.New("no /dev/kvm (" + whyNoKVM(runtime.GOARCH, inVM()) + "); nothing to set up")
 	}
 	installed := false
 	for _, pm := range []string{"apt-get", "dnf", "pacman"} {
@@ -119,8 +118,11 @@ func SetupKVM(out io.Writer, serviceUser string) error {
 				return fmt.Errorf("usermod -aG %s %s: %v: %s", g, serviceUser, err, lastLines(b))
 			}
 		}
-		// (its services get their groups from its own systemd, which keeps those it started with)
-		fmt.Fprintf(out, "added %s to the kvm group: if Switchboard still can't open /dev/kvm, restart this computer, or run: sudo systemctl restart user@%s (it restarts everything %s's own systemd runs)\n", serviceUser, su.Uid, serviceUser)
+		if b, err := exec.Command("setfacl", "-m", "u:"+su.Uid+":rw", "/dev/kvm", "/dev/vhost-vsock").CombinedOutput(); err != nil {
+			fmt.Fprintf(out, "added %s to the kvm group, which counts once this computer restarts (setfacl: %v: %s)\n", serviceUser, err, lastLines(b))
+		} else {
+			fmt.Fprintf(out, "added %s to the kvm group, and let it use /dev/kvm from now on\n", serviceUser)
+		}
 		if b, err := exec.Command("loginctl", "enable-linger", serviceUser).CombinedOutput(); err != nil {
 			return fmt.Errorf("loginctl enable-linger %s: %v: %s", serviceUser, err, lastLines(b))
 		}
