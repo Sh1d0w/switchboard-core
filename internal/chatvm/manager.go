@@ -124,6 +124,8 @@ type Config struct {
 	Hide []string
 	// Dial reaches a guest's agent (nil: over vsock; tests give their fake guests')
 	Dial func(ctx context.Context, cid, port uint32) (net.Conn, error)
+	// Memory measures a control group (nil: really).
+	Memory func(cgroup string) int64
 }
 
 // Status is one chat's VM as the resource lists show it.
@@ -1617,7 +1619,11 @@ func (m *Manager) statusOf(v *vm) Status {
 	}
 	if v.state == Running || v.state == Starting || v.state == Stopping {
 		s.MemLimit = int64(m.cfg.MemMB) << 20
-		s.MemUsed = cgroupMemory(v.cgroup)
+		memory := m.cfg.Memory
+		if memory == nil {
+			memory = cgroupMemory
+		}
+		s.MemUsed = memory(v.cgroup)
 		switch {
 		case v.state != Running || v.conns != 0:
 		case v.statsAt.IsZero(): // (its containers not read yet, just started or adopted: which rule is unknown)
@@ -1698,6 +1704,31 @@ func (m *Manager) State(thread string) (string, bool) {
 		return "", false
 	}
 	return v.state, true
+}
+
+// usesImage: a VM in this state counts as a user of the machine's image (one that's stopping
+// doesn't any more).
+func usesImage(state string) bool { return state == Running || state == Starting }
+
+// UsersOf counts the image's users in a list already made; Users, without making one.
+func UsersOf(l []Status) (n int) {
+	for _, s := range l {
+		if usesImage(s.State) {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Manager) Users() (n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, v := range m.vms {
+		if usesImage(v.state) {
+			n++
+		}
+	}
+	return n
 }
 
 func (m *Manager) changed(v *vm) {

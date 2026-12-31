@@ -490,7 +490,7 @@ func (e *Engine) sharedOf(machineID string) []SharedItem {
 		out = append(out, DeviceShared(e.devs, store.LocalMachine, e.localMachineName())...)
 	}
 	if (machineID == "" || machineID == store.LocalMachine) && e.webs != nil {
-		out = append(out, BrowserShared(e.webs, store.LocalMachine, e.localMachineName())...)
+		out = append(out, BrowserShared(e.webs, e.webs.Users(), store.LocalMachine, e.localMachineName())...)
 	}
 	e.res.mu.Lock()
 	for mid, mr := range e.res.m {
@@ -514,20 +514,14 @@ var _ chatvm.UpstreamDialer = (*egressProxy)(nil) // (the registry cache's fetch
 
 // localShared is this server's VM image and registry cache, as shared items.
 func (e *Engine) localShared() []SharedItem {
-	return VMShared(e.vms, store.LocalMachine, e.localMachineName())
+	return VMShared(e.vms, e.vms.Users(), store.LocalMachine, e.localMachineName())
 }
 
 // VMShared is a manager's machine-wide items: its VM image (none while not built nor
-// building) and its registry cache (none while empty).
-func VMShared(m *chatvm.Manager, machineID, machineName string) []SharedItem {
-	var running int
-	for _, s := range m.List() {
-		if s.State == ResRunning || s.State == ResStarting {
-			running++
-		}
-	}
+// building) and its registry cache (none while empty). users: the chats using them now.
+func VMShared(m *chatvm.Manager, users int, machineID, machineName string) []SharedItem {
 	out := []SharedItem{}
-	it := SharedItem{ID: "docker-image", Kind: "docker-image", MachineID: machineID, Machine: machineName, UsedBy: running}
+	it := SharedItem{ID: "docker-image", Kind: "docker-image", MachineID: machineID, Machine: machineName, UsedBy: users}
 	switch p := m.Preparing(); {
 	case p != nil:
 		it.State, it.Progress = "preparing", &ResProgress{Step: "image", Text: p.Text, Done: p.Done, Unit: "steps"}
@@ -542,7 +536,7 @@ func VMShared(m *chatvm.Manager, machineID, machineName string) []SharedItem {
 		}
 	}
 	if n := m.CacheSize(); n > 0 {
-		out = append(out, SharedItem{ID: "docker-cache", Kind: "docker-cache", MachineID: machineID, Machine: machineName, State: "ready", Disk: n, UsedBy: running})
+		out = append(out, SharedItem{ID: "docker-cache", Kind: "docker-cache", MachineID: machineID, Machine: machineName, State: "ready", Disk: n, UsedBy: users})
 	}
 	if len(out) == 0 {
 		return nil
@@ -608,8 +602,8 @@ func (e *Engine) ResourceSummary(thread string) []store.ResourceSummary {
 			}
 		}
 		if kind == KindBrowser && e.webs != nil {
-			if s, ok := e.webs.Get(thread); ok && s.State != ResStopped {
-				out = append(out, store.ResourceSummary{Kind: kind, State: s.State})
+			if st, ok := e.webs.State(thread); ok && st != ResStopped {
+				out = append(out, store.ResourceSummary{Kind: kind, State: st})
 				continue
 			}
 		}

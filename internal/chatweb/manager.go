@@ -86,6 +86,9 @@ type Config struct {
 	Build func(ctx context.Context, spec BuildSpec, progress func(line string)) error
 	// Facts says how this machine is (nil: it is read, capability.go).
 	Facts func() hostFacts
+	// Size and Memory measure a folder beneath a chat's and a control group (nil: really).
+	Size   func(root, rel string) int64
+	Memory func(cgroup string) int64
 }
 
 // Units runs the browsers' units.
@@ -502,7 +505,11 @@ func (m *Manager) lastState(t string) launchState {
 // diskOwn is what a chat's profile and shared folder take (the cap's measure), walked
 // without following any link: both folders are the unit's to write.
 func (m *Manager) diskOwn(t string) int64 {
-	return sidecar.SizeBeneath(m.chatDir(t), "profile") + sidecar.SizeBeneath(m.chatDir(t), "share")
+	size := m.cfg.Size
+	if size == nil {
+		size = func(root, rel string) int64 { return sidecar.SizeBeneath(root, rel) }
+	}
+	return size(m.chatDir(t), "profile") + size(m.chatDir(t), "share")
 }
 
 func (m *Manager) tick(ctx context.Context) {
@@ -642,7 +649,11 @@ func (m *Manager) statusOf(d *browser) Status {
 		s.IdleAt = d.used.Add(m.cfg.IdleAfter)
 		s.MemLimit = cmp.Or(d.memCap, unitMem)
 		if d.cgroup != "" {
-			s.MemUsed = sidecar.CgroupMemory(d.cgroup)
+			memory := m.cfg.Memory
+			if memory == nil {
+				memory = sidecar.CgroupMemory
+			}
+			s.MemUsed = memory(d.cgroup)
 		}
 	}
 	if d.state == Stopped || d.state == Failed {
@@ -685,6 +696,42 @@ func (m *Manager) Get(thread string) (Status, bool) {
 	m.mu.Unlock()
 	s.DiskOwn = m.diskOwn(thread)
 	return s, true
+}
+
+// State is the state of a chat's browser, without measuring its disk or memory (for the chat
+// rows, asked for each).
+func (m *Manager) State(thread string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if d := m.webs[thread]; d != nil {
+		return d.state, true
+	}
+	return "", false
+}
+
+// usesRoot: a browser in this state counts as a user of the machine's root (one that's
+// stopping doesn't any more).
+func usesRoot(state string) bool { return state == Running || state == Starting }
+
+// UsersOf counts the root's users in a list already made; Users, without making one.
+func UsersOf(l []Status) (n int) {
+	for _, s := range l {
+		if usesRoot(s.State) {
+			n++
+		}
+	}
+	return n
+}
+
+func (m *Manager) Users() (n int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, d := range m.webs {
+		if usesRoot(d.state) {
+			n++
+		}
+	}
+	return n
 }
 
 // Running is the chats whose browser runs (or starts).

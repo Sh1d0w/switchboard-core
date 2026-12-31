@@ -12,12 +12,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/chatdev"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm/chatvmtest"
+	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -622,6 +624,46 @@ func TestResourceSummaryCheap(t *testing.T) {
 	}
 	if s := e.ResourceSummary("nochat"); s != nil {
 		t.Fatalf("no chat: %+v", s)
+	}
+}
+
+// A browser's row, thread event and use of the root measure neither its disk nor its memory,
+// in any state; the detailed list does, once per browser, and both agree on what counts.
+func TestBrowserSummaryReadsNothing(t *testing.T) {
+	e := newTestEngine(t)
+	var sizes, mems atomic.Int64
+	f := fakeWebsWith(t, e, false, func(c *chatweb.Config) {
+		c.Size = func(string, string) int64 { sizes.Add(1); return 4096 }
+		c.Memory = func(string) int64 { mems.Add(1); return 1 << 20 }
+	})
+	f.Group = "/a/group"
+	th := webChat(t, e)
+	if _, err := webTool(t, e, th, "browser_start", `{}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		state  string
+		listed bool
+		users  int
+	}{{ResStarting, true, 1}, {ResRunning, true, 1}, {ResStopping, true, 0}, {ResFailed, true, 0}, {ResStopped, false, 0}} {
+		e.webs.SetStateForTests(th.ID, c.state)
+		sizes.Store(0)
+		mems.Store(0)
+		s := e.ResourceSummary(th.ID)
+		if c.listed != (len(s) == 1) || c.listed && (s[0].Kind != KindBrowser || s[0].State != c.state) {
+			t.Errorf("%s: summary %+v", c.state, s)
+		}
+		e.summaryChanged(th.ID)
+		if sh := e.sharedOf(store.LocalMachine); len(sh) != 1 || sh[0].ID != "browser-root" || sh[0].UsedBy != c.users {
+			t.Errorf("%s: shared %+v", c.state, sh)
+		}
+		if sizes.Load() != 0 || mems.Load() != 0 {
+			t.Errorf("%s: %d disk and %d memory reads for a row and an event", c.state, sizes.Load(), mems.Load())
+		}
+		l := e.webs.List()
+		if len(l) != 1 || l[0].State != c.state || l[0].DiskOwn != 8192 || sizes.Load() != 2 || chatweb.UsersOf(l) != c.users {
+			t.Errorf("%s: list %+v (%d disk reads)", c.state, l, sizes.Load())
+		}
 	}
 }
 
