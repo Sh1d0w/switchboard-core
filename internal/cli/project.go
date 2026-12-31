@@ -451,6 +451,7 @@ func projectRegistryLogin(args []string) error {
 	return nil
 }
 
+// followBuild prints a build as it goes, and returns an error unless its image is ready.
 func followBuild(projectID string, since int64) error {
 	resp, err := stream(projectID, since)
 	if err != nil {
@@ -482,10 +483,19 @@ func followBuild(projectID string, since int64) error {
 		if e.Type == "build" {
 			var p map[string]any
 			_ = json.Unmarshal(e.Payload, &p)
-			if p["status"] == "ready" || p["status"] == "failed" {
+			switch p["status"] {
+			case "ready":
 				return nil
+			case "failed":
+				if why, _ := p["error"].(string); why != "" {
+					return fmt.Errorf("image build failed: %s", why)
+				}
+				return errors.New("image build failed")
 			}
 		}
 	}
-	return sc.Err()
+	if err := sc.Err(); err != nil {
+		return err
+	}
+	return fmt.Errorf("the server's event stream ended before the image build did: see swbctl project show %s", projectID)
 }

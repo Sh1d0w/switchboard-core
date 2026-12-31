@@ -131,8 +131,8 @@ Server errors come through as the server's own `error` text, or as `HTTP <code>:
 answer isn't JSON.
 
 :::note
-`--wait` and `project build` exit `0` when they finish watching, even if the chat ended in an
-error or the image build failed. Check the printed lines, or `project show` for `build_status`.
+`--wait` exits `0` when it finishes watching, even if the chat ended in an error: check the
+printed lines. `project build` exits `0` only when the image is ready.
 :::
 
 <!-- source: internal/cli -->
@@ -596,6 +596,10 @@ This builds the project's image with `POST /api/v1/projects/{id}/build` (`?force
 event with `GET /api/v1/projects/{id}/last_event`. While the stream is quiet, it checks
 `GET /api/v1/projects/{id}` in case the build already finished.) `--force` rebuilds even an
 up-to-date image.
+
+It exits `0` once the image is ready, and `1` with the reason on stderr when the build fails, or
+when the event stream ends first (the server stopped, say): `project show` then has the
+`build_status`.
 
 ```sh
 swbctl project build "$PROJ"
