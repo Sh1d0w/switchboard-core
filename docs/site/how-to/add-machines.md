@@ -82,7 +82,7 @@ date.
 - **Other containers on that Docker** (your own, not Switchboard's) hold the move, and an
   update that would stop them, back too: the step names them (the first 10) and says how to
   go on: stop them and **Set up again**, or run the setup again with `--move-docker-anyway`
-  (`swbctl setup … --move-docker-anyway`, or `sudo swbctl docker-config update
+  (at the end of the install command, `swbctl setup … --move-docker-anyway`, or `sudo swbctl docker-config update
   --move-docker-anyway`), which goes ahead; the step then names those the restart stopped
   (live-restore can keep them running through it; those with a restart policy come back). A patch update with live-restore on keeps them running, so it doesn't wait for them.
   Chats still make it wait, flag or not.
@@ -174,6 +174,7 @@ with `ssh`. **With the install command** you paste one line into the computer's 
 the token isn't asked for again, and a machine that is already in the pool keeps its own. If the
 server refuses the kept token (the machine was removed), it asks for a new one.
 
+- **Only one setup at a time** runs on a computer: a second command says so and changes nothing.
 - **Automatic updates** on a new computer lock `apt` for a few minutes: it waits, and says so.
 - **Where it comes from:** the server's own release on GitHub, since a new computer can't reach the
   server yet. It checks the program against the release's signed manifest before running it, then

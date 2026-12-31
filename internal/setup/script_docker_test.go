@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/Sh1d0w/switchboard-core/internal/setup"
+	"github.com/Sh1d0w/switchboard-core/internal/ui"
 )
 
 // Docker CE and live-restore (setup-host.sh's docker step), on a Debian with apt: the fake
@@ -470,6 +471,25 @@ func TestScriptDockerWaitsForOthers(t *testing.T) {
 			t.Fatalf("%v\n%s", err, h.sb.Logs())
 		}
 		return stepTexts(ev)["docker"]
+	}
+
+	m := newHereMachine(t)
+	debian(t, m, "docker.io")
+	m.sb.Switch(t, "docker-ps-all", others)
+	ev, err := m.joinHere(token1)
+	if err != nil {
+		t.Fatalf("%v %s", err, lastErr(ev))
+	}
+	next := ""
+	for _, e := range ev {
+		if e.Type == ui.EventResult {
+			for _, n := range e.Result.Next {
+				next += n.Title + "\n"
+			}
+		}
+	}
+	if !strings.Contains(next, "web, db. Stop them and set up again, or set up again with --move-docker-anyway at the end of the command") {
+		t.Errorf("the closing words don't say what holds Docker back:\n%s", next)
 	}
 
 	h := newHarness(t)

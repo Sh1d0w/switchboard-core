@@ -120,6 +120,7 @@ type Deps struct {
 	ServerAddr string          // SB_ADDR, the default for --server
 	PollEvery  time.Duration   // Tailnet Lock's look at this computer (3 s)
 	HealthWait time.Duration   // how long the light path waits for /health (15 s)
+	LockWait   time.Duration   // how long --here waits for another setup on this computer to end
 	// NewTransport reaches the target; nil: system ssh/scp, or this computer for --here.
 	NewTransport func(target string) Transport
 }
@@ -141,6 +142,7 @@ func DefaultDeps() Deps {
 		SSHHosts:   func() []string { return SSHHosts(home) },
 		ServerAddr: os.Getenv("SB_ADDR"),
 		PollEvery:  3 * time.Second,
+		LockWait:   15 * time.Second, // (one just stopped cleans up in less)
 	}
 }
 
@@ -268,6 +270,9 @@ func (e *Engine) ask(ctx context.Context, p ui.Prompt) (ui.Answer, error) {
 				code := ui.ExitUsage
 				if p.ID == PromptSudo {
 					code = ui.ExitNeedsSudo
+				}
+				if e.hereMachine() && p.ID == PromptSudo && !e.opts.JSON { // (add-machine.sh takes no --sudo-stdin)
+					return a, e.failCode("", "This computer needs the sudo password and there is no terminal to ask on: run the command in a terminal, or as a user whose sudo asks for none", code, true)
 				}
 				m := &MissingError{Command: e.commandName(), Prompt: p, JSON: e.opts.JSON}
 				return a, e.failCode("", m.Error(), code, p.ID == PromptSudo)
@@ -762,6 +767,16 @@ func (e *Engine) runScript(ctx context.Context) error {
 	e.plan(e.scriptRows(e.opts.Here))
 
 	e.step("connect", "run", "")
+	if l, ok := tr.(*Local); ok {
+		unlock, err := l.lock(ctx, e.deps.LockWait)
+		if ctx.Err() != nil {
+			return e.stopped(ctx)
+		}
+		if err != nil {
+			return e.fail("connect", sentence(err.Error()), ui.ExitFailed)
+		}
+		defer unlock()
+	}
 	arch, err := tr.Connect(ctx)
 	if ctx.Err() != nil {
 		return e.stopped(ctx)
@@ -838,13 +853,20 @@ func (e *Engine) runScript(ctx context.Context) error {
 		if err != nil {
 			return e.fail("", sentence(err.Error()), ui.ExitFailed)
 		}
-		if code == ui.ExitNeedsSudo && attempt < 3 { // it needs the sudo password
+		if code == ui.ExitNeedsSudo { // it needs the sudo password
+			why := ""
+			if len(e.sec.Sudo) > 0 {
+				why = "sudo didn't take that password: try again."
+			}
+			if attempt >= 3 {
+				return e.fail("os", "sudo didn't take the password", ui.ExitFailed)
+			}
 			for _, r := range e.rows {
 				if e.states[r.id] == "run" {
 					e.states[r.id] = "wait"
 				}
 			}
-			a, err := e.ask(ctx, promptSudo(tr.Where()))
+			a, err := e.ask(ctx, promptSudo(tr.Where(), why))
 			if err != nil {
 				return err
 			}
@@ -1077,10 +1099,17 @@ func (e *Engine) nextSteps() []ui.NextStep {
 		if o.Here { // (that command is for a paired computer)
 			n[0].Command = ""
 		}
+		// (the steps' own lines may be cut to the screen's width)
+		if t := e.texts["docker"]; strings.Contains(strings.ToLower(t), "set up again") {
+			if o.Here {
+				t = strings.Replace(t, "with --move-docker-anyway", "with --move-docker-anyway at the end of the command", 1)
+			}
+			n = append(n, ui.NextStep{Title: t})
+		}
 		switch e.result["docker"] {
 		case "restart":
 			n = append(n, ui.NextStep{Title: "Restart that computer when you can, to finish Docker for agents", Command: "sudo systemctl reboot"})
-		case "none": // (the step's own line may be cut to the screen's width)
+		case "none":
 			_, why, _ := strings.Cut(e.texts["kvm"], ": ")
 			n = append(n, ui.NextStep{Title: "Chats run there, but without Docker for agents: " + why + ". Once that is changed, run this setup again"})
 		}

@@ -249,14 +249,15 @@ apt_ready() {
 }
 apt_get() { apt_ready; as_root env DEBIAN_FRONTEND=noninteractive APT_CONFIG="$TMP/apt.conf" apt-get "$@"; }
 printf 'DPkg::Lock::Timeout "300";\n' >"$TMP/apt.conf"
-# run_installer FILE LOG: Docker's or Tailscale's install script; once more when apt was locked
-# after all (automatic updates that started meanwhile)
-run_installer() {
+# with_apt LOG COMMAND…: as root; once more when apt was locked after all (automatic updates that
+# started meanwhile)
+with_apt() {
+  L="$1"; shift
   t=0
   while apt_ready; do
-    as_root env APT_CONFIG="$TMP/apt.conf" sh "$1" >"$2" 2>&1 && return 0
+    as_root env APT_CONFIG="$TMP/apt.conf" "$@" >"$L" 2>&1 && return 0
     t=$((t + 1))
-    [ "$t" -lt 5 ] && grep -Eq 'Could not get lock|Unable to (acquire|lock)|is held by process' "$2" || return 1
+    [ "$t" -lt 5 ] && grep -Eq 'Could not get lock|Unable to (acquire|lock)|is held by process' "$L" || return 1
   done
 }
 
@@ -473,9 +474,8 @@ docker_for_agents() {
   fi
   as_root true
   step kvm run "Installing what Docker for agents needs"
-  apt_ready
   if [ "$(id -u)" = 0 ]; then set -- ; else set -- --user "$ME"; fi
-  if ! as_root env APT_CONFIG="$TMP/apt.conf" "$SBCTL" machine setup --kvm "$@" >"$TMP/kvm.log" 2>&1; then
+  if ! with_apt "$TMP/kvm.log" "$SBCTL" machine setup --kvm "$@"; then
     step kvm skip "Not ready: $(tail -1 "$TMP/kvm.log" | sed 's/^error: //' | cut -c1-300)"; echo "@result docker=none"; return
   fi
   vm_check
@@ -647,7 +647,7 @@ fetch_docker() {
   # (and Docker's repository answers: the packages come from there)
   curl -fsSL --retry 3 -o /dev/null https://download.docker.com/linux/ || fail docker "Docker's repository (https://download.docker.com) doesn't answer: nothing was changed."
 }
-run_docker() { run_installer "$TMP/get-docker.sh" "$TMP/get-docker.log"; }
+run_docker() { with_apt "$TMP/get-docker.log" sh "$TMP/get-docker.sh"; }
 get_docker() {
   fetch_docker
   run_docker || fail docker "Docker's installer failed: $(tail -1 "$TMP/get-docker.log") (see: curl -fsSL https://get.docker.com | sudo sh)."
@@ -908,7 +908,7 @@ if uses_tailscale; then
   dns_for_tailscale tailscale || true # (before the sign-in, and before anything needs a tailnet name)
   if ! command -v tailscale >/dev/null; then
     curl -fsSL --retry 3 https://tailscale.com/install.sh -o "$TMP/ts-install.sh" || fail tailscale "Couldn't download Tailscale's installer."
-    run_installer "$TMP/ts-install.sh" "$TMP/ts-install.log" || fail tailscale "Tailscale's installer failed: $(tail -1 "$TMP/ts-install.log" | cut -c1-200)"
+    with_apt "$TMP/ts-install.log" sh "$TMP/ts-install.sh" || fail tailscale "Tailscale's installer failed: $(tail -1 "$TMP/ts-install.log" | cut -c1-200)"
   fi
   # (an install that was stopped before it started it)
   systemctl is-active --quiet tailscaled || as_root systemctl enable --now tailscaled >/dev/null 2>&1 || true

@@ -253,6 +253,25 @@ func TestScriptMachineDockerForAgents(t *testing.T) {
 	}
 }
 
+// Automatic updates that take apt's lock just as the VM packages install: tried again.
+func TestScriptDockerForAgentsAptLocked(t *testing.T) {
+	h := newMachine(t)
+	h.sb.Switch(t, "kvm-check", "fix no KVM access\n")
+	h.sb.Switch(t, "serve/swbctl", `#!/bin/sh
+case "$1 $2" in
+"machine setup")
+  echo "$*" >> "$SB_FAKE/kvm-setup.log"
+  [ "$(wc -l < "$SB_FAKE/kvm-setup.log")" -gt 1 ] || { echo "error: apt-get update: exit status 100: E: Could not get lock /var/lib/apt/lists/lock" >&2; exit 1; }
+  echo ready > "$SB_FAKE/kvm-check" ;;
+version*) echo 0.2.0 ;;
+esac
+`)
+	ev, err := h.joinOverSSH()
+	if got := stepTexts(ev)["kvm"]; err != nil || got != "ok Ready" {
+		t.Fatalf("%v, kvm: %q\n%s", err, got, h.sb.Logs())
+	}
+}
+
 // ---- this computer: setup machine --here ----
 
 type homeHost struct {
@@ -373,6 +392,9 @@ func TestScriptChecksSudoFirst(t *testing.T) {
 			return ui.Answer{ID: p.ID, None: true}
 		}
 		asked++
+		if said := strings.Contains(p.Help, "didn't take that password"); said != (asked > 1) {
+			t.Errorf("prompt %d: %s", asked, p.Help)
+		}
 		return ui.Answer{ID: p.ID, Secret: []byte([]string{"wrong", "right"}[asked-1])}
 	}
 	if ev, err := h.joinOverSSH(); err != nil || asked != 2 {
@@ -389,6 +411,44 @@ func TestScriptChecksSudoFirst(t *testing.T) {
 	h.sb.Remove("sudo")
 	if ev, err := h.joinOverSSH(); err == nil || !strings.Contains(lastErr(ev), "sudo isn't installed. Run this") {
 		t.Fatalf("no sudo: %v %s", err, lastErr(ev))
+	}
+}
+
+func TestScriptWrongSudoPasswords(t *testing.T) {
+	h := newMachine(t)
+	os.Remove(filepath.Join(h.sb.Fake, "nopasswd"))
+	h.sb.Switch(t, "password", "right")
+	h.reply = func(p ui.Prompt) ui.Answer { return ui.Answer{ID: p.ID, Secret: []byte("wrong")} }
+	if ev, err := h.joinOverSSH(); code(err) != ui.ExitFailed || !strings.Contains(lastErr(ev), "os: sudo didn't take the password") {
+		t.Fatalf("%v %s", err, lastErr(ev))
+	}
+}
+
+func TestMachineHereSudoWithoutATerminal(t *testing.T) {
+	h := newHereMachine(t)
+	os.Remove(filepath.Join(h.sb.Fake, "nopasswd"))
+	h.sb.Switch(t, "password", "right")
+	if ev, err := h.joinHere(token1); code(err) != ui.ExitNeedsSudo || strings.Contains(lastErr(ev), "--sudo-stdin") || !strings.Contains(lastErr(ev), "run the command in a terminal") {
+		t.Fatalf("%v %s", err, lastErr(ev))
+	}
+}
+
+// A second setup on this computer, while the first waits for an answer, is refused and leaves the
+// first's files alone; the first then goes on.
+func TestMachineHereTwice(t *testing.T) {
+	h := newHereMachine(t)
+	os.Remove(filepath.Join(h.sb.Fake, "nopasswd"))
+	h.sb.Switch(t, "password", "right")
+	second := newHereMachine(t)
+	second.sb, second.deps = h.sb, h.deps
+	h.reply = func(p ui.Prompt) ui.Answer {
+		if ev, err := second.joinHere(token1); code(err) != ui.ExitFailed || !strings.Contains(lastErr(ev), "Another setup is running on this computer") {
+			t.Errorf("the second: %v %s", err, lastErr(ev))
+		}
+		return ui.Answer{ID: p.ID, Secret: []byte("right")}
+	}
+	if ev, err := h.joinHere(token1); err != nil {
+		t.Fatalf("the first: %v %s\n%s", err, lastErr(ev), h.sb.Logs())
 	}
 }
 

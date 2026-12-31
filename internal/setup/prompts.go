@@ -154,12 +154,16 @@ func promptConfirm(lines [][2]string, command string) ui.Prompt {
 	return p
 }
 
-func promptSudo(where string) ui.Prompt {
+// promptSudo: why is what was wrong with the last one ("": it's the first).
+func promptSudo(where, why string) ui.Prompt {
 	p := ui.NewPrompt(PromptSudo, "--sudo-stdin", ui.KindSecret, fmt.Sprintf("Password for sudo on %s", where))
 	p.Help = "It is sent to that computer over SSH for this setup and not kept."
 	if where == "this computer" {
 		p.Title = "Your password for sudo"
 		p.Help = "It is used for this setup only and not kept."
+	}
+	if why != "" {
+		p.Help = why + " " + p.Help
 	}
 	p.Missing = where + " needs the sudo password"
 	p.Choices = "(one line on stdin)"
@@ -181,6 +185,6 @@ func AllPrompts() []ui.Prompt {
 		promptWhere(false), promptWhere(true), promptTarget("server", nil), promptTarget("machine", nil),
 		promptNetwork("server", false), promptNetwork("server", true), promptNetwork("machine", false),
 		promptLoginServer(), promptIface(), promptCIDR(), promptServerURL(""), promptToken(), promptHereToken(""),
-		promptConfirm(nil, ""), promptSudo("me@box"), promptSudo("this computer"), promptSign("box"),
+		promptConfirm(nil, ""), promptSudo("me@box", ""), promptSudo("this computer", ""), promptSign("box"),
 	}
 }
