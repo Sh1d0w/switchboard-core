@@ -324,7 +324,7 @@ internal/core TestDeviceOnARestartingMachine 4.1
 internal/core TestDeviceProjectSwitch 0.4
 internal/core TestDeviceProjectSwitchWhileStarting 0.1
 internal/core TestDeviceQuietIdle 0.4
-internal/core TestDeviceRotationHungAdb 4.1
+internal/core TestDeviceRotationHungAdb 0.1
 internal/core TestDeviceStopsWithChatStop 0.4
 internal/core TestDeviceSwitchedOffWhileMachineAway 0.3
 internal/core TestDeviceTools 0.4

@@ -56,69 +56,68 @@ esac
 	}
 }
 
-// A hung adb in the chat's container ends by itself within 2 s (a killed docker exec would
+// A hung adb in the chat's container ends by itself after the bound (a killed docker exec would
 // leave it there): the stand-in docker runs the command as the container would.
 func TestDeviceRotationHungAdb(t *testing.T) {
 	dir := t.TempDir()
-	pidf := filepath.Join(dir, "adb.pid")
-	adb := filepath.Join(dir, "adb")
-	if err := os.WriteFile(adb, []byte("#!/bin/sh\necho $$ > "+pidf+"\nexec sleep 60\n"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	script := `#!/bin/sh
-case "$1" in
-ps) echo c0ffee ;;
-exec) shift 2; exec "$@" ;;
-esac
-`
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
-	old := rotationAdb
-	rotationAdb = adb
-	defer func() { rotationAdb = old }()
-	t0 := time.Now()
-	if _, err := DeviceRotation(context.Background(), "host1", "tchat000001"); err == nil {
+	pidf, bound := filepath.Join(dir, "adb.pid"), filepath.Join(dir, "bound")
+	rotationTools(t, dir, "echo $$ > "+pidf+"\nexec /bin/sleep 600\n",
+		// (the bound's sleep: over as soon as the adb hangs)
+		"echo $1 > "+bound+"\nuntil [ -s "+pidf+" ]; do /bin/sleep 0.01; done\n")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	if _, err := DeviceRotation(ctx, "host1", "tchat000001"); err == nil {
 		t.Fatal("a hung adb answered")
 	}
-	if d := time.Since(t0); d > chatdev.RotationBound+2*time.Second {
-		t.Fatalf("took %v", d)
+	if ctx.Err() != nil {
+		t.Fatal("the question didn't end itself")
+	}
+	if b, _ := os.ReadFile(bound); strings.TrimSpace(string(b)) != strconv.Itoa(int(chatdev.RotationBound/time.Second)) {
+		t.Fatalf("it ends itself after %q s", b)
 	}
 	b, err := os.ReadFile(pidf)
 	if err != nil {
 		t.Fatal(err)
 	}
 	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	time.Sleep(100 * time.Millisecond)
-	if pid <= 0 || syscall.Kill(pid, 0) == nil {
+	if pid <= 0 || syscall.Kill(pid, 0) == nil { // (its shell waited for it: gone when the question returns)
 		t.Fatalf("the hung adb (%d) is still there", pid)
 	}
 }
 
 // A quick answer comes back at once: the 4 s bound's sleep doesn't hold the question (docker
 // exec waits for every holder of its output; measured, a sleep left holding it made each
-// question 2 s long and held the chat's own adb back).
+// question 2 s long and held the chat's own adb back). Here that sleep never ends by itself.
 func TestDeviceRotationQuickAnswer(t *testing.T) {
 	dir := t.TempDir()
-	adb := filepath.Join(dir, "adb")
-	if err := os.WriteFile(adb, []byte("#!/bin/sh\necho '      mCurrentRotation=ROTATION_90'\n"), 0o755); err != nil {
+	never := filepath.Join(dir, "never")
+	if err := syscall.Mkfifo(never, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\ncase \"$1\" in\nps) echo c0ffee ;;\nexec) shift 2; exec \"$@\" ;;\nesac\n"
-	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	rotationTools(t, dir, "echo '      mCurrentRotation=ROTATION_90'\n", "read x < "+never+"\n")
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	r, err := DeviceRotation(ctx, "host1", "tchat000001")
+	if err != nil || r != 1 || ctx.Err() != nil {
+		t.Fatalf("%d %v %v", r, err, ctx.Err())
+	}
+}
+
+// rotationTools puts stand-ins first on the PATH: a docker whose exec runs the command here,
+// the chat's adb, and the sleep the question's bound counts with.
+func rotationTools(t *testing.T, dir, adb, sleep string) {
+	t.Helper()
+	for name, script := range map[string]string{
+		"docker": "case \"$1\" in\nps) echo c0ffee ;;\nexec) shift 2; exec \"$@\" ;;\nesac\n",
+		"adb":    adb,
+		"sleep":  sleep,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 	old := rotationAdb
-	rotationAdb = adb
-	defer func() { rotationAdb = old }()
-	t0 := time.Now()
-	r, err := DeviceRotation(context.Background(), "host1", "tchat000001")
-	if err != nil || r != 1 {
-		t.Fatalf("%d %v", r, err)
-	}
-	if d := time.Since(t0); d > time.Second {
-		t.Fatalf("a quick answer took %v", d)
-	}
+	rotationAdb = filepath.Join(dir, "adb")
+	t.Cleanup(func() { rotationAdb = old })
 }
