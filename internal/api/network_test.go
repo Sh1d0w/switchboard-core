@@ -262,6 +262,10 @@ func TestMachineInstallPlainOK(t *testing.T) {
 	if got := machineCreated(&API{base: n0.Primary(), net: n0}, nil, "sbm_x")["install"].(string); !strings.HasSuffix(got, " | sh -s -- 1.2.3 --plain-ok "+n0.Primary()) {
 		t.Errorf("a release's install over a mesh: %v", got)
 	}
+	own := &Network{Kind: "tailscale", PublicURLs: []string{"https://sb.example.com"}}
+	if got := machineCreated(&API{base: own.Primary(), net: own}, nil, "sbm_x")["install"].(string); !strings.HasSuffix(got, " | sh -s -- 1.2.3 --network=tailscale https://sb.example.com") {
+		t.Errorf("a tailnet server with a domain of its own: %v", got)
+	}
 }
 
 // The install command, the machine installer and setup-host.sh carry the same mesh check.

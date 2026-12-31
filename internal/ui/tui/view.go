@@ -821,6 +821,8 @@ func (m *model) summary() string {
 		for _, n := range m.result.Next {
 			if n.Command != "" {
 				fmt.Fprintf(&b, "  %s:\n    %s\n", n.Title, n.Command)
+			} else {
+				fmt.Fprintf(&b, "  %s\n", n.Title)
 			}
 		}
 	case m.failure != nil:

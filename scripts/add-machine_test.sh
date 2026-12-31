@@ -65,6 +65,12 @@ run aarch64 1.2.3 --plain-ok http://10.8.0.1:7777
 run aarch64 1.2.3 https://box.ts.net --move-docker-anyway
 [ "$(tail -1 "$T/ran.log")" = "$SETUP --move-docker-anyway --token-stdin" ] || fail "ran: $(cat "$T/ran.log")"
 
+run aarch64 1.2.3 --network=tailscale https://sb.example.com
+[ "$(tail -1 "$T/ran.log")" = "setup machine --here --server https://sb.example.com --network=tailscale --token-stdin" ] || fail "ran: $(cat "$T/ran.log")"
+
+run aarch64 1.2.3 --foo https://box.ts.net
+[ "$rc" = 1 ] && grep -q 'unknown option: --foo' "$T/out" || fail "an unknown option: exit $rc"
+
 SETUP_EXIT=7 run aarch64 1.2.3 https://box.ts.net
 [ "$rc" = 7 ] || fail "the setup's own exit code: $rc"
 

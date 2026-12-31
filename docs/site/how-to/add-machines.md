@@ -400,8 +400,8 @@ uninstalls itself:
 - its token (`~/.config/switchboard-machine`) and the setup files (`~/.cache/switchboard-setup`);
 - its service (`switchboard-machine`) and its binary (`~/.local/bin/swbctl`).
 
-It leaves Docker, Tailscale (or your mesh), git and curl, the docker group membership and
-lingering alone, and the `sb-chat` user an agent that ran as root made (a control plane or
+It leaves Docker, Tailscale (or your mesh), git and curl, the docker and kvm group memberships,
+lingering and the DNS lines in `/etc/dhcpcd.enter-hook` ([DNS on Debian](networks.md#dns-on-debian)) alone, and the `sb-chat` user an agent that ran as root made (a control plane or
 another agent on the computer may run its chats as it; `userdel sb-chat` removes it once
 none does). When the same Docker also serves a control plane or another machine agent
 (or a control plane is enabled there for the same user), only this agent's containers and images go.
@@ -422,9 +422,11 @@ Turn **Runs chats** off on **This machine** to keep the server's CPU and memory 
 
 ## Known limits
 
-- Pool machines run Linux. The setup and the installer take x86-64 only; an arm64 machine is
-  [set up by hand](arm-machines.md), without Android devices. A Mac runs
-  chats in a Linux VM, not in macOS itself.
+- Pool machines run Linux, on x86-64 or arm64. A Mac runs chats in a
+  [Linux VM](arm-machines.md), not in macOS itself.
+- An arm64 machine has no Android devices.
+- Run one machine service on a computer, for one user: preparing Docker for agents for a second
+  user takes `/dev/kvm` from the first until the next restart.
 - Branch deletions don't propagate between copies.
 - A machine removed before this release (its agent stopped) doesn't uninstall itself: run
   `~/.local/bin/switchboardd machine uninstall` on it (a machine from before the single

@@ -220,7 +220,7 @@ func (l *Local) dir() string { return filepath.Join(l.Home, RemoteDir) }
 // lock keeps a second setup on this computer out: they share dir, and would install side by
 // side. It waits a little, as one that was just stopped is still cleaning up. The lock goes with
 // this process.
-func (l *Local) lock(ctx context.Context, wait time.Duration) (func(), error) {
+func (l *Local) lock(ctx context.Context, wait time.Duration, waiting func()) (func(), error) {
 	p := l.dir() + ".lock"
 	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
 		return nil, err
@@ -229,6 +229,7 @@ func (l *Local) lock(ctx context.Context, wait time.Duration) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
+	said := false
 	for end := time.Now().Add(wait); ; {
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
 		if err == nil {
@@ -240,6 +241,10 @@ func (l *Local) lock(ctx context.Context, wait time.Duration) (func(), error) {
 				err = errors.New("another setup is running on this computer: finish or stop that one, then run this again")
 			}
 			return nil, err
+		}
+		if !said {
+			said = true
+			waiting()
 		}
 		select {
 		case <-ctx.Done():

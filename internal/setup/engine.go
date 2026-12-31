@@ -768,7 +768,9 @@ func (e *Engine) runScript(ctx context.Context) error {
 
 	e.step("connect", "run", "")
 	if l, ok := tr.(*Local); ok {
-		unlock, err := l.lock(ctx, e.deps.LockWait)
+		unlock, err := l.lock(ctx, e.deps.LockWait, func() {
+			e.step("connect", "run", "Another setup is running on this computer: waiting for it to end")
+		})
 		if ctx.Err() != nil {
 			return e.stopped(ctx)
 		}
@@ -1106,7 +1108,13 @@ func (e *Engine) nextSteps() []ui.NextStep {
 			}
 			n = append(n, ui.NextStep{Title: t})
 		}
+		if _, gone, ok := strings.Cut(e.texts["docker"], "stopped by the restart: "); ok {
+			gone, _, _ = strings.Cut(gone, ";")
+			n = append(n, ui.NextStep{Title: "Docker's restart stopped these containers, start them again if you need them: " + gone})
+		}
 		switch e.result["docker"] {
+		case "offline":
+			n[0] = ui.NextStep{Title: "The machine isn't back online yet: if it stays offline in Settings > Machines, look at its log there", Command: "journalctl --user -u switchboard-machine -n 50"}
 		case "restart":
 			n = append(n, ui.NextStep{Title: "Restart that computer when you can, to finish Docker for agents", Command: "sudo systemctl reboot"})
 		case "none":

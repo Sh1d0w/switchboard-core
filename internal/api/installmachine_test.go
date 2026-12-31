@@ -171,6 +171,7 @@ func installerFakes(t *testing.T, bin string) (run string) {
 		"loginctl": "exit 0",
 		"sleep":    "exit 0",
 		"systemctl": `echo "$*" >> "$XDG_RUNTIME_DIR/systemctl.log"
+[ "$2" != is-failed ] || [ -e "$XDG_RUNTIME_DIR/failed" ] || exit 1
 [ "$*" != "--user start switchboard-machine" ] || [ -e "$XDG_RUNTIME_DIR/offline" ] || { mkdir -p "$XDG_RUNTIME_DIR/sbm" && : > "$XDG_RUNTIME_DIR/sbm/online"; }`,
 		"systemd-run": `[ ! -e "$XDG_RUNTIME_DIR/no-docker" ]`,
 		"sg":          `[ "$1 $2 $3" = "docker -c docker info" ]`,
@@ -264,5 +265,11 @@ func TestInstallMachineAgain(t *testing.T) {
 	}
 	if out, code := install(""); code != 1 || !strings.Contains(out, "the server is not reachable") || strings.Contains(out, "Done") {
 		t.Fatalf("never online: exit %d: %s", code, out)
+	}
+	if err := os.WriteFile(filepath.Join(run, "failed"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := install(""); code != 1 || !strings.Contains(out, "The machine's service stopped") {
+		t.Fatalf("stopped for good: exit %d: %s", code, out)
 	}
 }

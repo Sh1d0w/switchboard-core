@@ -245,9 +245,21 @@ func machineCreated(a *API, m any, token string) map[string]any {
 		if plain {
 			install += "--plain-ok "
 		}
+		// (the setup knows a tailnet by its name only)
+		if a.net != nil && a.net.Kind == "tailscale" && !strings.HasSuffix(strings.ToLower(hostOf(a.base)), ".ts.net") {
+			install += "--network=tailscale "
+		}
 		install += a.base
 	}
 	return map[string]any{"machine": m, "token": token, "install": install, "server": a.base, "plain_ok": plain}
+}
+
+func hostOf(base string) string {
+	u, err := url.Parse(base)
+	if err != nil {
+		return ""
+	}
+	return u.Hostname()
 }
 
 // plainMeshIP: the base URL is plain http to an IP address that isn't loopback.

@@ -74,7 +74,7 @@ chmod 700 "$CONF"
 # rotates it there, so the env file's may be an older one, which never replaces it.
 KEPT="" OLD=""
 if grep -qxF "SB_SERVER=$SERVER" "$CONF/env" 2>/dev/null; then
-  KEPT="$(tr -d '[:space:]' < "$CONF/token" 2>/dev/null)" || KEPT=""
+  [ ! -r "$CONF/token" ] || KEPT="$(tr -d '[:space:]' < "$CONF/token")"
   OLD="$(sed -n 's/^SB_TOKEN=//p' "$CONF/env")"
 fi
 TOKEN="${SB_TOKEN:-}"
@@ -181,10 +181,13 @@ systemctl --user start switchboard-machine
 echo "Waiting for $SERVER to take this machine …"
 n=0
 until [ -e "$ONLINE" ]; do
-  n=$((n + 1))
-  if [ "$n" -gt 120 ]; then
+  n=$((n + 1)) FAILED=""
+  ! systemctl --user is-failed --quiet switchboard-machine || FAILED=1
+  if [ -n "$FAILED" ] || [ "$n" -gt 120 ]; then
     WHY="$(journalctl --user -q -u switchboard-machine -n 1 --no-pager -o cat 2>/dev/null)" || WHY=""
-    echo "$SERVER didn't take this machine within 2 minutes (its log: journalctl --user -u switchboard-machine)${WHY:+: $WHY}" >&2; exit 1
+    SAID="$SERVER didn't take this machine within 2 minutes"
+    [ -z "$FAILED" ] || SAID="The machine's service stopped"
+    echo "$SAID (its log: journalctl --user -u switchboard-machine)${WHY:+: $WHY}" >&2; exit 1
   fi
   sleep 1
 done

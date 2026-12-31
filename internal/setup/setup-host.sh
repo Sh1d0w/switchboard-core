@@ -70,7 +70,9 @@ stopped() {
   exit "$1"
 }
 trap 'stopped 143' TERM; trap 'stopped 130' INT; trap 'stopped 129' HUP
-TMP="$(mktemp -d)" # downloads: private to this run
+# downloads: private to this run. In the folder that goes at the end where there is one: a run
+# killed while sudo's child still works (it takes no signal from here) can't clean up itself.
+case "$HERE" in */.cache/switchboard-setup) TMP="$(mktemp -d "$HERE/tmp.XXXXXX")" ;; *) TMP="$(mktemp -d)" ;; esac
 CUR=os # the step under way
 step() { CUR="$1"; printf '@step %s %s %s\n' "$1" "$2" "$3"; }
 fail() { step "$1" fail "$2"; exit 1; }
@@ -384,7 +386,7 @@ case "$(readlink -f "$(command -v resolvconf 2>/dev/null)" 2>/dev/null)" in */re
 esac
 EOF
   # shellcheck disable=SC2016 # (expanded by root's sh)
-  as_root sh -c 'cat "$1" >>"$2" && chmod 644 "$2"' sh "$TMP/dhcpcd-hook" "$ETC/dhcpcd.enter-hook"
+  as_root sh -c '[ -e "$2" ] || { : >"$2" && chmod 644 "$2"; }; cat "$1" >>"$2"' sh "$TMP/dhcpcd-hook" "$ETC/dhcpcd.enter-hook"
 }
 # dhcpcd_repair: a move from before the hook, whose DNS may be gone already
 dhcpcd_repair() {
@@ -485,8 +487,9 @@ docker_for_agents() {
       rm -f "$XDG_RUNTIME_DIR/sbm/online"
       systemctl --user restart switchboard-machine >/dev/null 2>&1 || true
       n=0
-      until [ -e "$XDG_RUNTIME_DIR/sbm/online" ] || [ "$n" -ge 120 ]; do n=$((n + 1)); sleep 1; done
-      step kvm ok "Ready"; echo "@result docker=ready" ;;
+      until [ -e "$XDG_RUNTIME_DIR/sbm/online" ] || [ "$n" -ge 120 ] || systemctl --user is-failed --quiet switchboard-machine; do n=$((n + 1)); sleep 1; done
+      if [ -e "$XDG_RUNTIME_DIR/sbm/online" ]; then step kvm ok "Ready"; echo "@result docker=ready"
+      else step kvm skip "Installed, but the machine isn't back online yet"; echo "@result docker=offline"; fi ;;
     *) step kvm skip "Installed, and it counts once this computer restarts (${VC#* })"; echo "@result docker=restart" ;;
   esac
 }

@@ -214,6 +214,7 @@ func TestScriptMachineDockerForAgents(t *testing.T) {
 		{name: "there already", check: "ready", want: "ok Ready", result: "ready"},
 		{name: "installed", check: missing, after: "ready", want: "ok Ready", result: "ready", ran: true},
 		{name: "installed, but only the group helps", check: missing, want: "skip Installed, and it counts once this computer restarts (no KVM access)", result: "restart", next: "Restart that computer", ran: true},
+		{name: "installed, and the service stops", check: missing, after: "ready; touch \"$SB_FAKE/offline\" \"$SB_FAKE/service-failed\"; echo ready", want: "skip Installed, but the machine isn't back online yet", result: "offline", ran: true},
 		{name: "it can't be installed", check: missing, setupFails: true, want: "skip Not ready: no package virtiofsd", result: "none", next: "without Docker for agents: no package virtiofsd. Once", ran: true},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -438,6 +438,14 @@ func TestSignKey(t *testing.T) {
 	}
 }
 
+func TestSummaryKeepsNextSteps(t *testing.T) {
+	m, _, _ := newTest(80, 24, true)
+	m.done, m.result = true, &ui.Result{Next: []ui.NextStep{{Title: "Stop web and set up again"}, {Title: "Look", Command: "swbctl machine list"}}}
+	if s := m.summary(); !strings.Contains(s, "  Stop web and set up again\n  Look:\n    swbctl machine list\n") {
+		t.Fatalf("%q", s)
+	}
+}
+
 // The summary left in the terminal: plain lines, without colour under NO_COLOR.
 func TestSummary(t *testing.T) {
 	for _, noColor := range []bool{false, true} {
