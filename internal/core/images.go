@@ -73,7 +73,7 @@ func (b *ImageBuilder) Base(ctx context.Context, logf func(string)) (tag, id str
 	if o := b.owner(); o != "" { // (who built it: the storage view offers only its own; others on this Docker may use the tag)
 		args = append(args, "--label", "switchboard.host="+o)
 	}
-	args = append(args, sliceArgs(ctx)...)
+	args = append(args, sliceArgs(ctx)...) // (in the slice, but with Docker's own OOM score: its steps are ours, not a project's)
 	cmd := exec.CommandContext(ctx, "docker", append(args, "-t", tag, filepath.Join(b.ImagesDir, "base"))...)
 	cmd.Env = append(os.Environ(), "DOCKER_BUILDKIT=1")
 	out, err := cmd.CombinedOutput()

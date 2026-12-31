@@ -103,7 +103,8 @@ func parseStall(s string) *Stall {
 	return &out
 }
 
-func (p *Pressure) tidy() {
+// tidy bounds what a machine with total bytes of memory sent.
+func (p *Pressure) tidy(total uint64) {
 	pct := func(v float64) float64 {
 		if !(v > 0) {
 			return 0
@@ -114,6 +115,9 @@ func (p *Pressure) tidy() {
 		if s != nil {
 			s.Some, s.Full = pct(s.Some), pct(s.Full)
 		}
+	}
+	if c := p.Chats; c != nil && total > 0 {
+		c.Memory, c.MemoryMax = min(c.Memory, total), min(c.MemoryMax, total)
 	}
 }
 
@@ -203,19 +207,24 @@ func (e *Engine) machinePressure(id string) *Pressure {
 
 var machineStatusTool = ToolDef{"machine_status", "How busy the machine you run on is right now: a measured level (ok, busy, high) with its reason, its CPU and memory, and how long work there stood still for want of them. Other chats share that machine: look before a heavy build, a full test run or a big stack.", obj(map[string]any{})}
 
-// machineStatus answers machine_status: a live reading of the chat's machine, or its last
-// sample when it doesn't answer.
+// statusFresh: a sample this recent answers machine_status.
+const statusFresh = 10 * time.Second
+
+// machineStatus answers machine_status: a reading of the chat's machine, or its last sample
+// when that is recent or the machine doesn't answer.
 func (e *Engine) machineStatus(ctx context.Context, rt *threadRT, t *store.Thread) (string, error) {
 	id := t.MachineID
 	if rt != nil && rt.machine != "" {
 		id = rt.machine
 	}
-	var p *Pressure
-	u, err := e.MachineUsage(ctx, id)
-	if err == nil {
-		p = u.Pressure
-	} else if p = e.machinePressure(id); p == nil {
-		return "", fmt.Errorf("this machine's load can't be read now: %v", err)
+	p := e.machinePressure(id)
+	if p == nil || time.Since(time.UnixMilli(p.Taken)) > statusFresh {
+		// (the light reading: no Docker counts on a machine that may be pressed already)
+		if u, err := e.readMachineUsage(ctx, id); err == nil && u != nil {
+			p = e.livePressure(id, u)
+		} else if p == nil {
+			return "", fmt.Errorf("this machine's load can't be read now: %v", err)
+		}
 	}
 	return pressureText(p, e.machineLoad(id)), nil
 }

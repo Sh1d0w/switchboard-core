@@ -269,7 +269,7 @@ func (u *HostUsage) tidy() {
 	}
 	u.DockerHost = tidyDockerHost(u.DockerHost)
 	if u.Pressure != nil {
-		u.Pressure.tidy()
+		u.Pressure.tidy(u.Memory.Total)
 	}
 	if u.Docker != nil {
 		dk := u.Docker

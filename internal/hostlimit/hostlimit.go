@@ -29,7 +29,7 @@ const (
 	ChatScore = 500
 	// ownScores are the server's and the agent's own, the first the kernel allows: as root,
 	// Docker's; else a user manager's, below its services' 200.
-	rootScore, userScore = "-500", "100"
+	rootScore, userScore = -500, 100
 
 	gib = 1 << 30
 )
@@ -112,24 +112,30 @@ func (h Host) userSlice() string {
 	return filepath.Join(h.Cgroup, "user.slice", "user-"+u+".slice", "user@"+u+".service", Slice)
 }
 
-// Read is what chat work takes in both slices together, and the ceiling; false when there is
-// neither slice.
+// Read is what chat work takes, and its ceiling; false when there is neither slice. Each slice
+// has a ceiling of its own: with one in either, it is the slice nearest to its own; with none,
+// both together.
 func (h Host) Read() (Usage, bool) {
-	var u Usage
+	var all, fullest Usage
 	found := false
 	for _, dir := range []string{filepath.Join(h.Cgroup, Slice), h.userSlice()} {
 		cur, err := readBytes(filepath.Join(dir, "memory.current"))
 		if err != nil {
 			continue
 		}
-		// (what the kernel can drop at once isn't in the way of anything, as in MemAvailable)
-		u.Memory += cur - min(cur, statOf(filepath.Join(dir, "memory.stat"), "inactive_file"))
-		if !found { // (the system's, where the containers are, comes first; a user's follows it)
-			u.Max, _ = readBytes(filepath.Join(dir, "memory.max"))
-		}
 		found = true
+		// (what the kernel can drop at once isn't in the way of anything, as in MemAvailable)
+		cur -= min(cur, statOf(filepath.Join(dir, "memory.stat"), "inactive_file"))
+		all.Memory += cur
+		most, _ := readBytes(filepath.Join(dir, "memory.max"))
+		if most > 0 && (fullest.Max == 0 || float64(cur)/float64(most) > float64(fullest.Memory)/float64(fullest.Max)) {
+			fullest = Usage{Memory: cur, Max: most}
+		}
 	}
-	return u, found
+	if fullest.Max > 0 {
+		return fullest, true
+	}
+	return all, found
 }
 
 func readBytes(path string) (uint64, error) {
@@ -163,16 +169,30 @@ func (h Host) Total() uint64 {
 	return 0
 }
 
-// ProtectSelf lowers this process's OOM score as far as it may. (Here and not in the service's
-// file: an update replaces the program, never that file.)
+// ProtectSelf lowers this process's OOM score as far as it may, never raises it, and gives the
+// score it has then ("": it can't be read). What the process starts itself (git, the docker
+// command) has the same score; chats' work sets its own. (Here and not in the service's file:
+// an update replaces the program, never that file.)
 func (h Host) ProtectSelf() string {
 	p := filepath.Join(h.Proc, "self", "oom_score_adj")
-	for _, s := range []string{rootScore, userScore} {
-		if os.WriteFile(p, []byte(s), 0) == nil {
-			return s
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return ""
+	}
+	now := strings.TrimSpace(string(b))
+	has, err := strconv.Atoi(now)
+	if err != nil {
+		return ""
+	}
+	for _, s := range []int{rootScore, userScore} {
+		if has <= s {
+			break
+		}
+		if os.WriteFile(p, []byte(strconv.Itoa(s)), 0) == nil {
+			return strconv.Itoa(s)
 		}
 	}
-	return ""
+	return now
 }
 
 // systemMax is the system slice's ceiling as systemd has it (0: none), with or without chats in
@@ -279,8 +299,8 @@ func (h Host) ensure(ctx context.Context) error {
 // Keep protects this process, sets its slice's ceiling and follows the system slice's until ctx
 // ends. What can't be done is logged: chats run as before.
 func (h Host) Keep(ctx context.Context) {
-	if h.ProtectSelf() == "" {
-		log.Print("memory: this process's OOM score couldn't be lowered")
+	if s := h.ProtectSelf(); s == "" {
+		log.Print("memory: this process's OOM score can't be read")
 	}
 	if !h.Supported() {
 		return

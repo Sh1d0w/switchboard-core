@@ -1000,7 +1000,8 @@ chat_limits() {
     command -v sudo >/dev/null 2>&1 || return 0
     [ -n "$SUDO_PASS" ] || sudo -n true 2>/dev/null || return 0
   fi
-  as_root "$HOME/.local/bin/swbctl" machine setup --limits >/dev/null 2>&1 || true
+  W="$(as_root "$HOME/.local/bin/swbctl" machine setup --limits 2>&1)" ||
+    echo "The memory ceiling for chats wasn't set: $(printf '%s\n' "$W" | tail -1 | cut -c1-300)"
 }
 
 # ---- the control plane ----

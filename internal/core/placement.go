@@ -365,14 +365,18 @@ func (e *Engine) recordSample(id string, u *HostUsage, now time.Time) {
 	if e.place.samples == nil {
 		e.place.samples = map[string]*usageSample{}
 	}
-	if prev := e.place.samples[id]; prev != nil && now.Sub(prev.at) < sampleStale {
+	prev := e.place.samples[id]
+	if prev != nil && now.Sub(prev.at) >= sampleStale { // (the apps were told nothing meanwhile: machinePressure)
+		prev = nil
+	}
+	if prev != nil {
 		if prev.taken == u.Taken && u.Taken != 0 {
 			return // the same reading
 		}
 		s.busy = (prev.busy + s.busy) / 2
 	}
 	s.pressure = pressureOf(u, s.busy)
-	if prev := e.place.samples[id]; prev == nil || prev.pressure.Level != s.pressure.Level {
+	if prev == nil || prev.pressure.Level != s.pressure.Level {
 		level = s.pressure.Level
 	}
 	e.place.samples[id] = s

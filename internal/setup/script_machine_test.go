@@ -226,7 +226,7 @@ func TestScriptMachineDockerForAgents(t *testing.T) {
 			} else if c.after != "" {
 				setup = "echo " + c.after + " > \"$SB_FAKE/kvm-check\""
 			}
-			h.sb.Switch(t, "serve/swbctl", "#!/bin/sh\ncase \"$1 $2 $3\" in \"machine setup --limits\") echo \"$*\" >> \"$SB_FAKE/limits.log\"; exit 1 ;; \"machine setup --kvm\") echo \"$*\" >> \"$SB_FAKE/kvm-setup.log\"; "+setup+" ;; version*) echo 0.2.0 ;; esac\n")
+			h.sb.Switch(t, "serve/swbctl", "#!/bin/sh\ncase \"$1 $2 $3\" in \"machine setup --limits\") echo \"$*\" >> \"$SB_FAKE/limits.log\"; echo 'error: no cgroup v2' >&2; exit 1 ;; \"machine setup --kvm\") echo \"$*\" >> \"$SB_FAKE/kvm-setup.log\"; "+setup+" ;; version*) echo 0.2.0 ;; esac\n")
 			ev, err := h.joinOverSSH()
 			if err != nil { // (the machine is in the pool whatever becomes of this)
 				t.Fatalf("%v %s\n%s", err, lastErr(ev), h.sb.Logs())

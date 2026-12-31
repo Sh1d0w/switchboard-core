@@ -320,14 +320,16 @@ an older version joins the slice when its container next starts. To see it, and 
 
 ```bash
 systemctl show switchboard.slice -p MemoryCurrent -p MemoryMax
-sudo systemctl set-property switchboard.slice MemoryMax=infinity
+sudo systemctl set-property switchboard.slice MemoryHigh=infinity MemoryMax=infinity
 sudo systemctl revert switchboard.slice
 ```
 
 - **An install that isn't root's** has two slices of that name: the system's, with the containers, and the
   user's own, with the VMs, devices and browsers. The server or machine agent gives the second the same
   ceiling by itself. Together they can pass it: then the computer's own memory runs out, and the kernel
-  still picks a chat's process first.
+  still picks a chat's process first. The pressure shows the one nearest to its ceiling.
+- **What a server or agent running as root starts on the computer itself** (git, the docker command) has its
+  low OOM score too. Chats' work never does.
 - **Docker must group containers with systemd on cgroup v2** (`docker info`: "Cgroup Driver: systemd",
   "Cgroup Version: 2"), as on current Debian, Ubuntu and Fedora. Elsewhere containers stay outside the slice, with their own
   limits and OOM score only.
@@ -456,7 +458,8 @@ uninstalls itself:
 It leaves Docker, Tailscale (or your mesh), git and curl, the docker and kvm group memberships,
 lingering and the DNS lines in `/etc/dhcpcd.enter-hook` ([DNS on Debian](networks.md#dns-on-debian)) alone, and the `sb-chat` user an agent that ran as root made (a control plane or
 another agent on the computer may run its chats as it; `userdel sb-chat` removes it once
-none does). When the same Docker also serves a control plane or another machine agent
+none does). The limits of [`switchboard.slice`](#the-memory-chats-share) go when the agent runs as root and
+nothing else uses the same Docker; else they stay, and the commands there undo them. When the same Docker also serves a control plane or another machine agent
 (or a control plane is enabled there for the same user), only this agent's containers and images go.
 The base image, the build cache and (if the control plane runs as the same user, from
 `switchboard.service`) the binary stay. The agent logs what it removed (`journalctl --user -u switchboard-machine`) and exits.

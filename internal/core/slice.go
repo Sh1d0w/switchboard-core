@@ -24,8 +24,9 @@ func sliceFor(driver, version string) string {
 
 var chatSliceCache struct {
 	sync.Mutex
-	slice string
-	at    time.Time
+	slice  string
+	at     time.Time
+	failed time.Time // when Docker last didn't answer
 }
 
 // ChatSlice is the slice this computer's chat containers and image builds join ("": Docker
@@ -37,12 +38,19 @@ func ChatSlice(ctx context.Context) string {
 	if !c.at.IsZero() && !dockerChangedSince(c.at) {
 		return c.slice
 	}
+	// (starts that waited here for a Docker that is down don't each wait for it again)
+	if time.Since(c.failed) < 5*time.Second && !dockerChangedSince(c.failed) {
+		return c.slice
+	}
 	at := time.Now()
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	dctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	out, err := docker(ctx, "info", "--format", cgroupFormat)
+	out, err := docker(dctx, "info", "--format", cgroupFormat)
 	if err != nil {
-		return c.slice // (asked again next time)
+		if ctx.Err() == nil { // (not this caller giving up)
+			c.failed = time.Now()
+		}
+		return c.slice
 	}
 	driver, version, _ := strings.Cut(strings.TrimSpace(out), "\t")
 	c.slice, c.at = sliceFor(driver, version), at

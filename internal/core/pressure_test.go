@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -112,6 +114,13 @@ func TestMachinesPressure(t *testing.T) {
 	if ps := round(hostUsage(0.1, 8, 1, 300)); ps[ids["a"]].Level != pressureHigh || events() != 1 {
 		t.Errorf("%+v", ps[ids["a"]])
 	}
+	// back after a while at the same level: the apps, which had none meanwhile, hear
+	f.e.place.mu.Lock()
+	f.e.place.samples[ids["a"]].at = time.Now().Add(-2 * sampleStale)
+	f.e.place.mu.Unlock()
+	if round(hostUsage(0.1, 8, 1, 300)); events() != 1 {
+		t.Error("a level back after a gap told nobody")
+	}
 	c := f.e.conn(ids["a"])
 	c.mu.Lock()
 	c.lastPoll = c.lastPoll.AddDate(-1, 0, 0) // offline
@@ -124,12 +133,15 @@ func TestMachinesPressure(t *testing.T) {
 // What another machine sent is bounded.
 func TestPressureTidy(t *testing.T) {
 	var u HostUsage
-	if err := json.Unmarshal([]byte(`{"pressure":{"level":"x","memory":{"some":900,"full":-3}}}`), &u); err != nil {
+	if err := json.Unmarshal([]byte(`{"memory":{"total":1000,"available":900},"pressure":{"level":"x","memory":{"some":900,"full":-3},"chats":{"memory":5000,"memory_max":9000}}}`), &u); err != nil {
 		t.Fatal(err)
 	}
 	u.tidy()
 	if *u.Pressure.Memory != (Stall{Some: 100}) {
 		t.Fatalf("%+v", u.Pressure.Memory)
+	}
+	if *u.Pressure.Chats != (ChatMemory{Memory: 1000, MemoryMax: 1000}) {
+		t.Fatalf("%+v", u.Pressure.Chats)
 	}
 	if p := pressureOf(&u, 0); p.Level != pressureHigh {
 		t.Fatalf("%+v", p)
@@ -198,25 +210,73 @@ func TestMachineStatusTool(t *testing.T) {
 		t.Errorf("coordinator %v, agent %v, consult %v, advisor's guest %v", has(lead), has(h), has(consult), has(guest))
 	}
 
-	u := hostUsage(0.2, 8, 2, 300)
-	u.Pressure = e.livePressure(store.LocalMachine, u)
-	e.usageReads.Store(store.LocalMachine, &usageRead{u: u, at: time.Now().Add(time.Hour)}) // (a fresh reading)
+	var u *HostUsage
+	reads := 0
+	e.place.usage = func(context.Context, string) (*HostUsage, error) {
+		if reads++; u == nil {
+			return nil, errors.New("not now")
+		}
+		return u, nil
+	}
+	status := func() (string, error) {
+		return e.callTool(context.Background(), nil, h, "machine_status", json.RawMessage(`{}`))
+	}
 	h.MachineID = store.LocalMachine
-	out, err := e.callTool(context.Background(), nil, h, "machine_status", json.RawMessage(`{}`))
-	if err != nil || !strings.HasPrefix(out, "Pressure: high (2.0 of 32.0 GB memory available)\n") {
+	if out, err := status(); err == nil {
+		t.Fatalf("no reading and no sample: %q", out)
+	}
+	u = hostUsage(0.2, 8, 2, 300)
+	u.Taken = time.Now().Add(time.Hour).UnixMilli() // (fresh however slow the test runs)
+	const high = "Pressure: high (2.0 of 32.0 GB memory available)\n"
+	if out, err := status(); err != nil || !strings.HasPrefix(out, high) {
 		t.Fatalf("%q %v", out, err)
 	}
-
-	// a machine that doesn't answer: its last sample
+	// a sample just taken answers, and an old one when the machine doesn't
 	e.recordSample(store.LocalMachine, u, time.Now())
-	e.usageReads.Store(store.LocalMachine, &usageRead{err: errors.New("not now"), at: time.Now().Add(time.Hour)})
-	if out, err := e.callTool(context.Background(), nil, h, "machine_status", json.RawMessage(`{}`)); err != nil || !strings.HasPrefix(out, "Pressure: high") {
-		t.Fatalf("%q %v", out, err)
+	u, reads = nil, 0
+	if out, err := status(); err != nil || !strings.HasPrefix(out, high) || reads != 0 {
+		t.Fatalf("%q %v, %d readings", out, err, reads)
 	}
 	e.place.mu.Lock()
-	delete(e.place.samples, store.LocalMachine)
+	e.place.samples[store.LocalMachine].pressure.Taken = 1
 	e.place.mu.Unlock()
-	if out, err := e.callTool(context.Background(), nil, h, "machine_status", json.RawMessage(`{}`)); err == nil {
-		t.Fatalf("no reading and no sample: %q", out)
+	if out, err := status(); err != nil || !strings.HasPrefix(out, high) || reads != 1 {
+		t.Fatalf("%q %v, %d readings", out, err, reads)
+	}
+}
+
+// Starts while Docker is down ask it once, not one after the other.
+func TestChatSliceDockerDown(t *testing.T) {
+	bin, log := t.TempDir(), filepath.Join(t.TempDir(), "calls")
+	script := func(end string) {
+		if err := os.WriteFile(filepath.Join(bin, "docker"), []byte("#!/bin/sh\necho x >> "+log+"\n"+end+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	calls := func() int { b, _ := os.ReadFile(log); return strings.Count(string(b), "x") }
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	marks := dockerChangeMarks
+	dockerChangeMarks = nil
+	c := &chatSliceCache
+	set := func(slice string, at, failed time.Time) {
+		c.Lock()
+		c.slice, c.at, c.failed = slice, at, failed
+		c.Unlock()
+	}
+	set("", time.Time{}, time.Time{})
+	t.Cleanup(func() { set("", time.Time{}, time.Time{}); dockerChangeMarks = marks })
+
+	script("exit 1")
+	if s := ChatSlice(context.Background()); s != "" || c.failed.IsZero() {
+		t.Fatalf("%q, failed %v", s, c.failed)
+	}
+	set("", time.Time{}, time.Now().Add(time.Hour)) // (just now, however slow the test runs)
+	if s, n := ChatSlice(context.Background()), calls(); s != "" || n != 1 {
+		t.Errorf("%q, asked a Docker that is down %d times", s, n)
+	}
+	set("", time.Time{}, time.Now().Add(-time.Minute))
+	script(`printf 'systemd\t2\n'`)
+	if s := ChatSlice(context.Background()); s != "switchboard.slice" {
+		t.Errorf("Docker is back: %q", s)
 	}
 }

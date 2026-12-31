@@ -75,34 +75,33 @@ func put(t *testing.T, dir, name, text string) {
 	}
 }
 
-// What chats take is both slices' together, without what the kernel can drop at once; the
-// ceiling is the system's where it has a slice.
+// What chats take leaves out what the kernel can drop at once. With ceilings it is the slice
+// nearest to its own (never one's memory against the other's ceiling); without, both together.
 func TestRead(t *testing.T) {
+	const system, user = "switchboard.slice/", "user.slice/user-1000.slice/user@1000.service/switchboard.slice/"
 	h, _ := fake(t, 1000, "infinity")
+	want := func(what string, w Usage) {
+		t.Helper()
+		if u, ok := h.Read(); !ok || u != w {
+			t.Fatalf("%s: %+v, want %+v", what, u, w)
+		}
+	}
 	if u, ok := h.Read(); ok {
 		t.Fatalf("no slice: %+v", u)
 	}
-	put(t, h.Cgroup, "switchboard.slice/memory.current", "5000\n")
-	put(t, h.Cgroup, "switchboard.slice/memory.stat", "anon 1\ninactive_file 1000\n")
-	put(t, h.Cgroup, "switchboard.slice/memory.max", "max\n")
-	if u, ok := h.Read(); !ok || u != (Usage{Memory: 4000}) {
-		t.Fatalf("the system's: %+v", u)
-	}
-	put(t, h.Cgroup, "user.slice/user-1000.slice/user@1000.service/switchboard.slice/memory.current", "300")
-	put(t, h.Cgroup, "user.slice/user-1000.slice/user@1000.service/switchboard.slice/memory.max", "9000")
-	if u, _ := h.Read(); u != (Usage{Memory: 4300}) { // (the containers have no ceiling)
-		t.Fatalf("both: %+v", u)
-	}
-	put(t, h.Cgroup, "switchboard.slice/memory.max", "8000\n")
-	if u, _ := h.Read(); u != (Usage{Memory: 4300, Max: 8000}) {
-		t.Fatalf("both, limited: %+v", u)
-	}
-	if err := os.RemoveAll(filepath.Join(h.Cgroup, Slice)); err != nil {
-		t.Fatal(err)
-	}
-	if u, ok := h.Read(); !ok || u != (Usage{Memory: 300, Max: 9000}) {
-		t.Fatalf("the user's: %+v", u)
-	}
+	put(t, h.Cgroup, system+"memory.current", "5000\n")
+	put(t, h.Cgroup, system+"memory.stat", "anon 1\ninactive_file 1000\n")
+	put(t, h.Cgroup, system+"memory.max", "max\n")
+	want("the system's", Usage{Memory: 4000})
+	put(t, h.Cgroup, user+"memory.current", "300")
+	put(t, h.Cgroup, user+"memory.max", "max")
+	want("both, no ceiling", Usage{Memory: 4300})
+	put(t, h.Cgroup, user+"memory.max", "8000")
+	want("only the user's has a ceiling", Usage{Memory: 300, Max: 8000})
+	put(t, h.Cgroup, system+"memory.max", "8000\n")
+	want("the system's is fuller", Usage{Memory: 4000, Max: 8000})
+	put(t, h.Cgroup, user+"memory.current", "7000")
+	want("the user's is fuller", Usage{Memory: 7000, Max: 8000})
 }
 
 func TestEnsure(t *testing.T) {
@@ -151,15 +150,19 @@ func TestSetup(t *testing.T) {
 
 func TestProtectSelf(t *testing.T) {
 	h, _ := fake(t, 0, "infinity")
-	if got := h.ProtectSelf(); got != "-500" {
-		t.Fatalf("%q", got)
+	score := func() string {
+		b, _ := os.ReadFile(filepath.Join(h.Proc, "self/oom_score_adj"))
+		return strings.TrimSpace(string(b))
 	}
-	if b, _ := os.ReadFile(filepath.Join(h.Proc, "self/oom_score_adj")); string(b) != "-500" {
-		t.Fatalf("wrote %q", b)
+	for had, want := range map[string]string{"200": "-500", "0\n": "-500", "-900\n": "-900"} { // (never raised)
+		put(t, h.Proc, "self/oom_score_adj", had)
+		if got := h.ProtectSelf(); got != want || score() != want {
+			t.Errorf("from %q: %q, wrote %q", had, got, score())
+		}
 	}
 	h.Proc = t.TempDir()
 	if got := h.ProtectSelf(); got != "" {
-		t.Fatalf("nothing to write to: %q", got)
+		t.Fatalf("nothing to read: %q", got)
 	}
 }
 
