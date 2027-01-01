@@ -195,6 +195,15 @@ func (f *fakePool) chat(t *testing.T, p *store.Project) *store.Thread {
 	return th
 }
 
+func (f *fakePool) orchestrator(t *testing.T, p *store.Project) *store.Thread {
+	t.Helper()
+	th := &store.Thread{ProjectID: p.ID, Kind: "orchestrator", Status: "idle"}
+	if err := f.e.st.CreateThread(th); err != nil {
+		t.Fatal(err)
+	}
+	return th
+}
+
 func (f *fakePool) project(t *testing.T, labels ...string) *store.Project {
 	t.Helper()
 	p := &store.Project{Name: "p", MachineLabels: labels}

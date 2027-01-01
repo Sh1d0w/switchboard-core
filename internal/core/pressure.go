@@ -226,7 +226,8 @@ func (e *Engine) machineStatus(ctx context.Context, rt *threadRT, t *store.Threa
 			return "", fmt.Errorf("this machine's load can't be read now: %v", err)
 		}
 	}
-	return pressureText(p, e.machineLoad(id)), nil
+	chats, leads := e.machineLoad(id)
+	return pressureText(p, chats+leads), nil
 }
 
 // line is its level with the reason: "busy (CPU 91% busy)".

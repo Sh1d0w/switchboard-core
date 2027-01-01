@@ -81,8 +81,9 @@ func TestListColumnsFitTheLongestName(t *testing.T) {
 	fakeServer(t, "", `{"version":"1.0.0","api":2,"api_min":1}`, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/api/v1/machines":
-			fmt.Fprint(w, `[{"id":"mc_1","name":"gpu","online":true,"state":"active","running":1,"capacity":4,"labels":["gpu"]},
-				{"id":"mc_2","name":"the-big-build-box-in-the-attic","online":false,"state":"draining","running":0,"capacity":2,"labels":[]}]`)
+			fmt.Fprint(w, `[{"id":"mc_1","name":"gpu","online":true,"state":"active","running":1,"orchestrators":2,"capacity":4,"labels":["gpu"]},
+				{"id":"mc_2","name":"the-big-build-box-in-the-attic","online":false,"state":"draining","running":0,"orchestrators":1,"capacity":2,"labels":[]},
+				{"id":"mc_3","name":"old","online":true,"state":"active","running":3,"capacity":4,"labels":[]}]`)
 		case "/api/v1/projects":
 			fmt.Fprint(w, `[{"id":"pj_1","name":"Harbor","default_model":"m","network":"open","build_status":"ready"},
 				{"id":"pj_2","name":"Checkout speed on mobile, take two","default_model":"m","network":"none","build_status":"none"}]`)
@@ -97,8 +98,9 @@ func TestListColumnsFitTheLongestName(t *testing.T) {
 	if err := machineCmd([]string{"list"}); err != nil {
 		t.Fatal(err)
 	}
-	want := "mc_1             gpu                            online   active    1/4 chats  gpu\n" +
-		"mc_2             the-big-build-box-in-the-attic offline  draining  0/2 chats  \n"
+	want := "mc_1             gpu                            online   active    1/4 chats + 2 orchestrators  gpu\n" +
+		"mc_2             the-big-build-box-in-the-attic offline  draining  0/2 chats + 1 orchestrator  \n" +
+		"mc_3             old                            online   active    3/4 chats  \n"
 	if got := out.String(); got != want {
 		t.Errorf("machine list: got\n%s\nwant\n%s", got, want)
 	}

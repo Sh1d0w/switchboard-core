@@ -91,6 +91,12 @@ func machineCmd(args []string) error {
 					labels = append(labels, fmt.Sprint(l))
 				}
 			}
+			leads := ""
+			if n, _ := m["orchestrators"].(float64); n == 1 {
+				leads = " + 1 orchestrator"
+			} else if n > 1 {
+				leads = fmt.Sprintf(" + %v orchestrators", n)
+			}
 			build := ""
 			if info, ok := m["info"].(map[string]any); ok && info["build"] != nil {
 				build = fmt.Sprint("  build ", info["build"])
@@ -106,7 +112,7 @@ func machineCmd(args []string) error {
 					build += " (" + why + ")"
 				}
 			}
-			fmt.Fprintf(cmdOut, "%-*v %-*v %-8s %-9v %v/%v chats  %s%s\n", idW, m["id"], nameW, m["name"], status, m["state"], m["running"], m["capacity"], strings.Join(labels, ","), build)
+			fmt.Fprintf(cmdOut, "%-*v %-*v %-8s %-9v %v/%v chats%s  %s%s\n", idW, m["id"], nameW, m["name"], status, m["state"], m["running"], m["capacity"], leads, strings.Join(labels, ","), build)
 		}
 		return nil
 	case "drain", "resume":

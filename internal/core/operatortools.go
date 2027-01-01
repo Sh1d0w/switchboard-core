@@ -156,7 +156,7 @@ func opTools() []opTool {
 				"clear":  map[string]any{"type": "boolean", "description": "true with an empty script: remove the bootstrap script"},
 				"chat":   str("The chat the approval card shows in and hears the build's outcome from (t…); left out: the project's most recently used chat")},
 			required: []string{"project", "script"}, run: opProjectBootstrapSave},
-		{name: "list_machines", title: "Machines", desc: "The machines chats run on: online or not, draining, capacity, chats running, labels, CPUs, memory, free disk, whether one is out of date. A project with machine labels starts its chats only on a machine that carries ALL of its labels: to let it use either of two machines, both need one label in common, and the project that label alone.",
+		{name: "list_machines", title: "Machines", desc: "The machines chats run on: online or not, draining, capacity, chats running (orchestrators apart: they take no capacity), labels, CPUs, memory, free disk, whether one is out of date. A project with machine labels starts its chats only on a machine that carries ALL of its labels: to let it use either of two machines, both need one label in common, and the project that label alone.",
 			run: opListMachines},
 		{name: "machine_usage", title: "Machine usage", desc: "A machine's CPU, memory, disks and Docker right now.",
 			params: map[string]any{"machine": str("The machine's id")}, required: []string{"machine"}, run: opMachineUsage},
@@ -359,7 +359,7 @@ func (e *Engine) opHealthMachines() opArea {
 	var offline, low, outdated []string
 	running := 0
 	for _, m := range ms {
-		running += m.Running
+		running += m.Running + m.Orchestrators
 		if !m.Online && m.State != "draining" {
 			offline = append(offline, m.Name)
 		}
@@ -1126,20 +1126,21 @@ func opPageOf(text string, n int) string {
 // ---------- machines ----------
 
 type opMachineRow struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Online   bool     `json:"online"`
-	State    string   `json:"state"`
-	Capacity int      `json:"capacity"`
-	Running  int      `json:"running"`
-	Labels   []string `json:"labels"`
-	CPUs     int      `json:"cpus,omitempty"`
-	Memory   string   `json:"memory,omitempty"`
-	DiskFree string   `json:"disk_free,omitempty"`
-	DiskLow  bool     `json:"disk_low,omitempty"`
-	Outdated bool     `json:"outdated,omitempty"`
-	LastSeen string   `json:"last_seen,omitempty"`
-	Pressure string   `json:"pressure,omitempty"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Online        bool     `json:"online"`
+	State         string   `json:"state"`
+	Capacity      int      `json:"capacity"`
+	Running       int      `json:"running"`
+	Orchestrators int      `json:"orchestrators,omitempty"`
+	Labels        []string `json:"labels"`
+	CPUs          int      `json:"cpus,omitempty"`
+	Memory        string   `json:"memory,omitempty"`
+	DiskFree      string   `json:"disk_free,omitempty"`
+	DiskLow       bool     `json:"disk_low,omitempty"`
+	Outdated      bool     `json:"outdated,omitempty"`
+	LastSeen      string   `json:"last_seen,omitempty"`
+	Pressure      string   `json:"pressure,omitempty"`
 }
 
 func opListMachines(c *opCallCtx, _ opArgs) opResult {
@@ -1149,7 +1150,7 @@ func opListMachines(c *opCallCtx, _ opArgs) opResult {
 	}
 	out := []opMachineRow{}
 	for _, m := range ms {
-		r := opMachineRow{ID: m.ID, Name: m.Name, Online: m.Online, State: m.State, Capacity: m.Capacity, Running: m.Running,
+		r := opMachineRow{ID: m.ID, Name: m.Name, Online: m.Online, State: m.State, Capacity: m.Capacity, Running: m.Running, Orchestrators: m.Orchestrators,
 			Labels: nonNilStrings(m.Labels), CPUs: m.Info.CPUs, Outdated: m.Outdated != nil, LastSeen: opTime(m.LastSeen)}
 		if m.Info.MemoryMB > 0 {
 			r.Memory = fmt.Sprintf("%.1f GB", float64(m.Info.MemoryMB)/1024)

@@ -278,7 +278,8 @@ func (e *Engine) buildMachine(p *store.Project, prefer string) string {
 	now := time.Now()
 	for _, m := range cands {
 		warm[m.ID] = e.st.Setting("warm:"+m.ID+":"+p.ID) != ""
-		c := placeCandidate{ID: m.ID, Name: m.Name, Capacity: m.Capacity, Running: e.machineLoad(m.ID), Price: m.Price, Image: warm[m.ID]}
+		c := placeCandidate{ID: m.ID, Name: m.Name, Capacity: m.Capacity, Price: m.Price, Image: warm[m.ID]}
+		c.Running, _ = e.machineLoad(m.ID)
 		if s := e.place.samples[m.ID]; s != nil && now.Sub(s.at) < sampleStale {
 			c.Usage = s
 		}
