@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -748,6 +749,21 @@ func TestCanvasDrawsOneSection(t *testing.T) {
 <div class="strip bare" style="top:420px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="E3" style="background:rgb(0,0,200)"></div><div class="row"></div></div>
 <div class="strip ends last" style="top:500px;display:flex"><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" data-region="E4" style="flex:none;width:90px;background:rgb(200,0,0)"></div></div>
 </section>
+<section class="artboard" data-artboard="F" data-title="F · Both ways" data-width="500" data-height="500">
+<div class="strip" style="top:0;display:flex"><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row" data-region="F1" style="background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div></div>
+<div class="strip" style="top:80px;display:flex"><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="F2" style="background:rgb(0,0,200)"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div></div>
+<pre class="strip" style="top:160px">line
+line
+line
+line
+line
+line
+line
+line
+xxxxxxxxxxxxxxxxxxxxxxxx<span data-region="F3" style="background:rgb(0,0,200);color:rgb(0,0,200)">marked</span>xxxxxxxxxxxxxxxxxxxx
+line</pre>
+<div id="tilt" style="position:absolute;left:40px;top:280px;width:200px;rotate:-8deg;transition:all 9s"><div class="strip" style="left:0"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="F4" style="background:rgb(0,0,200)"></div><div class="row"></div></div></div>
+</section>
 <section class="artboard" data-artboard="B" data-title="B · Tall" data-width="390"><div style="height:9000px"></div><div data-region="B1" data-label="Foot" style="height:50px;background:rgb(200,0,0)"></div></section>
 </body></html>`
 	file := filepath.Join(t.TempDir(), "canvas.html")
@@ -760,7 +776,8 @@ func TestCanvasDrawsOneSection(t *testing.T) {
   async function draw(id, o) { var tok = window.sbCanvas.snapshot(id, o || {}), r; if (!tok) return null;
     while (!(r = window.sbCanvas.snapshotResult(tok))) await new Promise(function (ok) { setTimeout(ok, 20); }); return r; }
   var out = { x: 0, y: 0, w: 1, h: 1, can: window.sbCanvas.can, parts: window.sbCanvas.parts('A'), none: window.sbCanvas.snapshot('A9') };
-  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'D4', 'D5', 'E1', 'E2', 'E3', 'E4']) out[id] = await draw(id);
+  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'D4', 'D5', 'E1', 'E2', 'E3', 'E4', 'F1', 'F2', 'F3', 'F4']) out[id] = await draw(id);
+  out.moving = document.querySelector('.artboard[data-artboard=F]').shadowRoot.querySelector('#tilt').getAnimations().length;
   out.mark = await draw('A1', { brand: true });
   out.scroll = list.scrollTop;
   return out; })()`)
@@ -811,15 +828,16 @@ func TestCanvasDrawsOneSection(t *testing.T) {
 	at("B1", picture("B1", "B1 · Foot", 390*2, (50+16)*2), 390, 80, red)
 	// inline, plain text around it, behind display: contents, with a translate of its own in a list
 	// that snaps; between ::before and ::after, right to left, reversed, scaled, in a list that isn't positioned;
-	// turned with what is around the list, or with it, no scrollbar by ::-webkit-scrollbar, a :last-child
-	for _, key := range []string{"C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4", "D5", "E1", "E2", "E3", "E4"} {
+	// turned with what is around the list, or with it, no scrollbar by ::-webkit-scrollbar, a :last-child;
+	// scrolled both ways, turned with a transition
+	for _, key := range []string{"C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4", "D5", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4"} {
 		r, _ := got[key].(map[string]any)
 		w, _ := r["w"].(float64)
 		h, _ := r["h"].(float64)
 		title, _ := r["title"].(string)
 		im := picture(key, title, int(w), int(h))
 		across := []int{40, int(w) / 2, int(w) - 40}
-		if key == "E1" || key == "E2" { // (turned: its ends aren't at that height)
+		if key == "E1" || key == "E2" || key == "F4" { // (turned: its ends aren't at that height)
 			across = across[1:2]
 		}
 		for _, x := range across {
@@ -828,7 +846,10 @@ func TestCanvasDrawsOneSection(t *testing.T) {
 	}
 	d5, _ := got["D5"].(map[string]any)
 	im := picture("D5", "D5", int(d5["w"].(float64)), int(d5["h"].(float64)))
-	at("D5", im, im.Bounds().Dx()-36, im.Bounds().Dy()-36, red) // (placed by the element around the list)
+	at("D5", im, im.Bounds().Dx()-36, im.Bounds().Dy()-36, red)                                                                                                                                           // (placed by the element around the list)
+	if f4, e2 := got["F4"].(map[string]any), got["E2"].(map[string]any); got["moving"] != 0.0 || math.Abs(f4["w"].(float64)-e2["w"].(float64)) > 2 || math.Abs(f4["h"].(float64)-e2["h"].(float64)) > 2 { // (2: a pixel of the design's, by rounding)
+		t.Errorf("turned with a transition: %v animations on the page, %vx%v (without one %vx%v)", got["moving"], f4["w"], f4["h"], e2["w"], e2["h"])
+	}
 	picture("mark", "A1 · Red box", 264, 144+88)
 	if r, _ := got["A4"].(map[string]any); r["ok"] != false || r["error"] != "nothing of A4 shows" {
 		t.Errorf("a hidden part: %v %v", r["ok"], r["error"])
