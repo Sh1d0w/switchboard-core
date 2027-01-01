@@ -261,6 +261,8 @@ its number off.
 most in sight) on the clipboard as a picture, twice its size, without the canvas's numbers and
 pins: on the desktop, the image button in the header (it pastes into a chat, a document or a file
 manager); on Android, **Copy artboard as image** or **Share artboard as image** in the More menu, which also has **Export as PNG or PDF…**.
+What fades or slides in when the design opens is drawn as it ends up, and what moves all the time as
+it starts.
 A **Switchboard mark** switch beside them adds a small footer with the mark and the artboard's
 title.
 

@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-2CQoQvol5lJeudIdJb0WB13dLZxoWLL+jUSWZikWBxc='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-AbUez3hlliC5DgYEgYjsA1V1lHplTai4Bfev7UnHPK8='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="switchboard-theme" content="app">
@@ -1395,6 +1395,62 @@
     var x = Math.max(0, low(v.left - f.left) - 16), y = Math.max(0, low(v.top - f.top) - 16);
     return { x: x, y: y, w: Math.min(b.frame.offsetWidth, high(v.right - f.left) + 16) - x, h: Math.min(b.frame.offsetHeight, high(v.bottom - f.top) + 16) - y, moves: moves };
   }
+  // (a view() range's start or end, 0 to 1 through the list: in for the first fifth, out for the last)
+  function viewPoint(at, end) {
+    var w = { entry: [0, 0.2], contain: [0.2, 0.6], exit: [0.8, 0.2] }[(/^(entry|contain|exit)/.exec(at) || [])[0]] || [0, 1], part = /([-\d.]+)%/.exec(at);
+    return w[0] + w[1] * (part ? part[1] / 100 : end);
+  }
+  // A picture is drawn at its animations' first moment: end them, and run only the page's own (a picture can't tell less motion is wanted).
+  function endedCSS(els, twins) {
+    var css = '*,*::before,*::after{transition:none!important;animation-name:none!important}', marks = {}, n = 0, views = null;
+    function isView(line) {
+      if (line.indexOf('view(') === 0) return true;
+      if (line.indexOf('--') !== 0) return false;
+      if (!views) views = [].concat.apply([], els.map(function (e) { return (getComputedStyle(e).viewTimelineName || '').split(', '); }));
+      return views.indexOf(line) >= 0;
+    }
+    els.forEach(function (e, i) {
+      var rules = '';
+      ['', '::before', '::after'].forEach(function (p) {
+        var cs = getComputedStyle(e, p || null), name = cs.animationName, set = { timeline: [], duration: [], delay: [], 'play-state': [] };
+        if (!name || name === 'none') return;
+        name.split(', ').forEach(function (_, j) {
+          function of(k) { var l = (cs['animation' + k] || 'auto').split(', '); return l[j % l.length]; }
+          var line = of('Timeline'), long = of('Duration'), delay = of('Delay'), state = of('PlayState'), times = parseFloat(of('IterationCount')); // (NaN: infinite)
+          if (times > 0 && isView(line)) {
+            var from = viewPoint(of('RangeStart'), 0), to = viewPoint(of('RangeEnd'), 1);
+            line = 'auto'; long = 1 / times + 's'; delay = (from - 0.5) / Math.max(to - from, 0.001) + 's'; state = 'paused';
+          } else if (line === 'auto' && times >= 0 && state !== 'paused') delay = '-1000000000s';
+          set.timeline.push(line); set.duration.push(long); set.delay.push(delay); set['play-state'].push(state);
+        });
+        rules += '[data-sb-ended]' + p + '{animation-name:' + name + '!important';
+        for (var k in set) rules += ';animation-' + k + ':' + set[k].join() + '!important';
+        rules += '}';
+      });
+      if (!rules) return;
+      if (!marks[rules]) { marks[rules] = ++n; css += rules.replace(/\[data-sb-ended\]/g, '[data-sb-ended="' + n + '"]'); }
+      twins[i].setAttribute('data-sb-ended', marks[rules]);
+    });
+    return '\n@layer sb-ua{' + css + '}';
+  }
+  // (the live artboard as the picture has it, until the function it answers is called)
+  function holdEnded(b) {
+    var scrolled = allIn([b.frame]).filter(function (e) { return e.scrollLeft || e.scrollTop; }).map(function (e) { return { el: e, x: e.scrollLeft, y: e.scrollTop }; });
+    var back = b.frame.getAnimations({ subtree: true }).filter(function (a) { return (a instanceof CSSAnimation || a instanceof CSSTransition) && a.playState === 'running' && a.timeline === document.timeline; }).map(function (a) {
+      var start = a.startTime, now = a.currentTime, end = a.effect.getComputedTiming().endTime;
+      a.currentTime = end < Infinity ? end : 0;
+      return function () { if (start === null) a.currentTime = now; else a.startTime = start; };
+    });
+    if (back.length) fitFrames([b]);
+    return function () {
+      back.forEach(function (f) { f(); });
+      if (!back.length) return;
+      fitFrames([b]);
+      // (a list that ends shorter was scrolled back)
+      scrolled.forEach(function (s) { if (s.el.scrollLeft !== s.x || s.el.scrollTop !== s.y) s.el.scrollTo({ left: s.x, top: s.y, behavior: 'instant' }); });
+    };
+  }
+  function allIn(roots) { return [].concat.apply([], roots.map(function (r) { return [r].concat(Array.prototype.slice.call(r.querySelectorAll('*'))); })); }
   // (reg: the region to draw of it, with its own title; none: all of it)
   function snapshotOf(b, brand, most, reg, title) {
     var sr = b.el.shadowRoot, ser = new XMLSerializer();
@@ -1411,12 +1467,17 @@
     css = hoisted + '\n' + css + '\n@layer sb-ua{sb-host{all:initial!important;display:block!important}' +
       ':root,:root>foreignObject{margin:0!important;padding:0!important;border:0!important}}sb-host{' + vars + '}' +
       'sb-host .sb-frame{box-shadow:none;border-radius:0;overflow:hidden}';
-    var clone = b.frame.cloneNode(true);
     function twinOf(e) {
       if (e === b.frame) return clone;
       return twinOf(e.parentNode).childNodes[Array.prototype.indexOf.call(e.parentNode.childNodes, e)];
     }
-    var box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: b.frame.offsetWidth, h: b.frame.offsetHeight, moves: [] };
+    var clone, copies, w, h, box, release = holdEnded(b);
+    try {
+      clone = b.frame.cloneNode(true); copies = b.copies.map(function (d) { return d.cloneNode(true); });
+      css += endedCSS(allIn([b.frame].concat(b.copies)), allIn([clone].concat(copies)));
+      w = b.frame.offsetWidth; h = b.frame.offsetHeight;
+      box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: w, h: h, moves: [] };
+    } finally { release(); }
     if (!(box.w > 0 && box.h > 0)) throw new Error('nothing of ' + (reg || b).id + ' shows');
     // (a picture has no script to scroll with: each list snaps, as it is laid out, to a box in it,
     // the region's own, with margins that make it as large as what the list is to show, and there)
@@ -1457,8 +1518,7 @@
     var labs = clone.querySelector(':scope > .sb-labs');
     if (labs) clone.removeChild(labs);
     Array.prototype.forEach.call(clone.querySelectorAll('.sb-sel,.sb-flash'), function (n) { n.classList.remove('sb-sel'); n.classList.remove('sb-flash'); });
-    var w = b.frame.offsetWidth, h = b.frame.offsetHeight;
-    var defs = b.copies.map(function (d) { return ser.serializeToString(xmlSafe(d.cloneNode(true))); }).join('');
+    var defs = copies.map(function (d) { return ser.serializeToString(xmlSafe(d)); }).join('');
     var svgNS = nsOf('<svg></svg>'), htmlNS = document.documentElement.namespaceURI;
     var svg = '<svg xmlns="' + svgNS + '" width="' + w + '" height="' + h + '"><foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' +
       '<sb-host xmlns="' + htmlNS + '"><style>' + xmlText(css) + '</style>' +
