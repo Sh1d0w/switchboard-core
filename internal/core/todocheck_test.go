@@ -81,11 +81,16 @@ func (d *todoTree) checks(id string) []string {
 // the tree has no model).
 func (d *todoTree) mail() []store.Mail {
 	d.t.Helper()
-	drainBackground(d.t, d.e) // (the start first: with its mail gone it wouldn't try, and the next wake needs its lock)
-	got, _ := d.e.st.TakeMail(d.main.ID, 20, false)
-	if len(got) > 0 {
-		d.status(d.main.ID, "idle")
+	if n, _ := d.e.st.PendingMail(d.main.ID); n == 0 {
+		return nil
 	}
+	// the start first: with its mail gone it wouldn't try, and the next wake needs its lock
+	eventually(d.t, "the wake's start to fail", func() bool { return d.thread(d.t, d.main.ID).Status == "error" })
+	start := d.e.lock("start:" + d.main.ID)
+	start.Lock()
+	defer start.Unlock()
+	got, _ := d.e.st.TakeMail(d.main.ID, 20, false)
+	d.status(d.main.ID, "idle")
 	return got
 }
 
@@ -610,6 +615,7 @@ func TestTodoPullsIn(t *testing.T) {
 	for text, want := range map[string]int{
 		"Land PR #9": 1, "Land pr#9": 1, "me/app#9": 1, "App #9": 1, "!9": 1, "Merge requests #8 and #9": 1,
 		"See https://github.com/me/app/pull/9": 1, "issue-tracker#7": 1, "Close issue #12 with PR #9": 1,
+		"Review #9 and #12 PRs": 1, "Land #9 (PR)": 1, "Fix #9 in PR #12": 0, "Close #9 and #8 (issues)": 0,
 		"issue #9": 0, "#9 first": 0, "web#9": 0, "https://github.com/me/app/issues/9": 0,
 		"Close issues #8 and #9 after PR #12": 0, "PR #99": 0,
 	} {

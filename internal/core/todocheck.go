@@ -200,15 +200,19 @@ var (
 	todoAgentRef = lazyRegexp(`\bt[0-9a-f]{10}\b`)
 	todoPullRef  = lazyRegexp(`(?:/pull/|/merge_requests/|!|([\w.-]*)\s*#)(\d+)\b`)
 	todoPullWord = lazyRegexp(`(?i)\b(?:prs?|mrs?|(?:pull|merge) requests?|(issues?))\b`)
+	todoNumber   = lazyRegexp(`^\s*[#!]?\d`) // (the word belongs to this one)
 )
 
 // pullsIn: the project's requests an item names, by link or number ("PR #9", "app#9"; not
 // "issue #9"). A number several repositories have counts for the ones the item names; else
 // it's unclear.
 func (r *todoRecords) pullsIn(text string) (prs []*store.PullRequest, unclear bool) {
-	says := func(before string) bool { // the last such word before a number is a request's
-		all := todoPullWord.get().FindAllStringSubmatch(before, -1)
-		return len(all) > 0 && all[len(all)-1][1] == ""
+	says := func(at int) bool { // the last such word before a number is a request's, or else the next one ("#9 (PR)")
+		if all := todoPullWord.get().FindAllStringSubmatch(text[:at], -1); len(all) > 0 {
+			return all[len(all)-1][1] == ""
+		}
+		next := todoPullWord.get().FindStringSubmatchIndex(text[at:])
+		return next != nil && next[2] < 0 && !todoNumber.get().MatchString(text[at+next[1]:])
 	}
 	names := map[string]bool{}
 	for _, pr := range r.prs {
@@ -218,7 +222,7 @@ func (r *todoRecords) pullsIn(text string) (prs []*store.PullRequest, unclear bo
 	}
 	for _, m := range todoPullRef.get().FindAllStringSubmatchIndex(text, -1) {
 		num := text[m[4]:m[5]]
-		if m[2] >= 0 && !names[strings.ToLower(text[m[2]:m[3]])] && !says(text[:m[4]]) {
+		if m[2] >= 0 && !names[strings.ToLower(text[m[2]:m[3]])] && !says(m[4]) {
 			continue
 		}
 		n, _ := strconv.Atoi(num)
@@ -420,7 +424,7 @@ func shownTodos(t *store.Thread, items []todoItem, checks []*todoCheck) []checke
 // emitTodoChecks tells the apps of the lists in a project that read differently now though
 // nobody wrote them: a todo_update that isn't stored.
 func (e *Engine) emitTodoChecks(projectID string) {
-	ids, err := e.st.TodoChats(projectID, e.now().Add(-time.Hour).UnixMilli())
+	ids, err := e.st.TodoChats(projectID, time.Now().Add(-time.Hour).UnixMilli())
 	if err != nil || len(ids) == 0 {
 		return
 	}
