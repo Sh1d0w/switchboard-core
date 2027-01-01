@@ -402,7 +402,7 @@ func TestPendingSpawnLifecycle(t *testing.T) {
 	_ = e.st.SetTodos(lead.ID, []byte(`[{"content":"Signup tests","status":"pending"}]`))
 	_ = e.st.LinkTodo(lead.ID, "Login tests", pend[1].ID)
 	out, err := call("spawn_agent", `{"role":"tester","task":"Test the signup form","todo":"signup  tests"}`)
-	if links, _ := e.st.TodoLinks(lead.ID); err != nil || len(links) != 2 || links[1].Item != "signup tests" || !strings.Contains(out, links[1].Agent) || strings.Contains(out, "has no item") {
+	if links, _ := e.st.TodoLinks(lead.ID); err != nil || len(links) != 2 || links[1].Item != "signup tests" || !strings.Contains(out, links[1].Agent) || strings.Contains(out, "may not have the item") {
 		t.Errorf("link: %+v %q", links, out)
 	}
 	if err != nil || strings.Contains(out, "pending spawn") {

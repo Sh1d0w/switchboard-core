@@ -164,6 +164,10 @@ func TestTodoChecks(t *testing.T) {
 			hasReported(d.t, d.e, d.helper)
 			d.pr(d.helper.ID, "app", 9, "closed")
 		}, true},
+		{"closed unmerged, no report", "Fix login", "outdated: PR #9 was closed without merging", func(d *todoTree) {
+			d.link("Fix login")
+			d.pr(d.helper.ID, "app", 9, "closed")
+		}, true},
 		{"one agent at work, one stopped", "Fix login", "", func(d *todoTree) {
 			d.link("Fix login")
 			_ = d.e.st.LinkTodo(d.main.ID, "Fix login", d.sibl.ID)

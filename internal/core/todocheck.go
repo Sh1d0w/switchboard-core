@@ -179,14 +179,14 @@ func (e *Engine) agentTodo(r *todoRecords, id string) *todoCheck {
 	if open != nil {
 		return &todoCheck{State: todoWaiting, Why: prIs(open), rec: prIs(open)}
 	}
-	if !finished && !e.reportedSinceTask(t) {
-		return halted("is idle", "idle")
-	}
 	var last *store.PullRequest
 	for i := range r.prs {
 		if pr := &r.prs[i]; pr.ThreadID == id && (last == nil || pr.State == "closed" && last.State != "closed") { // (one closed needs a decision)
 			last = pr
 		}
+	}
+	if !finished && !e.reportedSinceTask(t) && (last == nil || last.State != "closed") {
+		return halted("is idle", "idle")
 	}
 	if last != nil {
 		return &todoCheck{State: todoOutdated, Why: prIs(last), rec: prIs(last), facts: []string{prFact(last)}}
@@ -626,7 +626,7 @@ func (e *Engine) linkTodo(t *store.Thread, content, agent string) string {
 	if slices.ContainsFunc(e.todosOf(t), func(it todoItem) bool { return store.TodoKey(it.Content) == key }) {
 		return ""
 	}
-	return fmt.Sprintf(" Your todo list has no item %q yet: add it in exactly these words, or the link has nothing to tick.", clip(content, 120))
+	return fmt.Sprintf(" Your todo list may not have the item %q: unless you just wrote it, add it in exactly these words, or the link has nothing to tick.", clip(content, 120))
 }
 
 // tickMerged completes the items whose agents are all done with every request of theirs merged.
