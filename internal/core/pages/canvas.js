@@ -1033,6 +1033,41 @@
     var x = Math.max(0, low(v.left - f.left) - 16), y = Math.max(0, low(v.top - f.top) - 16);
     return { x: x, y: y, w: Math.min(b.frame.offsetWidth, high(v.right - f.left) + 16) - x, h: Math.min(b.frame.offsetHeight, high(v.bottom - f.top) + 16) - y, moves: moves };
   }
+  // A picture is drawn at the first moment of its animations, when what fades in isn't there yet.
+  // So in the copy those that end ended long ago, and those that loop are at their start. Marks
+  // the copies of els (twins), and answers the CSS for the marks. (Not an <svg>'s <animate>.)
+  function endedCSS(els, twins) {
+    var css = '*,*::before,*::after{transition:none!important}', marks = {}, n = 0, LONG_AGO = '-1000000s';
+    els.forEach(function (e, i) {
+      var rules = '';
+      ['', '::before', '::after'].forEach(function (p) {
+        var cs = getComputedStyle(e, p || null), name = cs.animationName, lines = [], delays = [];
+        if (!name || name === 'none') return;
+        name.split(', ').forEach(function (_, j) {
+          function of(k) { var l = (cs['animation' + k] || 'auto').split(', '); return l[j % l.length]; }
+          var line = of('Timeline'); // (view(): it plays as it comes into sight)
+          var ends = (line === 'auto' || line.indexOf('view(') === 0) && of('IterationCount') !== 'infinite' && of('PlayState') !== 'paused';
+          lines.push(ends ? 'auto' : line); delays.push(ends ? LONG_AGO : of('Delay'));
+        });
+        rules += '[data-sb-ended]' + p + '{animation-timeline:' + lines.join() + '!important;animation-delay:' + delays.join() + '!important}';
+      });
+      if (!rules) return;
+      if (!marks[rules]) { marks[rules] = ++n; css += rules.replace(/\[data-sb-ended\]/g, '[data-sb-ended="' + n + '"]'); }
+      twins[i].setAttribute('data-sb-ended', marks[rules]);
+    });
+    return '\n@layer sb-ua{' + css + '}';
+  }
+  // The artboard itself as the picture has it, to measure: until the function it answers is
+  // called, before the next frame is drawn.
+  function holdEnded(b) {
+    var back = b.frame.getAnimations({ subtree: true }).filter(function (a) { return a.playState === 'running' && a.timeline === document.timeline; }).map(function (a) {
+      var start = a.startTime, now = a.currentTime, end = a.effect.getComputedTiming().endTime;
+      a.currentTime = end < Infinity ? end : 0;
+      return function () { if (start === null) a.currentTime = now; else a.startTime = start; };
+    });
+    return function () { back.forEach(function (f) { f(); }); };
+  }
+  function allIn(roots) { return [].concat.apply([], roots.map(function (r) { return [r].concat(Array.prototype.slice.call(r.querySelectorAll('*'))); })); }
   // (reg: the region to draw of it, with its own title; none: all of it)
   function snapshotOf(b, brand, most, reg, title) {
     var sr = b.el.shadowRoot, ser = new XMLSerializer();
@@ -1049,12 +1084,17 @@
     css = hoisted + '\n' + css + '\n@layer sb-ua{sb-host{all:initial!important;display:block!important}' +
       ':root,:root>foreignObject{margin:0!important;padding:0!important;border:0!important}}sb-host{' + vars + '}' +
       'sb-host .sb-frame{box-shadow:none;border-radius:0;overflow:hidden}';
-    var clone = b.frame.cloneNode(true);
+    var clone = b.frame.cloneNode(true), copies = b.copies.map(function (d) { return d.cloneNode(true); });
+    css += endedCSS(allIn([b.frame].concat(b.copies)), allIn([clone].concat(copies)));
     function twinOf(e) {
       if (e === b.frame) return clone;
       return twinOf(e.parentNode).childNodes[Array.prototype.indexOf.call(e.parentNode.childNodes, e)];
     }
-    var box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: b.frame.offsetWidth, h: b.frame.offsetHeight, moves: [] };
+    var w, h, box, release = holdEnded(b);
+    try {
+      w = b.frame.offsetWidth; h = b.frame.offsetHeight;
+      box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: w, h: h, moves: [] };
+    } finally { release(); }
     if (!(box.w > 0 && box.h > 0)) throw new Error('nothing of ' + (reg || b).id + ' shows');
     // (a picture has no script to scroll with: each list snaps, as it is laid out, to a box in it,
     // the region's own, with margins that make it as large as what the list is to show, and there)
@@ -1095,8 +1135,7 @@
     var labs = clone.querySelector(':scope > .sb-labs');
     if (labs) clone.removeChild(labs);
     Array.prototype.forEach.call(clone.querySelectorAll('.sb-sel,.sb-flash'), function (n) { n.classList.remove('sb-sel'); n.classList.remove('sb-flash'); });
-    var w = b.frame.offsetWidth, h = b.frame.offsetHeight;
-    var defs = b.copies.map(function (d) { return ser.serializeToString(xmlSafe(d.cloneNode(true))); }).join('');
+    var defs = copies.map(function (d) { return ser.serializeToString(xmlSafe(d)); }).join('');
     var svgNS = nsOf('<svg></svg>'), htmlNS = document.documentElement.namespaceURI;
     var svg = '<svg xmlns="' + svgNS + '" width="' + w + '" height="' + h + '"><foreignObject x="0" y="0" width="' + w + '" height="' + h + '">' +
       '<sb-host xmlns="' + htmlNS + '"><style>' + xmlText(css) + '</style>' +

@@ -876,3 +876,88 @@ line</pre>
 		t.Errorf("a very tall artboard: %v at %v", r["ok"], r["scale"])
 	}
 }
+
+// What comes in on load (an animation, a pseudo-element's, a transition from @starting-style, one
+// that plays as it comes into sight) is in the picture, whole, however early it is drawn; what ends
+// hidden or is paused isn't, and the page's own animations go on as they were.
+func TestCanvasDrawsWhatFadesIn(t *testing.T) {
+	c := startCDP(t, canvasBrowser(t))
+	// (600 s: still at their start when drawn, on any machine)
+	cells := []struct {
+		name, class, style string
+		shows              bool
+	}{
+		{"fades in", "", "animation:in 600s both", true},
+		{"after a delay", "", "animation:in 1s 600s both", true},
+		{"hidden until it has", "", "opacity:0;animation:in 600s forwards", true},
+		{"with no fill", "", "animation:in 600s", true},
+		{"already in", "", "animation:in 1ms", true},
+		{"and then loops", "", "animation:in 600s both,drift 600s infinite", true},
+		{"a pseudo-element", "after", "background:none", true},
+		{"a transition", "starts", "", true},
+		{"as it comes into sight", "", "animation:in linear both;animation-timeline:view();animation-range:entry", true},
+		{"loops from its start", "", "animation:out 600s infinite", true},
+		{"ends hidden", "", "animation:out 600s forwards", false},
+		{"paused", "", "animation:in 600s both paused", false},
+	}
+	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Entrances</title>
+<style id="design">body { margin: 0; background: #fff } .c { position: absolute; left: 0; width: 100px; height: 40px; background: rgb(0,0,200) } @keyframes in { from { opacity: 0 } to { opacity: 1 } } @keyframes out { to { opacity: 0 } } @keyframes drift { to { left: 9px } } @keyframes grow { from { transform: scale(0) } }
+.after::after { content: ''; position: absolute; inset: 0; background: rgb(0,0,200); animation: in 600s both } .starts { transition: opacity 600s } @starting-style { .starts { opacity: 0 } }</style></head><body>
+<section class="artboard" data-artboard="A" data-title="A" data-width="400" data-height="700">`
+	for i, cell := range cells {
+		src += fmt.Sprintf(`<div class="c %s" style="top:%dpx;%s"></div>`, cell.class, i*50, cell.style)
+	}
+	src += `<div data-region="A1" data-label="Grows" style="position:absolute;left:200px;top:100px;width:100px;height:40px;background:rgb(0,0,200);animation:grow 600s both"></div></section></body></html>`
+	file := filepath.Join(t.TempDir(), "canvas.html")
+	if err := os.WriteFile(file, []byte(canvasAppHead+strings.Replace(expandCanvas(src), canvasCSPMeta, "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := c.shot(file, 900, 800, `(async function () {
+  var frame = document.querySelector('.artboard').shadowRoot.querySelector('.sb-frame'), out = { x: 0, y: 0, w: 1, h: 1 };
+  function live() { return JSON.stringify(frame.getAnimations({ subtree: true }).map(function (a) { return [a.animationName || a.transitionProperty, a.playState, String(a.startTime), String(a.currentTime)]; })); }
+  for (var id of ['A', 'A1']) {
+    var was = live(), tok = window.sbCanvas.snapshot(id, {}), r;
+    out.same = out.same !== false && live() === was;
+    while (!(r = window.sbCanvas.snapshotResult(tok))) await new Promise(function (ok) { setTimeout(ok, 20); });
+    out[id] = r;
+  }
+  return out; })()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got["same"] != true {
+		t.Error("drawing it moved the page's own animations")
+	}
+	picture := func(key string, w, h int) image.Image {
+		t.Helper()
+		r, _ := got[key].(map[string]any)
+		data, _ := r["data"].(string)
+		b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(data, "data:image/png;base64,"))
+		if err != nil || r["ok"] != true {
+			t.Fatalf("%s: %v %v", key, r["error"], err)
+		}
+		im, err := png.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if im.Bounds().Dx() != w || im.Bounds().Dy() != h {
+			t.Errorf("%s: %v, want %dx%d", key, im.Bounds(), w, h)
+		}
+		return im
+	}
+	blue, white := color.RGBA{0, 0, 200, 255}, color.RGBA{255, 255, 255, 255}
+	a := picture("A", 800, 1400)
+	for i, cell := range cells {
+		want := white
+		if cell.shows {
+			want = blue
+		}
+		if g := color.RGBAModel.Convert(a.At(100, i*100+40)).(color.RGBA); g != want {
+			t.Errorf("%s: %v, want %v", cell.name, g, want)
+		}
+	}
+	// (a section is measured as it ends too, not as the point it grows from)
+	if g := color.RGBAModel.Convert(picture("A1", 264, 144).At(132, 72)).(color.RGBA); g != blue {
+		t.Errorf("a section that grows in: %v", g)
+	}
+}
