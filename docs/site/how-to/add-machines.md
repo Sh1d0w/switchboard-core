@@ -319,7 +319,8 @@ Before raising it: each chat still has at most 8 GB, so a higher ceiling only le
 it comes out of what the server, the machine agent, Docker and the system have. Leave them at least a tenth of the memory:
 `28G` is the most for a computer sold with 32 GB, which has about 31 GB to use (the table's ceiling is 27.2 GB there).
 The command refuses only what leaves less than 1 GB, which is too little to rely on. When a machine is short of memory,
-run fewer heavy chats there (a lower capacity, or another machine) rather than raise the ceiling.
+run fewer heavy chats at once or add another machine rather than raise the ceiling. (A lower capacity helps only
+where new chats have another machine to go to.)
 
 It applies at once, to running chats in the slice too, and at every boot. A chat whose container was started by
 an older version joins the slice when its container next starts. To see it, and to undo it:
