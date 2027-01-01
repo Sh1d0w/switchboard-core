@@ -1035,9 +1035,10 @@
   }
   // A picture is drawn at the first moment of its animations, when what fades in isn't there yet.
   // So in the copy those that end ended long ago, and those that loop are at their start. Marks
-  // the copies of els (twins), and answers the CSS for the marks. (Not an <svg>'s <animate>.)
+  // the copies of els (twins), and answers the CSS for the marks. (Not an <svg>'s <animate>.
+  // Only what the page animates: a picture doesn't know the user wants less motion.)
   function endedCSS(els, twins) {
-    var css = '*,*::before,*::after{transition:none!important}', marks = {}, n = 0, LONG_AGO = '-1000000s';
+    var css = '*,*::before,*::after{transition:none!important;animation-name:none!important}', marks = {}, n = 0, LONG_AGO = '-1000000s';
     els.forEach(function (e, i) {
       var rules = '';
       ['', '::before', '::after'].forEach(function (p) {
@@ -1049,7 +1050,7 @@
           var ends = (line === 'auto' || line.indexOf('view(') === 0) && of('IterationCount') !== 'infinite' && of('PlayState') !== 'paused';
           lines.push(ends ? 'auto' : line); delays.push(ends ? LONG_AGO : of('Delay'));
         });
-        rules += '[data-sb-ended]' + p + '{animation-timeline:' + lines.join() + '!important;animation-delay:' + delays.join() + '!important}';
+        rules += '[data-sb-ended]' + p + '{animation-name:' + name + '!important;animation-timeline:' + lines.join() + '!important;animation-delay:' + delays.join() + '!important}';
       });
       if (!rules) return;
       if (!marks[rules]) { marks[rules] = ++n; css += rules.replace(/\[data-sb-ended\]/g, '[data-sb-ended="' + n + '"]'); }

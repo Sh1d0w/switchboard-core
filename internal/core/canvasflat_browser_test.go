@@ -44,6 +44,8 @@ type cdp struct {
 	events chan cdpMsg
 	done   chan struct{} // its answers ended
 	exited chan struct{} // its process ended
+
+	lessMotion bool // its tabs say the user wants less motion
 }
 
 type cdpMsg struct {
@@ -278,6 +280,11 @@ func (c *cdp) shot(file string, vw, vh int, prep string) (image.Image, map[strin
 	_ = c.call(s, "Page.setBypassCSP", map[string]any{"enabled": true}, nil)
 	if err := c.call(s, "Emulation.setDeviceMetricsOverride", map[string]any{"width": vw, "height": vh, "deviceScaleFactor": 1, "mobile": false}, nil); err != nil {
 		return nil, nil, err
+	}
+	if c.lessMotion {
+		if err := c.call(s, "Emulation.setEmulatedMedia", map[string]any{"features": []map[string]string{{"name": "prefers-reduced-motion", "value": "reduce"}}}, nil); err != nil {
+			return nil, nil, err
+		}
 	}
 	// (events from before the page: the empty tab's own load is not this page's)
 	for drained := false; !drained; {
@@ -959,5 +966,26 @@ func TestCanvasDrawsWhatFadesIn(t *testing.T) {
 	// (a section is measured as it ends too, not as the point it grows from)
 	if g := color.RGBAModel.Convert(picture("A1", 264, 144).At(132, 72)).(color.RGBA); g != blue {
 		t.Errorf("a section that grows in: %v", g)
+	}
+}
+
+// A design that animates nothing for a user who wants less motion: its picture, which doesn't
+// know the setting, doesn't either.
+func TestCanvasPictureKeepsLessMotion(t *testing.T) {
+	c := startCDP(t, canvasBrowser(t))
+	c.lessMotion = true
+	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Calm</title>
+<style id="design">body { margin: 0; background: #fff } @keyframes in { from { opacity: 0 } } .c { height: 80px; background: rgb(0,0,200); animation: in 600s both } @media (prefers-reduced-motion: reduce) { .c { animation: none } }</style></head><body>
+<section class="artboard" data-artboard="A" data-title="A" data-width="300" data-height="200"><div class="c" data-region="A1" data-label="Box"></div></section></body></html>`
+	file := filepath.Join(t.TempDir(), "canvas.html")
+	if err := os.WriteFile(file, []byte(canvasAppHead+strings.Replace(expandCanvas(src), canvasCSPMeta, "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	im, err := c.snapshotOf(file, 900, 700, "A")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if g := color.RGBAModel.Convert(im.At(150, 40)).(color.RGBA); g != (color.RGBA{0, 0, 200, 255}) {
+		t.Errorf("the box: %v", g)
 	}
 }
