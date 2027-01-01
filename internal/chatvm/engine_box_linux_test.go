@@ -141,9 +141,8 @@ func TestEnginesInsideHelper(t *testing.T) {
 		t.Helper()
 		out, err := dockerOf(thread, args...)
 		if err != nil {
-			if log, _ := try("docker", "logs", m.UnitName(thread)); log != "" {
-				t.Log(log)
-			}
+			log, rerr := os.ReadFile(filepath.Join(cfg.Dir, "chats", thread, "run", "console.log"))
+			t.Logf("its engine's log (%v):\n%s", rerr, log)
 			t.Fatal(err)
 		}
 		return out
