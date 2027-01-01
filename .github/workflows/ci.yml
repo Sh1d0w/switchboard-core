@@ -98,6 +98,11 @@ jobs:
 
       # Several processes at once, balanced by scripts/shardtest/timings.txt. Tests that need Docker
       # skip themselves without it, and in the fast run; see docs/TESTING.md.
+      # Ubuntu's default (1) stops a chat's engine in a container; Docker Desktop's VM has no such limit
+      - name: Let users make user namespaces
+        if: needs.tier.outputs.tier == 'full'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Every Go test
         if: needs.tier.outputs.tier == 'full'
         run: go run ./scripts/shardtest

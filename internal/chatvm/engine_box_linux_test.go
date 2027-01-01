@@ -49,6 +49,10 @@ func TestEnginesInContainers(t *testing.T) {
 	if _, err := try("docker", "version"); err != nil {
 		t.Skipf("no Docker here: %v", err)
 	}
+	const restricted = "kernel.apparmor_restrict_unprivileged_userns"
+	if b, err := os.ReadFile("/proc/sys/" + strings.ReplaceAll(restricted, ".", "/")); err == nil && strings.TrimSpace(string(b)) == "1" {
+		t.Skipf("%s = 1 keeps an engine from starting in a container (a Mac's virtual machine doesn't have it)", restricted)
+	}
 	dir, name := t.TempDir(), "sbtest-"+strings.ToLower(rand.Text()[:10])
 	if err := os.CopyFS(dir, images.VM); err != nil {
 		t.Fatal(err)
