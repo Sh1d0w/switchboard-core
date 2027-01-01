@@ -328,12 +328,12 @@ Feedback on [Fernwood: autumn storefront](artifact:…), 2 comments to apply tog
 One comment alone is `Feedback on [Fernwood: autumn storefront](artifact:…) v3, A3 "Hero buttons":`,
 a blank line and the comment.
 
-Comments wait on the device you wrote them on, at most 50 a canvas, until you send or remove them:
-closing the canvas, quitting the app or restarting the computer or phone loses none. They go when
-the artifact is deleted. If a send fails, the list says why and keeps them all, with **Try again**;
-a retry is never posted twice, even when the first try reached the server and only its answer was
-lost. If you had left the canvas, a notice says so. The agent revises the canvas and keeps the
-numbers, so the pins stay on the same parts in the next version.
+Comments wait on the device you wrote them on until you send or remove them (at 50 on a canvas,
+**Add** asks you to send first): closing the canvas, quitting the app or restarting the computer or
+phone loses none. They go when the artifact is deleted. If a send fails, the list says why and keeps
+them all, with **Try again**; a retry is never posted twice, even when the first try reached the
+server and only its answer was lost. If you had left the canvas, a notice says so. The agent revises
+the canvas and keeps the numbers, so the pins stay on the same parts in the next version.
 
 **Bring in a model with @.** Type `@` in the comment and pick a model, just as in a chat's
 composer ([Mention a model with @](../how-to/agent-model.md#pick-the-exact-model-with-)): the same
