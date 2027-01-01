@@ -956,17 +956,24 @@
       });
       return v;
     }
-    // (back from its start too: a right-to-left or reversed list)
-    function by(a, z, from, end) { return z > end ? Math.min(a - from, z - end) : a < from ? Math.max(a - from, z - end) : 0; }
+    // to the middle of what the list shows, where no bar that sticks to its edge is over it; one
+    // that is larger, from its start (back from the list's start too: right-to-left, reversed)
+    function by(a, z, from, end) {
+      if (a >= from && z <= end) return 0;
+      return z - a <= end - from ? (a + z - from - end) / 2 : z > end ? Math.min(a - from, z - end) : Math.max(a - from, z - end);
+    }
     // want boxes that scroll with e for the picture to snap to (only a box snaps, not inline
     // text): the region's own or the nearest around it, then any other; where each is from the
     // corner of what e shows unscrolled (l, t)
     function boxesIn(e, l, t, kx, ky, want) {
-      var x = e.scrollLeft, y = e.scrollTop, found = [], near = [];
+      var x = e.scrollLeft, y = e.scrollTop, found = [], near = [], flat = /^horizontal/;
+      var mode = flat.test(getComputedStyle(e).writingMode);
       for (var n = el; n !== e; n = n.parentNode) near.push(n);
       near.concat(Array.prototype.slice.call(e.querySelectorAll('*'))).some(function (n) {
         var cs = getComputedStyle(n), q = n.getBoundingClientRect();
         if (/^(inline|contents|none)$/.test(cs.display) || cs.position === 'sticky' || !q.width || !q.height || found.some(function (f) { return f.el === n; })) return false;
+        // (a target for one direction: an older Chromium reads which by the box's own writing)
+        if (want > 1 && flat.test(cs.writingMode) !== mode) return false;
         for (var p = n.parentNode; p !== e; p = p.parentNode) if (scrolls(p)) return false;
         to(e, 0, 0);
         var o = n.getBoundingClientRect();
@@ -980,7 +987,7 @@
     lists.forEach(function (e, i) {
       var done = upright(e), o = e.getBoundingClientRect(), v = seen(i), kx = o.width / e.offsetWidth || k, ky = o.height / e.offsetHeight || k;
       var l = o.left + e.clientLeft * kx, t = o.top + e.clientTop * ky, r = l + e.clientWidth * kx, d = t + e.clientHeight * ky; // (what it shows)
-      to(e, by(v.left, v.right, l, r) / kx, by(v.top, v.bottom, t, d) / ky);
+      to(e, Math.round(by(v.left, v.right, l, r) / kx), Math.round(by(v.top, v.bottom, t, d) / ky));
       if (e.scrollLeft || e.scrollTop) {
         moves.push({ el: e, x: e.scrollLeft, y: e.scrollTop, boxes: boxesIn(e, l, t, kx, ky, e.scrollLeft && e.scrollTop ? 2 : 1) });
       }

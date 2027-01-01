@@ -763,6 +763,8 @@ line
 xxxxxxxxxxxxxxxxxxxxxxxx<span data-region="F3" style="background:rgb(0,0,200);color:rgb(0,0,200)">marked</span>xxxxxxxxxxxxxxxxxxxx
 line</pre>
 <div id="tilt" style="position:absolute;left:40px;top:280px;width:200px;rotate:-8deg;transition:all 9s"><div class="strip" style="left:0"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="F4" style="background:rgb(0,0,200)"></div><div class="row"></div></div></div>
+<div class="strip" style="top:400px;display:flex"><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div data-region="F5" style="writing-mode:vertical-rl;width:90px;height:40px;background:rgb(0,0,200)"></div><div style="height:120px"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div></div>
+<div class="strip" style="left:260px;height:120px;top:20px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="F6" style="background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div style="position:sticky;bottom:0;height:30px;background:rgb(200,0,0)"></div></div>
 </section>
 <section class="artboard" data-artboard="B" data-title="B · Tall" data-width="390"><div style="height:9000px"></div><div data-region="B1" data-label="Foot" style="height:50px;background:rgb(200,0,0)"></div></section>
 </body></html>`
@@ -776,7 +778,7 @@ line</pre>
   async function draw(id, o) { var tok = window.sbCanvas.snapshot(id, o || {}), r; if (!tok) return null;
     while (!(r = window.sbCanvas.snapshotResult(tok))) await new Promise(function (ok) { setTimeout(ok, 20); }); return r; }
   var out = { x: 0, y: 0, w: 1, h: 1, can: window.sbCanvas.can, parts: window.sbCanvas.parts('A'), none: window.sbCanvas.snapshot('A9') };
-  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'D4', 'D5', 'E1', 'E2', 'E3', 'E4', 'F1', 'F2', 'F3', 'F4']) out[id] = await draw(id);
+  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'D4', 'D5', 'E1', 'E2', 'E3', 'E4', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6']) out[id] = await draw(id);
   out.moving = document.querySelector('.artboard[data-artboard=F]').shadowRoot.querySelector('#tilt').getAnimations().length;
   out.mark = await draw('A1', { brand: true });
   out.scroll = list.scrollTop;
@@ -809,7 +811,8 @@ line</pre>
 	}
 	at := func(key string, im image.Image, x, y int, want color.RGBA) {
 		t.Helper()
-		if g := color.RGBAModel.Convert(im.At(x, y)).(color.RGBA); g != want {
+		near := func(a, b uint8) bool { return max(a, b)-min(a, b) <= 2 } // (text on its own colour rounds)
+		if g := color.RGBAModel.Convert(im.At(x, y)).(color.RGBA); !near(g.R, want.R) || !near(g.G, want.G) || !near(g.B, want.B) || g.A != want.A {
 			t.Errorf("%s at %d,%d: %v, want %v", key, x, y, g, want)
 		}
 	}
@@ -823,14 +826,14 @@ line</pre>
 	at("A2", a2, 232, 72, blue)
 	at("A2", a2, 232, 36, blue)
 	at("A2", a2, 232, 108, blue)
-	at("A2", a2, 232, 130, white) // (under the list)
+	at("A2", a2, 232, 130, color.RGBA{220, 220, 220, 255}) // (the next row: it is in the middle of the list)
 	at("A3", picture("A3", "A3 · Reaches out", (50+16)*2, (30+32)*2), 2, 62, pink)
 	at("B1", picture("B1", "B1 · Foot", 390*2, (50+16)*2), 390, 80, red)
 	// inline, plain text around it, behind display: contents, with a translate of its own in a list
 	// that snaps; between ::before and ::after, right to left, reversed, scaled, in a list that isn't positioned;
 	// turned with what is around the list, or with it, no scrollbar by ::-webkit-scrollbar, a :last-child;
-	// scrolled both ways, turned with a transition
-	for _, key := range []string{"C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4", "D5", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4"} {
+	// scrolled both ways, turned with a transition, written downwards, with a bar that sticks to the list's edge
+	for _, key := range []string{"C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4", "D5", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4", "F5", "F6"} {
 		r, _ := got[key].(map[string]any)
 		w, _ := r["w"].(float64)
 		h, _ := r["h"].(float64)
@@ -846,7 +849,7 @@ line</pre>
 	}
 	d5, _ := got["D5"].(map[string]any)
 	im := picture("D5", "D5", int(d5["w"].(float64)), int(d5["h"].(float64)))
-	at("D5", im, im.Bounds().Dx()-36, im.Bounds().Dy()-36, red)                                                                                                                                           // (placed by the element around the list)
+	at("D5", im, im.Bounds().Dx()-36, im.Bounds().Dy()-20, red)                                                                                                                                           // (placed by the element around the list)
 	if f4, e2 := got["F4"].(map[string]any), got["E2"].(map[string]any); got["moving"] != 0.0 || math.Abs(f4["w"].(float64)-e2["w"].(float64)) > 2 || math.Abs(f4["h"].(float64)-e2["h"].(float64)) > 2 { // (2: a pixel of the design's, by rounding)
 		t.Errorf("turned with a transition: %v animations on the page, %vx%v (without one %vx%v)", got["moving"], f4["w"], f4["h"], e2["w"], e2["h"])
 	}
