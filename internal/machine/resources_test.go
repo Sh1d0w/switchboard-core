@@ -39,7 +39,7 @@ func TestReportQueuesBounded(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	a = &Agent{Server: cp.URL, Token: testTokOld, DataDir: t.TempDir(), client: cp.Client(), vms: vms}
+	a = linked(t, cp.URL, testTokOld, "", &Agent{DataDir: t.TempDir(), vms: vms})
 	a.rep.kick = make(chan struct{}, 1)
 	docker, android, browser := a.vmConfig("/bin/true"), a.deviceConfig("/bin/true"), a.browserConfig("/bin/true")
 	writers := []struct {
@@ -227,7 +227,7 @@ func TestTheFirstReportFollowsBothManagers(t *testing.T) {
 	}))
 	defer cp.Close()
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
-	a := &Agent{Server: cp.URL, Token: testTokOld, DataDir: t.TempDir(), RunDir: t.TempDir()}
+	a := linked(t, cp.URL, testTokOld, "", &Agent{DataDir: t.TempDir(), RunDir: t.TempDir()})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)

@@ -138,11 +138,10 @@ var errNotServed = errors.New("none")
 // is errTokenRotate: a control plane that serves the binary only on a token in date (this one
 // serves it in the rotate-only grace too) has the machine rotate first.
 func (a *Agent) download(ctx context.Context, path string, required bool) (io.ReadCloser, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", a.Server+path, nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", a.server+path, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token())
 	resp, err := release.Do(a.client, req, answerMax)
 	if err != nil {
 		return nil, err

@@ -274,11 +274,10 @@ func isHex(s string) bool {
 
 // postStream posts body, of type ctype, until it ends (or ctx does).
 func (a *Agent) postStream(ctx context.Context, path, ctype string, body io.Reader) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "POST", a.Server+path, body)
+	req, err := http.NewRequestWithContext(ctx, "POST", a.server+path, body)
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token())
 	req.Header.Set("Content-Type", ctype)
 	resp, err := a.client.Do(req)
 	if err != nil {

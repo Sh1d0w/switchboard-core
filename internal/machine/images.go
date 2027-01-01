@@ -31,7 +31,7 @@ import (
 // start, or ahead of it (a "build" command). Its Docker pulls the base image from the control
 // plane's registry, by digest, through a proxy here on loopback (Docker takes a registry in
 // plain http only there), which forwards each request to the control plane with this machine's
-// token, over the same checked route as everything else (serverTransport). An image Docker has
+// token, over the same checked route as everything else (Up). An image Docker has
 // already isn't fetched again; only the layers it lacks are. A machine on another kind of CPU
 // than the control plane's gets no base image to pull and builds its own.
 
@@ -78,7 +78,7 @@ func (a *Agent) startRegistryProxy(ctx context.Context) error {
 		ln.Close()
 		return err
 	}
-	target, err := url.Parse(a.Server)
+	target, err := url.Parse(a.server)
 	if err != nil {
 		ln.Close()
 		return err
@@ -89,9 +89,8 @@ func (a *Agent) startRegistryProxy(ctx context.Context) error {
 			pr.Out.URL.Path = strings.TrimRight(target.Path, "/") + "/machine/v1/registry" + pr.In.URL.Path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = target.Host
-			pr.Out.Header.Set("Authorization", "Bearer "+a.token())
 		},
-		Transport: a.client.Transport,
+		Transport: a.Up,
 	}
 	p := &regProxy{host: host, env: env, pulled: a.loadPulled()}
 	p.srv = &http.Server{ReadHeaderTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

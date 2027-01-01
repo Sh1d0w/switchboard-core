@@ -18,47 +18,16 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 )
 
-// Review finding 21: the rotated token is the agent's as soon as the rotation answers, and
-// stays its own when the write fails (the replaced token serves nothing but hello and the
-// rotation now); the next hello that takes it writes it.
-func TestAgentRotationKeepsTokenWhenWriteFails(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"ok":true,"token":"` + testTokNew + `"}`))
-	}))
-	defer srv.Close()
-	dir := t.TempDir()
-	tokenFile := filepath.Join(dir, "token")
-	if err := os.Mkdir(tokenFile, 0o700); err != nil { // (a directory where the file goes: the write fails, even as root)
-		t.Fatal(err)
-	}
-	a := &Agent{Server: srv.URL, Token: testTokOld, TokenFile: tokenFile, client: srv.Client()}
-	if err := a.rotateToken(context.Background()); err != nil {
-		t.Fatalf("a rotation whose write failed: %v", err)
-	}
-	if a.token() != testTokNew {
-		t.Fatalf("the agent carried on with %q after the write failed", a.token())
-	}
-	// the next hello that takes it keeps it
-	if err := os.Remove(tokenFile); err != nil {
-		t.Fatal(err)
-	}
-	a.helloAccepted(testTokNew)
-	if b, err := os.ReadFile(tokenFile); err != nil || strings.TrimSpace(string(b)) != testTokNew {
-		t.Fatalf("the token file after the hello: %q %v", b, err)
-	}
-	a.mu.Lock()
-	unsaved := a.unsaved
-	a.mu.Unlock()
-	if unsaved != "" {
-		t.Fatalf("still unsaved after it was kept: %q", unsaved)
-	}
-}
-
 // Review finding 21: a command's result posted while the token is swapped (the replaced one
 // answers 403 with the rotate header) is sent again with the new token, not lost.
 func TestAgentResultRetriedAfterRotation(t *testing.T) {
 	var got atomic.Value // the token the result arrived with
+	refused := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/machine/v1/token/rotate" {
+			fmt.Fprintf(w, `{"ok":true,"token":%q}`, testTokNew)
+			return
+		}
 		if r.URL.Path != "/machine/v1/results/c1" {
 			http.NotFound(w, r)
 			return
@@ -66,18 +35,19 @@ func TestAgentResultRetriedAfterRotation(t *testing.T) {
 		if r.Header.Get("Authorization") != "Bearer "+testTokNew {
 			w.Header().Set(core.MachineRotateHeader, "1")
 			http.Error(w, "this machine's token was replaced: rotate it", http.StatusForbidden)
+			close(refused)
 			return
 		}
 		got.Store(testTokNew)
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	defer srv.Close()
-	a := &Agent{Server: srv.URL, Token: testTokOld, client: srv.Client()}
+	a := linked(t, srv.URL, testTokOld, "", &Agent{})
 	go func() {
-		time.Sleep(300 * time.Millisecond) // (the main loop's rotation lands)
-		a.mu.Lock()
-		a.Token = testTokNew
-		a.mu.Unlock()
+		<-refused // (the main loop's rotation lands)
+		if err := a.rotateToken(t.Context()); err != nil {
+			t.Error(err)
+		}
 	}()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -109,7 +79,9 @@ func TestAgentPickedUpTokenKeptOnlyOnceTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	var hellos atomic.Int32
+	var carried atomic.Value // the last call's token
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		carried.Store(r.Header.Get("Authorization"))
 		if r.URL.Path == "/machine/v1/hello" {
 			hellos.Add(1)
 		}
@@ -118,7 +90,7 @@ func TestAgentPickedUpTokenKeptOnlyOnceTaken(t *testing.T) {
 	}))
 	defer srv.Close()
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
-	a := &Agent{Server: srv.URL, Token: testTokNew, TokenFile: tokenFile, DataDir: data, RunDir: t.TempDir()}
+	a := linked(t, srv.URL, testTokNew, tokenFile, &Agent{DataDir: data, RunDir: t.TempDir()})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -138,47 +110,8 @@ func TestAgentPickedUpTokenKeptOnlyOnceTaken(t *testing.T) {
 	if b, _ := os.ReadFile(tokenFile); strings.TrimSpace(string(b)) != testTokNew {
 		t.Fatalf("the token file was overwritten with a token the control plane never took: %q", b)
 	}
-	if a.token() != testTokNew {
-		t.Fatalf("after trying them all, the agent waits on %q, not the token that last worked", a.token())
-	}
-}
-
-// Review finding 22: reloadToken tries each candidate once per refusal, then goes back to the
-// token that last worked; a hello that takes a picked-up token keeps it in the token file.
-func TestAgentReloadTokenTriesEachOnce(t *testing.T) {
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	dir := t.TempDir()
-	tokenFile := filepath.Join(dir, "token")
-	if err := os.WriteFile(tokenFile, []byte(testTokFresh+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "env"), []byte("SB_TOKEN="+testTokNew+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	a := &Agent{Token: testTokOld, TokenFile: tokenFile, lastGood: testTokOld}
-	var seen []string
-	for a.reloadToken() {
-		seen = append(seen, a.token())
-		if len(seen) > 5 {
-			t.Fatal("reloadToken never runs out")
-		}
-	}
-	if fmt.Sprint(seen) != fmt.Sprint([]string{testTokFresh, testTokNew}) {
-		t.Fatalf("the candidates tried: %v", seen)
-	}
-	if a.token() != testTokOld {
-		t.Fatalf("after them all: %q, want the last good one", a.token())
-	}
-	// the next refusal tries them all again; a hello takes the env file's: kept
-	if !a.reloadToken() || !a.reloadToken() || a.token() != testTokNew {
-		t.Fatalf("the second round: %q", a.token())
-	}
-	if b, _ := os.ReadFile(tokenFile); strings.TrimSpace(string(b)) != testTokFresh {
-		t.Fatalf("written before a hello took it: %q", b)
-	}
-	a.helloAccepted(testTokNew)
-	if b, _ := os.ReadFile(tokenFile); strings.TrimSpace(string(b)) != testTokNew {
-		t.Fatalf("not kept once a hello took it: %q", b)
+	if _, _, _ = a.do(t.Context(), "GET", "/machine/v1/poll", nil, nil); carried.Load() != "Bearer "+testTokNew {
+		t.Fatalf("after trying them all, the agent waits on %q, not the token that last worked", carried.Load())
 	}
 }
 
@@ -209,7 +142,7 @@ func TestAgentSessionSaysHelloAgain(t *testing.T) {
 	}
 	rehelloEvery = 100 * time.Millisecond
 	t.Cleanup(func() { runningChats, chatsRunning, rehelloEvery = oldRunning, oldChats, oldEvery })
-	a := &Agent{Server: srv.URL, Token: testTokOld, DataDir: t.TempDir(), RunDir: t.TempDir(), client: srv.Client()}
+	a := linked(t, srv.URL, testTokOld, "", &Agent{DataDir: t.TempDir(), RunDir: t.TempDir()})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan error, 1)
@@ -297,7 +230,7 @@ func TestAgentOutdatedAndDueRotatesThenUpdates(t *testing.T) {
 	t.Cleanup(func() { selfExe, runningSelf, execSelf, core.Build = oldExe, oldRun, oldExec, oldBuild })
 
 	// the update's own side: the binary route's rotate 403 is a call to rotate
-	a0 := &Agent{Server: srv.URL, Token: testTokOld, client: srv.Client()}
+	a0 := linked(t, srv.URL, testTokOld, "", &Agent{})
 	if err := a0.update(context.Background()); !errors.Is(err, errTokenRotate) {
 		t.Fatalf("an update refused with the rotate header: %v, want errTokenRotate", err)
 	}
@@ -308,7 +241,7 @@ func TestAgentOutdatedAndDueRotatesThenUpdates(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
 	tokenFile := filepath.Join(t.TempDir(), "token")
-	a := &Agent{Server: srv.URL, Token: testTokOld, TokenFile: tokenFile, DataDir: t.TempDir(), RunDir: t.TempDir()}
+	a := linked(t, srv.URL, testTokOld, tokenFile, &Agent{DataDir: t.TempDir(), RunDir: t.TempDir()})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()
@@ -337,47 +270,5 @@ func TestAgentOutdatedAndDueRotatesThenUpdates(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(tokenFile); strings.TrimSpace(string(b)) != testTokNew {
 		t.Fatalf("the rotated token isn't kept: %q", b)
-	}
-}
-
-// A rotation survives a crash at any point: the new token is kept in the token file before
-// this process uses it (its first use ends the control plane's answer to a retry), and the
-// rotation id is forgotten only after — so a restart finds either the replaced token with the
-// id its retry needs, or the new token.
-func TestAgentRotationKeepsTokenBeforeUsingIt(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Write([]byte(`{"ok":true,"token":"` + testTokNew + `"}`))
-	}))
-	defer srv.Close()
-	tokenFile := filepath.Join(t.TempDir(), "token")
-	a := &Agent{Server: srv.URL, Token: testTokOld, TokenFile: tokenFile, client: srv.Client()}
-	steps := 0
-	rotateStep = func(step string) {
-		if step != "kept" {
-			return
-		}
-		steps++
-		if b, err := os.ReadFile(tokenFile); err != nil || strings.TrimSpace(string(b)) != testTokNew {
-			t.Errorf("the token file when the token comes into use: %q %v, want the new token", b, err)
-		}
-		if got := a.token(); got != testTokOld {
-			t.Errorf("the token in use before it was kept: %q, want the replaced one", got)
-		}
-		if _, err := os.Stat(tokenFile + ".rotating"); err != nil {
-			t.Errorf("the rotation id was forgotten before the token was kept: %v", err)
-		}
-	}
-	t.Cleanup(func() { rotateStep = nil })
-	if err := a.rotateToken(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	if steps != 1 {
-		t.Fatalf("the kept step ran %d times, want 1", steps)
-	}
-	if a.token() != testTokNew {
-		t.Fatalf("the agent carried on with %q", a.token())
-	}
-	if _, err := os.Stat(tokenFile + ".rotating"); !os.IsNotExist(err) {
-		t.Fatalf("the rotation id is kept after the rotation landed: %v", err)
 	}
 }

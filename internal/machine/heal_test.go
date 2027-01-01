@@ -81,7 +81,7 @@ func newCopyRig(t *testing.T) *copyRig {
 		_, _ = w.Write(out)
 	}))
 	t.Cleanup(cp.Close)
-	r.a = &Agent{Server: cp.URL, Token: "sbm_x", client: cp.Client(), DataDir: t.TempDir(), RunDir: t.TempDir(), images: &core.ImageBuilder{}}
+	r.a = linked(t, cp.URL, testTokOld, "", &Agent{DataDir: t.TempDir(), RunDir: t.TempDir(), images: &core.ImageBuilder{}})
 	r.copy = filepath.Join(r.a.paths("", r.pid).Repos, "app.git")
 	if err := os.MkdirAll(r.a.spool(), 0o700); err != nil {
 		t.Fatal(err)

@@ -361,16 +361,15 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 	if err := core.ChatOwns(owner, dir); err != nil {
 		return err
 	}
-	target, _ := url.Parse(a.Server + "/machine/v1/t/" + s.ThreadID + "/gw")
+	target, _ := url.Parse(a.server + "/machine/v1/t/" + s.ThreadID + "/gw")
 	gw := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host = target.Scheme, target.Host
 			pr.Out.URL.Path = target.Path + pr.In.URL.Path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = target.Host
-			pr.Out.Header.Set("Authorization", "Bearer "+a.token())
 		},
-		Transport:     a.client.Transport,
+		Transport:     a.Up,
 		FlushInterval: -1,
 	}
 	egress := core.NewEgressProxy(func() (core.NetPolicy, error) {

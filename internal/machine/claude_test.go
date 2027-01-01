@@ -36,7 +36,7 @@ func TestClaudeDownloadEndsWithTheAgent(t *testing.T) {
 	}))
 	defer cp.Close()
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
-	a := &Agent{Server: cp.URL, Token: testTokOld, DataDir: t.TempDir(), RunDir: t.TempDir()}
+	a := linked(t, cp.URL, testTokOld, "", &Agent{DataDir: t.TempDir(), RunDir: t.TempDir()})
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- a.Run(ctx) }()

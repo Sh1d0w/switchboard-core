@@ -13,14 +13,14 @@ import (
 func TestAttachmentIsStreamed(t *testing.T) {
 	sha := strings.Repeat("a", 64)
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/machine/v1/t/t1/attachments/"+sha || r.Header.Get("Authorization") != "Bearer sbm_x" {
+		if r.URL.Path != "/machine/v1/t/t1/attachments/"+sha || r.Header.Get("Authorization") != "Bearer "+testTokOld {
 			http.Error(w, "no", http.StatusForbidden)
 			return
 		}
 		_, _ = w.Write([]byte(strings.Repeat("z", 3<<20)))
 	}))
 	defer cp.Close()
-	a := &Agent{Server: cp.URL, Token: "sbm_x", client: cp.Client()}
+	a := linked(t, cp.URL, testTokOld, "", &Agent{})
 	h := a.ctl(savedChat{ThreadID: "t1"})
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest("GET", "/attachments/"+sha, nil))
@@ -43,7 +43,7 @@ func TestBlobsAreStreamed(t *testing.T) {
 	var got int64
 	var gotQuery string
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer sbm_x" {
+		if r.Header.Get("Authorization") != "Bearer "+testTokOld {
 			http.Error(w, "no", http.StatusForbidden)
 			return
 		}
@@ -65,7 +65,7 @@ func TestBlobsAreStreamed(t *testing.T) {
 		}
 	}))
 	defer cp.Close()
-	a := &Agent{Server: cp.URL, Token: "sbm_x", client: cp.Client()}
+	a := linked(t, cp.URL, testTokOld, "", &Agent{})
 	h := a.ctl(savedChat{ThreadID: "t1"})
 	srv := httptest.NewServer(h)
 	defer srv.Close()

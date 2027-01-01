@@ -47,7 +47,7 @@ func TestMachineUpdateSigned(t *testing.T) {
 	var served, servedSig string
 	binaryGets := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer sbm_test" {
+		if r.Header.Get("Authorization") != "Bearer "+testTokOld {
 			http.Error(w, "unknown machine", 401)
 			return
 		}
@@ -84,7 +84,7 @@ func TestMachineUpdateSigned(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { selfExe, runningSelf, execSelf, core.Build = oldExe, oldRun, oldExec, oldBuild })
-	a := &Agent{Server: srv.URL, Token: "sbm_test", client: srv.Client()}
+	a := linked(t, srv.URL, testTokOld, "", &Agent{})
 
 	try := func(name, build, binary, sig, want string) {
 		t.Helper()
@@ -199,7 +199,7 @@ func TestMachineUpdateStalls(t *testing.T) {
 	})
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
-	a := &Agent{Server: srv.URL, Token: testTokOld, TokenFile: filepath.Join(t.TempDir(), "token"), DataDir: t.TempDir(), RunDir: t.TempDir()}
+	a := linked(t, srv.URL, testTokOld, filepath.Join(t.TempDir(), "token"), &Agent{DataDir: t.TempDir(), RunDir: t.TempDir()})
 	if err := a.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +225,7 @@ func TestMachineCallsUnanswered(t *testing.T) {
 	setFor(t, &core.Build, "0.1.0")
 	setFor(t, &selfExe, func() (string, error) { return filepath.Join(t.TempDir(), "swbctl"), nil })
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
-	a := &Agent{Server: srv.URL, Token: testTokOld, client: srv.Client(), DataDir: t.TempDir()}
+	a := linked(t, srv.URL, testTokOld, "", &Agent{DataDir: t.TempDir()})
 	for name, call := range map[string]func(context.Context) error{
 		"hello": a.session, "rotation": a.rotateToken,
 		"memory": func(ctx context.Context) error { return a.syncMemory(ctx, "pj_1234567890") },
@@ -282,7 +282,7 @@ func TestMachineSkillsSlowButMoving(t *testing.T) {
 	}
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
-		a := &Agent{Server: "https://box", Token: testTokOld, DataDir: dir, client: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		a := &Agent{server: "https://box", DataDir: dir, client: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r, Body: &slowBody{ctx: r.Context(), b: buf.Bytes(), step: buf.Len()/10 + 1}}, nil
 		})}}
 		start := time.Now()

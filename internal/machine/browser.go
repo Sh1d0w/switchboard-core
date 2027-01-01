@@ -364,11 +364,10 @@ const browserControlWait = 10 * time.Second
 
 // inputStream opens the control plane's input stream for a chat's browser.
 func (a *Agent) inputStream(ctx context.Context, thread, cid string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.Server+"/machine/v1/t/"+thread+"/input/"+cid, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.server+"/machine/v1/t/"+thread+"/input/"+cid, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token())
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return nil, err

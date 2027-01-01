@@ -1,4 +1,4 @@
-package machine
+package upstream
 
 import (
 	"fmt"
@@ -10,6 +10,31 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/listen"
 )
+
+// secureServer refuses a control plane reached in the clear: the token, chats' secrets and
+// the self-update binary travel this way. https, or http to this computer or a Tailscale or
+// Headscale address (WireGuard encrypts those); with plainOK (SB_PLAIN_OK=1, which the server's install command adds only
+// when its address is a mesh listener's), also http to a private or unique-local IP address:
+// the mesh encrypts it. Never to a name, which could resolve anywhere.
+func secureServer(raw string, plainOK bool) error {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return fmt.Errorf("SB_SERVER %q isn't a URL", raw)
+	}
+	if u.Scheme == "https" {
+		return nil
+	}
+	if a, err := netip.ParseAddr(u.Hostname()); u.Scheme == "http" && err == nil && a.Zone() == "" {
+		a = a.Unmap()
+		if a.IsLoopback() || netip.MustParsePrefix("100.64.0.0/10").Contains(a) || netip.MustParsePrefix("fd7a:115c:a1e0::/48").Contains(a) {
+			return nil
+		}
+		if plainOK && (a.IsPrivate() && !a.IsLinkLocalUnicast()) {
+			return nil
+		}
+	}
+	return fmt.Errorf("SB_SERVER must be https (e.g. https://box.tailnet.ts.net, via tailscale serve), or http to a mesh address: %s would send the machine's token and chats' secrets in the clear", raw)
+}
 
 // serverTransport carries everything to the control plane (listen.ServerTransport): never through
 // a proxy, and plain http to anything but loopback (a mesh address) only out of a mesh interface:

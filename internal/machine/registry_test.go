@@ -54,7 +54,7 @@ func TestMachineRegistryLogins(t *testing.T) {
 	t.Cleanup(func() { log.SetOutput(os.Stderr) })
 
 	const secret = "pw-never-shown"
-	a := &Agent{Server: cp.URL, Token: "sbm_x", client: cp.Client(), vms: m}
+	a := linked(t, cp.URL, testTokOld, "", &Agent{vms: m})
 	run := func(id, payload string) {
 		a.handle(context.Background(), core.MachineCommand{ID: id, Type: "registry_logins", Payload: []byte(payload)})
 	}
