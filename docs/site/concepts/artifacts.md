@@ -259,10 +259,15 @@ its number off.
 
 **Copy as image** puts the artboard you're on (the part picked, the artboard fitted, else the one
 most in sight) on the clipboard as a picture, twice its size, without the canvas's numbers and
-pins: on the desktop, the image button in the header, plain or **with the Switchboard mark** (a
-small footer with the mark and the artboard's title); on Android, **Copy artboard as image** or
-**Share artboard as image** in the More menu, with a **Switchboard mark on images** switch
-beside them.
+pins: on the desktop, the image button in the header (it pastes into a chat, a document or a file
+manager); on Android, **Copy artboard as image** or **Share artboard as image** in the More menu.
+A **Switchboard mark** switch beside them adds a small footer with the mark and the artboard's
+title.
+
+The same places save it: the artboard as a **PNG or PDF**, one numbered **section** (A3) as a PNG
+or a copy, or the **whole canvas as a PDF** with a page for each artboard at its own size. The PDF
+holds pictures: its text can't be selected. Sections show for canvases a server with this feature
+built; an older canvas offers its artboards.
 
 With the repository at hand, the agent's `design_kit` tool puts in the real design: the app's
 Tailwind or stylesheets compiled for the classes the artboards use, its fonts, logo and icons.

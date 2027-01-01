@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-d0FKvjlimp8sEtm61bOyFiU73GwBydkf50s6CiMTI/I='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WPdCZCJ5aATWy4l0ZFyEM3a+CQFJMJgxYTJh4dp4gB4='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="switchboard-theme" content="app">
@@ -1108,7 +1108,7 @@ body { margin: 0; background: var(--paper); color: var(--ink); }
   // (the namespaces as the parser gives them: the page names no address of any kind)
   function nsOf(markup) { var t = document.createElement('template'); t.innerHTML = markup; return t.content.firstChild.namespaceURI; }
   var LOGO = '<svg xmlns="{svg}" viewBox="0 0 64 64" width="64" height="64"><rect width="64" height="64" rx="14" fill="#7aa2f7"/><path d="M16 24h28l-6-6M48 40H20l6 6" fill="none" stroke="#13141c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  var snaps = {}, snapN = 0;
+  var snaps = {}, snapN = 0, CAN = ['image', 'part'];
   // the artboard the user is on: the one with the part picked, the one fitted, else the one most
   // in sight
   function boardInView() {
@@ -1157,7 +1157,39 @@ body { margin: 0; background: var(--paper); color: var(--ink); }
     });
     return root;
   }
-  function snapshotOf(b, brand, most) {
+  // Where a region is in its artboard, in the design's own pixels, 16 around it, never past the
+  // artboard. The picture's copy of the artboard has everything scrolled to its start, so it is
+  // measured so; a list that hides the region there is scrolled to it, and the copy's is moved
+  // as far (moves: that list's element and how far).
+  function regionBox(b, el) {
+    var at = [], moves = [], n;
+    for (n = el.parentNode; n && n !== b.frame; n = n.parentNode) if (n.scrollLeft || n.scrollTop || n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight) at.push({ el: n, x: n.scrollLeft, y: n.scrollTop });
+    function to(e, x, y) { e.scrollTo({ left: x, top: y, behavior: 'instant' }); }
+    at.forEach(function (s) { to(s.el, 0, 0); });
+    var k = b.frame.getBoundingClientRect().width / b.frame.offsetWidth || 1;
+    var l, t, r, d;
+    function measure() { var q = el.getBoundingClientRect(); l = q.left; t = q.top; r = q.right; d = q.bottom; }
+    measure();
+    at.forEach(function (s) {
+      if (!/auto|scroll|hidden/.test(getComputedStyle(s.el).overflow)) return;
+      var q = s.el.getBoundingClientRect();
+      to(s.el, r > q.right ? (Math.min(l - q.left, r - q.right)) / k : 0, d > q.bottom ? (Math.min(t - q.top, d - q.bottom)) / k : 0);
+      if (s.el.scrollLeft || s.el.scrollTop) moves.push({ el: s.el, x: s.el.scrollLeft, y: s.el.scrollTop });
+      measure();
+      // (only what the list shows of it)
+      l = Math.max(l, q.left); t = Math.max(t, q.top); r = Math.min(r, q.right); d = Math.min(d, q.bottom);
+    });
+    var f = b.frame.getBoundingClientRect();
+    at.forEach(function (s) { to(s.el, s.x, s.y); });
+    if (r <= l || d <= t) return { w: 0, h: 0 };
+    // (whole pixels, a zoomed canvas's rounding errors apart)
+    function low(v) { return Math.floor(v / k + 0.02); }
+    function high(v) { return Math.ceil(v / k - 0.02); }
+    var x = Math.max(0, low(l - f.left) - 16), y = Math.max(0, low(t - f.top) - 16);
+    return { x: x, y: y, w: Math.min(b.frame.offsetWidth, high(r - f.left) + 16) - x, h: Math.min(b.frame.offsetHeight, high(d - f.top) + 16) - y, moves: moves };
+  }
+  // (reg: the region to draw of it, with its own title; none: all of it)
+  function snapshotOf(b, brand, most, reg, title) {
     var sr = b.el.shadowRoot, ser = new XMLSerializer();
     // the design's CSS as the artboard has it, with its root (:host) on the picture's wrapper
     var css = (sr.adoptedStyleSheets || []).map(function (sh) {
@@ -1172,7 +1204,19 @@ body { margin: 0; background: var(--paper); color: var(--ink); }
     css = hoisted + '\n' + css + '\n@layer sb-ua{sb-host{all:initial!important;display:block!important}' +
       ':root,:root>foreignObject{margin:0!important;padding:0!important;border:0!important}}sb-host{' + vars + '}' +
       'sb-host .sb-frame{box-shadow:none;border-radius:0;overflow:hidden}';
-    var clone = xmlSafe(b.frame.cloneNode(true));
+    var clone = b.frame.cloneNode(true);
+    var box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: b.frame.offsetWidth, h: b.frame.offsetHeight, moves: [] };
+    if (!(box.w > 0 && box.h > 0)) throw new Error('nothing of ' + reg.id + ' shows');
+    box.moves.forEach(function (m) {
+      var path = [], twin = clone;
+      for (var n = m.el; n !== b.frame; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+      path.forEach(function (i) { twin = twin.childNodes[i]; });
+      Array.prototype.forEach.call(twin.children, function (c, i) {
+        // (a sticky head stays where it is)
+        if (!/sticky|fixed/.test(getComputedStyle(m.el.children[i]).position)) c.style.setProperty('translate', -m.x + 'px ' + -m.y + 'px', 'important');
+      });
+    });
+    xmlSafe(clone);
     var labs = clone.querySelector(':scope > .sb-labs');
     if (labs) clone.removeChild(labs);
     Array.prototype.forEach.call(clone.querySelectorAll('.sb-sel,.sb-flash'), function (n) { n.classList.remove('sb-sel'); n.classList.remove('sb-flash'); });
@@ -1187,34 +1231,35 @@ body { margin: 0; background: var(--paper); color: var(--ink); }
     var foot = brand ? 44 : 0;
     // twice the size, less for a large artboard: at most 8,192 px a side and 40 million pixels
     // (160 MB while it is drawn), or the fewer pixels the app asks for (a phone: opts.maxPixels)
-    var k = Math.min(2, 8192 / Math.max(w, h + foot), Math.sqrt(most / (w * (h + foot))));
+    // (by the part drawn: a section of a very tall artboard is as sharp as any)
+    var k = Math.min(2, 8192 / Math.max(box.w, box.h + foot), Math.sqrt(most / (box.w * (box.h + foot))));
     return Promise.all([loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)), brand ? loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(LOGO.replace('{svg}', svgNS))) : null])
       .then(function (imgs) {
         var c = document.createElement('canvas');
-        c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round((h + foot) * k));
+        c.width = Math.max(1, Math.round(box.w * k)); c.height = Math.max(1, Math.round((box.h + foot) * k));
         var g = c.getContext('2d');
         g.scale(k, k);
         g.fillStyle = getComputedStyle(b.frame).backgroundColor || '#fff';
-        g.fillRect(0, 0, w, h);
-        g.drawImage(imgs[0], 0, 0, w, h);
+        g.fillRect(0, 0, box.w, box.h);
+        g.drawImage(imgs[0], -box.x, -box.y, w, h);
         if (brand) {
-          g.fillStyle = '#16161e'; g.fillRect(0, h, w, foot);
-          g.drawImage(imgs[1], 14, h + 11, 22, 22);
+          g.fillStyle = '#16161e'; g.fillRect(0, box.h, box.w, foot);
+          g.drawImage(imgs[1], 14, box.h + 11, 22, 22);
           g.textBaseline = 'middle';
           g.font = '600 13px system-ui, -apple-system, "Segoe UI", sans-serif';
           g.fillStyle = '#c0caf5';
-          g.fillText('Switchboard', 46, h + foot / 2);
-          var t = b.title;
+          g.fillText('Switchboard', 46, box.h + foot / 2);
+          var t = title;
           g.font = '500 12px system-ui, -apple-system, "Segoe UI", sans-serif';
           g.fillStyle = '#8089b3';
-          var room = w - 46 - g.measureText('Switchboard').width - 40 - 14;
+          var room = box.w - 46 - g.measureText('Switchboard').width - 40 - 14;
           // (cut by whole characters: half an emoji draws as a box)
           var chars = Array.from(t);
           while (chars.length > 1 && g.measureText(t).width > room) { chars.pop(); t = chars.join('') + '\u2026'; }
           g.textAlign = 'right';
-          if (room > 40) g.fillText(t, w - 14, h + foot / 2);
+          if (room > 40) g.fillText(t, box.w - 14, box.h + foot / 2);
         }
-        var out = { data: c.toDataURL('image/png'), w: c.width, h: c.height };
+        var out = { data: c.toDataURL('image/png'), w: c.width, h: c.height, scale: k };
         c.width = c.height = 0; // (its pixels given back now, not whenever it is collected)
         // (a canvas the browser couldn't make that large answers "data:,")
         if (out.data.indexOf('data:image/png;base64,') !== 0 || out.data.length < 100) throw new Error('the artboard is too large to draw');
@@ -1223,31 +1268,37 @@ body { margin: 0; background: var(--paper); color: var(--ink); }
   }
   window.sbCanvas = {
     version: 2,
-    // what this page can do beyond v2 (also in its "ready" line): "image", snapshot below
-    can: ['image'],
+    // what this page can do beyond v2 (also in its "ready" line): "image", snapshot below; "part",
+    // it draws a region too, and parts lists them
+    can: CAN,
     // the artboard the user is on (for the app's "Copy C as an image")
     inView: function () { var id = boardInView(), b = boardOf(id); return b ? { id: b.id, title: b.title } : null; },
-    // starts drawing an artboard ("" the one in view) as a PNG; answers a token for
-    // snapshotResult, or "" for no such artboard. opts.brand: the Switchboard footer;
-    // opts.maxPixels: the most pixels the app takes (1 to 40 million; 40 without it)
+    // an artboard's regions, in the order they are in it: {id, label}
+    parts: function (id) {
+      return regionEls.filter(function (r) { return r.board === String(id); }).map(function (r) { return { id: r.id, label: labelOf(r.el) }; });
+    },
+    // starts drawing an artboard ("" the one in view) or a region (A3, with a margin) as a PNG;
+    // answers a token for snapshotResult, or "" for no such part. opts.brand: the Switchboard
+    // footer; opts.maxPixels: the most pixels the app takes (1 to 40 million; 40 without it)
     snapshot: function (id, opts) {
-      var b = boardOf(String(id || '') || boardInView());
+      var reg = findRegion(String(id || '')), b = boardOf(reg ? reg.board : String(id || '') || boardInView());
       if (!b) return '';
+      var label = reg ? labelOf(reg.el) : '', title = reg ? reg.id + (label ? ' \u00b7 ' + label : '') : b.title;
       var token = 's' + (++snapN);
       snaps[token] = { done: false };
       // (one at a time is kept: a picture is megabytes)
       Object.keys(snaps).forEach(function (k) { if (k !== token) delete snaps[k]; });
       var most = Math.max(1e6, Math.min(40e6, Number(opts && opts.maxPixels) || 40e6));
       // (whatever goes wrong while it is drawn is the picture's answer, never the call's)
-      new Promise(function (ok) { ok(snapshotOf(b, !!(opts && opts.brand), most)); }).then(function (r) {
-        if (snaps[token]) snaps[token] = { done: true, ok: true, data: r.data, w: r.w, h: r.h, board: b.id, title: b.title };
+      new Promise(function (ok) { ok(snapshotOf(b, !!(opts && opts.brand), most, reg, title)); }).then(function (r) {
+        if (snaps[token]) snaps[token] = { done: true, ok: true, data: r.data, w: r.w, h: r.h, scale: r.scale, board: b.id, title: title };
       }, function (e) {
         if (snaps[token]) snaps[token] = { done: true, ok: false, error: String((e && e.message) || e) };
       });
       return token;
     },
     // null while drawing (or for a token not known); then {ok, data: "data:image/png;base64,…",
-    // w, h, board, title} or {ok: false, error}, given once
+    // w, h, scale (its pixels to one of the design's), board, title} or {ok: false, error}, given once
     snapshotResult: function (token) {
       var s = snaps[String(token)];
       if (!s) return { done: true, ok: false, error: 'no such picture' };
@@ -1567,7 +1618,7 @@ body { margin: 0; background: var(--paper); color: var(--ink); }
     var ro = new ResizeObserver(function () { requestAnimationFrame(refit); });
     ro.observe(document.body); ro.observe(vp);
   }
-  post({ t: 'ready', v: 2, can: ['image'], boards: boards.map(function (b) { return { id: b.id, title: b.title }; }) });
+  post({ t: 'ready', v: 2, can: CAN, boards: boards.map(function (b) { return { id: b.id, title: b.title }; }) });
 
   // Structural self-check: the user is the visual reviewer, you are the structural one.
   window.__sbCheck = function () {

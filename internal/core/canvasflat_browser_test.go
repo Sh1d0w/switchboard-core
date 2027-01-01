@@ -706,3 +706,85 @@ html>body { border-top: 4px solid #393 } [data-kind="html body"] { color: #a00 }
 		}
 	}
 }
+
+// A region drawn on its own (the app's "Copy A3 as an image"): its part of the artboard with a
+// margin, at twice its size however tall the artboard, never past the artboard; one scrolled out
+// of its list is brought into it, and the user's scroll position stays.
+func TestCanvasDrawsOneSection(t *testing.T) {
+	c := startCDP(t, canvasBrowser(t))
+	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Sections</title>
+<style id="design">body { margin: 0; background: #fff } .list { position: absolute; left: 20px; top: 200px; width: 200px; height: 120px; overflow: auto; scroll-behavior: smooth } .head { position: sticky; top: 0; height: 20px; background: rgb(0, 160, 0) } .row { height: 40px; background: rgb(220, 220, 220) }</style></head><body>
+<section class="artboard" data-artboard="A" data-title="A · Parts" data-width="400" data-height="400">
+<div data-region="A1" data-label="Red box" style="position:absolute;left:50px;top:50px;width:100px;height:40px;background:rgb(200,0,0)"></div>
+<div class="list"><div class="head"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="A2" style="background:rgb(0,0,200)">Six</div><div class="row"></div></div>
+<div data-region="A3" data-label="Reaches out" style="position:absolute;left:-30px;top:340px;width:80px;height:30px;background:rgb(200,0,200)"></div>
+<div data-region="A4" data-label="Hidden" style="display:none">x</div></section>
+<section class="artboard" data-artboard="B" data-title="B · Tall" data-width="390"><div style="height:9000px"></div><div data-region="B1" data-label="Foot" style="height:50px;background:rgb(200,0,0)"></div></section>
+</body></html>`
+	file := filepath.Join(t.TempDir(), "canvas.html")
+	if err := os.WriteFile(file, []byte(canvasAppHead+strings.Replace(expandCanvas(src), canvasCSPMeta, "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := c.shot(file, 900, 700, `(async function () {
+  var list = document.querySelector('.artboard[data-artboard=A]').shadowRoot.querySelector('.list');
+  list.scrollTo({ top: 30, behavior: 'instant' });
+  async function draw(id, o) { var tok = window.sbCanvas.snapshot(id, o || {}), r; if (!tok) return null;
+    while (!(r = window.sbCanvas.snapshotResult(tok))) await new Promise(function (ok) { setTimeout(ok, 20); }); return r; }
+  var out = { x: 0, y: 0, w: 1, h: 1, can: window.sbCanvas.can, parts: window.sbCanvas.parts('A'), none: window.sbCanvas.snapshot('A9') };
+  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1']) out[id] = await draw(id);
+  out.mark = await draw('A1', { brand: true });
+  out.scroll = list.scrollTop;
+  return out; })()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(got["can"]) != "[image part]" || got["none"] != "" || got["scroll"] != 30.0 {
+		t.Errorf("can %v, a part that isn't there %v, the list's scroll after %v", got["can"], got["none"], got["scroll"])
+	}
+	if p := fmt.Sprint(got["parts"]); p != "[map[id:A1 label:Red box] map[id:A2 label:Six] map[id:A3 label:Reaches out] map[id:A4 label:Hidden]]" {
+		t.Errorf("parts: %s", p)
+	}
+	picture := func(key, title string, w, h int) image.Image {
+		t.Helper()
+		r, _ := got[key].(map[string]any)
+		data, _ := r["data"].(string)
+		b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(data, "data:image/png;base64,"))
+		if err != nil || r["ok"] != true {
+			t.Fatalf("%s: %v %v", key, r["error"], err)
+		}
+		im, err := png.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if im.Bounds().Dx() != w || im.Bounds().Dy() != h || r["scale"] != 2.0 || r["title"] != title {
+			t.Errorf("%s: %dx%d at %v, %q; want %dx%d at 2, %q", key, im.Bounds().Dx(), im.Bounds().Dy(), r["scale"], r["title"], w, h, title)
+		}
+		return im
+	}
+	at := func(key string, im image.Image, x, y int, want color.RGBA) {
+		t.Helper()
+		if g := color.RGBAModel.Convert(im.At(x, y)).(color.RGBA); g != want {
+			t.Errorf("%s at %d,%d: %v, want %v", key, x, y, g, want)
+		}
+	}
+	red, blue, pink, white := color.RGBA{200, 0, 0, 255}, color.RGBA{0, 0, 200, 255}, color.RGBA{200, 0, 200, 255}, color.RGBA{255, 255, 255, 255}
+	a1 := picture("A1", "A1 · Red box", 264, 144)
+	at("A1", a1, 34, 34, red)
+	at("A1", a1, 229, 109, red)
+	at("A1", a1, 29, 29, white)
+	at("A1", a1, 234, 114, white)
+	a2 := picture("A2", "A2 · Six", (200+32)*2, (40+32)*2)
+	at("A2", a2, 232, 72, blue)
+	at("A2", a2, 232, 36, blue)
+	at("A2", a2, 232, 108, blue)
+	at("A2", a2, 232, 130, white) // (under the list)
+	at("A3", picture("A3", "A3 · Reaches out", (50+16)*2, (30+32)*2), 2, 62, pink)
+	at("B1", picture("B1", "B1 · Foot", 390*2, (50+16)*2), 390, 80, red)
+	picture("mark", "A1 · Red box", 264, 144+88)
+	if r, _ := got["A4"].(map[string]any); r["ok"] != false || r["error"] != "nothing of A4 shows" {
+		t.Errorf("a hidden part: %v %v", r["ok"], r["error"])
+	}
+	if r, _ := got["B"].(map[string]any); r["ok"] != true || !(r["scale"].(float64) < 1) {
+		t.Errorf("a very tall artboard: %v at %v", r["ok"], r["scale"])
+	}
+}
