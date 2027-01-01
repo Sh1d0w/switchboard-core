@@ -1033,24 +1033,43 @@
     var x = Math.max(0, low(v.left - f.left) - 16), y = Math.max(0, low(v.top - f.top) - 16);
     return { x: x, y: y, w: Math.min(b.frame.offsetWidth, high(v.right - f.left) + 16) - x, h: Math.min(b.frame.offsetHeight, high(v.bottom - f.top) + 16) - y, moves: moves };
   }
+  // Where a view() animation's range starts or ends ("entry 20%", "entry" for its very start or
+  // end) on its way through a list, of which an element comes in for the first fifth and leaves
+  // for the last.
+  function viewPoint(at, end) {
+    var w = { entry: [0, 0.2], contain: [0.2, 0.6], exit: [0.8, 0.2] }[(/^(entry|contain|exit)/.exec(at) || [])[0]] || [0, 1], part = /([-\d.]+)%/.exec(at);
+    return w[0] + w[1] * (part ? part[1] / 100 : end);
+  }
   // A picture is drawn at the first moment of its animations, when what fades in isn't there yet.
-  // So in the copy those that end ended long ago, and those that loop are at their start. Marks
-  // the copies of els (twins), and answers the CSS for the marks. (Not an <svg>'s <animate>.
-  // Only what the page animates: a picture doesn't know the user wants less motion.)
+  // So in the copy those that end ended long ago, those that loop are at their start, and those
+  // that go by where an element is in sight are as in the middle of it. Marks the copies of els
+  // (twins), and answers the CSS for the marks. (Not an <svg>'s <animate>. Only what the page
+  // animates: a picture doesn't know the user wants less motion.)
   function endedCSS(els, twins) {
-    var css = '*,*::before,*::after{transition:none!important;animation-name:none!important}', marks = {}, n = 0, LONG_AGO = '-1000000s';
+    var css = '*,*::before,*::after{transition:none!important;animation-name:none!important}', marks = {}, n = 0, views = null;
+    function isView(line) {
+      if (line.indexOf('view(') === 0) return true;
+      if (line.indexOf('--') !== 0) return false;
+      if (!views) views = [].concat.apply([], els.map(function (e) { return (getComputedStyle(e).viewTimelineName || '').split(', '); }));
+      return views.indexOf(line) >= 0;
+    }
     els.forEach(function (e, i) {
       var rules = '';
       ['', '::before', '::after'].forEach(function (p) {
-        var cs = getComputedStyle(e, p || null), name = cs.animationName, lines = [], delays = [];
+        var cs = getComputedStyle(e, p || null), name = cs.animationName, set = { timeline: [], duration: [], delay: [], 'play-state': [] };
         if (!name || name === 'none') return;
         name.split(', ').forEach(function (_, j) {
           function of(k) { var l = (cs['animation' + k] || 'auto').split(', '); return l[j % l.length]; }
-          var line = of('Timeline'); // (view(): it plays as it comes into sight)
-          var ends = (line === 'auto' || line.indexOf('view(') === 0) && of('IterationCount') !== 'infinite' && of('PlayState') !== 'paused';
-          lines.push(ends ? 'auto' : line); delays.push(ends ? LONG_AGO : of('Delay'));
+          var line = of('Timeline'), long = of('Duration'), delay = of('Delay'), state = of('PlayState'), times = parseFloat(of('IterationCount')); // (NaN: infinite)
+          if (times > 0 && isView(line)) {
+            var from = viewPoint(of('RangeStart'), 0), to = viewPoint(of('RangeEnd'), 1);
+            line = 'auto'; long = 1 / times + 's'; delay = (from - 0.5) / Math.max(to - from, 0.001) + 's'; state = 'paused';
+          } else if (line === 'auto' && times >= 0 && state !== 'paused') delay = '-1000000000s';
+          set.timeline.push(line); set.duration.push(long); set.delay.push(delay); set['play-state'].push(state);
         });
-        rules += '[data-sb-ended]' + p + '{animation-name:' + name + '!important;animation-timeline:' + lines.join() + '!important;animation-delay:' + delays.join() + '!important}';
+        rules += '[data-sb-ended]' + p + '{animation-name:' + name + '!important';
+        for (var k in set) rules += ';animation-' + k + ':' + set[k].join() + '!important';
+        rules += '}';
       });
       if (!rules) return;
       if (!marks[rules]) { marks[rules] = ++n; css += rules.replace(/\[data-sb-ended\]/g, '[data-sb-ended="' + n + '"]'); }
@@ -1058,15 +1077,19 @@
     });
     return '\n@layer sb-ua{' + css + '}';
   }
-  // The artboard itself as the picture has it, to measure: until the function it answers is
-  // called, before the next frame is drawn.
+  // The artboard itself as the picture has it, as tall as it then is, to copy and measure: until
+  // the function it answers is called, before the next frame is drawn.
   function holdEnded(b) {
     var back = b.frame.getAnimations({ subtree: true }).filter(function (a) { return a.playState === 'running' && a.timeline === document.timeline; }).map(function (a) {
       var start = a.startTime, now = a.currentTime, end = a.effect.getComputedTiming().endTime;
       a.currentTime = end < Infinity ? end : 0;
       return function () { if (start === null) a.currentTime = now; else a.startTime = start; };
     });
-    return function () { back.forEach(function (f) { f(); }); };
+    if (back.length) fitFrames([b]);
+    return function () {
+      back.forEach(function (f) { f(); });
+      if (back.length) fitFrames([b]);
+    };
   }
   function allIn(roots) { return [].concat.apply([], roots.map(function (r) { return [r].concat(Array.prototype.slice.call(r.querySelectorAll('*'))); })); }
   // (reg: the region to draw of it, with its own title; none: all of it)
@@ -1085,14 +1108,14 @@
     css = hoisted + '\n' + css + '\n@layer sb-ua{sb-host{all:initial!important;display:block!important}' +
       ':root,:root>foreignObject{margin:0!important;padding:0!important;border:0!important}}sb-host{' + vars + '}' +
       'sb-host .sb-frame{box-shadow:none;border-radius:0;overflow:hidden}';
-    var clone = b.frame.cloneNode(true), copies = b.copies.map(function (d) { return d.cloneNode(true); });
-    css += endedCSS(allIn([b.frame].concat(b.copies)), allIn([clone].concat(copies)));
     function twinOf(e) {
       if (e === b.frame) return clone;
       return twinOf(e.parentNode).childNodes[Array.prototype.indexOf.call(e.parentNode.childNodes, e)];
     }
-    var w, h, box, release = holdEnded(b);
+    var clone, copies, w, h, box, release = holdEnded(b);
     try {
+      clone = b.frame.cloneNode(true); copies = b.copies.map(function (d) { return d.cloneNode(true); });
+      css += endedCSS(allIn([b.frame].concat(b.copies)), allIn([clone].concat(copies)));
       w = b.frame.offsetWidth; h = b.frame.offsetHeight;
       box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: w, h: h, moves: [] };
     } finally { release(); }

@@ -903,26 +903,30 @@ func TestCanvasDrawsWhatFadesIn(t *testing.T) {
 		{"a pseudo-element", "after", "background:none", true},
 		{"a transition", "starts", "", true},
 		{"as it comes into sight", "", "animation:in linear both;animation-timeline:view();animation-range:entry", true},
+		{"on a named view timeline", "", "animation:in linear both;view-timeline:--seen;animation-timeline:--seen;animation-range:entry", true},
+		{"leaves as it goes out of sight", "", "animation:out linear both;animation-timeline:view();animation-range:exit", true},
+		{"comes and goes with its sight", "", "animation:through linear both;animation-timeline:view()", true},
 		{"loops from its start", "", "animation:out 600s infinite", true},
 		{"ends hidden", "", "animation:out 600s forwards", false},
 		{"paused", "", "animation:in 600s both paused", false},
 	}
 	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Entrances</title>
-<style id="design">body { margin: 0; background: #fff } .c { position: absolute; left: 0; width: 100px; height: 40px; background: rgb(0,0,200) } @keyframes in { from { opacity: 0 } to { opacity: 1 } } @keyframes out { to { opacity: 0 } } @keyframes drift { to { left: 9px } } @keyframes grow { from { transform: scale(0) } }
+<style id="design">body { margin: 0; background: #fff } .c { position: absolute; left: 0; width: 100px; height: 40px; background: rgb(0,0,200) } @keyframes in { from { opacity: 0 } to { opacity: 1 } } @keyframes out { to { opacity: 0 } } @keyframes through { 0%, 100% { opacity: 0 } 25%, 75% { opacity: 1 } } @keyframes open { from { height: 0 } } @keyframes drift { to { left: 9px } } @keyframes grow { from { transform: scale(0) } }
 .after::after { content: ''; position: absolute; inset: 0; background: rgb(0,0,200); animation: in 600s both } .starts { transition: opacity 600s } @starting-style { .starts { opacity: 0 } }</style></head><body>
-<section class="artboard" data-artboard="A" data-title="A" data-width="400" data-height="700">`
+<section class="artboard" data-artboard="A" data-title="A" data-width="400" data-height="800">`
 	for i, cell := range cells {
 		src += fmt.Sprintf(`<div class="c %s" style="top:%dpx;%s"></div>`, cell.class, i*50, cell.style)
 	}
-	src += `<div data-region="A1" data-label="Grows" style="position:absolute;left:200px;top:100px;width:100px;height:40px;background:rgb(0,0,200);animation:grow 600s both"></div></section></body></html>`
+	src += `<div data-region="A1" data-label="Grows" style="position:absolute;left:200px;top:100px;width:100px;height:40px;background:rgb(0,0,200);animation:grow 600s both"></div></section>
+<section class="artboard" data-artboard="B" data-title="B" data-width="400"><div style="height:200px;background:#ddd;animation:open 600s both"></div><div data-region="B1" data-label="Below" style="height:60px;background:rgb(0,0,200)"></div></section></body></html>`
 	file := filepath.Join(t.TempDir(), "canvas.html")
 	if err := os.WriteFile(file, []byte(canvasAppHead+strings.Replace(expandCanvas(src), canvasCSPMeta, "", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, got, err := c.shot(file, 900, 800, `(async function () {
-  var frame = document.querySelector('.artboard').shadowRoot.querySelector('.sb-frame'), out = { x: 0, y: 0, w: 1, h: 1 };
-  function live() { return JSON.stringify(frame.getAnimations({ subtree: true }).map(function (a) { return [a.animationName || a.transitionProperty, a.playState, String(a.startTime), String(a.currentTime)]; })); }
-  for (var id of ['A', 'A1']) {
+  var frames = [].map.call(document.querySelectorAll('.artboard'), function (a) { return a.shadowRoot.querySelector('.sb-frame'); }), out = { x: 0, y: 0, w: 1, h: 1 };
+  function live() { return JSON.stringify(frames.map(function (f) { return [f.getAttribute('style'), f.getAnimations({ subtree: true }).map(function (a) { return [a.animationName || a.transitionProperty, a.playState, String(a.startTime), String(a.currentTime)]; })]; })); }
+  for (var id of ['A', 'A1', 'B', 'B1']) {
     var was = live(), tok = window.sbCanvas.snapshot(id, {}), r;
     out.same = out.same !== false && live() === was;
     while (!(r = window.sbCanvas.snapshotResult(tok))) await new Promise(function (ok) { setTimeout(ok, 20); });
@@ -953,7 +957,7 @@ func TestCanvasDrawsWhatFadesIn(t *testing.T) {
 		return im
 	}
 	blue, white := color.RGBA{0, 0, 200, 255}, color.RGBA{255, 255, 255, 255}
-	a := picture("A", 800, 1400)
+	a := picture("A", 800, 1600)
 	for i, cell := range cells {
 		want := white
 		if cell.shows {
@@ -966,6 +970,13 @@ func TestCanvasDrawsWhatFadesIn(t *testing.T) {
 	// (a section is measured as it ends too, not as the point it grows from)
 	if g := color.RGBAModel.Convert(picture("A1", 264, 144).At(132, 72)).(color.RGBA); g != blue {
 		t.Errorf("a section that grows in: %v", g)
+	}
+	// (an artboard is as tall as it ends, and so is what is under what opens in it)
+	if g := color.RGBAModel.Convert(picture("B", 800, 520).At(400, 500)).(color.RGBA); g != blue {
+		t.Errorf("the foot of an artboard that grows: %v", g)
+	}
+	if g := color.RGBAModel.Convert(picture("B1", 800, 152).At(400, 92)).(color.RGBA); g != blue {
+		t.Errorf("a section under one that opens: %v", g)
 	}
 }
 
