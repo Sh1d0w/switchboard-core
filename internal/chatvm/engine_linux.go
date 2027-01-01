@@ -32,17 +32,6 @@ import (
 // `swbctl vm engine-inner <spec>`, which sets up the namespaces' insides, starts dockerd and
 // serves the host.
 
-// EngineSpec is an engine's settings, written by the host (engine.json in the chat's folder),
-// with the paths as the unit sees them.
-type EngineSpec struct {
-	Token   string `json:"token"`   // asked of every connection to the agent
-	Bin     string `json:"bin"`     // the engine's programs (dockerd, rootlesskit, …)
-	Program string `json:"program"` // swbctl
-	Chat    string `json:"chat"`    // the chat's folder: data/ (Docker's), run/ (the engine's own)
-	Egress  string `json:"egress"`  // the host's socket for the egress proxy
-	Mirror  string `json:"mirror"`  // the host's socket for the registry cache ("": none)
-}
-
 // engineStage, in the inner part's environment: its control groups are set up (engineCgroups).
 const engineStage = "SB_ENGINE_CGROUPS"
 

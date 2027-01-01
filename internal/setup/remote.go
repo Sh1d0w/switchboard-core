@@ -72,7 +72,7 @@ func command(ctx context.Context, env []string, name string, args ...string) *ex
 		// found in that one's PATH, and only there)
 		cmd.Path, cmd.Err = lookPathIn(name, env)
 	}
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = diesWithUs(&syscall.SysProcAttr{Setpgid: true})
 	cmd.Cancel = func() error {
 		if cmd.Process == nil {
 			return nil
@@ -289,7 +289,7 @@ func (l *Local) Run(ctx context.Context, args []string, stdin []byte, lines chan
 	cmd := command(ctx, l.Env, "sh", cargs...)
 	// a session of its own, as over SSH: sudo with a terminal it isn't in the foreground of would
 	// be stopped by it (and its remembered password runs out during a long sign-in)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true, Pdeathsig: syscall.SIGKILL}
+	cmd.SysProcAttr = diesWithUs(&syscall.SysProcAttr{Setsid: true})
 	// (as StopCommand: the script removes its temporary folder; killed after WaitDelay)
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM) }
 	return runLines(ctx, cmd, stdin, lines)

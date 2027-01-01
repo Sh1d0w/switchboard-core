@@ -124,17 +124,6 @@ func chainPlan(root, chat string) []mountOp {
 	return append(ops, mountOp{kind: opPivot, dst: root})
 }
 
-// chatBinds are a chat's folders and where the unit sees them (host path, view path).
-func chatBinds(chat string) [][2]string {
-	return [][2]string{
-		{filepath.Join(chat, "profile"), viewProfile},
-		{filepath.Join(chat, "cache"), viewCache},
-		{filepath.Join(chat, "share"), viewShare},
-		{filepath.Join(chat, "run"), viewRun},
-		{filepath.Join(chat, "net"), viewNet},
-	}
-}
-
 func (o mountOp) run() error {
 	var err error
 	switch o.kind {

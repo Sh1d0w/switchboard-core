@@ -364,13 +364,6 @@ func dockerGet(ctx context.Context, path string) ([]byte, error) {
 	return b, err
 }
 
-// GuestStats is what the guest tells the host about itself.
-type GuestStats struct {
-	Containers int      `json:"containers"` // running
-	Ports      []uint16 `json:"ports"`      // TCP ports its containers publish
-	MemUsed    int64    `json:"mem_used"`   // bytes (total less available)
-}
-
 func guestStats(ctx context.Context) GuestStats {
 	var st GuestStats
 	if b, err := dockerGet(ctx, "/containers/json"); err == nil {

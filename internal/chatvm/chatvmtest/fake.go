@@ -157,12 +157,13 @@ func (f *VMs) Dial(ctx context.Context, cid, port uint32) (net.Conn, error) {
 }
 
 func socketPair() (net.Conn, net.Conn, error) {
-	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM|syscall.SOCK_CLOEXEC, 0)
+	fds, err := syscall.Socketpair(syscall.AF_UNIX, syscall.SOCK_STREAM, 0)
 	if err != nil {
 		return nil, nil, err
 	}
 	var cs [2]net.Conn
 	for i, fd := range fds {
+		syscall.CloseOnExec(fd)
 		f := os.NewFile(uintptr(fd), "fake-guest")
 		c, err := net.FileConn(f)
 		f.Close()

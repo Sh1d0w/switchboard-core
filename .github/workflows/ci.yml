@@ -137,6 +137,11 @@ jobs:
       - name: go vet -tags notui
         run: go vet -tags notui ./...
 
+      # A Mac's machine agent is swbctl too.
+      - name: go build for macOS
+        env: {GOOS: darwin, GOARCH: arm64, CGO_ENABLED: 0}
+        run: go build ./...
+
       # Vulnerabilities the code reaches, the toolchain's standard library included (pinned version).
       - name: govulncheck
         run: |

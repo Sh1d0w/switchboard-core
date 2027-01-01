@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"strconv"
 	"time"
-
-	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // ctl.sock: the machine agent's line to the launcher (HTTP over the unix socket, mode 0600 in
@@ -81,9 +79,6 @@ func (l *launcher) serveCtl(ln net.Listener) {
 	}
 	_ = srv.Serve(ln)
 }
-
-// ScreenType is the screen stream's content type.
-const ScreenType = sidecar.ScreenType
 
 // screen is the device's screen hub, made once it has booted.
 func (l *launcher) screen() *screenHub {

@@ -126,10 +126,6 @@ swbctl approve <inbox-id> [--always] | deny <inbox-id>
 		{"answer", "Chats and agents", "", plain(answerCmd)},
 		{"approve", "Chats and agents", "", named("approve", approveCmd)},
 		{"deny", "Chats and agents", "", named("deny", approveCmd)},
-		{"vm", "Machines", "", vmCmd},           // (Docker for agents' VMs: Switchboard runs it itself)
-		{"device", "Machines", "", deviceCmd},   // (Android devices' launcher: Switchboard runs it itself)
-		{"browser", "Machines", "", browserCmd}, // (agents' browser's launcher: Switchboard runs it itself)
-
 		{"project", "Projects", `swbctl project create <name> [project flags]
 swbctl project set <id> [project flags]             change only the settings you name
       project flags: [--repo [name=]url[#branch]]... [--model ID] [--bootstrap-file F] [--start-hook-file F]
@@ -300,6 +296,7 @@ swbctl release sign <manifest.json>                 the release job's signing st
                                                        compares with B: older, same, newer or unknown`, versionEntry},
 		{"help", "swbctl", `swbctl help                                         this text (SB_ADDR: the server, default http://127.0.0.1:7777)`, helpEntry},
 	}
+	commands = append(commands, unitCommands...)
 }
 
 func plain(f func([]string) error) func(context.Context, *Env, []string) error {
