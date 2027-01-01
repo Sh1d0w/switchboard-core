@@ -14,6 +14,7 @@ docker build -q --target sbvm-helper -t $name "$dir"
 go test -c -o "$dir/web.test" ./internal/chatweb
 docker create --name $name-cli $name >/dev/null
 docker cp -q $name-cli:/usr/local/bin/docker "$dir/docker"
+docker cp -q $name-cli:/usr/local/libexec/docker "$dir/libexec"
 docker rm $name-cli >/dev/null
 docker volume create $name >/dev/null
 at=$(docker volume inspect -f '{{.Mountpoint}}' $name)
@@ -22,6 +23,7 @@ docker create --name $name --label $name --init --privileged --pid host --cgroup
   -e SB_BROWSER_E2E_DIR="$at" -e SB_BROWSER_E2E_SRC=/src -e SB_BROWSER_E2E_BOXES=$name -e SB_BROWSER_E2E_USER=sb-chat "$@" \
   --entrypoint sh "$base" -c 'useradd -r -u 900 -U sb-chat && exec /web.test -test.run "^TestE2E$" -test.v' >/dev/null
 docker cp -q "$dir/docker" $name:/usr/local/bin/docker
+docker cp -q "$dir/libexec" $name:/usr/local/libexec/docker
 docker cp -q "$dir/web.test" $name:/web.test
 git archive --prefix=src/ HEAD runner images/browser internal/chatweb/testdata | docker cp -q - $name:/
 docker start -a $name
