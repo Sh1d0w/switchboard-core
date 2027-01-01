@@ -267,6 +267,9 @@ func (s *Setup) showLog(from int64) int64 {
 		return from
 	}
 	defer f.Close()
+	if size(s.Log()) < from { // (a long log is emptied as the service starts)
+		from = 0
+	}
 	n, _ := io.Copy(s.Out, io.NewSectionReader(f, from, 1<<20))
 	return from + n
 }
