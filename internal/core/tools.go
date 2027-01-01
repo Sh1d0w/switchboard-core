@@ -902,9 +902,12 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 		if cur.Version != n("base_version") { // (before shaping: a conflict is said first)
 			return "", fmt.Errorf("artifact %s is at version %d, not %d (the user may have edited it). Read it again, merge, and retry", cur.ID, cur.Version, n("base_version"))
 		}
-		canvas := 0
+		canvas, lost := 0, ""
 		if cur.Kind == "html" && isCanvasSource(content) { // (shapeArtifact builds its page)
 			canvas = 2
+			if cur.Canvas == 2 {
+				lost = canvasLostNote(cur.Content, content, cur.Version, cur.Version+1)
+			}
 		}
 		if content, err = e.shapeArtifact(t, cur.Kind, content, cur.Content); err != nil {
 			return "", err
@@ -916,7 +919,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			return "", err
 		}
 		e.Emit(t.ProjectID, t.ID, "artifact", map[string]any{"id": ar.ID, "title": ar.Title, "kind": ar.Kind, "version": ar.Version, "action": "updated", "by": t.ID}, false)
-		return fmt.Sprintf("Updated %s to version %d.", ar.ID, ar.Version), nil
+		return fmt.Sprintf("Updated %s to version %d.", ar.ID, ar.Version) + lost, nil
 	case "artifact_read":
 		return e.toolArtifactRead(ctx, t, a)
 	case "artifact_list":

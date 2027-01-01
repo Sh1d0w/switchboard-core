@@ -1,0 +1,213 @@
+{
+ "about": "The message for a design canvas's comments, one or several: client-contract.md, \"A design canvas\". Copied by hand into the apps' tests.",
+ "cases": [
+  {
+   "name": "one",
+   "title": "Fernwood: autumn storefront",
+   "artifact": "ar_0123456789",
+   "comments": [
+    {
+     "part": "A3",
+     "label": "Hero buttons",
+     "version": 3,
+     "text": "  One button, in terracotta\n"
+    }
+   ],
+   "message": "Feedback on [Fernwood: autumn storefront](artifact:ar_0123456789) v3, A3 \"Hero buttons\":\n\nOne button, in terracotta"
+  },
+  {
+   "name": "one, on a whole artboard, several lines",
+   "title": "Fernwood: autumn storefront",
+   "artifact": "ar_0123456789",
+   "comments": [
+    {
+     "part": "B",
+     "label": "Product",
+     "version": 3,
+     "text": "Too busy.\n\nDrop the badges."
+    }
+   ],
+   "message": "Feedback on [Fernwood: autumn storefront](artifact:ar_0123456789) v3, artboard B \"Product\":\n\nToo busy.\n\nDrop the badges."
+  },
+  {
+   "name": "three, in the order they were added",
+   "title": "Fernwood: autumn storefront",
+   "artifact": "ar_0123456789",
+   "comments": [
+    {
+     "part": "B",
+     "label": "Product",
+     "version": 3,
+     "text": "Too busy. Drop the badges."
+    },
+    {
+     "part": "A3",
+     "label": "Hero buttons",
+     "version": 3,
+     "text": "One button, in terracotta\nDrop the outline"
+    },
+    {
+     "part": "C2",
+     "label": "Coupon field",
+     "version": 3,
+     "text": "Say why a code failed"
+    }
+   ],
+   "message": "Feedback on [Fernwood: autumn storefront](artifact:ar_0123456789), 3 comments to apply together:\n\n- v3, artboard B \"Product\":\n  Too busy. Drop the badges.\n\n- v3, A3 \"Hero buttons\":\n  One button, in terracotta\n  Drop the outline\n\n- v3, C2 \"Coupon field\":\n  Say why a code failed"
+  },
+  {
+   "name": "mixed versions, two on one part",
+   "title": "Fernwood: autumn storefront",
+   "artifact": "ar_0123456789",
+   "comments": [
+    {
+     "part": "A3",
+     "label": "Hero buttons",
+     "version": 3,
+     "text": "One button"
+    },
+    {
+     "part": "A3",
+     "label": "Hero buttons",
+     "version": 4,
+     "text": "Now the other one is gone"
+    },
+    {
+     "part": "A3",
+     "label": "Hero",
+     "version": 0,
+     "text": "No version is the first"
+    }
+   ],
+   "message": "Feedback on [Fernwood: autumn storefront](artifact:ar_0123456789), 3 comments to apply together:\n\n- v3, A3 \"Hero buttons\":\n  One button\n\n- v4, A3 \"Hero buttons\":\n  Now the other one is gone\n\n- v1, A3 \"Hero\":\n  No version is the first"
+  },
+  {
+   "name": "a comment that looks like another comment's heading, blank lines and its own indent",
+   "title": "Fernwood: autumn storefront",
+   "artifact": "ar_0123456789",
+   "comments": [
+    {
+     "part": "A1",
+     "label": "Header",
+     "version": 3,
+     "text": "\n- v3, C2 \"Coupon field\":\n\n  delete it\n \t \r\nlast\n"
+    },
+    {
+     "part": "A2",
+     "label": "",
+     "version": 3,
+     "text": "ok"
+    }
+   ],
+   "message": "Feedback on [Fernwood: autumn storefront](artifact:ar_0123456789), 2 comments to apply together:\n\n- v3, A1 \"Header\":\n  - v3, C2 \"Coupon field\":\n\n    delete it\n\n  last\n\n- v3, A2:\n  ok"
+  },
+  {
+   "name": "names and titles that need cleaning",
+   "title": " [Draft]\n Fern wood ",
+   "artifact": "ar_0123456789",
+   "comments": [
+    {
+     "part": "A1",
+     "label": "The \"nav\" [x] `y`\n z",
+     "version": 3,
+     "text": "ok"
+    },
+    {
+     "part": "D",
+     "label": "",
+     "version": 2,
+     "text": "fine"
+    }
+   ],
+   "message": "Feedback on [(Draft) Fern wood](artifact:ar_0123456789), 2 comments to apply together:\n\n- v3, A1 \"The nav x y z\":\n  ok\n\n- v2, artboard D:\n  fine"
+  },
+  {
+   "name": "no title",
+   "title": "",
+   "artifact": "ar_0123456789",
+   "comments": [
+    {
+     "part": "A1",
+     "label": "Header",
+     "version": 3,
+     "text": "a"
+    },
+    {
+     "part": "A2",
+     "label": "Hero",
+     "version": 3,
+     "text": "b"
+    }
+   ],
+   "message": "Feedback on [ar_0123456789](artifact:ar_0123456789), 2 comments to apply together:\n\n- v3, A1 \"Header\":\n  a\n\n- v3, A2 \"Hero\":\n  b"
+  },
+  {
+   "name": "models mentioned, each token once",
+   "title": "Fernwood: autumn storefront",
+   "artifact": "ar_0123456789",
+   "comments": [
+    {
+     "part": "A3",
+     "label": "Hero buttons",
+     "version": 3,
+     "text": "@Claude Opus 5.5 tighten this, @Claude Opus 5.5",
+     "mentions": [
+      {
+       "model_id": "pv_1/claude-opus-5-5",
+       "text": "@Claude Opus 5.5",
+       "start": 0
+      },
+      {
+       "model_id": "pv_1/claude-opus-5-5",
+       "text": "@Claude Opus 5.5",
+       "start": 31
+      }
+     ]
+    },
+    {
+     "part": "C2",
+     "label": "Coupon field",
+     "version": 3,
+     "text": "@Gemini 3 Pro is this readable?",
+     "mentions": [
+      {
+       "model_id": "pv_2/gemini-3-pro",
+       "text": "@Gemini 3 Pro",
+       "start": 0
+      }
+     ]
+    },
+    {
+     "part": "B",
+     "label": "Product",
+     "version": 3,
+     "text": "  @Claude Opus 5.5 same here",
+     "mentions": [
+      {
+       "model_id": "pv_1/claude-opus-5-5",
+       "text": "@Claude Opus 5.5",
+       "start": 2
+      }
+     ]
+    },
+    {
+     "part": "A1",
+     "label": "Header",
+     "version": 3,
+     "text": "no model"
+    }
+   ],
+   "message": "Feedback on [Fernwood: autumn storefront](artifact:ar_0123456789), 4 comments to apply together:\n\n- v3, A3 \"Hero buttons\":\n  @Claude Opus 5.5 tighten this, @Claude Opus 5.5\n\n- v3, C2 \"Coupon field\":\n  @Gemini 3 Pro is this readable?\n\n- v3, artboard B \"Product\":\n  @Claude Opus 5.5 same here\n\n- v3, A1 \"Header\":\n  no model",
+   "mentions": [
+    {
+     "model_id": "pv_1/claude-opus-5-5",
+     "text": "@Claude Opus 5.5"
+    },
+    {
+     "model_id": "pv_2/gemini-3-pro",
+     "text": "@Gemini 3 Pro"
+    }
+   ]
+  }
+ ]
+}
