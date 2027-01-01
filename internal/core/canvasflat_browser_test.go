@@ -884,9 +884,7 @@ line</pre>
 	}
 }
 
-// What comes in on load (an animation, a pseudo-element's, a transition from @starting-style, one
-// that plays as it comes into sight) is in the picture, whole, however early it is drawn; what ends
-// hidden or is paused isn't, and the page's own animations go on as they were.
+// What comes in on load is in the picture, whole, however early it is drawn.
 func TestCanvasDrawsWhatFadesIn(t *testing.T) {
 	c := startCDP(t, canvasBrowser(t))
 	// (600 s: still at their start when drawn, on any machine)
@@ -981,13 +979,12 @@ func TestCanvasDrawsWhatFadesIn(t *testing.T) {
 	}
 }
 
-// A design that animates nothing for a user who wants less motion: its picture, which doesn't
-// know the setting, doesn't either.
+// (the animation ends hidden, so the box shows only if neither the page nor the picture runs it)
 func TestCanvasPictureKeepsLessMotion(t *testing.T) {
 	c := startCDP(t, canvasBrowser(t))
 	c.lessMotion = true
 	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Calm</title>
-<style id="design">body { margin: 0; background: #fff } @keyframes in { from { opacity: 0 } } .c { height: 80px; background: rgb(0,0,200); animation: in 600s both } @media (prefers-reduced-motion: reduce) { .c { animation: none } }</style></head><body>
+<style id="design">body { margin: 0; background: #fff } @keyframes out { to { opacity: 0 } } .c { height: 80px; background: rgb(0,0,200); animation: out 600s both } @media (prefers-reduced-motion: reduce) { .c { animation: none } }</style></head><body>
 <section class="artboard" data-artboard="A" data-title="A" data-width="300" data-height="200"><div class="c" data-region="A1" data-label="Box"></div></section></body></html>`
 	file := filepath.Join(t.TempDir(), "canvas.html")
 	if err := os.WriteFile(file, []byte(canvasAppHead+strings.Replace(expandCanvas(src), canvasCSPMeta, "", 1)), 0o600); err != nil {

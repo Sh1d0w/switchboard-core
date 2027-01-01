@@ -1033,18 +1033,12 @@
     var x = Math.max(0, low(v.left - f.left) - 16), y = Math.max(0, low(v.top - f.top) - 16);
     return { x: x, y: y, w: Math.min(b.frame.offsetWidth, high(v.right - f.left) + 16) - x, h: Math.min(b.frame.offsetHeight, high(v.bottom - f.top) + 16) - y, moves: moves };
   }
-  // Where a view() animation's range starts or ends ("entry 20%", "entry" for its very start or
-  // end) on its way through a list, of which an element comes in for the first fifth and leaves
-  // for the last.
+  // (a view() range's start or end, 0 to 1 through the list: in for the first fifth, out for the last)
   function viewPoint(at, end) {
     var w = { entry: [0, 0.2], contain: [0.2, 0.6], exit: [0.8, 0.2] }[(/^(entry|contain|exit)/.exec(at) || [])[0]] || [0, 1], part = /([-\d.]+)%/.exec(at);
     return w[0] + w[1] * (part ? part[1] / 100 : end);
   }
-  // A picture is drawn at the first moment of its animations, when what fades in isn't there yet.
-  // So in the copy those that end ended long ago, those that loop are at their start, and those
-  // that go by where an element is in sight are as in the middle of it. Marks the copies of els
-  // (twins), and answers the CSS for the marks. (Not an <svg>'s <animate>. Only what the page
-  // animates: a picture doesn't know the user wants less motion.)
+  // A picture is drawn at its animations' first moment: end them, and run only the page's own (a picture can't tell less motion is wanted).
   function endedCSS(els, twins) {
     var css = '*,*::before,*::after{transition:none!important;animation-name:none!important}', marks = {}, n = 0, views = null;
     function isView(line) {
@@ -1077,11 +1071,10 @@
     });
     return '\n@layer sb-ua{' + css + '}';
   }
-  // The artboard itself as the picture has it, as tall as it then is, to copy and measure: until
-  // the function it answers is called, before the next frame is drawn.
+  // (the live artboard as the picture has it, until the function it answers is called)
   function holdEnded(b) {
     var scrolled = allIn([b.frame]).filter(function (e) { return e.scrollLeft || e.scrollTop; }).map(function (e) { return { el: e, x: e.scrollLeft, y: e.scrollTop }; });
-    var back = b.frame.getAnimations({ subtree: true }).filter(function (a) { return a.playState === 'running' && a.timeline === document.timeline; }).map(function (a) {
+    var back = b.frame.getAnimations({ subtree: true }).filter(function (a) { return (a instanceof CSSAnimation || a instanceof CSSTransition) && a.playState === 'running' && a.timeline === document.timeline; }).map(function (a) {
       var start = a.startTime, now = a.currentTime, end = a.effect.getComputedTiming().endTime;
       a.currentTime = end < Infinity ? end : 0;
       return function () { if (start === null) a.currentTime = now; else a.startTime = start; };
