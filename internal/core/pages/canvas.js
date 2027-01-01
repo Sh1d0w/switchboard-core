@@ -995,7 +995,7 @@
       .then(function (imgs) {
         var c = document.createElement('canvas');
         c.width = Math.max(1, Math.round(box.w * k)); c.height = Math.max(1, Math.round((box.h + foot) * k));
-        var g = c.getContext('2d');
+        var g = c.getContext('2d', { willReadFrequently: true }); // (in memory, not the GPU's: it is only read back)
         g.scale(k, k);
         g.fillStyle = getComputedStyle(b.frame).backgroundColor || '#fff';
         g.fillRect(0, 0, box.w, box.h);

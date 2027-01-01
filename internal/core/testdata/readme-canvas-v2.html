@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-WPdCZCJ5aATWy4l0ZFyEM3a+CQFJMJgxYTJh4dp4gB4='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-qKyYZgmX3NWg7y8jJNz1dEXR5cbQcad1t66UjDtAD4Y='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="switchboard-theme" content="app">
@@ -1357,7 +1357,7 @@
       .then(function (imgs) {
         var c = document.createElement('canvas');
         c.width = Math.max(1, Math.round(box.w * k)); c.height = Math.max(1, Math.round((box.h + foot) * k));
-        var g = c.getContext('2d');
+        var g = c.getContext('2d', { willReadFrequently: true }); // (in memory, not the GPU's: it is only read back)
         g.scale(k, k);
         g.fillStyle = getComputedStyle(b.frame).backgroundColor || '#fff';
         g.fillRect(0, 0, box.w, box.h);
