@@ -16,6 +16,8 @@
 # The target "sbvm-engine" is the compose tier's instead (machines without KVM whose owner turned it
 # on): Docker's daemon and RootlessKit, from Docker's static rootless extras of the same
 # release (each CPU's sum checked), with the same client; no kernel, no root disk.
+# The target "sbvm-helper" is a Mac's helper (internal/machine/macagent), the container its machine
+# agent runs in, and what its chats' engines and browsers run in: no Docker daemon of its own.
 ARG DEBIAN=debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 #
 # Its build cache is Switchboard's to clean (Storage's build cache, the hourly prune): Docker
@@ -68,6 +70,20 @@ RUN set -e; case "$(uname -m)" in \
 
 FROM scratch AS sbvm-engine
 COPY --from=sbvm-engine-pack /pack/guest.tar /guest.tar
+
+FROM ${DEBIAN} AS sbvm-helper
+SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]
+# (the chats' user has the same ids in every build: the volumes outlive the image)
+RUN apt-get --error-on=any update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      ca-certificates git iproute2 iptables uidmap \
+ && rm -rf /var/lib/apt/lists/* \
+ && groupadd --system --gid 900 sb-chat \
+ && useradd --system --uid 900 --gid 900 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin sb-chat \
+ && echo sb-chat:100000:65536 | tee /etc/subuid > /etc/subgid
+COPY --from=sbvm-docker /client/docker /usr/local/bin/docker
+COPY --from=sbvm-docker /client/plugins/docker-buildx /usr/local/libexec/docker/cli-plugins/docker-buildx
+COPY swbctl /usr/local/bin/swbctl
+ENTRYPOINT ["/usr/local/bin/swbctl"]
 
 FROM ${DEBIAN} AS sbvm-rootfs
 SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]

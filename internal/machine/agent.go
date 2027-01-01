@@ -10,6 +10,7 @@ package machine
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -34,6 +35,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/machine/follow"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -51,10 +53,34 @@ type Upstream interface {
 	Accepted(ctx context.Context)
 }
 
+// Host is the computer this agent works for when it isn't the one it runs on: a Mac, whose chats
+// and agent are in its Linux VM. What is installed on the Mac is the Mac's own agent's to change.
+type Host interface {
+	// Info is what the control plane is told about that computer; the CPUs and memory are the VM's.
+	Info() HostInfo
+	// Update replaces the install with the control plane's build, which ends this agent.
+	Update(ctx context.Context) error
+	// Removed: the control plane removed this machine, and its chats are gone from here.
+	Removed(ctx context.Context) error
+}
+
+// HostInfo is a Host's part of store.MachineInfo.
+type HostInfo struct {
+	Hostname string `json:"hostname"`
+	OS       string `json:"os"`
+	Provider string `json:"provider"` // the Docker app whose VM this is
+}
+
 type Agent struct {
 	Up      Upstream // the control plane
+	Host    Host     // nil: this computer
 	DataDir string   // repositories, chat workspaces
 	RunDir  string   // sockets, secrets (tmpfs, short path)
+	// SecretDir holds the secrets where RunDir isn't a tmpfs ("": RunDir)
+	SecretDir string
+	// Image is this agent's container's, with a Host: its chats' engines and browsers run in
+	// containers of it, as there is no systemd to run them
+	Image string
 
 	server string       // Up's address
 	tokens atomic.Int64 // how many times the token changed (postResult waits for the next)
@@ -125,11 +151,37 @@ var (
 	// 403 with the rotate header — the token expired, or a rotation replaced it; an outdated
 	// hello answers 409 with it; hello says rotate_required). The agent then rotates and
 	// carries on with the new token.
-	errTokenRotate = errors.New("this machine's token must rotate: rotating it")
+	errTokenRotate = follow.ErrTokenRotate
 	errOutdated    = errors.New("outdated")
 	idRe           = regexp.MustCompile(`^[A-Za-z0-9_]{3,40}$`)
 	envNameRe      = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 )
+
+// secretDir is a tmpfs: chats' start secrets, environments and builds' secrets.
+func (a *Agent) secretDir() string { return cmp.Or(a.SecretDir, a.RunDir) }
+
+// cant is what this machine can never run (store.MachineInfo).
+func (a *Agent) cant() map[string]string {
+	if a.Host == nil {
+		return nil
+	}
+	return map[string]string{core.KindAndroid: noDevicesHere}
+}
+
+// noDevicesHere: why a Mac has no Android devices.
+const noDevicesHere = "Android devices can't run on a Mac: Google has no emulator for Linux on arm64"
+
+// uninstall removes this machine from this computer, or from the Host's VM and the Host.
+func (a *Agent) uninstall(ctx context.Context) ([]string, error) {
+	if a.Host == nil {
+		return Uninstall(ctx, a.DataDir, a.RunDir)
+	}
+	done, err := RemoveWork(ctx, a.DataDir)
+	if err == nil {
+		err = a.Host.Removed(ctx)
+	}
+	return done, err
+}
 
 func validID(s string) bool { return idRe.MatchString(s) }
 
@@ -170,7 +222,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.boot = randomID()
 	core.SetChatUser(core.ResolveChatUser()) // (root: the sb-chat user, never uid 0)
 	_ = os.RemoveAll(a.spool())              // bundles left by a crash
-	for _, d := range []string{a.DataDir, a.RunDir, a.spool()} {
+	for _, d := range []string{a.DataDir, a.RunDir, a.secretDir(), a.spool()} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			return err
 		}
@@ -192,7 +244,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	if a.instance, err = pairingInstance(a.DataDir); err != nil {
 		return err
 	}
-	a.images = &core.ImageBuilder{ImagesDir: imagesDir, WorkDir: filepath.Join(a.DataDir, "build"), SecretDir: filepath.Join(a.RunDir, "b"), Owner: a.hostLabel}
+	a.images = &core.ImageBuilder{ImagesDir: imagesDir, WorkDir: filepath.Join(a.DataDir, "build"), SecretDir: filepath.Join(a.secretDir(), "b"), Owner: a.hostLabel}
 	if b, err := os.ReadFile(filepath.Join(a.DataDir, "id")); err == nil && validID(strings.TrimSpace(string(b))) {
 		a.id = strings.TrimSpace(string(b))
 	}
@@ -237,7 +289,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			wcancel()
 			a.waitWorkers(2 * time.Minute)
 			a.removeAll()
-			done, uerr := Uninstall(ctx, a.DataDir, a.RunDir)
+			done, uerr := a.uninstall(ctx)
 			for _, d := range done {
 				log.Print(d)
 			}
@@ -298,8 +350,14 @@ func (a *Agent) bye() {
 // session says hello, re-attaches the chats still running here, and serves commands. What
 // runs here is reported with every poll, which is where the control plane reconciles.
 func (a *Agent) session(ctx context.Context) error {
-	host, _ := os.Hostname()
-	info := store.MachineInfo{Hostname: host, OS: runtime.GOOS, Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), MemoryMB: memoryMB(), Version: core.Version, Build: core.Build, TailscaleVersion: core.TailscaleVersion(),
+	var host HostInfo
+	if a.Host != nil {
+		host = a.Host.Info()
+	} else {
+		host.Hostname, _ = os.Hostname()
+		host.OS = runtime.GOOS
+	}
+	info := store.MachineInfo{Hostname: host.Hostname, OS: host.OS, Provider: host.Provider, Cant: a.cant(), Arch: runtime.GOARCH, CPUs: runtime.NumCPU(), MemoryMB: memoryMB(), Version: core.Version, Build: core.Build, TailscaleVersion: core.TailscaleVersion(),
 		Docker: core.ReadDockerHostNow(ctx)}
 	var hello struct {
 		MachineID      string `json:"machine_id"`

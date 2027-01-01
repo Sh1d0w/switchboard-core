@@ -73,7 +73,7 @@ func (a *Agent) startRegistryProxy(ctx context.Context) error {
 	_, _ = rand.Read(pass)
 	password := hex.EncodeToString(pass)
 	host := ln.Addr().String()
-	env, err := core.RegistryDockerEnv(filepath.Join(a.RunDir, "docker"), host, password)
+	env, err := core.RegistryDockerEnv(filepath.Join(a.secretDir(), "docker"), host, password)
 	if err != nil {
 		ln.Close()
 		return err

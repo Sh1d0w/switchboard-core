@@ -187,13 +187,13 @@ func (e *Engine) publishImage(ctx context.Context, local, repo string) (*ImagePu
 
 // machineSharesImages: the machine runs the base image built here (it has this computer's
 // kind of CPU), and builds its projects' images on it. One that doesn't builds its own base
-// image too, as before.
+// image too, and so does one in a Docker app's VM, whose Docker can't reach its agent's registry.
 func (e *Engine) machineSharesImages(machineID string) bool {
 	if machineID == "" || machineID == store.LocalMachine {
 		return true
 	}
 	m, err := e.st.Machine(machineID)
-	return err != nil || !otherPlatform(m.Info.OS, m.Info.Arch)
+	return err != nil || m.Info.Provider == "" && !otherPlatform(m.Info.OS, m.Info.Arch)
 }
 
 // machineArch is a machine's CPU as Go names it ("": not known yet).

@@ -60,7 +60,7 @@ func (a *Agent) paths(threadID, projectID string) core.ChatPaths {
 	return core.ChatPaths{Work: filepath.Join(td, "work"), Home: filepath.Join(td, "home"), Cfg: filepath.Join(td, "cfg"),
 		Sock: filepath.Join(a.RunDir, "t", threadID), Runner: a.runnerDir, Memory: filepath.Join(pd, "memory"), Skills: a.skillsDir(projectID),
 		Repos: filepath.Join(pd, "repos"), Upstream: filepath.Join(pd, "upstream"),
-		Secrets: filepath.Join(a.RunDir, "s", threadID), EnvFile: filepath.Join(a.RunDir, "s", threadID+".env"),
+		Secrets: filepath.Join(a.secretDir(), "s", threadID), EnvFile: filepath.Join(a.secretDir(), "s", threadID+".env"),
 		Identity: a.identity, Cleaner: a.images.BaseTag(), Cache: filepath.Join(pd, "cache")}
 }
 

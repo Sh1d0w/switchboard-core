@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/machine/follow"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
 	"github.com/Sh1d0w/switchboard-core/internal/release/releasetest"
 )
@@ -220,7 +221,7 @@ func TestMachineCallsUnanswered(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(over) })
 	setFor(t, &callMax, 100*time.Millisecond)
-	setFor(t, &answerMax, 100*time.Millisecond)
+	setFor(t, &follow.AnswerMax, 100*time.Millisecond)
 	setFor(t, &core.Build, "0.1.0")
 	setFor(t, &selfExe, func() (string, error) { return filepath.Join(t.TempDir(), "swbctl"), nil })
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")

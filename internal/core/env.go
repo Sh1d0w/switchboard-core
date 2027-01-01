@@ -21,7 +21,7 @@ import (
 // docker runs the docker CLI and returns trimmed stdout.
 func docker(ctx context.Context, args ...string) (string, error) {
 	dockerFresh(args)
-	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd := exec.CommandContext(ctx, "docker", bindArgs(args)...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
 	if err := cmd.Run(); err != nil {

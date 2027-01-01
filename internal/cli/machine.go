@@ -33,6 +33,10 @@ func machineEntry(_ context.Context, _ *Env, args []string) error {
 			return daemon.MachineCheck(args[1:])
 		case "uninstall":
 			return daemon.MachineUninstall(args[1:])
+		case "helper": // (a Mac's, in its Docker app: swbctl machine serve runs it, and links to it)
+			return daemon.MachineHelper(args[1:])
+		case "link":
+			return daemon.MachineLink(args[1:])
 		case "setup":
 			return machineSetup(args[1:])
 		}
