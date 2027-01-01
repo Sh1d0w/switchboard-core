@@ -21,15 +21,6 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// localDocker is this computer's Docker in a Docker app's place.
-type localDocker struct{}
-
-func (localDocker) Name() string { return "docker-desktop" }
-func (localDocker) Command(ctx context.Context, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, "docker", args...)
-}
-func (localDocker) Start(context.Context) error { return nil }
-
 // plane is a control plane as far as an idle machine needs one.
 type plane struct {
 	*httptest.Server

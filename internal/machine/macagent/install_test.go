@@ -16,6 +16,15 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/hostsvc"
 )
 
+// localDocker is this computer's Docker in a Docker app's place.
+type localDocker struct{}
+
+func (localDocker) Name() string { return "docker-desktop" }
+func (localDocker) Command(ctx context.Context, args ...string) *exec.Cmd {
+	return exec.CommandContext(ctx, "docker", args...)
+}
+func (localDocker) Start(context.Context) error { return nil }
+
 // answering is a Docker app that answers.
 type answering struct{ localDocker }
 

@@ -188,7 +188,7 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 	// since it hasn't said hello yet; one that updates is known by its refused hello.
 	wanted := func(r *http.Request, m *store.Machine) release.Platform {
 		q := r.URL.Query()
-		if q.Get("arch") == "" {
+		if q.Get("arch") == "" && q.Get("os") == "" {
 			return a.e.RefusedMachinePlatform(m.ID)
 		}
 		return release.Platform{OS: cmp.Or(q.Get("os"), "linux"), Arch: q.Get("arch")}

@@ -6,7 +6,7 @@ base=${1:?usage: boxes.sh <a switchboard/base image> [docker run options, e.g. -
 shift
 name=sb-browser-e2e
 dir=$(mktemp -d)
-trap 'docker ps -aq --filter label=$name | xargs -r docker rm -f >/dev/null; rm -rf "$dir"' EXIT
+trap 'docker ps -aq --filter label=$name | xargs -r docker rm -f >/dev/null; docker volume rm -f $name >/dev/null; docker rmi -f $name >/dev/null; rm -rf "$dir"' EXIT
 cp -r images/vm/. "$dir"
 export CGO_ENABLED=0
 go build -o "$dir/swbctl" ./cmd/swbctl

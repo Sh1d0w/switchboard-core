@@ -157,8 +157,10 @@ func TestMacIsServedItsOwnBinary(t *testing.T) {
 			t.Errorf("the helper's: %d %q", bin.Code, bin.Body)
 		}
 	}
-	if bin := p.send("GET", "/machine/v1/binary?os=windows&arch=arm64", ""); bin.Code != http.StatusConflict {
-		t.Errorf("a system without a release: %d %q", bin.Code, bin.Body)
+	for _, q := range []string{"os=windows&arch=arm64", "os=darwin"} {
+		if bin := p.send("GET", "/machine/v1/binary?"+q, ""); bin.Code != http.StatusConflict {
+			t.Errorf("%s, which has no release: %d %q", q, bin.Code, bin.Body)
+		}
 	}
 }
 
