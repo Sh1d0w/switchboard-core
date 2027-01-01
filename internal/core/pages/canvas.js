@@ -917,13 +917,14 @@
   }
   // Where a region is in its artboard, in the design's own pixels, 16 around it, never past the
   // artboard. The picture's copy of the artboard has everything scrolled to its start, so it is
-  // measured so; a list that hides the region there is scrolled to it, and the copy's is moved
-  // as far (moves: that list's element and how far).
+  // measured so; a list that hides the region there is scrolled to it, and so is the copy's
+  // (moves: that list's element and how far).
   function regionBox(b, el) {
     var at = [], moves = [], n;
-    for (n = el.parentNode; n && n !== b.frame; n = n.parentNode) if (n.scrollLeft || n.scrollTop || n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight) at.push({ el: n, x: n.scrollLeft, y: n.scrollTop });
+    for (n = el.parentNode; n && n !== b.frame; n = n.parentNode) if (n.scrollLeft || n.scrollTop || n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight) at.push({ el: n, x: n.scrollLeft, y: n.scrollTop, style: n.getAttribute('style') });
     function to(e, x, y) { e.scrollTo({ left: x, top: y, behavior: 'instant' }); }
-    at.forEach(function (s) { to(s.el, 0, 0); });
+    // (a list that snaps would stop short of the region)
+    at.forEach(function (s) { s.el.style.setProperty('scroll-snap-type', 'none', 'important'); to(s.el, 0, 0); });
     var k = b.frame.getBoundingClientRect().width / b.frame.offsetWidth || 1;
     var l, t, r, d;
     function measure() { var q = el.getBoundingClientRect(); l = q.left; t = q.top; r = q.right; d = q.bottom; }
@@ -938,7 +939,10 @@
       l = Math.max(l, q.left); t = Math.max(t, q.top); r = Math.min(r, q.right); d = Math.min(d, q.bottom);
     });
     var f = b.frame.getBoundingClientRect();
-    at.forEach(function (s) { to(s.el, s.x, s.y); });
+    at.forEach(function (s) {
+      if (s.style === null) s.el.removeAttribute('style'); else s.el.setAttribute('style', s.style);
+      to(s.el, s.x, s.y);
+    });
     if (r <= l || d <= t) return { w: 0, h: 0 };
     // (whole pixels, a zoomed canvas's rounding errors apart)
     function low(v) { return Math.floor(v / k + 0.02); }
@@ -965,14 +969,21 @@
     var clone = b.frame.cloneNode(true);
     var box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: b.frame.offsetWidth, h: b.frame.offsetHeight, moves: [] };
     if (!(box.w > 0 && box.h > 0)) throw new Error('nothing of ' + reg.id + ' shows');
-    box.moves.forEach(function (m) {
-      var path = [], twin = clone;
+    // (a picture has no script to scroll with: each list snaps, as it is laid out, to a mark as
+    // large as what it shows, placed where it is to be. The mark is a pseudo-element the design
+    // leaves free, so its :last-child and :empty rules still hold)
+    if (box.moves.length) css += '\n@layer sb-ua{*,*::before,*::after{scroll-snap-align:none!important}}';
+    box.moves.forEach(function (m, i) {
+      var path = [], twin = clone, free = getComputedStyle(m.el, '::after').content === 'none' ? '::after' : '::before';
       for (var n = m.el; n !== b.frame; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
-      path.forEach(function (i) { twin = twin.childNodes[i]; });
-      Array.prototype.forEach.call(twin.children, function (c, i) {
-        // (a sticky head stays where it is)
-        if (!/sticky|fixed/.test(getComputedStyle(m.el.children[i]).position)) c.style.setProperty('translate', -m.x + 'px ' + -m.y + 'px', 'important');
-      });
+      path.forEach(function (at) { twin = twin.childNodes[at]; });
+      twin.setAttribute('data-sb-at', i);
+      function set(p, v) { twin.style.setProperty(p, v, 'important'); }
+      set('scroll-snap-type', 'both mandatory'); set('scroll-padding', '0'); set('scroll-behavior', 'auto');
+      if (getComputedStyle(m.el).position === 'static') set('position', 'relative');
+      css += '\n@layer sb-ua{[data-sb-at="' + i + '"]' + free + '{all:initial!important;content:""!important;display:block!important;position:absolute!important;' +
+        'left:0!important;top:0!important;width:0!important;height:0!important;scroll-snap-align:start!important;' +
+        'scroll-margin:' + -m.y + 'px ' + (m.x + m.el.clientWidth) + 'px ' + (m.y + m.el.clientHeight) + 'px ' + -m.x + 'px!important}}';
     });
     xmlSafe(clone);
     var labs = clone.querySelector(':scope > .sb-labs');

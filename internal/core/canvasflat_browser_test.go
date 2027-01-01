@@ -713,12 +713,28 @@ html>body { border-top: 4px solid #393 } [data-kind="html body"] { color: #a00 }
 func TestCanvasDrawsOneSection(t *testing.T) {
 	c := startCDP(t, canvasBrowser(t))
 	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Sections</title>
-<style id="design">body { margin: 0; background: #fff } .list { position: absolute; left: 20px; top: 200px; width: 200px; height: 120px; overflow: auto; scroll-behavior: smooth } .head { position: sticky; top: 0; height: 20px; background: rgb(0, 160, 0) } .row { height: 40px; background: rgb(220, 220, 220) }</style></head><body>
+<style id="design">body { margin: 0; background: #fff } .strip { scrollbar-width: none; position: absolute; margin: 0; left: 20px; width: 200px; height: 60px; overflow: auto; white-space: nowrap; font: 16px/20px monospace } .list { position: absolute; left: 20px; top: 200px; width: 200px; height: 120px; overflow: auto; scroll-behavior: smooth } .head { position: sticky; top: 0; height: 20px; background: rgb(0, 160, 0) } .row { height: 40px; background: rgb(220, 220, 220) } .row:last-child { height: 70px } .fade::after { content: 'x' }</style></head><body>
 <section class="artboard" data-artboard="A" data-title="A · Parts" data-width="400" data-height="400">
 <div data-region="A1" data-label="Red box" style="position:absolute;left:50px;top:50px;width:100px;height:40px;background:rgb(200,0,0)"></div>
 <div class="list"><div class="head"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="A2" style="background:rgb(0,0,200)">Six</div><div class="row"></div></div>
 <div data-region="A3" data-label="Reaches out" style="position:absolute;left:-30px;top:340px;width:80px;height:30px;background:rgb(200,0,200)"></div>
 <div data-region="A4" data-label="Hidden" style="display:none">x</div></section>
+<section class="artboard" data-artboard="C" data-title="C · Lists" data-width="400" data-height="400">
+<div class="strip" style="top:0"><span>one one one one</span> <span>two two two two</span> <span>three three three</span> <span data-region="C1" style="background:rgb(0,0,200);color:rgb(0,0,200)">four four</span> <span>five five five five five</span></div>
+<pre class="strip" style="top:80px">1
+2
+3
+4
+5
+6
+7
+<span data-region="C2" style="background:rgb(0,0,200);color:rgb(0,0,200)">eight eight</span>
+9
+10
+11
+12</pre>
+<div class="strip fade" style="top:160px;overflow:hidden"><div style="display:contents"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="C3" style="background:rgb(0,0,200)"></div><div class="row"></div></div></div>
+<div class="strip" style="top:240px;scroll-snap-type:y mandatory"><div class="row" style="scroll-snap-align:start"></div><div class="row"></div><div class="row"></div><div data-region="C4" style="position:relative;left:50%;translate:-50% 0;width:80px;height:40px;background:rgb(0,0,200)"></div><div class="row" style="scroll-snap-align:start"></div></div></section>
 <section class="artboard" data-artboard="B" data-title="B · Tall" data-width="390"><div style="height:9000px"></div><div data-region="B1" data-label="Foot" style="height:50px;background:rgb(200,0,0)"></div></section>
 </body></html>`
 	file := filepath.Join(t.TempDir(), "canvas.html")
@@ -731,7 +747,7 @@ func TestCanvasDrawsOneSection(t *testing.T) {
   async function draw(id, o) { var tok = window.sbCanvas.snapshot(id, o || {}), r; if (!tok) return null;
     while (!(r = window.sbCanvas.snapshotResult(tok))) await new Promise(function (ok) { setTimeout(ok, 20); }); return r; }
   var out = { x: 0, y: 0, w: 1, h: 1, can: window.sbCanvas.can, parts: window.sbCanvas.parts('A'), none: window.sbCanvas.snapshot('A9') };
-  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1']) out[id] = await draw(id);
+  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4']) out[id] = await draw(id);
   out.mark = await draw('A1', { brand: true });
   out.scroll = list.scrollTop;
   return out; })()`)
@@ -780,6 +796,17 @@ func TestCanvasDrawsOneSection(t *testing.T) {
 	at("A2", a2, 232, 130, white) // (under the list)
 	at("A3", picture("A3", "A3 · Reaches out", (50+16)*2, (30+32)*2), 2, 62, pink)
 	at("B1", picture("B1", "B1 · Foot", 390*2, (50+16)*2), 390, 80, red)
+	// inline, plain text around it, behind display: contents, with a translate of its own in a list that snaps
+	for _, key := range []string{"C1", "C2", "C3", "C4"} {
+		r, _ := got[key].(map[string]any)
+		w, _ := r["w"].(float64)
+		h, _ := r["h"].(float64)
+		title, _ := r["title"].(string)
+		im := picture(key, title, int(w), int(h))
+		for _, x := range []int{40, int(w) / 2, int(w) - 40} {
+			at(key, im, x, int(h)/2, blue)
+		}
+	}
 	picture("mark", "A1 · Red box", 264, 144+88)
 	if r, _ := got["A4"].(map[string]any); r["ok"] != false || r["error"] != "nothing of A4 shows" {
 		t.Errorf("a hidden part: %v %v", r["ok"], r["error"])
