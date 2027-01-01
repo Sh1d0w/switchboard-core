@@ -143,8 +143,9 @@ keywords needs no model; search by meaning needs an embedding model, which can b
 ### Can chats run on macOS or arm64 machines?
 
 The control plane runs on Linux amd64 or arm64. Pool machines are Linux
-on either too, [set up the same way](how-to/add-machines.md). An Apple Silicon Mac runs chats in a Linux VM (UTM or Lima), not
-in macOS itself: see [Run a machine on an Apple Silicon Mac](how-to/arm-machines.md).
+on either too, [set up the same way](how-to/add-machines.md), or an Apple Silicon Mac with Docker
+Desktop: [Use a Mac as a machine](how-to/mac-machines.md). Chats there run Linux, not macOS, so
+they can't build Xcode projects.
 
 ### How do I back up?
 

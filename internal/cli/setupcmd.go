@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -129,6 +130,8 @@ func runSetup(ctx context.Context, env *Env, args []string, hooks setupHooks) in
 		usageErr = fmt.Sprintf("swbctl setup: this swbctl speaks setup schema %d, not %d: use the swbctl your app pins", core.SetupSchema, schema)
 	case jsonOut && (sudoStdin || tokenStdin):
 		usageErr = "swbctl setup: with --json, secrets come as NDJSON lines on stdin, not --sudo-stdin or --token-stdin"
+	case o.Here && runtime.GOOS == "darwin":
+		usageErr = "swbctl setup: --here needs Linux. A Mac can only be a machine: swbctl machine install, which the command in Settings → Machines → Add a machine runs"
 	}
 
 	// secrets: one line each on stdin, in that order (never a flag value or the environment);

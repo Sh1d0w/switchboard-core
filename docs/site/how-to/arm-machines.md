@@ -1,11 +1,15 @@
 ---
-title: Run a machine on an Apple Silicon Mac
+title: Run a machine in a Linux VM on a Mac
 description: Make a Linux arm64 virtual machine with UTM or Lima on an Apple Silicon Mac, add it with the one install command, and choose what runs there.
 sidebar_position: 6.1
 tags: [how-to, machines, operations]
 ---
 
-# Run a machine on an Apple Silicon Mac
+# Run a machine in a Linux VM on a Mac
+
+**Most Macs don't need this**: [Use a Mac as a machine](mac-machines.md) sets one up with one command and
+Docker Desktop. Make a VM of your own, as here, when you want each chat's Docker in a VM for its
+stronger isolation (an M3 or later), or k3d and kind.
 
 An Apple Silicon Mac can run chats for your server in a Linux arm64 virtual machine (VM). This page is about that VM. Once it runs, it is added like every other
 computer, with the same command: [Add machines](add-machines.md). An arm64 computer that isn't a

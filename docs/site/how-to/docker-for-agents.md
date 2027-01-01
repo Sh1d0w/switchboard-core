@@ -21,8 +21,7 @@ VM's image first (a few minutes, once).
 The server's computer and each [pool machine](add-machines.md) decide for themselves. A
 machine can run Docker for agents when it has:
 
-- Linux on **x86-64** or **arm64** (a Mac runs one in a VM:
-  [Run a machine on an Apple Silicon Mac](arm-machines.md#4-docker-for-agents));
+- Linux on **x86-64** or **arm64** (a Mac has [its own way](#on-a-mac));
 - hardware virtualisation: `/dev/kvm` (a VPS without nested virtualisation has none), and
   `/dev/vhost-vsock` (`modprobe vhost_vsock`);
 - the packages `qemu-system-x86` and `virtiofsd` (Debian and Ubuntu:
@@ -112,6 +111,16 @@ Agents in such a chat are told it's Docker without a VM, with these limits.
 Turning it off stops the chats' engines at once (each chat gets a line saying so); their data
 is kept until the chats are done. A machine that gets KVM later runs VMs again: a chat's
 engine data is removed when its VM first starts.
+
+### On a Mac
+
+On [a Mac used as a machine](mac-machines.md), each chat's Docker is such a rootless engine too, in a container of Docker
+Desktop's VM. It needs no switch: whoever set the Mac up accepted its isolation then. Everything
+above about what it gives up holds there, and two things differ:
+
+- **`--privileged` is refused** ("--privileged containers don't run on a Mac …"), so k3d and kind
+  can't run.
+- The kernel it shares is the one of Docker Desktop's VM, not the Mac's.
 
 ## Turn it on or off for a project
 

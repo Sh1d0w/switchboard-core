@@ -162,7 +162,8 @@ func (n *Network) Summary() map[string]any {
 		}
 	}
 	return map[string]any{"kind": kind, "primary": primary, "urls": n.urls(), "listeners": listeners,
-		"machines": !loopbackHost(host)} // machines can join on another computer's address only
+		"machines":   !loopbackHost(host), // machines can join on another computer's address only
+		"machine_os": []string{"linux", "darwin"}}
 }
 
 func loopbackHost(h string) bool {

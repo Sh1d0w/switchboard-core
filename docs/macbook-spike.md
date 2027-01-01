@@ -1,7 +1,7 @@
 # Spike: a MacBook M3 as a Switchboard machine
 
 The checklist for trying an arm64 Linux VM on a MacBook. To add such a machine, follow the user
-guide instead: [Run a machine on an Apple Silicon Mac](site/how-to/arm-machines.md). What the spike has shown so far
+guide instead: [Run a machine in a Linux VM on a Mac](site/how-to/arm-machines.md). What the spike has shown so far
 (2026-12-29): `hand-install.sh` and chats work on an M3, in Debian 13 under UTM. Not confirmed yet:
 the Lima steps and the lid test.
 

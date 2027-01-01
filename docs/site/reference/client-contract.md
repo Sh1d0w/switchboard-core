@@ -171,6 +171,7 @@ API). Show it in the client's server screen (desktop: **Settings → Server → 
   "primary": "http://10.8.0.1:7777",
   "urls": ["http://10.8.0.1:7777"],
   "machines": true,
+  "machine_os": ["linux", "darwin"],
   "listeners": [
     {"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true},
     {"kind": "interface", "interface": "wg0", "port": 7777, "addresses": ["10.8.0.1:7777"],
@@ -189,6 +190,8 @@ API). Show it in the client's server screen (desktop: **Settings → Server → 
 - `machines`: `false` when the main URL is a loopback address, so other computers can't
   join: say so where machines are added ("This server is reachable on its own computer only,
   so other computers can't join it…").
+- `machine_os`: the systems a machine may have, as `info.os` says them: `["linux", "darwin"]` (`darwin`:
+  an Apple Silicon Mac). An older server has no such field and takes Linux only.
 - `listeners`: the loopback one, then each mesh listener with its current addresses, the
   networks it accepts connections from, whether it's up, and why not (`error`, for example
   "waiting for the interface (it isn't there or has no address)" or "wg0 carries the default
@@ -2112,6 +2115,20 @@ A machine without KVM can run each chat's Docker as a rootless engine of the cha
 - **What to show:** a switch **Docker without a VM (weaker isolation)**, with one sentence: "Each chat's Docker runs as a rootless engine on this machine's own kernel, without a VM: a container can't get root here, but a kernel bug would reach the machine, and containers' own memory limits aren't applied." and a **Learn more** link to `capability.docker.docs` (or the how-to's `#docker-without-a-vm`). Show it where `capability.docker.offer` is `compose`, or `docker_no_vm` is on (so it can be turned off); otherwise not.
 - **After a change:** the machine's `capability` follows (`tier` `compose` once on, `none` with the offer once off) in its next `machines` event or report (seconds); turning it off stops its chats' engines at once, each chat getting a `resource_note`.
 - A resource's `detail.tier` `compose` reads "Docker (no VM)" where a VM's reads "Docker (VM)"; the machine's capability label likewise.
+
+#### A Mac as a machine
+
+[A Mac](../how-to/mac-machines.md) is a machine like the others, with its differences in `GET /machines`. Additive (no level).
+
+- **Adding one:** offer it where `whoami`'s `network.machine_os` has `darwin`. It goes only by the install command, not over
+  SSH. Say that it needs Docker Desktop, and that the command shows how chats are isolated there and
+  asks to accept it; link the how-to.
+- **In the list:** `info.os` is `darwin` and `info.provider` names the Docker app whose VM runs its chats
+  (`docker-desktop`: "Mac · Docker Desktop"; show an unknown one as it is). `cpus` and `memory_mb` are
+  that VM's.
+- **What it can never run:** `info.cant`, by kind, with the reason to show (`android`). Its `capability` of that kind
+  says the same, with `tier` `none` and no `fix`.
+- **Docker:** `tier` `compose` with no `offer` and `docker_no_vm` off: there is no switch to show.
 
 #### The image cache's size
 
