@@ -30,13 +30,19 @@ func TestTodoChats(t *testing.T) {
 		return th.ID
 	}
 	lead, sub := chat("orchestrator", "pending"), chat("sub", "in_progress")
-	chat("orchestrator", "completed")
+	settle := chat("orchestrator", "completed")
 	chat("orchestrator", "cancelled")
 	if got, err := s.TodoChats(p.ID, 0); err != nil || len(got) != 2 || !slices.Contains(got, lead) || !slices.Contains(got, sub) {
 		t.Errorf("project's: %v %v", got, err)
 	}
 	if got, err := s.TodoChatsSince(0); err != nil || !slices.Equal(got, []string{lead}) {
 		t.Errorf("coordinators': %v %v", got, err)
+	}
+	if err := s.LinkTodo(settle, "x", "a1"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.TodoChatsSince(0); err != nil || !slices.Equal(got, []string{lead, settle}) {
+		t.Errorf("with a link to settle: %v %v", got, err)
 	}
 }
 

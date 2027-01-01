@@ -295,8 +295,8 @@ func (e *Engine) checkPull(ctx context.Context, pr *store.PullRequest) {
 	if changed(&before, pr) {
 		e.emitPullStatus(t, pr)
 	}
-	if pr.State == "merged" && t.ParentID != "" { // (pullMerged marked the helper done before this was saved)
-		e.tickMerged(t.ParentID)
+	if pr.State == "merged" { // (pullMerged marked the helper done before this was saved)
+		e.tickAbove(t)
 	}
 }
 

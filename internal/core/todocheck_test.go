@@ -84,6 +84,7 @@ func (d *todoTree) mail() []store.Mail {
 	got, _ := d.e.st.TakeMail(d.main.ID, 20, false)
 	if len(got) > 0 {
 		eventually(d.t, "the wake's start to fail", func() bool { return d.thread(d.t, d.main.ID).Status == "error" })
+		drainBackground(d.t, d.e) // (the failed start holds its lock a little longer, and the next wake needs it)
 		d.status(d.main.ID, "idle")
 	}
 	return got
@@ -417,6 +418,30 @@ func TestTodoReopenedNotTicked(t *testing.T) {
 	}
 }
 
+// Settled by a merge further down too, with nothing open on the list.
+func TestTodoReopenedAfterNestedMerge(t *testing.T) {
+	for _, how := range []string{"merge", "sweep"} {
+		d := newTodoTree(t)
+		d.link("Fix login")
+		_ = d.e.st.SetTodos(d.main.ID, []byte(`[{"content":"Fix login","status":"completed"}]`))
+		d.pr(d.helper.ID, "app", 9, "merged")
+		if _, err := d.e.st.SetThreadDone(d.helper.ID, "merged"); err != nil {
+			t.Fatal(err)
+		}
+		d.pr(d.grand.ID, "web", 4, "merged")
+		if how == "merge" {
+			d.e.tickAbove(d.grand)
+		} else {
+			d.e.sweepTodos()
+		}
+		d.list(d.main.ID, "> Fix login")
+		d.e.tickMerged(d.main.ID)
+		if it := d.e.todosOf(d.main); it[0].Status != "in_progress" {
+			t.Errorf("%s: ticked for the work before", how)
+		}
+	}
+}
+
 // A request of the agent's own agent still open holds the tick.
 func TestTodoTickWaitsForSubAgents(t *testing.T) {
 	d := newTodoTree(t)
@@ -567,5 +592,30 @@ func TestTodoChecksGoToTheApps(t *testing.T) {
 	}
 	if evs, _ := d.e.st.RecentEvents(d.main.ID, []string{"todo_update"}, 5); len(evs) != 1 || strings.Contains(string(evs[0].Payload), "check") {
 		t.Errorf("stored: %+v", evs)
+	}
+	d.status(d.helper.ID, "running") // (its agent starts right after)
+	d.e.emitTodoChecks(d.p.ID)
+	if got := next(); got == "" || strings.Contains(got, "check") {
+		t.Errorf("at work after the write: %q", got)
+	}
+}
+
+func TestTodoPullsIn(t *testing.T) {
+	d := newTodoTree(t)
+	d.pr(d.sibl.ID, "app", 9, "open")
+	d.pr(d.sibl.ID, "issue-tracker", 7, "open")
+	r, err := d.e.todoRecordsOf(d.p.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for text, want := range map[string]int{
+		"Land PR #9": 1, "Land pr#9": 1, "me/app#9": 1, "App #9": 1, "!9": 1, "Merge requests #8 and #9": 1,
+		"See https://github.com/me/app/pull/9": 1, "issue-tracker#7": 1, "Close issue #12 with PR #9": 1,
+		"issue #9": 0, "#9 first": 0, "web#9": 0, "https://github.com/me/app/issues/9": 0,
+		"Close issues #8 and #9 after PR #12": 0, "PR #99": 0,
+	} {
+		if prs, _ := r.pullsIn(text); len(prs) != want {
+			t.Errorf("%q: %d requests, want %d", text, len(prs), want)
+		}
 	}
 }

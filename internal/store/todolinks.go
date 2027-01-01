@@ -163,16 +163,18 @@ const openTodos = `(items LIKE '%"status":"pending"%' OR items LIKE '%"status":"
 // TodoChats: a project's chats whose list has open items, archived ones only if they changed
 // since.
 func (s *Store) TodoChats(projectID string, since int64) ([]string, error) {
-	return s.todoChats(`t.project_id=? AND (t.archived=0 OR t.updated>=?)`, projectID, since)
+	return s.todoChats(openTodos+` AND t.project_id=? AND (t.archived=0 OR t.updated>=?)`, projectID, since)
 }
 
-// TodoChatsSince: every coordinator not archived whose list has open items and that changed since.
+// TodoChatsSince: every coordinator not archived that changed since and whose list has open
+// items, or a link not settled yet.
 func (s *Store) TodoChatsSince(since int64) ([]string, error) {
-	return s.todoChats(`t.kind='orchestrator' AND t.archived=0 AND t.updated>=?`, since)
+	return s.todoChats(`(`+openTodos+` OR EXISTS(SELECT 1 FROM todo_links l WHERE l.thread_id=t.id AND l.ticked=0))
+		AND t.kind='orchestrator' AND t.archived=0 AND t.updated>=?`, since)
 }
 
 func (s *Store) todoChats(where string, args ...any) ([]string, error) {
-	rows, err := s.db.Query(`SELECT t.id FROM todos JOIN threads t ON t.id=todos.thread_id WHERE `+openTodos+` AND `+where+` ORDER BY t.created`, args...)
+	rows, err := s.db.Query(`SELECT t.id FROM todos JOIN threads t ON t.id=todos.thread_id WHERE `+where+` ORDER BY t.created`, args...)
 	if err != nil {
 		return nil, err
 	}

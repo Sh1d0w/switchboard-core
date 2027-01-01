@@ -199,25 +199,29 @@ func lowerFirst(s string) string { return strings.ToLower(s[:1]) + s[1:] }
 var (
 	todoAgentRef = lazyRegexp(`\bt[0-9a-f]{10}\b`)
 	todoPullRef  = lazyRegexp(`(?:/pull/|/merge_requests/|!|([\w.-]*)\s*#)(\d+)\b`)
-	todoPullWord = lazyRegexp(`(?i)\b(?:prs?|mrs?|(?:pull|merge) requests?)\b`)
+	todoPullWord = lazyRegexp(`(?i)\b(?:prs?|mrs?|(?:pull|merge) requests?|(issues?))\b`)
 )
 
 // pullsIn: the project's requests an item names, by link or number ("PR #9", "app#9"; not
 // "issue #9"). A number several repositories have counts for the ones the item names; else
 // it's unclear.
 func (r *todoRecords) pullsIn(text string) (prs []*store.PullRequest, unclear bool) {
-	says := todoPullWord.get().MatchString(text)
+	says := func(before string) bool { // the last such word before a number is a request's
+		all := todoPullWord.get().FindAllStringSubmatch(before, -1)
+		return len(all) > 0 && all[len(all)-1][1] == ""
+	}
 	names := map[string]bool{}
 	for _, pr := range r.prs {
 		if repo := strings.ToLower(pr.Repo); !names[repo] {
 			names[repo] = hasWord(text, repo)
 		}
 	}
-	for _, m := range todoPullRef.get().FindAllStringSubmatch(text, -1) {
-		if word := strings.ToLower(m[1]); strings.Contains(m[0], "#") && (strings.HasPrefix(word, "issue") || !says && !names[word]) {
+	for _, m := range todoPullRef.get().FindAllStringSubmatchIndex(text, -1) {
+		num := text[m[4]:m[5]]
+		if m[2] >= 0 && !names[strings.ToLower(text[m[2]:m[3]])] && !says(text[:m[4]]) {
 			continue
 		}
-		n, _ := strconv.Atoi(m[2])
+		n, _ := strconv.Atoi(num)
 		var all, named []*store.PullRequest
 		repos := map[string]bool{}
 		for i := range r.prs {
@@ -440,13 +444,16 @@ func (e *Engine) emitTodoCheck(r *todoRecords, t *store.Thread) {
 	items := e.todosOf(t)
 	list := shownTodos(t, items, e.checkTodos(r, t, items))
 	shown, _ := json.Marshal(map[string]any{"items": list})
+	sent := e.mask(t.ProjectID, shown)
+	e.emitMu.Lock() // (todoShown is always what went out last)
+	defer e.emitMu.Unlock()
 	prev, was := e.todoShown.Load(t.ID)
 	if was && prev.(string) == string(shown) {
 		return
 	}
 	e.todoShown.Store(t.ID, string(shown))
 	if was || slices.ContainsFunc(list, func(it checkedTodo) bool { return it.Check != nil }) {
-		e.hub.Publish(&store.Event{ProjectID: t.ProjectID, ThreadID: t.ID, Type: "todo_update", Payload: e.mask(t.ProjectID, shown), Ephemeral: true})
+		e.hub.Publish(&store.Event{ProjectID: t.ProjectID, ThreadID: t.ID, Type: "todo_update", Payload: sent, Ephemeral: true})
 	}
 }
 
@@ -481,13 +488,16 @@ func (e *Engine) publishList(ev *store.Event, live json.RawMessage) {
 	} else {
 		e.hub.Publish(ev)
 	}
-	e.listPublished(ev)
+	e.listPublished(ev, live)
 }
 
 // listPublished: a list went out; the checks are looked at again once things settle.
-func (e *Engine) listPublished(ev *store.Event) {
+func (e *Engine) listPublished(ev *store.Event, live json.RawMessage) {
 	if ev.Type == "todo_update" {
 		e.todoShown.Delete(ev.ThreadID)
+		if live != nil {
+			e.todoShown.Store(ev.ThreadID, string(live))
+		}
 		e.workChanged(ev.ProjectID, ev.Type)
 	}
 }
@@ -690,6 +700,19 @@ func (e *Engine) linkTodo(t *store.Thread, content, agent string) string {
 		return ""
 	}
 	return fmt.Sprintf(" Your todo list may not have the item %q: unless you just wrote it, add it in exactly these words, or the link has nothing to tick.", clip(content, 120))
+}
+
+// tickAbove looks at the lists of every chat above one whose request merged: an agent's own
+// agents hold its tick.
+func (e *Engine) tickAbove(t *store.Thread) {
+	for id := t.ParentID; id != ""; {
+		e.tickMerged(id)
+		up, err := e.st.Thread(id)
+		if err != nil {
+			return
+		}
+		id = up.ParentID
+	}
 }
 
 // tickMerged completes the items whose agents are all done with every request of theirs merged.
