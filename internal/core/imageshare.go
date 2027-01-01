@@ -189,8 +189,11 @@ func (e *Engine) publishImage(ctx context.Context, local, repo string) (*ImagePu
 // kind of CPU), and builds its projects' images on it. One that doesn't builds its own base
 // image too, as before.
 func (e *Engine) machineSharesImages(machineID string) bool {
-	arch := e.machineArch(machineID)
-	return arch == "" || arch == runtime.GOARCH
+	if machineID == "" || machineID == store.LocalMachine {
+		return true
+	}
+	m, err := e.st.Machine(machineID)
+	return err != nil || !otherPlatform(m.Info.OS, m.Info.Arch)
 }
 
 // machineArch is a machine's CPU as Go names it ("": not known yet).

@@ -271,10 +271,10 @@ func (e *Engine) MachineAPI() http.Handler {
 			return
 		}
 		// a machine runs this very build: one that differs replaces itself with the binary served
-		// here (and restarts). For a machine on another kind of CPU that one is downloaded first
+		// here (and restarts). For a machine on another system or CPU that one is downloaded first
 		// (machinerelease.go): while it isn't here, one with this runner and protocol is taken as
 		// it is, and updated once it is.
-		other := otherCPU(req.Info.Arch)
+		other := otherPlatform(req.Info.OS, req.Info.Arch)
 		fits := req.Info.Version == Version && (other || SameBuild(req.Info.Build))
 		behind := fits && machineBehind(req.Info)
 		if behind && e.conn(m.ID).toUpdate() {
@@ -292,7 +292,7 @@ func (e *Engine) MachineAPI() http.Handler {
 				// binary routes serve a token in its grace — and its new build's hello rotates
 				w.Header().Set(MachineRotateHeader, "1")
 			}
-			o := &MachineOutdated{Build: clip(firstNonEmpty(req.Info.Build, req.Info.Version), 80), Arch: clip(req.Info.Arch, 20), SelfUpdate: true, Since: time.Now().Unix()}
+			o := &MachineOutdated{Build: clip(firstNonEmpty(req.Info.Build, req.Info.Version), 80), OS: clip(req.Info.OS, 20), Arch: clip(req.Info.Arch, 20), SelfUpdate: true, Since: time.Now().Unix()}
 			why := strings.Map(func(r rune) rune { // (a terminal prints it: no escape sequences)
 				if hiddenRune(r) {
 					return -1
@@ -308,7 +308,7 @@ func (e *Engine) MachineAPI() http.Handler {
 					o.SelfUpdate, o.Reason = false, clip(err.Error(), 300)
 					said += ": update it by hand: " + o.Reason
 				} else {
-					_, _ = e.machineReleaseJob(o.Arch) // (it asks for it next)
+					_, _ = e.machineReleaseJob(platformOf(o.OS, o.Arch)) // (it asks for it next)
 				}
 			}
 			if e.conn(m.ID).setOutdated(o) { // (shown in the Machines pane)
@@ -324,7 +324,7 @@ func (e *Engine) MachineAPI() http.Handler {
 		e.registryHello(m.ID) // (a new agent process holds no registry logins: its polls say what it holds)
 		wasLeaving, greeted := e.conn(m.ID).hello(clip(req.Boot, 64))
 		if behind {
-			e.updateBehind(m.ID, req.Info.Arch, greeted)
+			e.updateBehind(m.ID, platformOf(req.Info.OS, req.Info.Arch), greeted)
 		}
 		if wasLeaving {
 			// back from a stop or restart it said. A quick one never read as gone quiet

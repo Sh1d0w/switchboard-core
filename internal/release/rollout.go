@@ -549,14 +549,14 @@ func undoUnplaced(exe string) error {
 
 // SigFor is the swbctl.sig of the build in the file bin (a server's /proc/self/exe), found
 // beside exe: swbctl.sig, swbctl.prev.sig or swbctl.old.sig, whichever is a signed release
-// manifest (Verify, with this build's keys) listing bin's exact SHA-256 and size for arch. nil
+// manifest (Verify, with this build's keys) listing bin's exact SHA-256 and size for p. nil
 // when none is: then bin isn't a signed release here, or its signature wasn't kept.
-func SigFor(bin, exe, arch string) []byte {
+func SigFor(bin, exe string, p Platform) []byte {
 	sum, size, err := FileSHA256(bin)
 	if err != nil {
 		return nil
 	}
-	return SigMatching(sum, size, exe, arch)
+	return SigMatching(sum, size, exe, p)
 }
 
 // SigFiles are the signatures kept beside exe, in the order SigMatching reads them.
@@ -565,13 +565,13 @@ func SigFiles(exe string) []string {
 }
 
 // SigMatching is SigFor for a build whose SHA-256 and size are known.
-func SigMatching(sum string, size int64, exe, arch string) []byte {
+func SigMatching(sum string, size int64, exe string, p Platform) []byte {
 	for _, c := range SigFiles(exe) {
 		b, err := os.ReadFile(c)
 		if err != nil || len(b) > MaxUpdateSig {
 			continue
 		}
-		if _, err := CheckSigned(sum, size, arch, b); err == nil {
+		if _, err := CheckSigned(sum, size, p, b); err == nil {
 			return b
 		}
 	}

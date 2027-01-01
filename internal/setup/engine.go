@@ -71,7 +71,7 @@ func (s *Secrets) Zero() {
 // cache (release.Fetcher: the signed release manifest). progress reports bytes. UpdateSig is
 // the release's swbctl.sig (its manifest and signature), from the cache or downloaded.
 type ReleaseFetcher interface {
-	Fetch(ctx context.Context, version, arch string, progress func(done, total int64)) (path string, err error)
+	Fetch(ctx context.Context, version string, p release.Platform, progress func(done, total int64)) (path string, err error)
 	UpdateSig(ctx context.Context, version string) ([]byte, error)
 }
 
@@ -1074,14 +1074,14 @@ func (e *Engine) binaryFor(ctx context.Context, arch, where string) (string, err
 		return "", ui.Exit(ui.ExitUsage, fmt.Errorf("%s has a %s processor and this swbctl (%s, not a release) is for %s: pass --binary with a swbctl built for linux/%s", ui.Capital(where), arch, v, e.deps.SelfArch, arch))
 	}
 	if e.deps.CacheDir != "" {
-		if p, ok := release.CachedBinary(e.deps.CacheDir, v, arch); ok {
+		if p, ok := release.CachedBinary(e.deps.CacheDir, v, release.Linux(arch)); ok {
 			return p, nil
 		}
 	}
 	if e.deps.Releases == nil {
 		return "", ui.Exit(ui.ExitUsage, fmt.Errorf("%s has a %s processor and this swbctl is for %s: pass --binary with a swbctl %s built for linux/%s", ui.Capital(where), arch, e.deps.SelfArch, v, arch))
 	}
-	p, err := e.deps.Releases.Fetch(ctx, v, arch, func(done, total int64) {
+	p, err := e.deps.Releases.Fetch(ctx, v, release.Linux(arch), func(done, total int64) {
 		e.emit(ui.Event{Type: ui.EventProgress, Progress: &ui.Progress{ID: "download", Done: done, Total: total}})
 	})
 	if err != nil {

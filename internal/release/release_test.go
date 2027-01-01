@@ -141,7 +141,7 @@ func TestPlaceholderFailsClosed(t *testing.T) {
 		t.Errorf("signed with no key: %v", err)
 	}
 	sum, size := sumOf(r.files["swbctl-linux-amd64"])
-	if err := CheckUpdate("0.2.0", UpdatePolicy{}, sum, size, "0.2.0", "amd64", MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])); !errors.Is(err, ErrNoKeys) {
+	if err := CheckUpdate("0.2.0", UpdatePolicy{}, sum, size, "0.2.0", Linux("amd64"), MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])); !errors.Is(err, ErrNoKeys) {
 		t.Errorf("a release server installed with no key: %v", err)
 	}
 }
@@ -207,10 +207,10 @@ func TestParseManifest(t *testing.T) {
 	if err != nil || m.API != 2 || m.APIMin != 1 || m.Protocol != 3 || m.SetupSchema != 1 {
 		t.Fatalf("%v %+v", err, m)
 	}
-	if a, err := m.Binary("amd64"); err != nil || a.Size != 1 {
+	if a, err := m.Binary(Linux("amd64")); err != nil || a.Size != 1 {
 		t.Errorf("Binary: %v %+v", err, a)
 	}
-	if _, err := m.Binary("arm64"); err == nil {
+	if _, err := m.Binary(Linux("arm64")); err == nil {
 		t.Error("found an arm64 binary")
 	}
 	for name, s := range map[string]string{
@@ -288,11 +288,11 @@ func TestCheckUpdate(t *testing.T) {
 	// a signature (review S1)
 	optIn := UpdatePolicy{AllowUnsigned: true}
 	for _, dev := range []string{"dev", "0.2.1-dev.3+gabcdef0", "0.2.0-rc.1.dev.1+gabcdef0", "0.2.1-dev.3+gabcdef0.dirty"} {
-		if err := CheckUpdate(dev, optIn, sum, size, "9.9.9", "amd64", nil); err != nil {
+		if err := CheckUpdate(dev, optIn, sum, size, "9.9.9", Linux("amd64"), nil); err != nil {
 			t.Errorf("%s: %v", dev, err)
 		}
 		// without the opt-in, a development build is as strict as a release
-		if err := CheckUpdate(dev, UpdatePolicy{}, sum, size, "9.9.9", "amd64", nil); err == nil || !strings.Contains(err.Error(), "-allow-unsigned-updates") {
+		if err := CheckUpdate(dev, UpdatePolicy{}, sum, size, "9.9.9", Linux("amd64"), nil); err == nil || !strings.Contains(err.Error(), "-allow-unsigned-updates") {
 			t.Errorf("%s without the opt-in: %v", dev, err)
 		}
 	}
@@ -300,18 +300,18 @@ func TestCheckUpdate(t *testing.T) {
 	// shape, and a release build ignores the flag
 	for _, other := range []string{"0.2.0", "0.2.0-rc.1", "0.2.0+local", "0.2.0-rc.r5", "0.1.0.r976.g1e276b0", "garbage", "", "0.2.0-DEV"} {
 		for _, p := range []UpdatePolicy{{}, optIn} {
-			if err := CheckUpdate(other, p, sum, size, "0.2.0", "amd64", nil); err == nil {
+			if err := CheckUpdate(other, p, sum, size, "0.2.0", Linux("amd64"), nil); err == nil {
 				t.Errorf("%q took an unsigned upload (%+v)", other, p)
 			}
 		}
 	}
 	// a development build without the opt-in takes a signed release newer than itself
-	if err := CheckUpdate("0.1.9-dev.3+gabcdef0", UpdatePolicy{}, sum, size, "0.2.0", "amd64", sig); err != nil {
+	if err := CheckUpdate("0.1.9-dev.3+gabcdef0", UpdatePolicy{}, sum, size, "0.2.0", Linux("amd64"), sig); err != nil {
 		t.Errorf("a signed release to a development server: %v", err)
 	}
 	ok := func(name string, build, version, arch string, sum string, sig []byte, want string) {
 		t.Helper()
-		err := CheckUpdate(build, UpdatePolicy{}, sum, size, version, arch, sig)
+		err := CheckUpdate(build, UpdatePolicy{}, sum, size, version, Linux(arch), sig)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v (want %q)", name, err, want)
 		}
@@ -326,7 +326,7 @@ func TestCheckUpdate(t *testing.T) {
 	rcSum, rcSize := sumOf(rc.files["swbctl-linux-amd64"])
 	pre := func(name, build string, p UpdatePolicy, want string) {
 		t.Helper()
-		err := CheckUpdate(build, p, rcSum, rcSize, "0.2.0-rc.1", "amd64", rcSig)
+		err := CheckUpdate(build, p, rcSum, rcSize, "0.2.0-rc.1", Linux("amd64"), rcSig)
 		if want == "" && err != nil || want != "" && (err == nil || !strings.Contains(err.Error(), want)) {
 			t.Errorf("%s: %v (want %q)", name, err, want)
 		}
@@ -364,34 +364,34 @@ func TestCheckFollow(t *testing.T) {
 	r := makeRelease(t, priv, "0.2.0")
 	sum, size := sumOf(r.files["swbctl-linux-amd64"])
 	sig := MarshalUpdateSig(r.files[ManifestName], r.files[SignatureName])
-	if v, err := CheckFollow("0.1.9", sum, size, "amd64", sig); err != nil || v != "0.2.0" {
+	if v, err := CheckFollow("0.1.9", sum, size, Linux("amd64"), sig); err != nil || v != "0.2.0" {
 		t.Errorf("a release machine following its control plane to 0.2.0: %q %v", v, err)
 	}
-	if v, err := CheckFollow("0.1.0.r976.g1e276b0", sum, size, "amd64", sig); err != nil || v != "0.2.0" {
+	if v, err := CheckFollow("0.1.0.r976.g1e276b0", sum, size, Linux("amd64"), sig); err != nil || v != "0.2.0" {
 		t.Errorf("a machine from before the split following its control plane to 0.2.0: %q %v", v, err)
 	}
 	// (review S6) never back below itself: an older release may trust a key revoked since
 	for _, newer := range []string{"0.3.0", "0.2.1-rc.1", "0.2.0-rc.1+x"} {
-		if v, err := CheckFollow(newer, sum, size, "amd64", sig); newer != "0.2.0-rc.1+x" && (err == nil || !errors.Is(err, ErrFollowDowngrade)) {
+		if v, err := CheckFollow(newer, sum, size, Linux("amd64"), sig); newer != "0.2.0-rc.1+x" && (err == nil || !errors.Is(err, ErrFollowDowngrade)) {
 			t.Errorf("a %s machine followed its control plane back to 0.2.0: %q %v", newer, v, err)
 		} else if newer == "0.2.0-rc.1+x" && err != nil {
 			t.Errorf("an rc machine following to its release: %v", err)
 		}
 	}
-	if _, err := CheckFollow("nightly", sum, size, "amd64", sig); err == nil || !strings.Contains(err.Error(), "can't be ordered") {
+	if _, err := CheckFollow("nightly", sum, size, Linux("amd64"), sig); err == nil || !strings.Contains(err.Error(), "can't be ordered") {
 		t.Errorf("a machine whose version can't be ordered: %v", err)
 	}
-	if _, err := CheckFollow("0.3.0", sum, size, "amd64", nil); err == nil || !strings.Contains(err.Error(), "serves no signature") {
+	if _, err := CheckFollow("0.3.0", sum, size, Linux("amd64"), nil); err == nil || !strings.Contains(err.Error(), "serves no signature") {
 		t.Errorf("unsigned: %v", err)
 	}
 	evil, _ := sumOf([]byte("evil"))
-	if _, err := CheckFollow("0.3.0", evil, size, "amd64", sig); err == nil {
+	if _, err := CheckFollow("0.3.0", evil, size, Linux("amd64"), sig); err == nil {
 		t.Error("another binary")
 	}
-	if _, err := CheckFollow("0.3.0+local", sum, size, "amd64", nil); err == nil {
+	if _, err := CheckFollow("0.3.0+local", sum, size, Linux("amd64"), nil); err == nil {
 		t.Error("a stamp of another shape took an unsigned binary")
 	}
-	if v, err := CheckFollow("0.3.1-dev.2+gabcdef0", evil, 1, "amd64", nil); err != nil || v != "" {
+	if v, err := CheckFollow("0.3.1-dev.2+gabcdef0", evil, 1, Linux("amd64"), nil); err != nil || v != "" {
 		t.Errorf("a development machine: %v", err)
 	}
 }
@@ -567,7 +567,7 @@ func TestFetchPublic(t *testing.T) {
 	var progress []int64
 	f := &Fetcher{Source: gh.source(t, map[string]string{}), Cache: cache, Progress: func(d, total int64) { progress = append(progress, d) }}
 
-	r, err := f.Get(context.Background(), "latest", "arm64")
+	r, err := f.Get(context.Background(), "latest", Linux("arm64"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -583,10 +583,10 @@ func TestFetchPublic(t *testing.T) {
 	if len(progress) == 0 || progress[len(progress)-1] != r.Size {
 		t.Errorf("progress %v", progress)
 	}
-	if p, ok := CachedBinary(cache, "0.3.0", "arm64"); !ok || p != r.Binary {
+	if p, ok := CachedBinary(cache, "0.3.0", Linux("arm64")); !ok || p != r.Binary {
 		t.Errorf("CachedBinary: %s %v", p, ok)
 	}
-	if _, ok := CachedBinary(cache, "0.3.0", "amd64"); ok {
+	if _, ok := CachedBinary(cache, "0.3.0", Linux("amd64")); ok {
 		t.Error("CachedBinary found the other CPU's")
 	}
 	// the cache's swbctl.sig is the update upload
@@ -597,7 +597,7 @@ func TestFetchPublic(t *testing.T) {
 
 	// a second fetch of that version: no network at all
 	gh.web.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Errorf("asked %s", r.URL.Path); http.NotFound(w, r) })
-	r2, err := f.Get(context.Background(), "0.3.0", "arm64")
+	r2, err := f.Get(context.Background(), "0.3.0", Linux("arm64"))
 	if err != nil || r2.From != "cache" {
 		t.Fatalf("%v %+v", err, r2)
 	}
@@ -605,35 +605,35 @@ func TestFetchPublic(t *testing.T) {
 
 	// a changed cached binary isn't used: it is downloaded again
 	os.WriteFile(r.Binary, []byte("evil"), 0o755)
-	if _, ok := CachedBinary(cache, "0.3.0", "arm64"); ok {
+	if _, ok := CachedBinary(cache, "0.3.0", Linux("arm64")); ok {
 		t.Error("CachedBinary trusted a changed file")
 	}
-	r3, err := f.Get(context.Background(), "0.3.0", "arm64")
+	r3, err := f.Get(context.Background(), "0.3.0", Linux("arm64"))
 	if err != nil || r3.From != "download" {
 		t.Fatalf("%v %+v", err, r3)
 	}
 	// a changed cached manifest: fetched again too
 	os.WriteFile(r.Manifest, []byte(strings.Replace(string(cur.files[ManifestName]), "0.3.0", "0.3.0", 1)+" "), 0o644)
-	if _, ok := CachedBinary(cache, "0.3.0", "arm64"); ok {
+	if _, ok := CachedBinary(cache, "0.3.0", Linux("arm64")); ok {
 		t.Error("CachedBinary trusted a changed manifest")
 	}
-	if _, err := f.Get(context.Background(), "0.3.0", "arm64"); err != nil {
+	if _, err := f.Get(context.Background(), "0.3.0", Linux("arm64")); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := CachedBinary(cache, "0.3.0", "arm64"); !ok {
+	if _, ok := CachedBinary(cache, "0.3.0", Linux("arm64")); !ok {
 		t.Error("the cache wasn't repaired")
 	}
 	// an older version by name
-	if r, err := f.Get(context.Background(), "0.2.0", "amd64"); err != nil || r.Version != "0.2.0" {
+	if r, err := f.Get(context.Background(), "0.2.0", Linux("amd64")); err != nil || r.Version != "0.2.0" {
 		t.Errorf("%v %+v", err, r)
 	}
 	// bad inputs never reach a URL or a path
 	for _, c := range [][2]string{{"0.3.0", "../x"}, {"0.3.0", "386"}, {"../0.3.0", "amd64"}, {"0.3.1-dev.1+gabc", "amd64"}} {
-		if _, err := f.Get(context.Background(), c[0], c[1]); err == nil {
+		if _, err := f.Get(context.Background(), c[0], Linux(c[1])); err == nil {
 			t.Errorf("fetched %v", c)
 		}
 	}
-	if _, err := f.Get(context.Background(), "9.9.9", "amd64"); err == nil {
+	if _, err := f.Get(context.Background(), "9.9.9", Linux("amd64")); err == nil {
 		t.Error("fetched a release that doesn't exist")
 	}
 	gh.mu.Lock()
@@ -654,7 +654,7 @@ func TestFetchRefusesTampering(t *testing.T) {
 	gh := newFakeGitHub(t, rel)
 	cache := t.TempDir()
 	f := &Fetcher{Source: gh.source(t, map[string]string{}), Cache: cache}
-	if _, err := f.Get(context.Background(), "0.2.0", "amd64"); err == nil || !strings.Contains(err.Error(), "signed manifest") {
+	if _, err := f.Get(context.Background(), "0.2.0", Linux("amd64")); err == nil || !strings.Contains(err.Error(), "signed manifest") {
 		t.Fatalf("%v", err)
 	}
 	if ents, _ := os.ReadDir(filepath.Join(cache, "0.2.0", "linux-amd64")); len(ents) != 0 {
@@ -663,7 +663,7 @@ func TestFetchRefusesTampering(t *testing.T) {
 	forged := makeRelease(t, newKey(t), "0.2.0")
 	gh2 := newFakeGitHub(t, forged)
 	f = &Fetcher{Source: gh2.source(t, map[string]string{}), Cache: t.TempDir()}
-	if _, err := f.Get(context.Background(), "0.2.0", "amd64"); err == nil || !strings.Contains(err.Error(), "doesn't verify") {
+	if _, err := f.Get(context.Background(), "0.2.0", Linux("amd64")); err == nil || !strings.Contains(err.Error(), "doesn't verify") {
 		t.Fatalf("another key: %v", err)
 	}
 	// a manifest of another version under this version's tag
@@ -671,7 +671,7 @@ func TestFetchRefusesTampering(t *testing.T) {
 	gh3 := newFakeGitHub(t, other)
 	gh3.releases["0.2.0"] = other
 	f = &Fetcher{Source: gh3.source(t, map[string]string{}), Cache: t.TempDir()}
-	if _, err := f.Get(context.Background(), "0.2.0", "amd64"); err == nil || !strings.Contains(err.Error(), "says 0.1.9") {
+	if _, err := f.Get(context.Background(), "0.2.0", Linux("amd64")); err == nil || !strings.Contains(err.Error(), "says 0.1.9") {
 		t.Fatalf("another version: %v", err)
 	}
 }
@@ -682,7 +682,7 @@ func TestFetchFromDirAndSelf(t *testing.T) {
 	rel := makeRelease(t, priv, "0.2.0")
 	dir := writeRelease(t, rel)
 	f := &Fetcher{Dir: dir, Cache: t.TempDir()}
-	r, err := f.Get(context.Background(), "", "arm64")
+	r, err := f.Get(context.Background(), "", Linux("arm64"))
 	if err != nil || r.From != "dir" || r.Version != "0.2.0" {
 		t.Fatalf("%v %+v", err, r)
 	}
@@ -690,15 +690,15 @@ func TestFetchFromDirAndSelf(t *testing.T) {
 	self := filepath.Join(dir, "swbctl-linux-amd64")
 	gh := newFakeGitHub(t, rel)
 	gh.releases["0.2.0"] = &testRelease{version: "0.2.0", files: map[string][]byte{ManifestName: rel.files[ManifestName], SignatureName: rel.files[SignatureName]}}
-	f = &Fetcher{Source: gh.source(t, map[string]string{}), Cache: t.TempDir(), Self: self, SelfVersion: "0.2.0", SelfArch: "amd64"}
-	r, err = f.Get(context.Background(), "0.2.0", "amd64")
+	f = &Fetcher{Source: gh.source(t, map[string]string{}), Cache: t.TempDir(), Self: self, SelfVersion: "0.2.0", SelfPlatform: Linux("amd64")}
+	r, err = f.Get(context.Background(), "0.2.0", Linux("amd64"))
 	if err != nil || r.From != "self" {
 		t.Fatalf("%v %+v", err, r)
 	}
 	// a local build of the same version isn't the release: it is downloaded (here: not found)
 	os.WriteFile(self, []byte("local build"), 0o755)
 	f.Cache = t.TempDir()
-	if _, err := f.Get(context.Background(), "0.2.0", "amd64"); err == nil {
+	if _, err := f.Get(context.Background(), "0.2.0", Linux("amd64")); err == nil {
 		t.Error("used a local build as the release")
 	}
 }
@@ -861,12 +861,12 @@ func TestDownloadSendsNoToken(t *testing.T) {
 	s.HTTP.Transport = tlsSrv.Client().Transport
 	f := &Fetcher{Source: s, Cache: t.TempDir()}
 	for _, v := range []string{"0.2.0", "latest"} {
-		if r, err := f.Get(context.Background(), v, "amd64"); err != nil || r.From != "download" || r.Version != "0.2.0" {
+		if r, err := f.Get(context.Background(), v, Linux("amd64")); err != nil || r.From != "download" || r.Version != "0.2.0" {
 			t.Fatalf("%s: %v %+v", v, err, r)
 		}
 		os.RemoveAll(f.Cache)
 	}
-	_, err = f.Get(context.Background(), "9.9.9", "amd64")
+	_, err = f.Get(context.Background(), "9.9.9", Linux("amd64"))
 	want := "release 9.9.9 of " + Repo + " has no manifest.json (HTTP 404: no such release, or no such file in it; the releases are at " +
 		tlsSrv.URL + "/" + Repo + "/releases): name another version, or download the release's files yourself and pass --from DIR"
 	if err == nil || err.Error() != want {
@@ -993,7 +993,7 @@ func TestFetcherUpdateSig(t *testing.T) {
 		t.Fatal("a binary was downloaded")
 	}
 	sum := sha256.Sum256(cur.files["swbctl-linux-amd64"])
-	if _, err := CheckSigned(hex.EncodeToString(sum[:]), int64(len(cur.files["swbctl-linux-amd64"])), "amd64", b); err != nil {
+	if _, err := CheckSigned(hex.EncodeToString(sum[:]), int64(len(cur.files["swbctl-linux-amd64"])), Linux("amd64"), b); err != nil {
 		t.Fatalf("it doesn't vouch for the release's binary: %v", err)
 	}
 	gh.web.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { t.Errorf("asked %s", r.URL.Path); http.NotFound(w, r) })
@@ -1015,7 +1015,7 @@ func TestFetchReleaseCandidate(t *testing.T) {
 	rc := makeRelease(t, priv, "0.2.0-rc.2")
 	gh := newFakeGitHub(t, rc)
 	f := &Fetcher{Source: gh.source(t, map[string]string{}), Cache: t.TempDir()}
-	r, err := f.Get(context.Background(), "0.2.0-rc.2", "amd64")
+	r, err := f.Get(context.Background(), "0.2.0-rc.2", Linux("amd64"))
 	if err != nil {
 		t.Fatal(err)
 	}

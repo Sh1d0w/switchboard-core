@@ -17,7 +17,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -40,7 +39,7 @@ func TestMachineUpdateSigned(t *testing.T) {
 	bin := fmt.Sprintf("#!/bin/sh\necho run >> %s\necho 0.2.0\n", ran) // the control plane's: release 0.2.0
 	sum := sha256.Sum256([]byte(bin))
 	manifest := []byte(fmt.Sprintf(`{"version":"0.2.0","commit":"abc","api":2,"api_min":1,"protocol":3,"setup_schema":1,"assets":{%q:{"sha256":%q,"size":%d}}}`,
-		release.BinaryAsset(runtime.GOARCH), hex.EncodeToString(sum[:]), len(bin)))
+		release.BinaryAsset(release.Own()), hex.EncodeToString(sum[:]), len(bin)))
 	sigOf := func(k ed25519.PrivateKey) string {
 		return string(release.MarshalUpdateSig(manifest, []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(k, manifest)))))
 	}

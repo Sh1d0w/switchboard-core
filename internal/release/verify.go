@@ -131,12 +131,12 @@ func UnmarshalUpdateSig(b []byte) (manifest, sigFile []byte, err error) {
 	return manifest, []byte(u.Signature), nil
 }
 
-// CheckSigned checks that a binary of sha256 sum and size is release's swbctl for linux/arch,
+// CheckSigned checks that a binary of sha256 sum and size is release's swbctl for p,
 // by the swbctl.sig upload sigUpload (the release's manifest and its signature): the signature
 // is by a key that may vouch for that release (Verify), and the binary's hash and size are the
 // manifest's. It returns the manifest.
 // Its errors are UpdateErrors (bad_sig, untrusted_key, bad_manifest, manifest_mismatch).
-func CheckSigned(sum string, size int64, arch string, sigUpload []byte) (*Manifest, error) {
+func CheckSigned(sum string, size int64, p Platform, sigUpload []byte) (*Manifest, error) {
 	manifest, sig, err := UnmarshalUpdateSig(sigUpload)
 	if err != nil {
 		return nil, Refuse(CodeBadSig, err)
@@ -154,12 +154,12 @@ func CheckSigned(sum string, size int64, arch string, sigUpload []byte) (*Manife
 	if err := allows(k, m.Version); err != nil {
 		return nil, Refuse(CodeUntrustedKey, err)
 	}
-	a, err := m.Binary(arch)
+	a, err := m.Binary(p)
 	if err != nil {
 		return nil, Refuse(CodeManifestMismatch, err)
 	}
 	if a.SHA256 != sum || a.Size != size {
-		return nil, Refuse(CodeManifestMismatch, fmt.Errorf("the swbctl isn't release %s's for linux/%s (its SHA-256 or size differs from the signed manifest)", m.Version, arch))
+		return nil, Refuse(CodeManifestMismatch, fmt.Errorf("the swbctl isn't release %s's for %s (its SHA-256 or size differs from the signed manifest)", m.Version, p))
 	}
 	return m, nil
 }
@@ -214,12 +214,12 @@ type UpdatePolicy struct {
 //
 // Only a development build (IsDevBuild: "dev", or a version.sh dev version) whose owner opted in
 // (p.AllowUnsigned: serve -allow-unsigned-updates) takes any upload. Every other server installs
-// only a binary listed for its arch in a release manifest signed by a key that may vouch for it,
+// only a binary listed for its platform in a release manifest signed by a key that may vouch for it,
 // of the version asked for, and never older than itself: going back would bring back a release
 // that still trusts a key revoked since (RELEASING.md "The key leaked"). Going back is done by
 // hand on the server's computer (swbctl.old). A server whose own version can't be ordered takes
 // no update through the API at all.
-func CheckUpdate(serverBuild string, p UpdatePolicy, sum string, size int64, version, arch string, sigUpload []byte) error {
+func CheckUpdate(serverBuild string, p UpdatePolicy, sum string, size int64, version string, on Platform, sigUpload []byte) error {
 	if TakesUnsigned(serverBuild, p.AllowUnsigned) {
 		return nil
 	}
@@ -232,7 +232,7 @@ func CheckUpdate(serverBuild string, p UpdatePolicy, sum string, size int64, ver
 			"manifest and signature too (PUT /server/update/swbctl.sig, which `swbctl release fetch` writes); "+
 			"`swbctl server update` does it all", why))
 	}
-	m, err := CheckSigned(sum, size, arch, sigUpload)
+	m, err := CheckSigned(sum, size, on, sigUpload)
 	if err != nil {
 		return err
 	}
@@ -260,13 +260,13 @@ var ErrDowngrade = errors.New("a server never goes back to an older release thro
 
 // CheckFollow is a machine's check of its control plane's binary before it runs it
 // (internal/machine/update.go): a development machine takes any; every other machine takes only
-// a signed release's binary for its arch (sigUpload: what GET /machine/v1/binary.sig served, nil
+// a signed release's binary for its platform (sigUpload: what GET /machine/v1/binary.sig served, nil
 // when nothing), never older than itself (review S6): an older release may trust a key revoked
 // since, and whoever answers for the control plane's address could otherwise serve it one. Its
 // own build is the highest it has run (it never goes back on its own), so it is the floor. When
 // the control plane went back by hand, its machines go back by hand too (ErrFollowDowngrade). It
 // returns the release's version ("" for a development machine).
-func CheckFollow(machineBuild, sum string, size int64, arch string, sigUpload []byte) (string, error) {
+func CheckFollow(machineBuild, sum string, size int64, on Platform, sigUpload []byte) (string, error) {
 	if IsDevBuild(machineBuild) {
 		return "", nil
 	}
@@ -275,7 +275,7 @@ func CheckFollow(machineBuild, sum string, size int64, arch string, sigUpload []
 			"serves no signature for its binary (GET /machine/v1/binary.sig): the control plane isn't a signed release, or "+
 			"its swbctl.sig is missing beside its binary", machineBuild)
 	}
-	m, err := CheckSigned(sum, size, arch, sigUpload)
+	m, err := CheckSigned(sum, size, on, sigUpload)
 	if err != nil {
 		return "", err
 	}

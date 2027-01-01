@@ -94,19 +94,19 @@ func TestSigFor(t *testing.T) {
 	running := filepath.Join(dir, "running")
 	os.WriteFile(running, r1.files["swbctl-linux-amd64"], 0o755) // what runs: 0.3.0
 	os.WriteFile(exe+".sig", MarshalUpdateSig(r2.files[ManifestName], r2.files[SignatureName]), 0o644)
-	if SigFor(running, exe, "amd64") != nil {
+	if SigFor(running, exe, Linux("amd64")) != nil {
 		t.Error("served 0.3.1's signature for 0.3.0")
 	}
 	sig1 := MarshalUpdateSig(r1.files[ManifestName], r1.files[SignatureName])
 	os.WriteFile(exe+".old.sig", sig1, 0o644)
-	if string(SigFor(running, exe, "amd64")) != string(sig1) {
+	if string(SigFor(running, exe, Linux("amd64"))) != string(sig1) {
 		t.Error("didn't find the running build's signature")
 	}
-	if SigFor(running, exe, "arm64") != nil {
+	if SigFor(running, exe, Linux("arm64")) != nil {
 		t.Error("a signature for another CPU")
 	}
 	trust(t, newKey(t))
-	if SigFor(running, exe, "amd64") != nil {
+	if SigFor(running, exe, Linux("amd64")) != nil {
 		t.Error("a signature by a key not trusted")
 	}
 }

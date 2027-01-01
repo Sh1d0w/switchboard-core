@@ -37,7 +37,7 @@ func releaseEntry(ctx context.Context, env *Env, args []string) error {
 // newFetcher is the release fetcher for this computer: GitHub (or SB_RELEASE_TEST_URL's local
 // fake), or the files in from; the cache in $XDG_CACHE_HOME/switchboard/releases.
 func newFetcher(env *Env, from string) (*release.Fetcher, error) {
-	f := &release.Fetcher{Cache: release.DefaultCacheDir(env.Getenv), Dir: from, SelfVersion: core.Build, SelfArch: runtime.GOARCH}
+	f := &release.Fetcher{Cache: release.DefaultCacheDir(env.Getenv), Dir: from, SelfVersion: core.Build, SelfPlatform: release.Own()}
 	if exe, err := os.Executable(); err == nil {
 		if p, err := filepath.EvalSymlinks(exe); err == nil {
 			exe = p
@@ -46,7 +46,7 @@ func newFetcher(env *Env, from string) (*release.Fetcher, error) {
 	}
 	if from != "" {
 		if fi, err := os.Stat(from); err != nil || !fi.IsDir() {
-			return nil, fmt.Errorf("--from %s isn't a directory (it should hold the release's manifest.json, manifest.json.sig and swbctl-linux-<arch>)", from)
+			return nil, fmt.Errorf("--from %s isn't a directory (it should hold the release's manifest.json, manifest.json.sig and swbctl-<os>-<arch>)", from)
 		}
 		return f, nil
 	}
@@ -83,6 +83,7 @@ func releaseFetch(ctx context.Context, env *Env, args []string) (err error) {
 	fs := flag.NewFlagSet("release fetch", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	arch := fs.String("arch", runtime.GOARCH, "")
+	system := fs.String("os", "linux", "")
 	version := fs.String("version", "", "")
 	from := fs.String("from", "", "")
 	pos, err := parse(fs, args)
@@ -90,10 +91,11 @@ func releaseFetch(ctx context.Context, env *Env, args []string) (err error) {
 		return err
 	}
 	if len(pos) > 0 {
-		return usagef("usage: swbctl release fetch [--arch amd64|arm64] [--version V|latest] [--from DIR] [--json]")
+		return usagef("usage: swbctl release fetch [--os linux|darwin] [--arch amd64|arm64] [--version V|latest] [--from DIR] [--json]")
 	}
-	if !release.ValidArch(*arch) {
-		return usagef("--arch is amd64 or arm64, not %q", *arch)
+	p := release.Platform{OS: *system, Arch: *arch}
+	if !p.Valid() {
+		return usagef("there is a swbctl for %v, not %q", release.Platforms, p)
 	}
 	if *version == "" {
 		if *version, err = ownRelease("--version"); err != nil {
@@ -105,18 +107,18 @@ func releaseFetch(ctx context.Context, env *Env, args []string) (err error) {
 		return err
 	}
 	f.Progress = ev.progress("download")
-	r, err := f.Get(ctx, *version, *arch)
+	r, err := f.Get(ctx, *version, p)
 	if err != nil {
 		return err
 	}
 	if asJSON {
-		ev.emit("result", "version", r.Version, "arch", r.Arch, "binary", r.Binary, "manifest", r.Manifest,
+		ev.emit("result", "version", r.Version, "os", r.OS, "arch", r.Arch, "binary", r.Binary, "manifest", r.Manifest,
 			"signature", r.Signature, "update_sig", r.UpdateSig, "sha256", r.SHA256, "size", r.Size, "key", r.Key,
 			"from", r.From, "levels", r.Levels)
 		ev.emit("done")
 		return nil
 	}
-	fmt.Fprintf(env.Stdout, "swbctl %s for linux/%s, signed by release key %s (%s)\n", r.Version, r.Arch, r.Key, fromWords[r.From])
+	fmt.Fprintf(env.Stdout, "swbctl %s for %s, signed by release key %s (%s)\n", r.Version, p, r.Key, fromWords[r.From])
 	fmt.Fprintf(env.Stdout, "binary      %s\nmanifest    %s\nsignature   %s\nupdate sig  %s\n", r.Binary, r.Manifest, r.Signature, r.UpdateSig)
 	return nil
 }
@@ -149,11 +151,11 @@ func releaseVerify(env *Env, args []string) error {
 		if err != nil {
 			return err
 		}
-		m, err := release.CheckSigned(sum, size, runtime.GOARCH, sb)
+		m, err := release.CheckSigned(sum, size, release.Own(), sb)
 		if err != nil {
 			return fmt.Errorf("%s: %v", file, err)
 		}
-		fmt.Fprintf(env.Stdout, "%s: ok, release %s's %s\n", file, m.Version, release.BinaryAsset(runtime.GOARCH))
+		fmt.Fprintf(env.Stdout, "%s: ok, release %s's %s\n", file, m.Version, release.BinaryAsset(release.Own()))
 		return nil
 	}
 	isManifest := *manifestPath == "" && strings.HasSuffix(file, ".json") // (manifest.json, its signature beside it as <file>.sig)

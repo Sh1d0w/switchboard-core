@@ -33,13 +33,13 @@ type fakeReleases struct {
 	sigAsked []string
 }
 
-func (f *fakeReleases) Fetch(_ context.Context, version, arch string, progress func(done, total int64)) (string, error) {
-	f.asked = append(f.asked, version+" "+arch)
+func (f *fakeReleases) Fetch(_ context.Context, version string, p release.Platform, progress func(done, total int64)) (string, error) {
+	f.asked = append(f.asked, version+" "+p.Arch)
 	if f.err != nil {
 		return "", f.err
 	}
 	if f.path == "" {
-		return "", fmt.Errorf("release %s has no swbctl for linux/%s", version, arch)
+		return "", fmt.Errorf("release %s has no swbctl for %s", version, p)
 	}
 	for _, d := range []int64{0, 4 << 20, 9 << 20, 12 << 20} {
 		progress(d, 12<<20)
@@ -59,7 +59,7 @@ func (f *fakeReleases) UpdateSig(_ context.Context, version string) ([]byte, err
 // signature by priv (manifest.json.sig's content).
 func signedManifest(priv ed25519.PrivateKey, version, body string) (manifest, sig []byte) {
 	assets := map[string]string{}
-	for _, a := range release.Arches {
+	for _, a := range []string{"amd64", "arm64"} {
 		sum := sha256.Sum256([]byte(body))
 		assets[a] = fmt.Sprintf(`{"sha256":%q,"size":%d}`, hex.EncodeToString(sum[:]), len(body))
 	}
@@ -79,7 +79,7 @@ func signedSig(priv ed25519.PrivateKey, version, body string) []byte {
 func signedCache(t *testing.T, cache string, priv ed25519.PrivateKey, version, body string) string {
 	t.Helper()
 	dir := filepath.Join(cache, version)
-	for _, a := range release.Arches {
+	for _, a := range []string{"amd64", "arm64"} {
 		p := filepath.Join(dir, "linux-"+a, "swbctl")
 		os.MkdirAll(filepath.Dir(p), 0o755)
 		os.WriteFile(p, []byte(body), 0o755)

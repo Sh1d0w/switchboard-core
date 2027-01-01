@@ -160,7 +160,8 @@ type machineConn struct {
 // only: after a restart of the control plane, the next refused hello records it again.
 type MachineOutdated struct {
 	Build      string `json:"build"` // what it runs (core.Build, or core.Version without one)
-	Arch       string `json:"arch"`  // its CPU
+	OS         string `json:"os,omitempty"`
+	Arch       string `json:"arch"` // its CPU
 	SelfUpdate bool   `json:"self_update"`
 	Reason     string `json:"reason,omitempty"`
 	Since      int64  `json:"since"` // unix seconds of the first refused hello
@@ -179,7 +180,7 @@ func (c *machineConn) setOutdated(o *MachineOutdated) bool {
 	case o == nil:
 		c.outdated = nil
 		return prev != nil
-	case prev != nil && prev.Build == o.Build && prev.Arch == o.Arch && prev.SelfUpdate == o.SelfUpdate:
+	case prev != nil && prev.Build == o.Build && prev.OS == o.OS && prev.Arch == o.Arch && prev.SelfUpdate == o.SelfUpdate:
 		c.refused = time.Now()
 		changed := prev.Reason != o.Reason
 		prev.Reason = o.Reason

@@ -38,15 +38,15 @@ func makeReleaseDir(t *testing.T, priv ed25519.PrivateKey, version string) strin
 	t.Helper()
 	dir := t.TempDir()
 	assets := map[string]string{}
-	for _, a := range release.Arches {
+	for _, a := range release.Platforms {
 		name := release.BinaryAsset(a)
 		data := fmt.Sprintf("#!/bin/sh\necho %s\n# %s\n", version, a)
 		os.WriteFile(filepath.Join(dir, name), []byte(data), 0o755)
 		sum := sha256.Sum256([]byte(data))
 		assets[name] = fmt.Sprintf(`{"sha256":%q,"size":%d}`, hex.EncodeToString(sum[:]), len(data))
 	}
-	m := fmt.Sprintf(`{"version":%q,"commit":"abc","api":2,"api_min":1,"protocol":3,"setup_schema":1,"assets":{"swbctl-linux-amd64":%s,"swbctl-linux-arm64":%s}}`+"\n",
-		version, assets["swbctl-linux-amd64"], assets["swbctl-linux-arm64"])
+	m := fmt.Sprintf(`{"version":%q,"commit":"abc","api":2,"api_min":1,"protocol":3,"setup_schema":1,"assets":{"swbctl-linux-amd64":%s,"swbctl-linux-arm64":%s,"swbctl-darwin-arm64":%s}}`+"\n",
+		version, assets["swbctl-linux-amd64"], assets["swbctl-linux-arm64"], assets["swbctl-darwin-arm64"])
 	os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(m), 0o644)
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, []byte(m)))
 	os.WriteFile(filepath.Join(dir, "manifest.json.sig"), []byte(sig+"\n"), 0o644)
@@ -200,7 +200,7 @@ func TestReleaseFetchJSON(t *testing.T) {
 	if res["type"] != "result" || res["binary"] != want || res["version"] != "0.2.0" || res["from"] != "dir" {
 		t.Errorf("result: %v", res)
 	}
-	if p, ok := release.CachedBinary(filepath.Join(cache, "switchboard", "releases"), "0.2.0", "arm64"); !ok || p != want {
+	if p, ok := release.CachedBinary(filepath.Join(cache, "switchboard", "releases"), "0.2.0", release.Linux("arm64")); !ok || p != want {
 		t.Errorf("not in the cache: %v", ok)
 	}
 	sawProgress := false
@@ -601,7 +601,7 @@ func TestReleaseVerifyUpdateSig(t *testing.T) {
 	sb, _ := os.ReadFile(filepath.Join(dir, "manifest.json.sig"))
 	us := filepath.Join(t.TempDir(), "swbctl.sig")
 	os.WriteFile(us, release.MarshalUpdateSig(mb, []byte(strings.TrimSpace(string(sb)))), 0o644)
-	own := filepath.Join(dir, release.BinaryAsset(runtime.GOARCH))
+	own := filepath.Join(dir, release.BinaryAsset(release.Own()))
 	if code, out, errs := runMain(t, "release", "verify", "--update-sig", us, own); code != 0 || !strings.Contains(out, "ok, release 0.2.0") {
 		t.Errorf("the release's binary: %d %q %q", code, out, errs)
 	}
@@ -609,7 +609,7 @@ func TestReleaseVerifyUpdateSig(t *testing.T) {
 	if runtime.GOARCH == "arm64" {
 		other = "amd64"
 	}
-	for _, f := range []string{filepath.Join(dir, release.BinaryAsset(other)), filepath.Join(dir, "manifest.json")} {
+	for _, f := range []string{filepath.Join(dir, release.BinaryAsset(release.Linux(other))), filepath.Join(dir, "manifest.json")} {
 		if code, _, errs := runMain(t, "release", "verify", "--update-sig", us, f); code == 0 {
 			t.Errorf("%s passed: %q", f, errs)
 		}
@@ -625,7 +625,7 @@ func TestInstallSelf(t *testing.T) {
 	}
 	priv := throwawayKey(t)
 	rel := makeReleaseDir(t, priv, "0.2.0")
-	self := filepath.Join(rel, release.BinaryAsset(runtime.GOARCH))
+	self := filepath.Join(rel, release.BinaryAsset(release.Own()))
 	oldSelf := selfPath
 	selfPath = func() (string, error) { return self, nil }
 	t.Cleanup(func() { selfPath = oldSelf })

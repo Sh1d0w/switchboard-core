@@ -10,7 +10,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"syscall"
 	"time"
@@ -43,7 +42,7 @@ func (a *Agent) update(ctx context.Context) error {
 		return err // (the token must rotate first: Run does, then updates; or it couldn't be asked)
 	}
 	if sig == nil && !release.IsDevBuild(core.Build) {
-		_, err := release.CheckFollow(core.Build, "", 0, runtime.GOARCH, nil)
+		_, err := release.CheckFollow(core.Build, "", 0, release.Own(), nil)
 		return fmt.Errorf("not taking the control plane's binary: %v", err)
 	}
 	body, err := a.download(ctx, "/machine/v1/binary", true)
@@ -61,14 +60,14 @@ func (a *Agent) update(ctx context.Context) error {
 		// the control plane serves this very binary, yet says the versions differ
 		return fmt.Errorf("the control plane's binary is this one; restart the control plane")
 	}
-	signed, err := release.CheckFollow(core.Build, st.SHA256, st.Size, runtime.GOARCH, sig)
+	signed, err := release.CheckFollow(core.Build, st.SHA256, st.Size, release.Own(), sig)
 	if err != nil {
 		return fmt.Errorf("not taking the control plane's binary: %v", err)
 	}
 	if signed == "" && sig != nil {
 		// a development machine checks nothing; it keeps the signature only if it is the
 		// binary's
-		if _, err := release.CheckSigned(st.SHA256, st.Size, runtime.GOARCH, sig); err != nil {
+		if _, err := release.CheckSigned(st.SHA256, st.Size, release.Own(), sig); err != nil {
 			sig = nil
 		}
 	}
@@ -91,7 +90,7 @@ func (a *Agent) update(ctx context.Context) error {
 	// kept as swbctl.old with its own (review N5): the same files as on a server, to go back to
 	// by hand
 	self := runningSelf()
-	r := release.Replace{Exe: exe, Running: self, RunningSig: release.SigFor(self, exe, runtime.GOARCH)}
+	r := release.Replace{Exe: exe, Running: self, RunningSig: release.SigFor(self, exe, release.Own())}
 	if err := r.Do(st.Path, st.SHA256, st.Size, sig); err != nil {
 		return err
 	}
