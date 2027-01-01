@@ -769,6 +769,11 @@ line</pre>
 <div class="strip" style="left:260px;top:240px;height:120px"><div style="position:sticky;top:0;height:30px;background:rgb(200,0,0)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div data-region="F8" style="height:80px;background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div>
 <div class="strip" style="left:260px;top:380px;height:100px"><div class="row"></div><div class="row" data-region="F9" style="background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div style="position:sticky;bottom:0;height:40px;background:rgb(200,0,0)"></div></div>
 </section>
+<section class="artboard" data-artboard="G" data-title="G · Bars" data-width="500" data-height="600">
+<div class="strip" style="top:0;height:140px;box-sizing:border-box;padding:16px 0"><div style="position:sticky;top:0;height:30px;background:rgb(200,0,0)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div data-region="G1" style="height:56px;background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div style="position:sticky;bottom:0;height:20px;background:rgb(200,0,0)"></div></div>
+<div class="strip" style="top:160px;height:120px"><div style="position:sticky;top:0;height:70px;background:rgb(200,0,0)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div data-region="G2" style="height:40px;background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div>
+<div class="strip" style="top:300px;height:140px"><div style="height:30px"></div><div style="position:sticky;top:0;height:20px;background:rgb(200,0,0)"></div><div data-region="G3" style="height:90px;background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div style="position:sticky;bottom:0;height:25px;background:rgb(200,0,0)"></div></div>
+</section>
 <section class="artboard" data-artboard="B" data-title="B · Tall" data-width="390"><div style="height:9000px"></div><div data-region="B1" data-label="Foot" style="height:50px;background:rgb(200,0,0)"></div></section>
 </body></html>`
 	file := filepath.Join(t.TempDir(), "canvas.html")
@@ -781,7 +786,7 @@ line</pre>
   async function draw(id, o) { var tok = window.sbCanvas.snapshot(id, o || {}), r; if (!tok) return null;
     while (!(r = window.sbCanvas.snapshotResult(tok))) await new Promise(function (ok) { setTimeout(ok, 20); }); return r; }
   var out = { x: 0, y: 0, w: 1, h: 1, can: window.sbCanvas.can, parts: window.sbCanvas.parts('A'), none: window.sbCanvas.snapshot('A9') };
-  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'D4', 'D5', 'E1', 'E2', 'E3', 'E4', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9']) out[id] = await draw(id);
+  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'D4', 'D5', 'E1', 'E2', 'E3', 'E4', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'G1', 'G2', 'G3']) out[id] = await draw(id);
   out.moving = document.querySelector('.artboard[data-artboard=F]').shadowRoot.querySelector('#tilt').getAnimations().length;
   out.mark = await draw('A1', { brand: true });
   out.scroll = list.scrollTop;
@@ -836,7 +841,7 @@ line</pre>
 	// that snaps; between ::before and ::after, right to left, reversed, scaled, in a list that isn't positioned;
 	// turned with what is around the list, or with it, no scrollbar by ::-webkit-scrollbar, a :last-child;
 	// scrolled both ways, turned with a transition, written downwards, with a bar that sticks to the list's edge
-	for _, key := range []string{"C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4", "D5", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9"} {
+	for _, key := range []string{"C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4", "D5", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "G1", "G2", "G3"} {
 		r, _ := got[key].(map[string]any)
 		w, _ := r["w"].(float64)
 		h, _ := r["h"].(float64)
@@ -846,7 +851,8 @@ line</pre>
 		if key == "E1" || key == "E2" || key == "F4" { // (turned: its ends aren't at that height)
 			across = across[1:2]
 		}
-		if key >= "F7" { // (clear of the bars: a frozen column, a header, one at the foot it starts under)
+		if key >= "F7" { // (clear of the bars: a frozen column, a header, one at the foot it starts under,
+			// two in a list with padding, one over half the list, one that comes to stick)
 			for _, y := range []int{34, int(h) - 34} {
 				at(key, im, 34, y, blue)
 				at(key, im, int(w)-34, y, blue)

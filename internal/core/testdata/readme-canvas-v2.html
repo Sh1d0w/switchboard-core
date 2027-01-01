@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-NEqcNW+u+Majpr9DWXTp7qCpEn8aDmsAEN+yThWghuU='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-qskNKMkI8s7CtNg4twOHcfvhvHhiGfWFkP/nsU8RIgY='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="switchboard-theme" content="app">
@@ -1346,22 +1346,25 @@
       });
       return found;
     }
-    // what bars that stick to e's edges (a header, a first column) leave free of port, by the region
-    function clearOf(e, port, kx, ky) {
-      var free = { left: port.left, top: port.top, right: port.right, bottom: port.bottom }, w = el.getBoundingClientRect();
-      var mx = (port.left + port.right) / 2, my = (port.top + port.bottom) / 2;
+    // what bars that stick to e's edges (a header, a first column) leave free of was, by the
+    // region; not one that leaves too little of port, what e shows, for it (or half of port)
+    function clearOf(e, port, was, kx, ky) {
+      var free = { left: was.left, top: was.top, right: was.right, bottom: was.bottom }, w = el.getBoundingClientRect(), pad = getComputedStyle(e);
+      var wide = Math.min(w.width, (port.right - port.left) / 2), high = Math.min(w.height, (port.bottom - port.top) / 2);
+      // (a bar sticks inside the list's padding; NaN, never true, for an edge it doesn't stick to)
+      function inset(cs, edge) { return parseFloat(cs[edge]) + (parseFloat(pad['padding-' + edge]) || 0); }
       Array.prototype.forEach.call(e.querySelectorAll('*'), function (n) {
         var cs = getComputedStyle(n);
         if (cs.position !== 'sticky' || n.contains(el) || el.contains(n)) return;
         for (var p = n.parentNode; p !== e; p = p.parentNode) if (scrolls(p)) return;
         var q = n.getBoundingClientRect();
         if (q.right > w.left && q.left < w.right) {
-          if (q.top <= port.top + parseFloat(cs.top) * ky + 1 && q.bottom < my) free.top = Math.max(free.top, q.bottom);
-          if (q.bottom >= port.bottom - parseFloat(cs.bottom) * ky - 1 && q.top > my) free.bottom = Math.min(free.bottom, q.top);
+          if (q.top <= port.top + inset(cs, 'top') * ky + 1 && q.bottom <= port.bottom - high) free.top = Math.max(free.top, q.bottom);
+          if (q.bottom >= port.bottom - inset(cs, 'bottom') * ky - 1 && q.top >= port.top + high) free.bottom = Math.min(free.bottom, q.top);
         }
         if (q.bottom > w.top && q.top < w.bottom) {
-          if (q.left <= port.left + parseFloat(cs.left) * kx + 1 && q.right < mx) free.left = Math.max(free.left, q.right);
-          if (q.right >= port.right - parseFloat(cs.right) * kx - 1 && q.left > mx) free.right = Math.min(free.right, q.left);
+          if (q.left <= port.left + inset(cs, 'left') * kx + 1 && q.right <= port.right - wide) free.left = Math.max(free.left, q.right);
+          if (q.right >= port.right - inset(cs, 'right') * kx - 1 && q.left >= port.left + wide) free.right = Math.min(free.right, q.left);
         }
       });
       return free;
@@ -1370,9 +1373,10 @@
       var done = upright(e), o = e.getBoundingClientRect(), v = seen(i), kx = o.width / e.offsetWidth || k, ky = o.height / e.offsetHeight || k;
       var l = o.left + e.clientLeft * kx, t = o.top + e.clientTop * ky, r = l + e.clientWidth * kx, d = t + e.clientHeight * ky; // (what it shows)
       function into(p) { to(e, Math.round(by(v.left, v.right, p.left, p.right) / kx), Math.round(by(v.top, v.bottom, p.top, p.bottom) / ky)); }
-      var port = { left: l, top: t, right: r, bottom: d };
+      var port = { left: l, top: t, right: r, bottom: d }, free = port;
       into(port);
-      into(clearOf(e, port, kx, ky)); // (v is from the list's start)
+      // (v is from the list's start. Twice: a bar can come to stick by the first move)
+      for (var turn = 0; turn < 2; turn++) into(free = clearOf(e, port, free, kx, ky));
       if (e.scrollLeft || e.scrollTop) {
         moves.push({ el: e, x: e.scrollLeft, y: e.scrollTop, boxes: boxesIn(e, l, t, kx, ky, e.scrollLeft && e.scrollTop ? 2 : 1) });
       }
