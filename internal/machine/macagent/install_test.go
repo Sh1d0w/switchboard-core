@@ -57,8 +57,12 @@ func TestInstallAndRemove(t *testing.T) {
 	_ = os.Mkdir(home, 0o700)
 	var out strings.Builder
 	var calls []string
+	session := errors.New("no such domain")
 	s := &Setup{Folders: Folders{home}, Provider: answering{}, Out: &out}
 	s.Launchctl = func(_ context.Context, args ...string) error {
+		if args[0] == "print" {
+			return session
+		}
 		calls = append(calls, args[0])
 		if args[0] == "bootstrap" {
 			_ = os.WriteFile(s.Log(), []byte("started the helper\n"), 0o600)
@@ -69,6 +73,10 @@ func TestInstallAndRemove(t *testing.T) {
 	asked := 0
 	yes := func(string) error { asked++; return nil }
 	j := Join{Server: srv.URL + "/", Token: tokOld, UpdateSig: prog + ".sig", Agree: func(string) error { return errors.New("no") }}
+	if err := s.Install(t.Context(), j); err == nil || !strings.Contains(err.Error(), "sign in") {
+		t.Errorf("nobody signed in: %v", err)
+	}
+	session = nil
 	if err := s.Install(t.Context(), j); err == nil || err.Error() != "no" {
 		t.Errorf("not accepted: %v", err)
 	}
@@ -115,7 +123,9 @@ func TestInstallAndRemove(t *testing.T) {
 			}
 		}
 	}
+	echo, _ := exec.LookPath("echo")
 	want := []string{"Label", Label, "ProgramArguments", bin, "machine", "serve", "EnvironmentVariables", "SB_SERVER", srv.URL, "SB_TOKEN_FILE", s.Token(),
+		"PATH", filepath.Dir(echo) + ":/usr/bin:/bin:/usr/sbin:/sbin",
 		"RunAtLoad", "KeepAlive", "SuccessfulExit", "StandardOutPath", s.Log(), "StandardErrorPath", s.Log()}
 	if strings.Join(texts, "|") != strings.Join(want, "|") {
 		t.Errorf("the service's file:\n%q\nwant\n%q", texts, want)

@@ -110,7 +110,7 @@ func (a *Agent) link(ctx context.Context, h http.Handler) error {
 	if err != nil {
 		return err
 	}
-	var said strings.Builder
+	var said firstWords
 	cmd.Stderr = &said
 	if err := cmd.Start(); err != nil {
 		return err
@@ -122,6 +122,14 @@ func (a *Agent) link(ctx context.Context, h http.Handler) error {
 		return errors.New(s)
 	}
 	return err
+}
+
+// firstWords keeps the start of what a command says.
+type firstWords struct{ strings.Builder }
+
+func (f *firstWords) Write(p []byte) (int, error) {
+	_, _ = f.Builder.Write(p[:min(len(p), max(0, 4<<10-f.Len()))])
+	return len(p), nil
 }
 
 // stream is a docker exec's stdio; closed, the exec ends.

@@ -20,6 +20,19 @@ import (
 // logMax is how long the LaunchAgent's log may grow: launchd never cuts one.
 const logMax = 10 << 20
 
+// cappedLog is a log file, emptied when it has grown past max.
+type cappedLog struct {
+	f   *os.File
+	max int64
+}
+
+func (c cappedLog) Write(p []byte) (int, error) {
+	if fi, err := c.f.Stat(); err == nil && fi.Size() > c.max {
+		_ = c.f.Truncate(0)
+	}
+	return c.f.Write(p)
+}
+
 // macServe is `swbctl machine serve` on a Mac, as its LaunchAgent runs it: the Mac's own agent
 // (internal/machine/macagent). A removal ends it with everything of the install gone.
 func macServe(ctx context.Context, up *upstream.Server) error {
@@ -27,8 +40,9 @@ func macServe(ctx context.Context, up *upstream.Server) error {
 	if err != nil {
 		return err
 	}
-	if fi, err := os.Stat(s.Log()); err == nil && fi.Size() > logMax {
-		_ = os.Truncate(s.Log(), 0)
+	if f, err := os.OpenFile(s.Log(), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		defer log.SetOutput(log.Writer())
+		log.SetOutput(cappedLog{f, logMax})
 	}
 	err = (&macagent.Agent{Up: up, Provider: s.Provider, Name: macagent.Name, DataDir: s.Data()}).Run(ctx)
 	if !errors.Is(err, machine.ErrRemoved) {

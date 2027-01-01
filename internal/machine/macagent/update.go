@@ -52,7 +52,10 @@ func (a *Agent) program(ctx context.Context, p release.Platform) (string, error)
 	defer b.Remove() // (gone once placed)
 	if b.Version != "" && b.Version != core.Build {
 		// the control plane moved on since: this program first, then the helper's with it
-		return "", a.update(ctx)
+		if err := a.update(ctx); err != nil {
+			return "", err
+		}
+		return "", errors.New("updated, and still running the build before")
 	}
 	if err := b.Place(path); err != nil {
 		return "", err

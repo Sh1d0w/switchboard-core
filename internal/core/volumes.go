@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"encoding/csv"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,16 +60,21 @@ func mountsHere(ctx context.Context, at, image string) error {
 	return nil
 }
 
-// bindArgs is args with each `-v path:…` of a volume to mount by subpath as that mount.
-func bindArgs(args []string) []string {
+// bindArgs is args with each `-v path:…` of a volume to mount by subpath as that mount. (Only -v:
+// a `--mount type=bind` of such a path stays one.)
+func bindArgs(args []string) ([]string, error) {
 	m := subpathVolumes.Load()
 	if m == nil {
-		return args
+		return args, nil
 	}
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		if args[i] == "-v" && i+1 < len(args) {
-			if mount, ok := subpathMount(*m, args[i+1]); ok {
+			mount, err := subpathMount(*m, args[i+1])
+			if err != nil {
+				return nil, err
+			}
+			if mount != "" {
 				out = append(out, "--mount", mount)
 				i++
 				continue
@@ -76,25 +82,39 @@ func bindArgs(args []string) []string {
 		}
 		out = append(out, args[i])
 	}
-	return out
+	return out, nil
 }
 
-func subpathMount(volumes map[string]string, bind string) (string, bool) {
+// subpathMount is bind as a --mount ("": it isn't a folder of one of the volumes).
+func subpathMount(volumes map[string]string, bind string) (string, error) {
 	src, dst, _ := strings.Cut(bind, ":")
 	dst, mode, _ := strings.Cut(dst, ":")
+	if !strings.HasPrefix(dst, "/") { // (a container's own -v)
+		return "", nil
+	}
 	for at, name := range volumes {
 		rel, err := filepath.Rel(at, src)
 		if err != nil || rel == ".." || strings.HasPrefix(rel, "../") {
 			continue
 		}
-		mount := "type=volume,src=" + name + ",dst=" + dst
+		fields := []string{"type=volume", "src=" + name, "dst=" + dst}
 		if rel != "." {
-			mount += ",volume-subpath=" + rel
+			fields = append(fields, "volume-subpath="+rel)
 		}
-		if mode == "ro" {
-			mount += ",readonly"
+		switch mode {
+		case "", "rw":
+		case "ro":
+			fields = append(fields, "readonly")
+		default:
+			return "", fmt.Errorf("the mount %s: no such mode by subpath", bind)
 		}
-		return mount, true
+		var b strings.Builder
+		w := csv.NewWriter(&b) // (as Docker reads it: a path may have a comma)
+		if err := w.Write(fields); err != nil {
+			return "", err
+		}
+		w.Flush()
+		return strings.TrimSuffix(b.String(), "\n"), nil
 	}
-	return "", false
+	return "", nil
 }

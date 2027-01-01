@@ -59,6 +59,7 @@ VM](arm-machines.md) instead. What exactly is weaker: [Access decisions](../conc
 1. In the app: **Settings → Machines → Add a machine**, a name and a label (for example `mac`), then
    **Install it by hand**. You get a machine token, shown once, and a command.
 2. Paste the command into the Mac's Terminal, as your own user (no `sudo`), and give it the token.
+   Over SSH it works only while you are signed in at the Mac's own screen.
 3. Read how chats are isolated, and type `yes`.
 4. It ends once the machine is online. The first time takes a few minutes, as it builds the helper's image.
 

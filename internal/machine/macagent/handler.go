@@ -62,7 +62,15 @@ func (a *Agent) handler() (http.Handler, error) {
 	})
 	// (not under the request's context: each goes on when the helper they replace or remove ends)
 	mux.HandleFunc("POST "+link.PathUpdate, func(w http.ResponseWriter, _ *http.Request) { failed(w, a.update(a.ctx)) })
-	mux.HandleFunc("POST "+link.PathRemoved, func(w http.ResponseWriter, _ *http.Request) {
+	mux.HandleFunc("POST "+link.PathRemoved, func(w http.ResponseWriter, r *http.Request) {
+		// (the helper's word alone doesn't uninstall anything here)
+		if resp, err := probe(r.Context(), a.Up); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		} else if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get(core.MachineRemovedHeader) == "" {
+			http.Error(w, "the control plane didn't remove this machine", http.StatusConflict)
+			return
+		}
 		w.WriteHeader(http.StatusAccepted)
 		a.cancel(machine.ErrRemoved)
 	})

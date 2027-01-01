@@ -107,8 +107,12 @@ func (s *Setup) Install(ctx context.Context, j Join) error {
 		return err
 	}
 	a := &Agent{Provider: s.Provider}
-	if _, err := exec.LookPath(s.Provider.Command(ctx).Path); err != nil {
+	docker, err := exec.LookPath(s.Provider.Command(ctx).Path)
+	if err != nil {
 		return fmt.Errorf("Docker Desktop is required: https://docs.docker.com/desktop/setup/install/mac-install/ (%v)", err)
+	}
+	if err := s.Launchctl(ctx, "print", domain()); err != nil {
+		return fmt.Errorf("sign in at this Mac's own screen first, as this user: the machine runs in that session (%w)", err)
 	}
 	if kept == "" {
 		if err := j.Agree(Notice); err != nil {
@@ -137,7 +141,8 @@ func (s *Setup) Install(ctx context.Context, j Join) error {
 	if err != nil {
 		return err
 	}
-	env := [][2]string{{"SB_SERVER", server}, {"SB_TOKEN_FILE", s.Token()}}
+	env := [][2]string{{"SB_SERVER", server}, {"SB_TOKEN_FILE", s.Token()},
+		{"PATH", filepath.Dir(docker) + ":/usr/bin:/bin:/usr/sbin:/sbin"}} // (launchd's own has no docker)
 	if j.PlainOK {
 		env = append(env, [2]string{"SB_PLAIN_OK", "1"})
 	}
@@ -192,19 +197,29 @@ func (s *Setup) kept(server string) (token, given string) {
 	return token, given
 }
 
-// tokenTaken asks the control plane for something any of its machines may have.
-func tokenTaken(ctx context.Context, up *upstream.Server) error {
+// probe asks the control plane for something any of its machines may have: what its answer says of
+// this one's token (the body is closed).
+func probe(ctx context.Context, up *upstream.Server) (*http.Response, error) {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, up.URL()+"/machine/v1/binary.sig", nil)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	resp, err := up.RoundTrip(req)
 	if err != nil {
-		return fmt.Errorf("couldn't reach %s: %w", up.URL(), err)
+		return nil, fmt.Errorf("couldn't reach %s: %w", up.URL(), err)
 	}
 	resp.Body.Close()
+	return resp, nil
+}
+
+// tokenTaken: the control plane takes this machine's token.
+func tokenTaken(ctx context.Context, up *upstream.Server) error {
+	resp, err := probe(ctx, up)
+	if err != nil {
+		return err
+	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return fmt.Errorf("%s refuses this machine token (HTTP %d): was the machine removed? Add it again for a new one", up.URL(), resp.StatusCode)
 	}

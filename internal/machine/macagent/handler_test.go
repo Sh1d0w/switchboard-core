@@ -14,6 +14,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/machine"
 	"github.com/Sh1d0w/switchboard-core/internal/machine/link"
 	"github.com/Sh1d0w/switchboard-core/internal/machine/upstream"
@@ -24,9 +25,12 @@ var tokOld, tokNew = "sbm_" + strings.Repeat("a", 64), "sbm_" + strings.Repeat("
 // The helper's calls reach the control plane with the machine's token, a rotation happens here,
 // and nothing the helper is answered holds a token, the old one or the new.
 func TestHelperNeverSeesTheToken(t *testing.T) {
-	good := tokOld
+	good, removed := tokOld, false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case removed:
+			w.Header().Set(core.MachineRemovedHeader, "1")
+			http.Error(w, "removed", http.StatusUnauthorized)
 		case r.Header.Get("Authorization") != "Bearer "+good:
 			http.Error(w, "unknown machine", http.StatusUnauthorized)
 		case r.URL.Path == rotatePath:
@@ -87,6 +91,12 @@ func TestHelperNeverSeesTheToken(t *testing.T) {
 	if code, _ := ask("GET", "/api/v1/projects", ""); code != http.StatusNotFound {
 		t.Errorf("another route of the control plane: %d", code)
 	}
+	for _, good = range []string{tokNew, "another"} { // (a refused token isn't a removal)
+		if code, _ := ask("POST", link.PathRemoved, ""); code != http.StatusConflict || a.ctx.Err() != nil {
+			t.Errorf("removed, says only the helper: %d, %v", code, context.Cause(a.ctx))
+		}
+	}
+	removed = true
 	if code, _ := ask("POST", link.PathRemoved, ""); code != http.StatusAccepted || !errors.Is(context.Cause(a.ctx), machine.ErrRemoved) {
 		t.Errorf("removed: %d, %v", code, context.Cause(a.ctx))
 	}

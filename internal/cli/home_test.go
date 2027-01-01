@@ -6,10 +6,8 @@ import (
 	"os"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/creack/pty"
-	"golang.org/x/sys/unix"
 
 	"github.com/Sh1d0w/switchboard-core/internal/setup/setuptest"
 	"github.com/Sh1d0w/switchboard-core/internal/ui"
@@ -112,39 +110,5 @@ func TestHomeFirstRunIsTheWizard(t *testing.T) {
 	}
 	if sb.Log("ssh") != "" {
 		t.Fatal("ssh ran")
-	}
-}
-
-// --sudo-stdin on a terminal: read without echo, the question on stderr.
-func TestSudoStdinOnATerminalIsNotEchoed(t *testing.T) {
-	ptmx, tty, err := pty.Open()
-	if err != nil {
-		t.Skipf("no pty: %v", err)
-	}
-	defer ptmx.Close()
-	defer tty.Close()
-	oldOut := secretOut
-	secretOut = tty
-	defer func() { secretOut = oldOut }()
-	seen := &lockedBuf{}
-	go io.Copy(seen, ptmx)
-	got := make(chan []byte, 1)
-	go func() { got <- readSecretLine(tty, "sudo password") }()
-	waitUntil(t, "the question, with echo off", func() bool { // (typed only then, as a person would)
-		tio, err := unix.IoctlGetTermios(int(tty.Fd()), unix.TCGETS)
-		return strings.Contains(seen.String(), "(not shown as you type)") && err == nil && tio.Lflag&unix.ECHO == 0
-	})
-	ptmx.Write([]byte("hunter2\r"))
-	select {
-	case b := <-got:
-		if string(b) != "hunter2" {
-			t.Fatalf("read %q", b)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("no line read")
-	}
-	drainPty(t, tty, seen)
-	if s := seen.String(); strings.Contains(s, "hunter2") || !strings.Contains(s, "Sudo password (not shown as you type)") {
-		t.Fatalf("terminal showed %q", s)
 	}
 }

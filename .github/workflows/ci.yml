@@ -140,7 +140,7 @@ jobs:
       # A Mac's machine agent is swbctl too.
       - name: go build and vet for macOS
         env: {GOOS: darwin, GOARCH: arm64, CGO_ENABLED: 0}
-        run: go build ./... && go vet ./internal/machine/... ./internal/daemon
+        run: go build ./... && go vet ./internal/machine/... ./internal/daemon ./internal/listen ./internal/cli
 
       # Vulnerabilities the code reaches, the toolchain's standard library included (pinned version).
       - name: govulncheck
