@@ -1656,8 +1656,8 @@ swbctl machine list
 ```
 
 This calls `GET /api/v1/machines`. It prints one line per machine: the id, name, `online`,
-`offline` or `outdated`, its state (`active` or `draining`), running chats out of its capacity,
-its labels and `build VERSION` (the build it runs).
+`offline` or `outdated`, its state (`active` or `draining`), running chats out of its capacity
+(and the orchestrators there, which take none of it), its labels and `build VERSION` (the build it runs).
 
 A machine is `outdated` when it runs another build or runner than the server's and was told to
 update itself. Instead of the build, the line then says either `runs VERSION: updating itself to

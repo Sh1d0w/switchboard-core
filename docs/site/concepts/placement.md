@@ -54,7 +54,7 @@ extra time.
 | CPU | 0.35 | how idle it is: the mean of busy time (smoothed over samples) and the 1-minute load per core |
 | Memory | 0.25 | available ÷ total |
 | Disk | 0.10 | free ÷ total, on the disk Docker keeps images and containers on |
-| Chats | 0.30 | 1 − (chats there ÷ its capacity) |
+| Chats | 0.30 | 1 − (chats there ÷ its capacity); [orchestrators](#orchestrators) don't count |
 | Image | +0.10 | the project's current image (for its current bootstrap) is already there: no pull needed |
 | Browser | +0.15 | the machine hasn't said it can't run [agents' browser](../how-to/browser-for-agents.md) (it runs it, or hasn't reported since it connected), or the project's browser is off |
 | Repositories | +0.03 | the project's repositories are already there (always true on the server) |
@@ -110,10 +110,22 @@ no placement and holds no chat back.
 A machine without a recent sample counts as half free: an older agent, a machine that
 isn't Linux, or one that just connected. It is never skipped for its floors.
 
+## Orchestrators
+
+A project's orchestrator (its main chat) is light: about 600 MB, on the plain base image, with no
+repositories, builds, Docker, Android device or browser. So it takes none of a machine's capacity:
+
+- It doesn't count as one of the chats there, running or just placed, so workers have the whole capacity.
+- A full machine isn't passed over for it. It goes where CPU, memory and disk have the most room, and
+  the image and repositories bonuses don't apply. The floors above do.
+
+Settings → Machines and `swbctl machine list` count the other chats against capacity;
+`swbctl machine list` shows the orchestrators beside them.
+
 ## Many chats at once
 
 When a coordinator starts several agents at once, they would otherwise all pick the machine
-that looked idle a moment ago. Each placement therefore counts against its machine right
+that looked idle a moment ago. Each placement (but an orchestrator's) therefore counts against its machine right
 away:
 
 - as a chat, for 90 seconds, and for as long as the chat is still starting (an image build or pull),

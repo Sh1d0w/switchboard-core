@@ -1573,7 +1573,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 
 ### MACH-001 · Machine list
 
-- **Behaviour:** Each machine with online state (offline at once when its service stops or restarts: its agent says so, and nothing new is placed there until its next hello; otherwise after 45 s without a poll), labels, its facts under the name (hostname, CPUs, memory, its disk's free space from the last reading — "120 GB of 475 GB disk free", "low on disk: 3.4 GB free" below 5 GiB — and the Tailscale version it runs when it has one — reported by its agent, read by the server for "This machine"), load (N of capacity chats, with a bar; stopped and done chats don't count, even while their container is still up), its live usage, its pressure when busy or high (MACH-011), an edit (pencil) button and the Runs chats switch, in columns that line up from row to row. A machine whose hello is refused for another build or runner carries `outdated` `{build, arch, self_update, reason, since}`: "updating itself to the server's", with the `reason` when the machine's last try, or the server's download, failed, or "update it by hand" with the `reason` (another CPU, and the server is a development build or older than the machine). A machine on another CPU takes the server's own release for that CPU, which the server downloads from GitHub, verifies and serves; until it is there, one that still fits (same runner and protocol) keeps working on its older build. The state is shown offline again 15 minutes after its last refused hello; memory-only (after a server restart it is outdated again from its next hello). A machine takes the server's binary only when it verifies against the release's signature (`GET /machine/v1/binary.sig`), and keeps `swbctl.sig` and the replaced build as `swbctl.old` (+ `.old.sig`), like a server. A machine from before the single binary (`switchboardd machine` in `switchboard-machine.service`) takes the new binary over `~/.local/bin/switchboardd` and keeps running: started as `switchboardd`, swbctl reads `machine [flags]` as `machine serve` and bare flags as `serve`; `switchboardd machine uninstall` removes the old unit and file.
+- **Behaviour:** Each machine with online state (offline at once when its service stops or restarts: its agent says so, and nothing new is placed there until its next hello; otherwise after 45 s without a poll), labels, its facts under the name (hostname, CPUs, memory, its disk's free space from the last reading — "120 GB of 475 GB disk free", "low on disk: 3.4 GB free" below 5 GiB — and the Tailscale version it runs when it has one — reported by its agent, read by the server for "This machine"), load (N of capacity chats, with a bar; orchestrators don't count, nor do stopped and done chats, even while their container is still up), its live usage, its pressure when busy or high (MACH-011), an edit (pencil) button and the Runs chats switch, in columns that line up from row to row. A machine whose hello is refused for another build or runner carries `outdated` `{build, arch, self_update, reason, since}`: "updating itself to the server's", with the `reason` when the machine's last try, or the server's download, failed, or "update it by hand" with the `reason` (another CPU, and the server is a development build or older than the machine). A machine on another CPU takes the server's own release for that CPU, which the server downloads from GitHub, verifies and serves; until it is there, one that still fits (same runner and protocol) keeps working on its older build. The state is shown offline again 15 minutes after its last refused hello; memory-only (after a server restart it is outdated again from its next hello). A machine takes the server's binary only when it verifies against the release's signature (`GET /machine/v1/binary.sig`), and keeps `swbctl.sig` and the replaced build as `swbctl.old` (+ `.old.sig`), like a server. A machine from before the single binary (`switchboardd machine` in `switchboard-machine.service`) takes the new binary over `~/.local/bin/switchboardd` and keeps running: started as `switchboardd`, swbctl reads `machine [flags]` as `machine serve` and bare flags as `serve`; `switchboardd machine uninstall` removes the old unit and file.
 - **Acceptance:** online state and load update while the screen is open.
 - **API / events / tools:** API: `GET /machines`; events: `machines`.
 - **Desktop:** Settings → Machines.
@@ -2145,12 +2145,16 @@ See [Where a chat runs](../concepts/placement.md).
   memory available (as last sampled), is skipped. Machines at capacity come after those
   with room; capacity is a preference, not a limit. If every candidate is below a floor,
   the least short one is used (most disk, then most memory) and a warning is recorded.
-  Machines without a recent sample are never skipped.
+  Machines without a recent sample are never skipped. A project's orchestrator takes no
+  capacity and isn't held to it: a full machine isn't passed over for it, and its score has
+  no chats, image or repositories part.
 - **Acceptance:**
   - a low-disk or low-memory machine loses to a busier healthy one;
   - when all are low, the one with the most of what's short wins, and `placed.warning` is
     set;
   - when all are full, the least full wins with no warning;
+  - an orchestrator goes to a full machine with the most headroom, where a worker goes to
+    the one with room; five orchestrators on a machine leave its whole capacity to workers;
   - an unsampled machine is neither skipped nor favoured (it counts as half free).
 - **API / events:** `placed.warning`; `placement.warning`.
 - **Desktop:** a warning icon beside **on `<machine>`**, and a warning line in the chat.
@@ -2194,8 +2198,8 @@ See [Where a chat runs](../concepts/placement.md).
 
 ### PLACE-006 · Many chats at once spread out
 
-- **Behaviour:** placements are made one at a time. Each counts against its machine as a
-  chat:
+- **Behaviour:** placements are made one at a time. Each, but an orchestrator's, counts against its
+  machine as a chat:
   - for 90 s;
   - for as long as the chat is still starting (up to 15 minutes);
   - until it runs there (then it counts as running) or its start fails.

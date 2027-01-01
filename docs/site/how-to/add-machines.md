@@ -262,7 +262,7 @@ server refuses the kept token (the machine was removed), it asks for a new one.
 
 A new chat goes to the machine with the **most room** among those that have **Runs chats**
 on, are online, and have all of the project's labels: a score of free CPU, memory and disk
-and running chats against capacity, with a bonus where the project's current image is already
+and running chats against capacity (orchestrators aside), with a bonus where the project's current image is already
 there (no pull needed) and a small tie-break for cheaper machines. With one candidate, it simply goes there. Then it
 stays there: its workspace, uncommitted work and agent session live on that machine. See
 [Where a chat runs](../concepts/placement.md) for the details.
@@ -314,6 +314,14 @@ sudo ~/.local/bin/swbctl machine setup --limits --memory 24G   # or your own: 24
 ```
 
 Setting the machine up again keeps your own ceiling; `--memory auto` goes back to the table's.
+
+Before raising it: each chat's container still has at most 8 GB (its Docker VM and Android device have limits of their
+own), so a higher ceiling only lets more of them be heavy at once, and it comes out of what the server, the
+machine agent, Docker and the system have. Leave them at least a tenth of the memory:
+`28G` is the most for a computer sold with 32 GB, which has about 31 GB to use (the table's ceiling is 27.2 GB there).
+The command refuses only what leaves less than 1 GB, which is too little to rely on. When a machine is short of memory,
+run fewer heavy chats at once or add another machine rather than raise the ceiling. (A lower capacity helps only
+where new chats have another machine to go to.)
 
 It applies at once, to running chats in the slice too, and at every boot. A chat whose container was started by
 an older version joins the slice when its container next starts. To see it, and to undo it:
@@ -423,7 +431,7 @@ running an older Switchboard can't report its storage: the tab says to update it
 The pencil button on a machine's row opens it in place, to rename it, change its labels, its capacity (1–256; new machines
 default to 4) or its price per hour (any currency, the same for every machine; empty means
 free). Capacity is a preference, not a limit: a machine at capacity comes after the ones
-with room. The price only breaks near-ties.
+with room. Projects' orchestrators take none of it. The price only breaks near-ties.
 
 <!-- source: internal/core/machines.go (CreateMachine, UpdateMachine); internal/core/placement.go; internal/api/machines.go (PATCH price) -->
 

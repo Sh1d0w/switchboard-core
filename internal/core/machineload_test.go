@@ -43,6 +43,11 @@ func loadPool(t *testing.T) (*Engine, *store.Project, *store.Machine) {
 	return e, p, m
 }
 
+func capacityUsed(e *Engine, machine string) int {
+	n, _ := e.machineLoad(machine)
+	return n
+}
+
 func TestMachineCountsActiveChatsNotContainers(t *testing.T) {
 	e, p, m := loadPool(t)
 	for _, s := range []string{"running", "running", "running", "running", "idle", "stopped", "stopped", "stopped", "stopped", "done", "done"} {
@@ -184,6 +189,110 @@ func TestPlacementCapacityCountsActiveChats(t *testing.T) {
 	}
 }
 
+// Two machines at worker capacity or near it: an orchestrator goes to the one with the most
+// headroom though it's full, a worker to the one with room.
+func TestPlaceOrchestratorAtWorkerCapacity(t *testing.T) {
+	f, ids := newPool(t, map[string]*HostUsage{"full": hostUsage(0.1, 8, 24, 300), "room": hostUsage(0.5, 8, 16, 300)}, nil)
+	f.e.sampleMachines(context.Background())
+	p := f.project(t)
+	f.e.markWarm(ids["room"], p) // (an orchestrator runs the base image: no bonus)
+	for range 7 {                // (capacity 4)
+		loadChat(t, f.e, p.ID, ids["full"], "sub", "running", 0)
+	}
+	lead := f.orchestrator(t, p)
+	if got := f.place(t, lead, p); got != ids["full"] {
+		t.Errorf("orchestrator on %s, want the machine with the most headroom", got)
+	}
+	for _, s := range placedEvent(t, f.e, lead.ID)["scores"].([]any) {
+		if s := s.(map[string]any); s["slots"] != 1.0 || s["image"] != false {
+			t.Errorf("an orchestrator's score: %v", s)
+		}
+	}
+	worker := f.chat(t, p)
+	if got := f.place(t, worker, p); got != ids["room"] {
+		t.Errorf("worker on %s, want the machine with room", got)
+	}
+	if r := f.e.Placement(worker.ID)["reason"]; !strings.Contains(r, "full is full") {
+		t.Errorf("worker's reason %q", r)
+	}
+}
+
+func TestPlaceOrchestratorKeepsToTheFloors(t *testing.T) {
+	f, ids := newPool(t, map[string]*HostUsage{"short": hostUsage(0.05, 8, 0.5, 300), "ok": hostUsage(0.7, 8, 8, 300)}, nil)
+	f.e.sampleMachines(context.Background())
+	p := f.project(t)
+	if got := f.place(t, f.orchestrator(t, p), p); got != ids["ok"] {
+		t.Errorf("orchestrator on %s, which is out of memory", got)
+	}
+}
+
+// Orchestrators live on a machine, or on their way to it, leave its whole capacity to workers.
+func TestOrchestratorsTakeNoCapacity(t *testing.T) {
+	f, ids := newPool(t, map[string]*HostUsage{"a": hostUsage(0.05, 8, 28, 300), "b": hostUsage(0.1, 8, 27, 300)}, nil)
+	f.e.sampleMachines(context.Background())
+	p := f.project(t)
+	for range 5 { // (capacity 4)
+		loadChat(t, f.e, p.ID, ids["a"], "orchestrator", "idle", 0)
+	}
+	for range 3 {
+		if got := f.place(t, f.orchestrator(t, p), p); got != ids["a"] {
+			t.Fatalf("orchestrator on %s, want the idler machine", got)
+		}
+	}
+	if n := len(f.e.place.reserved); n != 0 {
+		t.Errorf("orchestrators reserved %d places", n)
+	}
+	worker := f.chat(t, p)
+	if got := f.place(t, worker, p); got != ids["a"] {
+		t.Errorf("worker on %s: orchestrators count against capacity", got)
+	}
+	if n := len(f.e.place.reserved); n != 1 {
+		t.Errorf("%d places reserved with one worker on its way", n)
+	}
+	loadChat(t, f.e, p.ID, ids["a"], "sub", "running", 0)
+	ms, err := f.e.Machines()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(ms, func(v MachineView) bool { return v.ID == ids["a"] })
+	if ms[i].Running != 1 || ms[i].Orchestrators != 5 {
+		t.Errorf("the apps are told %d chats and %d orchestrators, want 1 and 5", ms[i].Running, ms[i].Orchestrators)
+	}
+	// one from before, still with its checkout, is a chat like any other until it starts lean
+	old, _ := loadChat(t, f.e, p.ID, ids["a"], "orchestrator", "idle", 0)
+	if err := f.e.st.SetThreadField(old.ID, "branch", "sb/"+old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if chats, leads := f.e.machineLoad(ids["a"]); chats != 2 || leads != 5 {
+		t.Errorf("with one from before: %d chats and %d orchestrators, want 2 and 5", chats, leads)
+	}
+	// an agent asking how busy its machine is hears of them all
+	worker.MachineID = ids["a"]
+	if out, err := f.e.machineStatus(context.Background(), nil, worker); err != nil || !strings.Contains(out, "Running here: 7 chats, yours included") {
+		t.Errorf("machine_status: %q %v", out, err)
+	}
+}
+
+// The only machine, over its workers' capacity: both are placed there, and only the worker reserves.
+func TestPlaceOnTheOnlyMachineAtCapacity(t *testing.T) {
+	f, ids := newPool(t, map[string]*HostUsage{"only": hostUsage(0.95, 8, 2.8, 300)}, nil)
+	p := f.project(t)
+	for range 7 {
+		loadChat(t, f.e, p.ID, ids["only"], "sub", "running", 0)
+	}
+	lead, worker := f.orchestrator(t, p), f.chat(t, p)
+	for _, th := range []*store.Thread{lead, worker} {
+		if got := f.place(t, th, p); got != ids["only"] {
+			t.Errorf("%s placed on %q", th.Kind, got)
+		}
+	}
+	_, leads := f.e.place.reserved[lead.ID]
+	_, workers := f.e.place.reserved[worker.ID]
+	if leads || !workers {
+		t.Errorf("reserved: orchestrator %v, worker %v", leads, workers)
+	}
+}
+
 // A machine's report can be from before a stop reached it: the stopped chat isn't taken back,
 // and a stop that got lost is sent again.
 func TestStoppedChatIsNotTakenBackFromALateReport(t *testing.T) {
@@ -254,7 +363,7 @@ func TestStoppedChatTakenBackStaysStopped(t *testing.T) {
 		if rt == nil {
 			t.Fatal("not taken back: nothing would stop its container")
 		}
-		if s, n := chatStatus(t, e, th.ID), e.machineLoad(m.ID); s != "stopped" || n != 0 {
+		if s, n := chatStatus(t, e, th.ID), capacityUsed(e, m.ID); s != "stopped" || n != 0 {
 			t.Errorf("turn on %v: %s, load %d", turnOn, s, n)
 		}
 		rt.mu.Lock()
@@ -280,7 +389,7 @@ func TestMachineCountsAStoppedChatWithAConsultAtWork(t *testing.T) {
 	if err := e.st.CreateThread(c); err != nil {
 		t.Fatal(err)
 	}
-	if n := e.machineLoad(m.ID); n != 1 {
+	if n := capacityUsed(e, m.ID); n != 1 {
 		t.Errorf("load %d, want 1", n)
 	}
 	told := func(when string, do func()) {
@@ -301,7 +410,7 @@ func TestMachineCountsAStoppedChatWithAConsultAtWork(t *testing.T) {
 	}
 	told("started", func() { e.guestRuntime(c.ID, host.ID, m.ID) })
 	told("ended", func() { e.endConsult(c.ID, outcomeCancelled, "test") })
-	if n := e.machineLoad(m.ID); n != 0 {
+	if n := capacityUsed(e, m.ID); n != 0 {
 		t.Errorf("load %d after it ended, want 0", n)
 	}
 }

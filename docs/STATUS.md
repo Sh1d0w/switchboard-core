@@ -298,7 +298,8 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
   optional price per hour; unset is free). Machines under 5 GiB disk or 1 GiB memory are
   skipped, full ones come after ones with room; if every one is short, the least short is
   used and the chat shows a warning. Chats placed moments ago count against a machine (a
-  chat each, one core and 1 GiB until sampled), so a burst of agents spreads out. A single
+  chat each, one core and 1 GiB until sampled), so a burst of agents spreads out. A project's
+  orchestrator takes no capacity, reserves nothing and isn't kept off a full machine. A single
   candidate is used without reading anything. Each placement's reason is a `placed` event,
   shown as the chat header's "on <machine>" tooltip. Verified live with two machine agents
   on this computer (same /proc, so the spread came from chats, pending placements, locality

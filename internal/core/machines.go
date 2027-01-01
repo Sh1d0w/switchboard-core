@@ -643,9 +643,11 @@ func policyPayload(p *store.Project) map[string]any {
 // MachineView is a machine as the app shows it.
 type MachineView struct {
 	store.Machine
-	Online   bool `json:"online"`
-	Running  int  `json:"running"`  // chats live there, without stopped and done ones whose container is still up
-	Removing bool `json:"removing"` // drained, then removed once its chats are done
+	Online  bool `json:"online"`
+	Running int  `json:"running"` // chats live there that count against capacity (machineLoad)
+	// Orchestrators are the projects' main chats live there, which take none of it
+	Orchestrators int  `json:"orchestrators"`
+	Removing      bool `json:"removing"` // drained, then removed once its chats are done
 	// Disk is the disk its images and chats go on, from a recent reading (absent until one)
 	Disk *MachineDisk `json:"disk,omitempty"`
 	// Outdated: it runs another build and was told to update itself; with self_update false
@@ -685,7 +687,8 @@ func (e *Engine) Machines() ([]MachineView, error) {
 		}
 		id := m.ID
 		rs := e.resourcesOf(func(r Resource) bool { return r.MachineID == id })
-		out = append(out, MachineView{Machine: m, Online: e.machineOnline(m.ID), Running: e.machineLoad(m.ID),
+		chats, leads := e.machineLoad(m.ID)
+		out = append(out, MachineView{Machine: m, Online: e.machineOnline(m.ID), Running: chats, Orchestrators: leads,
 			Removing: e.st.Setting("remove_machine:"+m.ID) == "1", Disk: e.machineDisk(m.ID), Outdated: e.outdatedShown(m.ID),
 			Capability: e.capabilityOf(m.ID), Resources: Totals(rs, e.sharedOf(m.ID)), Docker: e.machineDocker(&m),
 			Pressure: e.machinePressure(m.ID)})
@@ -853,15 +856,20 @@ func (e *Engine) offlineWhy(id string) string {
 
 // machineLoad counts the chats that use a machine's capacity: live there and not over, or with
 // a consult agent at work in their container. (What still has a container there is chatsOn: a
-// stopped or done chat's goes a little later.)
-func (e *Engine) machineLoad(id string) int {
-	n := 0
+// stopped or done chat's goes a little later.) Orchestrators live there are counted apart: they
+// are light and use none of it (placement.go).
+func (e *Engine) machineLoad(id string) (chats, orchestrators int) {
 	for _, tid := range e.chatsOn(id) {
-		if t, err := e.st.Thread(tid); err == nil && (!over(t.Status) || len(e.hostedConsults(tid)) > 0) {
-			n++
+		t, err := e.st.Thread(tid)
+		switch {
+		case err != nil || over(t.Status) && len(e.hostedConsults(tid)) == 0:
+		case e.leanNow(t): // (one from before still has its checkout: a chat like any other)
+			orchestrators++
+		default:
+			chats++
 		}
 	}
-	return n
+	return chats, orchestrators
 }
 
 // over: a chat in this status has no work left, though its container may still be up. (Not

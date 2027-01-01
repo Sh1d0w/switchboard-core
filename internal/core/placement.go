@@ -35,6 +35,10 @@ import (
 //	disk   free ÷ total, on Docker's data root (else Switchboard's data, else /)
 //	slots  1 − (chats there + chats just placed there) ÷ capacity (down to −1 when over)
 //
+// A project's orchestrator is light (leanChat: about 600 MB, no checkout, builds or Docker): it
+// takes no slot and reserves nothing, and a full machine is as good as another for it. Its score
+// has full slots and no image or repositories bonus (it uses neither); the floors still hold.
+//
 // A machine without a recent sample (an older agent, not Linux, just connected) counts as
 // half free on cpu, memory and disk, and is never filtered out. Chats placed on a machine
 // since its sample was taken count as one busy core and 1 GiB each, so a burst of helpers
@@ -474,18 +478,21 @@ func (e *Engine) coldExcept(machineID string, keep map[string]bool) {
 	}
 }
 
-// placeNew picks one of the candidates for a chat and reserves it, so placements under way
-// at the same moment spread out. The chat's "placed" event says why.
+// placeNew picks one of the candidates for a chat and reserves it (an orchestrator reserves
+// nothing), so placements under way at the same moment spread out. The chat's "placed" event says why.
 func (e *Engine) placeNew(t *store.Thread, p *store.Project, ms []store.Machine) string {
+	lean := leanChat(t)
 	if len(ms) == 1 { // no choice: no usage needed
-		e.reserve(t.ID, ms[0].ID)
+		if !lean {
+			e.reserve(t.ID, ms[0].ID)
+		}
 		e.Emit(p.ID, t.ID, "placed", map[string]any{"machine": ms[0].ID, "name": ms[0].Name, "reason": "the only machine available"}, false)
 		return ms[0].ID
 	}
 	key := e.imageKey(p)
 	warm := make([]string, len(ms))
 	noBrowser := make([]bool, len(ms))
-	wantBrowser := browserOn(p) && !leanChat(t) && !isConsult(t)
+	wantBrowser := browserOn(p) && !lean && !isConsult(t)
 	for i, m := range ms {
 		warm[i] = e.st.Setting("warm:" + m.ID + ":" + p.ID)
 		noBrowser[i] = wantBrowser && e.browserKnownNone(m.ID)
@@ -495,7 +502,10 @@ func (e *Engine) placeNew(t *store.Thread, p *store.Project, ms []store.Machine)
 	e.pruneReservations(now)
 	cs := make([]placeCandidate, 0, len(ms))
 	for i, m := range ms {
-		c := placeCandidate{ID: m.ID, Name: m.Name, Capacity: m.Capacity, Running: e.machineLoad(m.ID), Price: m.Price}
+		c := placeCandidate{ID: m.ID, Name: m.Name, Capacity: m.Capacity, Price: m.Price}
+		if !lean {
+			c.Running, _ = e.machineLoad(m.ID)
+		}
 		if s := e.place.samples[m.ID]; s != nil && now.Sub(s.at) < sampleStale {
 			c.Usage = s
 		}
@@ -504,21 +514,23 @@ func (e *Engine) placeNew(t *store.Thread, p *store.Project, ms []store.Machine)
 				continue
 			}
 			pending := r.pending(e, tid, now)
-			if pending {
+			if pending && !lean {
 				c.Pending++ // (once live, machineLoad counts it)
 			}
 			if c.Usage != nil && (pending || r.at.After(c.Usage.at)) { // not in its sample yet
 				c.Unsampled++
 			}
 		}
-		c.Image = warm[i] == key
-		c.Repos = warm[i] != "" || m.ID == store.LocalMachine // (the control plane holds them)
+		c.Image = !lean && warm[i] == key
+		c.Repos = !lean && (warm[i] != "" || m.ID == store.LocalMachine) // (the control plane holds them)
 		c.NoBrowser = noBrowser[i]
 		cs = append(cs, c)
 	}
 	ranked := scoreCandidates(cs)
 	best := ranked[0]
-	e.reserveLocked(t.ID, best.c.ID, now)
+	if !lean {
+		e.reserveLocked(t.ID, best.c.ID, now)
+	}
 	e.place.mu.Unlock()
 
 	reason, warning := placementReason(ranked), placementWarning(best)
