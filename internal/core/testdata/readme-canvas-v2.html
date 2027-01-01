@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-qskNKMkI8s7CtNg4twOHcfvhvHhiGfWFkP/nsU8RIgY='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-2CQoQvol5lJeudIdJb0WB13dLZxoWLL+jUSWZikWBxc='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="switchboard-theme" content="app">
@@ -1306,8 +1306,6 @@
         was.forEach(function (w) { restyle(w[0], w[1]); });
       };
     }
-    // (a list that snaps would stop short of the region)
-    at.forEach(function (s) { s.el.style.setProperty('scroll-snap-type', 'none', 'important'); to(s.el, 0, 0); });
     var lists = at.map(function (s) { return s.el; }).filter(scrolls);
     // what the first n lists show of the region
     function seen(n) {
@@ -1369,8 +1367,8 @@
       });
       return free;
     }
-    lists.forEach(function (e, i) {
-      var done = upright(e), o = e.getBoundingClientRect(), v = seen(i), kx = o.width / e.offsetWidth || k, ky = o.height / e.offsetHeight || k;
+    function reach(e, i) {
+      var o = e.getBoundingClientRect(), v = seen(i), kx = o.width / e.offsetWidth || k, ky = o.height / e.offsetHeight || k;
       var l = o.left + e.clientLeft * kx, t = o.top + e.clientTop * ky, r = l + e.clientWidth * kx, d = t + e.clientHeight * ky; // (what it shows)
       function into(p) { to(e, Math.round(by(v.left, v.right, p.left, p.right) / kx), Math.round(by(v.top, v.bottom, p.top, p.bottom) / ky)); }
       var port = { left: l, top: t, right: r, bottom: d }, free = port;
@@ -1380,10 +1378,16 @@
       if (e.scrollLeft || e.scrollTop) {
         moves.push({ el: e, x: e.scrollLeft, y: e.scrollTop, boxes: boxesIn(e, l, t, kx, ky, e.scrollLeft && e.scrollTop ? 2 : 1) });
       }
-      done();
-    });
-    var v = seen(lists.length), f = b.frame.getBoundingClientRect();
-    at.forEach(function (s) { restyle(s.el, s.style); to(s.el, s.x, s.y); });
+    }
+    var v, f;
+    try {
+      // (a list that snaps would stop short of the region)
+      at.forEach(function (s) { s.el.style.setProperty('scroll-snap-type', 'none', 'important'); to(s.el, 0, 0); });
+      lists.forEach(function (e, i) { var done = upright(e); try { reach(e, i); } finally { done(); } });
+      v = seen(lists.length); f = b.frame.getBoundingClientRect();
+    } finally {
+      at.forEach(function (s) { restyle(s.el, s.style); to(s.el, s.x, s.y); });
+    }
     if (v.right <= v.left || v.bottom <= v.top) return { w: 0, h: 0 };
     // (whole pixels, a zoomed canvas's rounding errors apart)
     function low(v) { return Math.floor(v / k + 0.02); }
@@ -1413,7 +1417,7 @@
       return twinOf(e.parentNode).childNodes[Array.prototype.indexOf.call(e.parentNode.childNodes, e)];
     }
     var box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: b.frame.offsetWidth, h: b.frame.offsetHeight, moves: [] };
-    if (!(box.w > 0 && box.h > 0)) throw new Error('nothing of ' + reg.id + ' shows');
+    if (!(box.w > 0 && box.h > 0)) throw new Error('nothing of ' + (reg || b).id + ' shows');
     // (a picture has no script to scroll with: each list snaps, as it is laid out, to a box in it,
     // the region's own, with margins that make it as large as what the list is to show, and there)
     if (box.moves.length) css += '\n@layer sb-ua{*,*::before,*::after{scroll-snap-align:none!important}}';
@@ -1530,8 +1534,9 @@
       });
       return token;
     },
-    // null while drawing (or for a token not known); then {ok, data: "data:image/png;base64,…",
+    // null while drawing; then {ok, data: "data:image/png;base64,…",
     // w, h, scale (its pixels to one of the design's), board, title} or {ok: false, error}, given once
+    // (a token not known, as after the page was loaded again, is an error too)
     snapshotResult: function (token) {
       var s = snaps[String(token)];
       if (!s) return { done: true, ok: false, error: 'no such picture' };
