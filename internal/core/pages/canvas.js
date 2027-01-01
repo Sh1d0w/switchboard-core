@@ -1080,6 +1080,7 @@
   // The artboard itself as the picture has it, as tall as it then is, to copy and measure: until
   // the function it answers is called, before the next frame is drawn.
   function holdEnded(b) {
+    var scrolled = allIn([b.frame]).filter(function (e) { return e.scrollLeft || e.scrollTop; }).map(function (e) { return { el: e, x: e.scrollLeft, y: e.scrollTop }; });
     var back = b.frame.getAnimations({ subtree: true }).filter(function (a) { return a.playState === 'running' && a.timeline === document.timeline; }).map(function (a) {
       var start = a.startTime, now = a.currentTime, end = a.effect.getComputedTiming().endTime;
       a.currentTime = end < Infinity ? end : 0;
@@ -1088,7 +1089,10 @@
     if (back.length) fitFrames([b]);
     return function () {
       back.forEach(function (f) { f(); });
-      if (back.length) fitFrames([b]);
+      if (!back.length) return;
+      fitFrames([b]);
+      // (a list that ends shorter was scrolled back)
+      scrolled.forEach(function (s) { if (s.el.scrollLeft !== s.x || s.el.scrollTop !== s.y) s.el.scrollTo({ left: s.x, top: s.y, behavior: 'instant' }); });
     };
   }
   function allIn(roots) { return [].concat.apply([], roots.map(function (r) { return [r].concat(Array.prototype.slice.call(r.querySelectorAll('*'))); })); }

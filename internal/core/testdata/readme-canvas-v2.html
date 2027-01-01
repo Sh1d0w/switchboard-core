@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-YO4l90Y7PY9eoolc+4LH8FtcrkmP8tGI+E0vQ7l/44k='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-5g93XEqRdCnB4zpUvoYXuSsR4b3tA6j2u67qtq9p/gQ='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="switchboard-theme" content="app">
@@ -1442,6 +1442,7 @@
   // The artboard itself as the picture has it, as tall as it then is, to copy and measure: until
   // the function it answers is called, before the next frame is drawn.
   function holdEnded(b) {
+    var scrolled = allIn([b.frame]).filter(function (e) { return e.scrollLeft || e.scrollTop; }).map(function (e) { return { el: e, x: e.scrollLeft, y: e.scrollTop }; });
     var back = b.frame.getAnimations({ subtree: true }).filter(function (a) { return a.playState === 'running' && a.timeline === document.timeline; }).map(function (a) {
       var start = a.startTime, now = a.currentTime, end = a.effect.getComputedTiming().endTime;
       a.currentTime = end < Infinity ? end : 0;
@@ -1450,7 +1451,10 @@
     if (back.length) fitFrames([b]);
     return function () {
       back.forEach(function (f) { f(); });
-      if (back.length) fitFrames([b]);
+      if (!back.length) return;
+      fitFrames([b]);
+      // (a list that ends shorter was scrolled back)
+      scrolled.forEach(function (s) { if (s.el.scrollLeft !== s.x || s.el.scrollTop !== s.y) s.el.scrollTo({ left: s.x, top: s.y, behavior: 'instant' }); });
     };
   }
   function allIn(roots) { return [].concat.apply([], roots.map(function (r) { return [r].concat(Array.prototype.slice.call(r.querySelectorAll('*'))); })); }

@@ -911,21 +911,22 @@ func TestCanvasDrawsWhatFadesIn(t *testing.T) {
 		{"paused", "", "animation:in 600s both paused", false},
 	}
 	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Entrances</title>
-<style id="design">body { margin: 0; background: #fff } .c { position: absolute; left: 0; width: 100px; height: 40px; background: rgb(0,0,200) } @keyframes in { from { opacity: 0 } to { opacity: 1 } } @keyframes out { to { opacity: 0 } } @keyframes through { 0%, 100% { opacity: 0 } 25%, 75% { opacity: 1 } } @keyframes open { from { height: 0 } } @keyframes drift { to { left: 9px } } @keyframes grow { from { transform: scale(0) } }
+<style id="design">body { margin: 0; background: #fff } .c { position: absolute; left: 0; width: 100px; height: 40px; background: rgb(0,0,200) } @keyframes in { from { opacity: 0 } to { opacity: 1 } } @keyframes out { to { opacity: 0 } } @keyframes through { 0%, 100% { opacity: 0 } 25%, 75% { opacity: 1 } } @keyframes open { from { height: 0 } } @keyframes shut { from { height: 400px } to { height: 0 } } @keyframes drift { to { left: 9px } } @keyframes grow { from { transform: scale(0) } }
 .after::after { content: ''; position: absolute; inset: 0; background: rgb(0,0,200); animation: in 600s both } .starts { transition: opacity 600s } @starting-style { .starts { opacity: 0 } }</style></head><body>
 <section class="artboard" data-artboard="A" data-title="A" data-width="400" data-height="800">`
 	for i, cell := range cells {
 		src += fmt.Sprintf(`<div class="c %s" style="top:%dpx;%s"></div>`, cell.class, i*50, cell.style)
 	}
 	src += `<div data-region="A1" data-label="Grows" style="position:absolute;left:200px;top:100px;width:100px;height:40px;background:rgb(0,0,200);animation:grow 600s both"></div></section>
-<section class="artboard" data-artboard="B" data-title="B" data-width="400"><div style="height:200px;background:#ddd;animation:open 600s both"></div><div data-region="B1" data-label="Below" style="height:60px;background:rgb(0,0,200)"></div></section></body></html>`
+<section class="artboard" data-artboard="B" data-title="B" data-width="400"><div style="height:200px;background:#ddd;animation:open 600s both"></div><div data-region="B1" data-label="Below" style="height:60px;background:rgb(0,0,200)"></div><div class="list" style="position:absolute;left:0;top:0;width:50px;height:100px;overflow:auto"><div style="animation:shut 600s both"></div><div style="height:150px"></div></div></section></body></html>`
 	file := filepath.Join(t.TempDir(), "canvas.html")
 	if err := os.WriteFile(file, []byte(canvasAppHead+strings.Replace(expandCanvas(src), canvasCSPMeta, "", 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, got, err := c.shot(file, 900, 800, `(async function () {
-  var frames = [].map.call(document.querySelectorAll('.artboard'), function (a) { return a.shadowRoot.querySelector('.sb-frame'); }), out = { x: 0, y: 0, w: 1, h: 1 };
-  function live() { return JSON.stringify(frames.map(function (f) { return [f.getAttribute('style'), f.getAnimations({ subtree: true }).map(function (a) { return [a.animationName || a.transitionProperty, a.playState, String(a.startTime), String(a.currentTime)]; })]; })); }
+  var frames = [].map.call(document.querySelectorAll('.artboard'), function (a) { return a.shadowRoot.querySelector('.sb-frame'); }), out = { x: 0, y: 0, w: 1, h: 1 }, list = frames[1].querySelector('.list');
+  list.scrollTop = 120;
+  function live() { return JSON.stringify(frames.map(function (f) { return [f.getAttribute('style'), list.scrollTop, f.getAnimations({ subtree: true }).map(function (a) { return [a.animationName || a.transitionProperty, a.playState, String(a.startTime), String(a.currentTime)]; })]; })); }
   for (var id of ['A', 'A1', 'B', 'B1']) {
     var was = live(), tok = window.sbCanvas.snapshot(id, {}), r;
     out.same = out.same !== false && live() === was;
@@ -937,7 +938,7 @@ func TestCanvasDrawsWhatFadesIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	if got["same"] != true {
-		t.Error("drawing it moved the page's own animations")
+		t.Error("drawing it moved the page's own animations, its height or a list's scroll")
 	}
 	picture := func(key string, w, h int) image.Image {
 		t.Helper()
