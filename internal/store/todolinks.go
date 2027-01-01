@@ -83,6 +83,14 @@ func (s *Store) UnlinkTodo(threadID, item string) error {
 	return err
 }
 
+// UnlinkTodoAgent drops one agent's link to an item (its key).
+func (s *Store) UnlinkTodoAgent(threadID, item, agentID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, err := s.db.Exec(`DELETE FROM todo_links WHERE thread_id=? AND item=? AND agent_id=?`, threadID, item, agentID)
+	return err
+}
+
 // SeeTodoFacts records what the records say of a chat's list now: a new fact since at, one
 // that no longer holds forgotten unless it was told. It returns those that hold.
 func (s *Store) SeeTodoFacts(threadID string, facts []string, at int64) (map[string]TodoFact, error) {

@@ -670,10 +670,20 @@ func (e *Engine) pendingStarted(t *store.Thread, child *store.Thread, task, id s
 	if i < 0 {
 		i = slices.IndexFunc(pend, func(p store.PendingSpawn) bool { return store.SameTask(p.Task, task) })
 	}
-	if i < 0 || e.st.DeletePendingSpawn(pend[i].ID) != nil {
+	if i < 0 {
 		return nil
 	}
 	p := pend[i]
+	l := e.lock("todos:" + t.ID) // (its links never point at nobody meanwhile)
+	l.Lock()
+	err = e.st.DeletePendingSpawn(p.ID)
+	if err == nil {
+		_ = e.st.MoveTodoLinks(t.ID, p.ID, child.ID)
+	}
+	l.Unlock()
+	if err != nil {
+		return nil
+	}
 	e.Emit(t.ProjectID, t.ID, "pending_spawn", map[string]any{"action": "started", "id": p.ID, "role": p.Role, "child": child.ID}, false)
 	return &p
 }

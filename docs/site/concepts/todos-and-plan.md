@@ -74,7 +74,8 @@ all their requests are merged. An item that only names a request is never ticked
 PR #9" isn't done when #9 lands), nor is anything ever cancelled for the coordinator. If the
 coordinator then rewrites its list from an older copy, the tick stays; in a later turn it may
 reopen the item. Rewording an item drops its link, and so does completing it
-before Switchboard does: opened again, it needs a new agent or the agent's id.
+yourself, once its agents are done with no request open: opened again, it needs a new agent or
+the agent's id. An agent that was deleted no longer counts when another has the item.
 
 **Telling the coordinator.** Its state note shows the fact beside the item (`Fix login (records: PR #9
 was merged)`), and so does the brief after a context refresh. When a turn that was shown one ends

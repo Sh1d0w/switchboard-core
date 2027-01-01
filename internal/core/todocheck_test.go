@@ -422,6 +422,64 @@ func TestTodoReopenedNotTicked(t *testing.T) {
 	}
 }
 
+// An agent that's gone doesn't hold the tick of the one that took its item over.
+func TestTodoTickAfterAgentReplaced(t *testing.T) {
+	for _, first := range []string{"deleted", "dropped"} {
+		d := newTodoTree(t)
+		d.list(d.main.ID, "> Fix login")
+		p := &store.PendingSpawn{ProjectID: d.p.ID, ThreadID: d.main.ID, Role: "agent", Task: "fix the login"}
+		old := &store.Thread{ProjectID: d.p.ID, ParentID: d.main.ID, Kind: "sub", Status: "error"}
+		if _, err := d.e.st.AddPendingSpawn(p, 10); err != nil {
+			t.Fatal(err)
+		}
+		if err := d.e.st.CreateThread(old); err != nil {
+			t.Fatal(err)
+		}
+		id, want := old.ID, "outdated: Its agent was deleted"
+		if first == "dropped" {
+			id, want = p.ID, "outdated: No agent is working on this"
+		}
+		d.e.linkTodo(d.main, "Fix login", id)
+		_, _ = d.e.st.DeleteThreads([]string{old.ID})
+		_ = d.e.DropPendingSpawn(p.ID, "later")
+		if got := d.checks(d.main.ID); got[0] != want {
+			t.Errorf("%s, alone: %q", first, got)
+		}
+		d.status(d.helper.ID, "running")
+		d.e.linkTodo(d.main, "Fix login", d.helper.ID)
+		if got := d.checks(d.main.ID); got[0] != "" {
+			t.Errorf("%s, another at work: %q", first, got)
+		}
+		d.status(d.helper.ID, "idle")
+		d.pr(d.helper.ID, "app", 9, "merged")
+		if _, err := d.e.MarkDone(context.Background(), d.helper.ID, "merged", false); err != nil {
+			t.Fatal(err)
+		}
+		if it := d.e.todosOf(d.main); it[0].Status != "completed" {
+			t.Errorf("%s: not ticked", first)
+		}
+	}
+}
+
+// A completed item whose agent ended without a request has nothing left to settle.
+func TestTodoLinkEndsWithoutRequest(t *testing.T) {
+	d := newTodoTree(t)
+	d.list(d.main.ID, "> Research")
+	d.link("Research")
+	links := func() int { ls, _ := d.e.st.TodoLinks(d.main.ID); return len(ls) }
+	if _, err := d.e.MarkDone(context.Background(), d.helper.ID, "user", false); err != nil {
+		t.Fatal(err)
+	}
+	if it := d.e.todosOf(d.main); it[0].Status != "in_progress" || links() != 1 {
+		t.Fatalf("open: %+v, %d links", it, links())
+	}
+	_ = d.e.st.SetTodos(d.main.ID, []byte(`[{"content":"Research","status":"completed"}]`))
+	d.e.sweepTodos()
+	if links() != 0 {
+		t.Error("link kept")
+	}
+}
+
 // Settled by a merge further down too, with nothing open on the list.
 func TestTodoReopenedAfterNestedMerge(t *testing.T) {
 	for _, how := range []string{"merge", "sweep"} {
@@ -617,7 +675,7 @@ func TestTodoPullsIn(t *testing.T) {
 		"See https://github.com/me/app/pull/9": 1, "issue-tracker#7": 1, "Close issue #12 with PR #9": 1,
 		"Review #9 and #12 PRs": 1, "Land #9 (PR)": 1, "Fix #9 in PR #12": 0, "Close #9 and #8 (issues)": 0,
 		"issue #9": 0, "#9 first": 0, "web#9": 0, "https://github.com/me/app/issues/9": 0,
-		"Close issues #8 and #9 after PR #12": 0, "PR #99": 0,
+		"Close issues #8 and #9 after PR #12": 0, "PR #99": 0, "Ask Mrs Smith about #9": 0,
 	} {
 		if prs, _ := r.pullsIn(text); len(prs) != want {
 			t.Errorf("%q: %d requests, want %d", text, len(prs), want)

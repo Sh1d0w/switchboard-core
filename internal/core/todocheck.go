@@ -199,7 +199,7 @@ func lowerFirst(s string) string { return strings.ToLower(s[:1]) + s[1:] }
 var (
 	todoAgentRef = lazyRegexp(`\bt[0-9a-f]{10}\b`)
 	todoPullRef  = lazyRegexp(`(?:/pull/|/merge_requests/|!|([\w.-]*)\s*#)(\d+)\b`)
-	todoPullWord = lazyRegexp(`(?i)\b(?:prs?|mrs?|(?:pull|merge) requests?|(issues?))\b`)
+	todoPullWord = lazyRegexp(`(?i)\b(?:prs?|(?-i:MRs?)|(?:pull|merge) requests?|(issues?))\b`)
 	todoNumber   = lazyRegexp(`^\s*[#!]?\d`) // (the word belongs to this one)
 )
 
@@ -695,15 +695,46 @@ func (e *Engine) linkTodo(t *store.Thread, content, agent string) string {
 		return ""
 	}
 	content = capTodos([]todoItem{{Content: content}})[0].Content
+	l := e.lock("todos:" + t.ID)
+	l.Lock()
+	defer l.Unlock()
 	if err := e.st.LinkTodo(t.ID, content, agent); err != nil {
 		log.Printf("chat %s: link todo: %v", t.ID, err)
 		return " Its todo item couldn't be linked: put its id in the item."
 	}
+	_, _ = e.todoLinks(t.ID) // (one it replaces goes)
 	key := store.TodoKey(content)
 	if slices.ContainsFunc(e.todosOf(t), func(it todoItem) bool { return store.TodoKey(it.Content) == key }) {
 		return ""
 	}
 	return fmt.Sprintf(" Your todo list may not have the item %q: unless you just wrote it, add it in exactly these words, or the link has nothing to tick.", clip(content, 120))
+}
+
+// todoLinks are a chat's links, without those to an agent that's gone (deleted, or a pending
+// spawn dropped) when another has its item: those are removed. (Under the list's lock.)
+func (e *Engine) todoLinks(id string) ([]store.TodoLink, error) {
+	links, err := e.st.TodoLinks(id)
+	if err != nil {
+		return nil, err
+	}
+	gone, held := make([]bool, len(links)), map[string]bool{}
+	for i, l := range links {
+		if strings.HasPrefix(l.Agent, "ps_") {
+			_, err = e.st.PendingSpawn(l.Agent)
+		} else {
+			_, err = e.st.Thread(l.Agent)
+		}
+		gone[i] = errors.Is(err, store.ErrNotFound)
+		held[l.Item] = held[l.Item] || !gone[i]
+	}
+	var out []store.TodoLink
+	for i, l := range links {
+		if gone[i] && held[l.Item] && e.st.UnlinkTodoAgent(id, l.Item, l.Agent) == nil {
+			continue
+		}
+		out = append(out, l)
+	}
+	return out, nil
 }
 
 // tickAbove looks at the lists of every chat above one whose request merged: an agent's own
@@ -721,33 +752,42 @@ func (e *Engine) tickAbove(t *store.Thread) {
 
 // tickMerged completes the items whose agents are all done with every request of theirs merged.
 func (e *Engine) tickMerged(id string) {
-	links, err := e.st.TodoLinks(id)
-	if err != nil || !slices.ContainsFunc(links, func(l store.TodoLink) bool { return l.Ticked == 0 }) {
-		return
-	}
-	landed, owed := map[string]bool{}, map[string]bool{}
-	for _, l := range links {
-		before, seen := landed[l.Item]
-		landed[l.Item] = (before || !seen) && e.agentLanded(l.Agent)
-		owed[l.Item] = owed[l.Item] || l.Ticked == 0
-	}
 	l := e.lock("todos:" + id)
 	l.Lock()
 	defer l.Unlock()
+	links, err := e.todoLinks(id)
+	if err != nil || !slices.ContainsFunc(links, func(l store.TodoLink) bool { return l.Ticked == 0 }) {
+		return
+	}
+	landed, over, owed := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for _, l := range links {
+		if _, seen := owed[l.Item]; !seen {
+			landed[l.Item], over[l.Item] = true, true
+		}
+		lands, ends := e.agentLanded(l.Agent)
+		landed[l.Item] = landed[l.Item] && lands
+		over[l.Item] = over[l.Item] && ends
+		owed[l.Item] = owed[l.Item] || l.Ticked == 0
+	}
 	t, err := e.st.Thread(id)
 	if err != nil {
 		return
 	}
 	items := e.todosOf(t)
 	var ticked []string
+	open := map[string]bool{}
 	for i, it := range items {
+		if it.Status != "pending" && it.Status != "in_progress" {
+			continue
+		}
 		key := store.TodoKey(it.Content)
-		if (it.Status == "pending" || it.Status == "in_progress") && landed[key] && owed[key] {
+		open[key] = true
+		if landed[key] && owed[key] {
 			items[i].Status, ticked = "completed", append(ticked, key)
 		}
 	}
-	for key := range landed { // (settled without a tick: opened again, the item isn't this work)
-		if landed[key] && owed[key] && !slices.Contains(ticked, key) {
+	for key := range over { // (settled without a tick: opened again, the item isn't this work)
+		if over[key] && owed[key] && !open[key] {
 			_ = e.st.UnlinkTodo(id, key)
 		}
 	}
@@ -767,24 +807,40 @@ func (e *Engine) tickMerged(id string) {
 }
 
 // agentLanded: the agent is done, and every request it or its own agents opened is merged.
-func (e *Engine) agentLanded(id string) bool {
+// over: it's done or gone with none open, so nothing more comes.
+func (e *Engine) agentLanded(id string) (landed, over bool) {
 	t, err := e.st.Thread(id)
-	if err != nil || t.DoneBy == "" {
-		return false
+	if err != nil {
+		if strings.HasPrefix(id, "ps_") {
+			_, err = e.st.PendingSpawn(id)
+		}
+		return false, errors.Is(err, store.ErrNotFound)
+	}
+	if t.DoneBy == "" {
+		return false, false
 	}
 	tree, err := e.subtree(t)
 	if err != nil {
-		return false
+		return false, false
 	}
-	merged := false
+	merged, closed := false, false
 	for _, k := range tree {
 		prs, err := e.st.PullRequests("", k.ID)
-		if err != nil || slices.ContainsFunc(prs, func(pr store.PullRequest) bool { return pr.State != "merged" }) {
-			return false
+		if err != nil {
+			return false, false
 		}
-		merged = merged || len(prs) > 0
+		for _, pr := range prs {
+			switch pr.State {
+			case "merged":
+				merged = true
+			case "closed":
+				closed = true
+			default:
+				return false, false
+			}
+		}
 	}
-	return merged
+	return merged && !closed, true
 }
 
 // keepTicks holds a list the chat wrote against the ticks made for it: one from a turn begun

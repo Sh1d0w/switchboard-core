@@ -448,7 +448,6 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			out = fmt.Sprintf("Started agent %s%s on its own branch %s, running %s.%s Its report, and any question it has, arrive as messages that start a new turn for you: once you've told the user, end your turn.",
 				child.ID, roleTag(child.Role), "sb/"+child.ID, e.modelName(child.ModelID), e.handedLine(t, handed, s("task")))
 			if p := e.pendingStarted(t, child, s("task"), s("pending")); p != nil {
-				_ = e.st.MoveTodoLinks(t.ID, p.ID, child.ID)
 				out += fmt.Sprintf(" It takes the place of pending spawn %s%s, which is no longer listed.", p.ID, roleTag(p.Role))
 			}
 		}
