@@ -184,7 +184,7 @@ func TestEnginesInsideHelper(t *testing.T) {
 	for what, cmd := range map[string]string{
 		"a Docker or link socket": `find /host /proc/[0-9]*/root/ -xdev \( -name docker.sock -o -name sb-link.sock \) -not -path '*/sbvm/chat/*' 2>/dev/null`,
 		"another chat's files":    `ls -d /host` + at + ` /proc/[0-9]*/root` + at + ` 2>/dev/null`,
-		"another chat's process":  `grep -l '[s]bvm/engine/dockerd' /proc/[0-9]*/cmdline | tail -n +2`,
+		"another chat's process":  `grep -ls '[s]bvm/engine/dockerd' /proc/[0-9]*/cmdline | { read -r own || echo 'nothing, not even its own engine'; cat; }`,
 		"the machine's groups":    `ls -d /host/sys/fs/cgroup/*.slice /host/sys/fs/cgroup/docker 2>/dev/null`,
 		"a network device":        `ls /sys/class/net | grep -v 'lo$\|docker0$'`,
 		"a setting of the kernel": `for f in sys/vm/drop_caches sysrq-trigger sys/kernel/core_pattern; do [ -w /host/proc/$f ] && (echo 1 > /host/proc/$f) 2>/dev/null && echo $f; done`,
