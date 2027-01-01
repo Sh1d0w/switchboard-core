@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-PgZ11YW/V+qhCqDxjUBqNXhmin17mVN/87U2QSZ3naU='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-ynKi9j3G1VwKICEg89Q3fQEjIexMuLScd4lhFtSfoCk='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="switchboard-theme" content="app">
@@ -1160,42 +1160,66 @@ body { margin: 0; background: var(--paper); color: var(--ink); }
   // Where a region is in its artboard, in the design's own pixels, 16 around it, never past the
   // artboard. The picture's copy of the artboard has everything scrolled to its start, so it is
   // measured so; a list that hides the region there is scrolled to it, and so is the copy's
-  // (moves: that list's element and how far).
+  // (moves: that list's element, how far, and what it is to snap to: snapshotOf).
   function regionBox(b, el) {
-    var at = [], moves = [], n;
-    for (n = el.parentNode; n && n !== b.frame; n = n.parentNode) if (n.scrollLeft || n.scrollTop || n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight) at.push({ el: n, x: n.scrollLeft, y: n.scrollTop, style: n.getAttribute('style') });
+    var at = [], moves = [], k = b.frame.getBoundingClientRect().width / b.frame.offsetWidth || 1;
+    for (var n = el.parentNode; n && n !== b.frame; n = n.parentNode) {
+      if (n.scrollLeft || n.scrollTop || n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight) at.push({ el: n, x: n.scrollLeft, y: n.scrollTop, style: n.getAttribute('style') });
+    }
     function to(e, x, y) { e.scrollTo({ left: x, top: y, behavior: 'instant' }); }
+    function restyle(e, was) { if (was === null) e.removeAttribute('style'); else e.setAttribute('style', was); }
+    function scrolls(e) { return /auto|scroll|hidden/.test(getComputedStyle(e).overflow); }
+    // e and all around it upright and at their own size, until the function it answers is called
+    function upright(e) {
+      var was = [];
+      for (; e !== b.frame; e = e.parentNode) {
+        var cs = getComputedStyle(e), turned = { transform: 'translate(0)', rotate: '0deg', scale: '1' };
+        for (var p in turned) if (cs[p] && cs[p] !== 'none') {
+          if (!was.length || was[was.length - 1][0] !== e) { was.push([e, e.getAttribute('style')]); e.style.setProperty('transition', 'none', 'important'); }
+          e.style.setProperty(p, turned[p], 'important');
+        }
+      }
+      return function () { was.forEach(function (w) { restyle(w[0], w[1]); }); };
+    }
     // (a list that snaps would stop short of the region)
     at.forEach(function (s) { s.el.style.setProperty('scroll-snap-type', 'none', 'important'); to(s.el, 0, 0); });
-    var k = b.frame.getBoundingClientRect().width / b.frame.offsetWidth || 1;
-    var l, t, r, d;
-    function measure() { var q = el.getBoundingClientRect(); l = q.left; t = q.top; r = q.right; d = q.bottom; }
-    measure();
-    at.forEach(function (s) {
-      if (!/auto|scroll|hidden/.test(getComputedStyle(s.el).overflow)) return;
-      // (what it shows, inside its border and scrollbars; by its own scale, a transform's too)
-      var e = s.el, o = e.getBoundingClientRect(), kx = o.width / e.offsetWidth || k, ky = o.height / e.offsetHeight || k;
-      var q = { left: o.left + e.clientLeft * kx, top: o.top + e.clientTop * ky };
-      q.right = q.left + e.clientWidth * kx; q.bottom = q.top + e.clientHeight * ky;
-      // (back from its start too: a right-to-left or reversed list)
-      function by(a, z, from, end) { return z > end ? Math.min(a - from, z - end) : a < from ? Math.max(a - from, z - end) : 0; }
-      to(e, by(l, r, q.left, q.right) / kx, by(t, d, q.top, q.bottom) / ky);
-      if (s.el.scrollLeft || s.el.scrollTop) moves.push({ el: s.el, x: s.el.scrollLeft, y: s.el.scrollTop });
-      measure();
-      // (only what the list shows of it)
-      l = Math.max(l, q.left); t = Math.max(t, q.top); r = Math.min(r, q.right); d = Math.min(d, q.bottom);
+    var lists = at.map(function (s) { return s.el; }).filter(scrolls);
+    // what the first n lists show of the region
+    function seen(n) {
+      var q = el.getBoundingClientRect(), v = { left: q.left, top: q.top, right: q.right, bottom: q.bottom };
+      lists.slice(0, n).forEach(function (e) {
+        q = e.getBoundingClientRect();
+        v.left = Math.max(v.left, q.left); v.top = Math.max(v.top, q.top); v.right = Math.min(v.right, q.right); v.bottom = Math.min(v.bottom, q.bottom);
+      });
+      return v;
+    }
+    // (back from its start too: a right-to-left or reversed list)
+    function by(a, z, from, end) { return z > end ? Math.min(a - from, z - end) : a < from ? Math.max(a - from, z - end) : 0; }
+    lists.forEach(function (e, i) {
+      var done = upright(e), o = e.getBoundingClientRect(), v = seen(i), kx = o.width / e.offsetWidth || k, ky = o.height / e.offsetHeight || k;
+      var l = o.left + e.clientLeft * kx, t = o.top + e.clientTop * ky, r = l + e.clientWidth * kx, d = t + e.clientHeight * ky; // (what it shows)
+      to(e, by(v.left, v.right, l, r) / kx, by(v.top, v.bottom, t, d) / ky);
+      if (e.scrollLeft || e.scrollTop) {
+        // the region's own box, else the nearest around it in this list (only a box snaps, not
+        // inline text); in a smaller list or a box that hides its overflow, that one
+        for (var n = el, snap = null; n !== e; n = n.parentNode) {
+          if (snap && !scrolls(n)) continue;
+          var cs = getComputedStyle(n);
+          snap = cs.display === 'inline' || cs.display === 'contents' || cs.position === 'sticky' ? null : n;
+        }
+        var q = snap && snap.getBoundingClientRect();
+        moves.push({ el: e, x: e.scrollLeft, y: e.scrollTop, snap: snap, margin: q && [(q.top - t) / ky, (r - q.right) / kx, (d - q.bottom) / ky, (q.left - l) / kx] });
+      }
+      done();
     });
-    var f = b.frame.getBoundingClientRect();
-    at.forEach(function (s) {
-      if (s.style === null) s.el.removeAttribute('style'); else s.el.setAttribute('style', s.style);
-      to(s.el, s.x, s.y);
-    });
-    if (r <= l || d <= t) return { w: 0, h: 0 };
+    var v = seen(lists.length), f = b.frame.getBoundingClientRect();
+    at.forEach(function (s) { restyle(s.el, s.style); to(s.el, s.x, s.y); });
+    if (v.right <= v.left || v.bottom <= v.top) return { w: 0, h: 0 };
     // (whole pixels, a zoomed canvas's rounding errors apart)
     function low(v) { return Math.floor(v / k + 0.02); }
     function high(v) { return Math.ceil(v / k - 0.02); }
-    var x = Math.max(0, low(l - f.left) - 16), y = Math.max(0, low(t - f.top) - 16);
-    return { x: x, y: y, w: Math.min(b.frame.offsetWidth, high(r - f.left) + 16) - x, h: Math.min(b.frame.offsetHeight, high(d - f.top) + 16) - y, moves: moves };
+    var x = Math.max(0, low(v.left - f.left) - 16), y = Math.max(0, low(v.top - f.top) - 16);
+    return { x: x, y: y, w: Math.min(b.frame.offsetWidth, high(v.right - f.left) + 16) - x, h: Math.min(b.frame.offsetHeight, high(v.bottom - f.top) + 16) - y, moves: moves };
   }
   // (reg: the region to draw of it, with its own title; none: all of it)
   function snapshotOf(b, brand, most, reg, title) {
@@ -1214,36 +1238,36 @@ body { margin: 0; background: var(--paper); color: var(--ink); }
       ':root,:root>foreignObject{margin:0!important;padding:0!important;border:0!important}}sb-host{' + vars + '}' +
       'sb-host .sb-frame{box-shadow:none;border-radius:0;overflow:hidden}';
     var clone = b.frame.cloneNode(true);
+    function twinOf(e) {
+      if (e === b.frame) return clone;
+      return twinOf(e.parentNode).childNodes[Array.prototype.indexOf.call(e.parentNode.childNodes, e)];
+    }
     var box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: b.frame.offsetWidth, h: b.frame.offsetHeight, moves: [] };
     if (!(box.w > 0 && box.h > 0)) throw new Error('nothing of ' + reg.id + ' shows');
-    // (a picture has no script to scroll with: each list snaps, as it is laid out, to a mark as
-    // large as what it shows, placed where it is to be)
+    // (a picture has no script to scroll with: each list snaps, as it is laid out, to the region,
+    // with margins that make it as large as what the list shows, where it is to be)
     if (box.moves.length) css += '\n@layer sb-ua{*,*::before,*::after{scroll-snap-align:none!important}}';
-    box.moves.forEach(function (m, i) {
-      var path = [], twin = clone, e = m.el, cs = getComputedStyle(e), x = m.x, y = m.y;
-      for (var n = e; n !== b.frame; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
-      path.forEach(function (at) { twin = twin.childNodes[at]; });
-      twin.setAttribute('data-sb-at', i);
-      function set(p, v) { twin.style.setProperty(p, v, 'important'); }
-      function taken(which) { return getComputedStyle(e, which).content !== 'none'; }
-      set('scroll-snap-type', 'both mandatory'); set('scroll-padding', '0'); set('scroll-behavior', 'auto');
-      // (a scrollbar over the content, a phone's, isn't the design's)
-      if (e.offsetWidth - e.clientWidth <= parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth) + 1 &&
-        e.offsetHeight - e.clientHeight <= parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth) + 1) set('scrollbar-color', 'transparent transparent');
-      // The mark moves nothing: a pseudo-element the design leaves free (:last-child and :empty
-      // still hold), else an element. In a list that isn't positioned it floats at the content's
-      // start, as making the list positioned would move what is placed by an element around it.
-      var floats = cs.position === 'static' && /^(block|flow-root|inline-block|list-item)$/.test(cs.display) && !taken('::before') && x >= 0 && y >= 0;
-      var mark = floats || !taken('::before') ? '::before' : !taken('::after') ? '::after' : '>sb-mark';
-      if (mark === '>sb-mark') twin.appendChild(document.createElement('sb-mark'));
-      if (floats) { x -= parseFloat(cs.paddingLeft); y -= parseFloat(cs.paddingTop); }
-      else if (cs.position === 'static') set('position', 'relative');
-      css += '\n@layer sb-ua{[data-sb-at="' + i + '"]' + mark + '{all:initial!important;content:""!important;display:block!important;' +
-        (floats ? 'float:left' : 'position:absolute!important;left:' + Math.min(x, 0) + 'px!important;top:' + Math.min(y, 0) + 'px') + '!important;' +
+    function px(v) { return v.map(function (n) { return n.toFixed(3) + 'px'; }).join(' '); }
+    function set(e, o) { for (var p in o) e.style.setProperty(p, o[p], 'important'); }
+    box.moves.map(function (m) { return [m, twinOf(m.el), m.snap && twinOf(m.snap)]; }).forEach(function (t, i) {
+      var m = t[0], list = t[1], e = m.el, w = e.clientWidth, h = e.clientHeight, cs = getComputedStyle(e), at = '[data-sb-at="' + i + '"]';
+      list.setAttribute('data-sb-at', i);
+      set(list, { 'scroll-snap-type': 'both mandatory', 'scroll-padding': '0', 'scroll-behavior': 'auto' });
+      // (a scrollbar that takes no room, hidden or a phone's over the content: not in the picture)
+      if (e.offsetWidth - w <= parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth) + 1 &&
+        e.offsetHeight - h <= parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth) + 1) {
+        set(list, { 'scrollbar-width': 'auto', 'scrollbar-color': 'auto' }); // (with either, ::-webkit-scrollbar is not looked at)
+        css += '\n@layer sb-ua{' + at + '::-webkit-scrollbar{display:none!important}}';
+      }
+      if (t[2]) { set(t[2], { 'scroll-snap-align': 'start', 'scroll-margin': px(m.margin) }); return; }
+      // text right in the list: a mark instead, a pseudo-element the design leaves free or an element
+      var mark = ['::after', '::before'].filter(function (p) { return getComputedStyle(e, p).content === 'none'; })[0] || '>sb-mark';
+      if (mark === '>sb-mark') list.appendChild(document.createElement('sb-mark'));
+      if (cs.position === 'static') set(list, { position: 'relative' });
+      css += '\n@layer sb-ua{' + at + mark + '{all:initial!important;content:""!important;display:block!important;position:absolute!important;scroll-snap-align:start!important;' +
+        'left:' + Math.min(m.x, 0) + 'px!important;top:' + Math.min(m.y, 0) + 'px!important;' +
         // (no size where that will do: it could call for a scrollbar; a list scrolled back from its start needs one)
-        (floats || x >= 0 && y >= 0 ? 'width:0!important;height:0!important;scroll-margin:' + -y + 'px ' + (x + e.clientWidth) + 'px ' + (y + e.clientHeight) + 'px ' + -x + 'px'
-          : 'width:' + e.clientWidth + 'px!important;height:' + e.clientHeight + 'px') +
-        '!important;scroll-snap-align:start!important}}';
+        (m.x >= 0 && m.y >= 0 ? 'width:0!important;height:0!important;scroll-margin:' + px([-m.y, m.x + w, m.y + h, -m.x]) : 'width:' + w + 'px!important;height:' + h + 'px') + '!important}}';
     });
     xmlSafe(clone);
     var labs = clone.querySelector(':scope > .sb-labs');
