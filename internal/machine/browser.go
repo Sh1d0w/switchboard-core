@@ -54,7 +54,7 @@ func (a *Agent) startBrowsers(ctx context.Context) {
 // browserConfig is this machine's browser manager's: its reports, notes, egress and lazy start.
 func (a *Agent) browserConfig(exe string) chatweb.Config {
 	return chatweb.Config{
-		Dir: filepath.Join(a.DataDir, "browser"), Program: exe, IdleAfter: browserIdleAfter, Build: chatweb.DockerBuild,
+		Dir: filepath.Join(a.DataDir, "browser"), Program: exe, Boxes: a.Boxes, IdleAfter: browserIdleAfter, Build: chatweb.DockerBuild,
 		Egress:  a.browserEgress,
 		Changed: func(chatweb.Status) { a.kickReport() },
 		Gone: func(t string) {

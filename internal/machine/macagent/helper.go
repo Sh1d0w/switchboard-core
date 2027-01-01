@@ -66,7 +66,7 @@ func (a *Agent) ensureHelper(ctx context.Context, program string) error {
 	}
 	args := []string{"run", "-d", "--name", a.container(), "--label", a.label(), "--restart", "unless-stopped", "--init",
 		// (the chats' figures and the engines' peers are read from the VM's processes and groups)
-		"--pid", "host", "--cgroupns", "host",
+		"--pid", "host", "--cgroupns", "host", "--oom-score-adj", "-500",
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"-v", "/var/run/docker.sock:/var/run/docker.sock"}
 	run := []string{image, "machine", "helper", "-link", linkSocket, "-image", image, "-label", a.label()}

@@ -1,6 +1,9 @@
 package chatweb
 
 import (
+	"context"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -27,12 +30,52 @@ func TestPlanFor(t *testing.T) {
 		{"non-root, a 257 with AppArmor's rule", hostFacts{systemd: 258, restricted: true, profile: true}, plan{mode: modeChain, apparmor: true}, "", ""},
 		{"non-root, Ubuntu without it", hostFacts{systemd: 255, restricted: true}, plan{}, "an administrator loads it once", FixAppArmor},
 		{"no user namespaces", hostFacts{root: true, systemd: 257, noUserns: "this machine doesn't let users make them"}, plan{}, "needs user namespaces", ""},
+		{"in containers", hostFacts{root: true, boxes: true}, plan{mode: modeChain}, "", ""},
+		{"in containers, no user namespaces", hostFacts{root: true, boxes: true, noUserns: "its kernel doesn't"}, plan{}, "needs user namespaces", ""},
 		{"no systemd version", hostFacts{root: true}, plan{}, "systemd", ""},
 	} {
 		p, why, fix := planFor(c.h)
 		if p != c.want || !strings.Contains(why, c.err) || (c.err == "") != (why == "") || fix != c.fix {
 			t.Errorf("%s: %+v %q %q, want %+v %q %q", c.name, p, why, fix, c.want, c.err, c.fix)
 		}
+	}
+}
+
+// A browser's container: the chats' user, no capability, no network, its own chat's folder and the
+// shared root, and the same name at each start.
+func TestBoxUnits(t *testing.T) {
+	var ran []string
+	boxes := &sidecar.Boxes{Image: "helper", Label: "l=1", Docker: func(_ context.Context, args ...string) (string, error) {
+		ran = args
+		return "", nil
+	}}
+	dir := t.TempDir()
+	m, err := New(Config{Dir: dir, User: "sb-chat", Group: "sb-chat", Boxes: boxes, Facts: func() hostFacts { return hostFacts{} }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	us, err := m.unitFor("c1", LaunchSpec{}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.units.Start(context.Background(), m.UnitName("c1"), us); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.Join(ran, " ")
+	chat, spec := filepath.Join(dir, "chats", "c1"), m.specPath(m.UnitName("c1"))
+	for _, want := range []string{"--network none", "--read-only", "--cap-drop ALL", "--security-opt no-new-privileges", "--user sb-chat:sb-chat",
+		"--hostname browser", "--memory 2147483648 --memory-swap 2147483648", "-v " + chat + ":" + chat + " ",
+		"-v " + chat + "/net:" + chat + "/net:ro", "-v " + m.rootDir() + ":" + m.rootDir() + ":ro",
+		"--entrypoint " + sidecar.BoxProgram + " helper browser launch " + spec} {
+		if !strings.Contains(line, want) {
+			t.Errorf("no %q in: %s", want, line)
+		}
+	}
+	if strings.Contains(line, "--cap-add") || strings.Count(line, " -v ") != 4 {
+		t.Errorf("more than it needs: %s", line)
+	}
+	if fi, err := os.Stat(spec); err != nil || fi.Mode().Perm() != 0o644 {
+		t.Errorf("the spec the container's user reads: %v", err)
 	}
 }
 

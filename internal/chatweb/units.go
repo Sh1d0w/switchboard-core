@@ -29,7 +29,7 @@ const (
 	// modeChain: a user unit with the limits only; the launcher makes its own user, network,
 	// mount and pid namespaces, pivots into the root, and starts Chrome as a plain uid one
 	// user namespace further in (spike S1 case 2 B: nr-chain.sh; on Ubuntu 24.04 only under
-	// the AppArmor profile, case 3).
+	// the AppArmor profile, case 3). In a container (boxUnits) the same way.
 	modeChain
 )
 
@@ -48,7 +48,8 @@ func (m mode) String() string {
 // hostFacts is what decides how browsers run here.
 type hostFacts struct {
 	root    bool
-	systemd int // the version (0: unknown)
+	boxes   bool // browsers run in containers (Config.Boxes)
+	systemd int  // the version (0: unknown)
 	// noUserns says why unprivileged user namespaces are off ("": they're on)
 	noUserns string
 	// restricted: AppArmor keeps user namespaces from programs without a profile
@@ -73,7 +74,7 @@ func planFor(h hostFacts) (plan, string, string) {
 	if h.noUserns != "" {
 		return plan{}, "Chrome's sandbox needs user namespaces, and " + h.noUserns, ""
 	}
-	if h.systemd <= 0 {
+	if h.systemd <= 0 && !h.boxes {
 		return plan{}, "its systemd's version couldn't be read", ""
 	}
 	if h.restricted && !h.profile {
@@ -84,6 +85,8 @@ func planFor(h hostFacts) (plan, string, string) {
 	}
 	p := plan{apparmor: h.profile}
 	switch {
+	case h.boxes:
+		p.mode = modeChain
 	case h.root:
 		p.mode = modeSystem
 	case h.systemd >= 257 && !h.restricted:
@@ -133,6 +136,17 @@ var unitEnv = []string{"HOME=/tmp", "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "TZ=UT
 func webUnits(p plan) sidecar.Systemd {
 	return sidecar.Systemd{User: p.mode != modeSystem, Prefix: unitPrefix, Env: true,
 		Args: func(name string, s sidecar.UnitSpec) []string { return unitArgs(p, name, s) }}
+}
+
+// boxUnits is Units in containers (sidecar.Boxes), as the chats' user: the launcher builds the walls
+// inside, as in the chain, with Docker's system call filter around them, which the chain's user unit
+// hasn't.
+func boxUnits(b sidecar.Boxes) sidecar.Boxes {
+	return b.For(unitPrefix, func(s sidecar.UnitSpec) []string {
+		// (Chrome's lock on a profile names the computer: with a name of each container's own, a
+		// profile left locked would stay so)
+		return []string{"--hostname", "browser", "--user", s.User + ":" + s.Group, "--security-opt", "no-new-privileges", "--pids-limit", strconv.Itoa(unitTasks)}
+	})
 }
 
 // unitArgs are systemd-run's arguments for a browser's unit.

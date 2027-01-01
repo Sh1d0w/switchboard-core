@@ -16,6 +16,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // TestE2E runs real browsers on this machine: the real launcher (`swbctl browser launch`),
@@ -32,6 +34,8 @@ import (
 // skipped without it); SB_BROWSER_E2E_SOAK the soak's seconds (default 60; 0 skips it).
 // SB_BROWSER_E2E_SKIP lists phases to leave out (policy,proc,loop,soak).
 // SB_BROWSER_E2E_APPARMOR=1 installs the AppArmor profile first (as root, as Set up does);
+// SB_BROWSER_E2E_BOXES is the image browsers run in where this test runs in a container in a Mac's
+// helper's place (testdata/e2e/boxes.sh does it all), labelled sb-browser-e2e.
 // SB_BROWSER_E2E_EXPECT=none expects a host where browsers can't run: its reason, and no start.
 //
 // What it checks: every managed policy applied, OK or Deprecated; the start gate passes for real (Chrome's sandbox as chrome://sandbox says,
@@ -88,6 +92,15 @@ func TestE2E(t *testing.T) {
 		},
 		LazyStart: func(context.Context, string) (StartOpts, error) { return StartOpts{}, nil },
 		Note:      func(th, s string) { logf("note %s: %s", th, s) }}
+	if image := os.Getenv("SB_BROWSER_E2E_BOXES"); image != "" {
+		cfg.Boxes = &sidecar.Boxes{Image: image, Label: "sb-browser-e2e", Docker: func(ctx context.Context, args ...string) (string, error) {
+			out, err := exec.CommandContext(ctx, "docker", args...).CombinedOutput()
+			if err != nil {
+				return "", fmt.Errorf("docker %s: %v: %s", args[0], err, out)
+			}
+			return strings.TrimSpace(string(out)), nil
+		}}
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if os.Getenv("SB_BROWSER_E2E_APPARMOR") == "1" { // (as Set up does, on a host that needs it)
@@ -360,6 +373,7 @@ func TestE2E(t *testing.T) {
 		}
 		recs, err := seccompRecords(since)
 		switch {
+		case cfg.Boxes != nil: // (Docker's filter refuses a call, it kills nothing: the tabs lived, above)
 		case err != nil:
 			t.Errorf("the kernel's audit records couldn't be read (%v): the soak proves nothing about seccomp", err)
 		case len(recs) > 0:

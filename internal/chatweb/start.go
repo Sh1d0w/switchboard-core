@@ -391,10 +391,16 @@ func (m *Manager) unitFor(t string, spec LaunchSpec, memCap int64) (UnitSpec, er
 		// the root it builds)
 		spec.Root, spec.Chat, spec.UID = m.rootDir(), chat, chainUID
 		b, _ := json.Marshal(spec)
-		if err := writeFileAtomic(specPath, b, 0o600); err != nil {
+		mode, program := os.FileMode(0o600), m.cfg.Program
+		if m.cfg.Boxes != nil { // (the same paths in the container, whose user isn't this process's)
+			mode, program = 0o644, sidecar.BoxProgram
+			us.Binds = [][2]string{{chat, chat}}
+			us.ROBinds = [][2]string{{spec.Root, spec.Root}, {filepath.Join(chat, "net"), filepath.Join(chat, "net")}, {specPath, specPath}}
+		}
+		if err := writeFileAtomic(specPath, b, mode); err != nil {
 			return us, err
 		}
-		us.Argv = []string{m.cfg.Program, "browser", "launch", specPath}
+		us.Argv = []string{program, "browser", "launch", specPath}
 		return us, nil
 	}
 	b, _ := json.Marshal(spec)
