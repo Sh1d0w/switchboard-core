@@ -316,7 +316,8 @@ sudo ~/.local/bin/swbctl machine setup --limits --memory 24G   # or your own: 24
 Setting the machine up again keeps your own ceiling; `--memory auto` goes back to the table's.
 
 Before raising it: each chat's container still has at most 8 GB (its Docker VM and Android device have limits of their
-own), so a higher ceiling only lets more of them be heavy at once, and it comes out of what the server, the machine agent, Docker and the system have. Leave them at least a tenth of the memory:
+own), so a higher ceiling only lets more of them be heavy at once, and it comes out of what the server, the
+machine agent, Docker and the system have. Leave them at least a tenth of the memory:
 `28G` is the most for a computer sold with 32 GB, which has about 31 GB to use (the table's ceiling is 27.2 GB there).
 The command refuses only what leaves less than 1 GB, which is too little to rely on. When a machine is short of memory,
 run fewer heavy chats at once or add another machine rather than raise the ceiling. (A lower capacity helps only

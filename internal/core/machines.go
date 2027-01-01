@@ -645,7 +645,7 @@ type MachineView struct {
 	store.Machine
 	Online  bool `json:"online"`
 	Running int  `json:"running"` // chats live there that count against capacity (machineLoad)
-	// Orchestrators are the projects' main chats live there, which don't
+	// Orchestrators are the projects' main chats live there, which take none of it
 	Orchestrators int  `json:"orchestrators"`
 	Removing      bool `json:"removing"` // drained, then removed once its chats are done
 	// Disk is the disk its images and chats go on, from a recent reading (absent until one)
@@ -863,7 +863,7 @@ func (e *Engine) machineLoad(id string) (chats, orchestrators int) {
 		t, err := e.st.Thread(tid)
 		switch {
 		case err != nil || over(t.Status) && len(e.hostedConsults(tid)) == 0:
-		case leanChat(t):
+		case e.leanNow(t): // (one from before still has its checkout: a chat like any other)
 			orchestrators++
 		default:
 			chats++

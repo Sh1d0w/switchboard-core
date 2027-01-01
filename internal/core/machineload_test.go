@@ -258,6 +258,19 @@ func TestOrchestratorsTakeNoCapacity(t *testing.T) {
 	if ms[i].Running != 1 || ms[i].Orchestrators != 5 {
 		t.Errorf("the apps are told %d chats and %d orchestrators, want 1 and 5", ms[i].Running, ms[i].Orchestrators)
 	}
+	// one from before, still with its checkout, is a chat like any other until it starts lean
+	old, _ := loadChat(t, f.e, p.ID, ids["a"], "orchestrator", "idle", 0)
+	if err := f.e.st.SetThreadField(old.ID, "branch", "sb/"+old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if chats, leads := f.e.machineLoad(ids["a"]); chats != 2 || leads != 5 {
+		t.Errorf("with one from before: %d chats and %d orchestrators, want 2 and 5", chats, leads)
+	}
+	// an agent asking how busy its machine is hears of them all
+	worker.MachineID = ids["a"]
+	if out, err := f.e.machineStatus(context.Background(), nil, worker); err != nil || !strings.Contains(out, "Running here: 7 chats, yours included") {
+		t.Errorf("machine_status: %q %v", out, err)
+	}
 }
 
 // The only machine, over its workers' capacity: both are placed there, and only the worker reserves.
