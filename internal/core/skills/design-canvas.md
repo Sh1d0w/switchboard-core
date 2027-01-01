@@ -139,8 +139,8 @@ also the `<head>` lines).
    apply together:`, then for each a line `- v3, A3 "Hero buttons":` and its text, indented.
    `artboard B "Product"` is the whole artboard. **Apply a batch in one `artifact_update`**, never a
    version per comment. Comments on an older version than the newest: read that too
-   (`version`), it's what the user saw. Plain chat ("A's header is too tall") is feedback
-   too. A canvas another chat made is yours too, from
+   (`version`), it's what the user saw. Answer each in a line. Plain chat is
+   feedback too. A canvas another chat made is yours too, from
    `switchboard_artifact_read` (no folder).
 2. Revise the artboard's file in your source folder: keep the ids stable, apply the notes region
    by region, run `switchboard_design_kit` again on the folder (it rebuilds the CSS for the
