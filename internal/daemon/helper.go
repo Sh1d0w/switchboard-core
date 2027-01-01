@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
 	"os/signal"
 	"strings"
@@ -67,4 +68,17 @@ func MachineLink(args []string) error {
 		return usageErr("swbctl machine link <socket>")
 	}
 	return link.Pipe(args[0], os.Stdin, os.Stdout)
+}
+
+// MachineClear is `swbctl machine clear <data>`, in the helper's container: the chats' containers
+// and images gone, before the computer removes the helper and its volumes.
+func MachineClear(args []string) error {
+	if len(args) != 1 {
+		return usageErr("swbctl machine clear <data directory>")
+	}
+	done, err := machine.RemoveWork(context.Background(), args[0])
+	for _, d := range done {
+		fmt.Fprintln(Stdout, d)
+	}
+	return err
 }

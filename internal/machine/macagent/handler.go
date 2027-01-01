@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"path"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
@@ -47,7 +48,10 @@ func (a *Agent) handler() (http.Handler, error) {
 	mux.HandleFunc("POST "+link.PathReload, func(w http.ResponseWriter, r *http.Request) {
 		answer(w, link.Reloaded{Another: a.Up.Reload(r.Context())})
 	})
-	mux.HandleFunc("POST "+link.PathAccepted, func(_ http.ResponseWriter, r *http.Request) { a.Up.Accepted(r.Context()) })
+	mux.HandleFunc("POST "+link.PathAccepted, func(w http.ResponseWriter, r *http.Request) {
+		a.Up.Accepted(r.Context())
+		failed(w, os.WriteFile(onlinePath(a.DataDir), nil, 0o600))
+	})
 	mux.HandleFunc("POST "+link.PathRotate, func(w http.ResponseWriter, r *http.Request) {
 		var in link.Rotate
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4<<10)).Decode(&in); err != nil {

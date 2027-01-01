@@ -18,7 +18,7 @@ while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift ;; http*) url="$1" ;; es
 [ "${url%/*}" = https://github.com/Sh1d0w/switchboard-core/releases/download/v1.2.3 ] || exit 22
 cp "$T/release/${url##*/}" "$out"
 SH
-printf '#!/bin/sh\ncase "$1" in -s) echo Linux ;; -m) echo "$CPU" ;; esac\n' >"$T/bin/uname"
+printf '#!/bin/sh\ncase "$1" in -s) echo "${SYS:-Linux}" ;; -m) echo "$CPU" ;; esac\n' >"$T/bin/uname"
 chmod 755 "$T"/bin/*
 cat >"$T/release/swbctl-linux-arm64" <<'SH'
 #!/bin/sh
@@ -26,19 +26,20 @@ echo "$*" >>"$T/ran.log"
 case "$1" in
   release)
     [ ! -f "$T/bad-signature" ] || exit 1
-    d="$XDG_CACHE_HOME/switchboard/releases/1.2.3/linux-arm64"
+    d="$XDG_CACHE_HOME/switchboard/releases/1.2.3/${0##*/swbctl-}"
     mkdir -p "$d" && cp "$0" "$d/swbctl" ;;
-  setup) cat >"$T/stdin"; env >"$T/env"; exit "${SETUP_EXIT:-0}" ;;
+  setup|machine) cat >"$T/stdin"; env >"$T/env"; exit "${SETUP_EXIT:-0}" ;;
 esac
 SH
 cp "$T/release/swbctl-linux-arm64" "$T/release/swbctl-linux-amd64"
 echo '# amd64' >>"$T/release/swbctl-linux-amd64"
+cp "$T/release/swbctl-linux-arm64" "$T/release/swbctl-darwin-arm64"
 : >"$T/release/manifest.json.sig"
 manifest() { # (indented, as release.yml's jq writes it)
   printf '{\n  "version": "1.2.3",\n  "assets": {\n'
-  for a in amd64 arm64; do
-    f="$T/release/swbctl-linux-$a"
-    printf '    "swbctl-linux-%s": {\n      "sha256": "%s",\n      "size": %s\n    }%s\n' "$a" "$(sha256sum "$f" | cut -d' ' -f1)" "$(wc -c <"$f" | tr -d ' ')" "$([ $a = arm64 ] || echo ,)"
+  for a in linux-amd64 darwin-arm64 linux-arm64; do
+    f="$T/release/swbctl-$a"
+    printf '    "swbctl-%s": {\n      "sha256": "%s",\n      "size": %s\n    }%s\n' "$a" "$(sha256sum "$f" | cut -d' ' -f1)" "$(wc -c <"$f" | tr -d ' ')" "$([ $a = linux-arm64 ] || echo ,)"
   done
   printf '  }\n}\n'
 }
@@ -47,7 +48,7 @@ run() { # CPU args…
   cpu="$1"; shift
   rm -f "$T/ran.log" "$T/stdin" "$T/env"
   rc=0
-  setsid -w env T="$T" CPU="$cpu" HOME="$T/home" PATH="$T/bin:$PATH" SB_TOKEN="${TOKEN-sbm_x}" SETUP_EXIT="${SETUP_EXIT:-0}" \
+  setsid -w env T="$T" CPU="$cpu" SYS="${SYS:-}" HOME="$T/home" PATH="$T/bin:$PATH" SB_TOKEN="${TOKEN-sbm_x}" SETUP_EXIT="${SETUP_EXIT:-0}" \
     sh -s -- "$@" <"$T/add-machine.sh" >"$T/out" 2>&1 || rc=$?
 }
 SETUP='setup machine --here --server https://box.ts.net'
@@ -70,6 +71,15 @@ run aarch64 1.2.3 --network=tailscale https://sb.example.com
 
 run aarch64 1.2.3 --foo https://box.ts.net
 [ "$rc" = 1 ] && grep -q 'unknown option: --foo' "$T/out" || fail "an unknown option: exit $rc"
+
+SYS=Darwin run arm64 1.2.3 --plain-ok http://10.8.0.1:7777
+case "$(tail -1 "$T/ran.log")" in
+  "machine install --server http://10.8.0.1:7777 --plain-ok --token-stdin --update-sig "*/switchboard/releases/1.2.3/swbctl.sig) ;;
+  *) fail "on a Mac, ran: $(cat "$T/ran.log" "$T/out")" ;;
+esac
+[ "$(cat "$T/stdin")" = sbm_x ] || fail "on a Mac, the token isn't on stdin"
+SYS=Darwin run x86_64 1.2.3 https://box.ts.net
+[ "$rc" = 1 ] && [ ! -f "$T/ran.log" ] || fail "a Mac with an Intel CPU: exit $rc"
 
 SETUP_EXIT=7 run aarch64 1.2.3 https://box.ts.net
 [ "$rc" = 7 ] || fail "the setup's own exit code: $rc"

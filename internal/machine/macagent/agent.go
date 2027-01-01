@@ -12,6 +12,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
@@ -21,6 +22,12 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/machine/upstream"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
 )
+
+// Name is what an install's things in Docker are named by.
+const Name = "switchboard"
+
+// onlinePath is there once the control plane took this machine since the install.
+func onlinePath(dataDir string) string { return filepath.Join(dataDir, "online") }
 
 // Agent is the Mac's agent.
 type Agent struct {

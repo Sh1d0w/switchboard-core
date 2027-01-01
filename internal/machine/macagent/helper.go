@@ -151,6 +151,24 @@ func (a *Agent) removeOldImages(ctx context.Context, keep string) {
 	}
 }
 
+// clearHelper has the helper remove the chats' containers and images. (Its agent is idle: nothing
+// links to it.)
+func (a *Agent) clearHelper(ctx context.Context) error {
+	is, err := a.docker(ctx, "ps", "-aq", "--filter", "name=^/"+a.container()+"$")
+	if err != nil || is == "" {
+		return err
+	}
+	at, err := a.docker(ctx, "volume", "inspect", "--format", "{{.Mountpoint}}", a.Name+"-data")
+	if err != nil {
+		return err
+	}
+	if _, err := a.docker(ctx, "start", a.container()); err != nil {
+		return err
+	}
+	_, err = a.docker(ctx, "exec", a.container(), "swbctl", "machine", "clear", at)
+	return err
+}
+
 // RemoveHelper removes the helper, every container it made for its chats, its volumes and its
 // images.
 func (a *Agent) RemoveHelper(ctx context.Context) error {

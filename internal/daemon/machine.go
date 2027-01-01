@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -20,6 +21,9 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/machine/upstream"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
+
+// onMac: this computer runs its chats in a Docker app's VM (mac.go).
+const onMac = runtime.GOOS == "darwin"
 
 // machineFlags are `swbctl machine serve|uninstall`'s -data and -run.
 func machineFlags(name string) (*flag.FlagSet, *string, *string) {
@@ -77,6 +81,9 @@ func MachineServe(args []string) error {
 	if err != nil {
 		return err
 	}
+	if onMac {
+		return macServe(ctx, up)
+	}
 	a := &machine.Agent{Up: up, DataDir: *data, RunDir: *run}
 	go hostlimit.Here().Keep(ctx) // the chats' slice's memory ceiling, and this process out of the OOM killer's way
 	err = a.Run(ctx)
@@ -117,6 +124,9 @@ func MachineUninstall(args []string) error {
 	}
 	if fs.NArg() > 0 {
 		return usageErr("swbctl machine uninstall takes -data and -run only, not %q", fs.Arg(0))
+	}
+	if onMac {
+		return macUninstall()
 	}
 	// (run with sudo for an install that ran as another user: that user's manager runs it)
 	owner, _ := machine.InstallOwner(*data)

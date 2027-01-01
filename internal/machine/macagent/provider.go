@@ -22,25 +22,28 @@ type Provider interface {
 // DockerDesktop is Docker Desktop, by its own context: another Docker may be the CLI's default.
 type DockerDesktop struct{}
 
-// desktopCLI is where Docker Desktop keeps its docker command (a LaunchAgent's PATH has no link to
-// it).
-const desktopCLI = "/Applications/Docker.app/Contents/Resources/bin/docker"
+// desktopBin is where Docker Desktop keeps its docker command and the credential helpers that
+// command runs: a LaunchAgent's PATH has no links to them.
+const desktopBin = "/Applications/Docker.app/Contents/Resources/bin"
 
 func (DockerDesktop) Name() string { return "docker-desktop" }
 
-func (DockerDesktop) cli() string {
-	if _, err := os.Stat(desktopCLI); err == nil {
-		return desktopCLI
+func (DockerDesktop) cli(ctx context.Context, args ...string) *exec.Cmd {
+	cli := desktopBin + "/docker"
+	if _, err := os.Stat(cli); err != nil {
+		cli = "docker"
 	}
-	return "docker"
+	cmd := exec.CommandContext(ctx, cli, args...)
+	cmd.Env = append(os.Environ(), "PATH="+desktopBin+":/usr/local/bin:"+os.Getenv("PATH"))
+	return cmd
 }
 
 func (d DockerDesktop) Command(ctx context.Context, args ...string) *exec.Cmd {
-	return exec.CommandContext(ctx, d.cli(), append([]string{"--context", "desktop-linux"}, args...)...)
+	return d.cli(ctx, append([]string{"--context", "desktop-linux"}, args...)...)
 }
 
 func (d DockerDesktop) Start(ctx context.Context) error {
-	out, err := exec.CommandContext(ctx, d.cli(), "desktop", "start", "--detach").CombinedOutput()
+	out, err := d.cli(ctx, "desktop", "start", "--detach").CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("docker desktop start: %v: %s", err, strings.TrimSpace(string(out)))
 	}
