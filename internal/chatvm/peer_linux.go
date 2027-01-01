@@ -4,17 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"os"
-	"strconv"
-	"strings"
 
 	"golang.org/x/sys/unix"
-
-	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 )
 
-// enginePeerCheck: the peer is uid's, in the unit's control group (tests: their own).
-var enginePeerCheck = func(c net.Conn, uid int, unit string) error {
+// enginePeerCheck: the peer is uid's, and a process of the unit (tests: their own).
+var enginePeerCheck = func(c net.Conn, uid int, inUnit func(pid int) bool) error {
 	uc, ok := c.(*net.UnixConn)
 	if !ok {
 		return errors.New("not a unix socket")
@@ -34,27 +29,8 @@ var enginePeerCheck = func(c net.Conn, uid int, unit string) error {
 	if int(cred.Uid) != uid {
 		return fmt.Errorf("the engine's socket answers as uid %d, not the chat's", cred.Uid)
 	}
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(int(cred.Pid)) + "/cgroup")
-	if err != nil || !inUnit(string(b), unit) {
+	if !inUnit(int(cred.Pid)) {
 		return errors.New("the engine's socket answers from outside the chat's unit")
 	}
 	return nil
-}
-
-// inUnit: a process whose /proc/<pid>/cgroup reads so runs in the unit (a system unit: its
-// control group is the chats' slice's, or system.slice's when an older build started it). The path starts with the unit's group: an engine names
-// the groups below its own, and one named as another chat's unit there isn't that unit.
-func inUnit(procCgroup, unit string) bool {
-	for _, l := range strings.Split(procCgroup, "\n") {
-		if p, ok := strings.CutPrefix(l, "0::"); ok {
-			for _, slice := range []string{hostlimit.Slice, "system.slice"} {
-				own := "/" + slice + "/" + unit + ".service"
-				if p == own || strings.HasPrefix(p, own+"/") {
-					return true
-				}
-			}
-			return false
-		}
-	}
-	return false
 }

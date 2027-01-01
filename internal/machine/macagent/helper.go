@@ -69,7 +69,7 @@ func (a *Agent) ensureHelper(ctx context.Context, program string) error {
 		"--pid", "host", "--cgroupns", "host",
 		"--log-opt", "max-size=10m", "--log-opt", "max-file=3",
 		"-v", "/var/run/docker.sock:/var/run/docker.sock"}
-	run := []string{image, "machine", "helper", "-link", linkSocket, "-image", image}
+	run := []string{image, "machine", "helper", "-link", linkSocket, "-image", image, "-label", a.label()}
 	for _, v := range volumes {
 		name := a.Name + "-" + v.suffix
 		if _, err := a.docker(ctx, append(append([]string{"volume", "create", "--label", a.label()}, v.opts...), name)...); err != nil {

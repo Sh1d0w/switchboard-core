@@ -130,6 +130,11 @@ func (f *VMs) List(ctx context.Context) ([]string, error) {
 	return out, nil
 }
 
+// (a fake guest answers on no socket of its own, and has no control group)
+func (f *VMs) Cgroup(context.Context, string) string { return "" }
+
+func (f *VMs) Holds(context.Context, int, string) bool { return false }
+
 // Crash ends a unit as if its VM died.
 func (f *VMs) Crash(name string) { _ = f.Stop(context.Background(), name) }
 

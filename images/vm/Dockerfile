@@ -73,9 +73,12 @@ COPY --from=sbvm-engine-pack /pack/guest.tar /guest.tar
 
 FROM ${DEBIAN} AS sbvm-helper
 SHELL ["/usr/bin/env", "SBVM_IMAGE=1", "/bin/sh", "-c"]
-# (the chats' user has the same ids in every build: the volumes outlive the image)
+# (the chats' user has the same ids in every build: the volumes outlive the image. newuidmap with
+# its one capability, not setuid root: as root it needs CAP_SYS_ADMIN, which an engine hasn't)
 RUN apt-get --error-on=any update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      ca-certificates git iproute2 iptables uidmap \
+      ca-certificates git iproute2 iptables libcap2-bin uidmap \
+ && chmod u-s /usr/bin/newuidmap /usr/bin/newgidmap \
+ && setcap cap_setuid=ep /usr/bin/newuidmap && setcap cap_setgid=ep /usr/bin/newgidmap \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --system --gid 900 sb-chat \
  && useradd --system --uid 900 --gid 900 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin sb-chat \

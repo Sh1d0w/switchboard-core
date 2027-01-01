@@ -19,6 +19,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // The compose tier, the host's side (the engine itself: engine_linux.go). A machine without
@@ -52,6 +54,9 @@ func (m *Manager) SetNoVM(ctx context.Context, on bool) (int, error) {
 	}
 	if err != nil {
 		return 0, err
+	}
+	if m.cfg.Boxes != nil {
+		return 0, nil // (it has no VM to choose)
 	}
 	m.Recheck()
 	if on { // (said again at every connection of a machine: a running engine stays, whatever a probe says now)
@@ -163,6 +168,9 @@ func (m *Manager) bootEngine(ctx context.Context, v *vm, img string) (err error)
 	}()
 	spec := EngineSpec{Token: v.token, Bin: "/sbvm/engine", Program: "/sbvm/swbctl", Chat: "/sbvm/chat",
 		Egress: "/sbvm/chat/sock/egress.sock", Mirror: "/sbvm/chat/sock/mirror.sock"}
+	if m.cfg.Boxes != nil {
+		spec.Program, spec.UID, spec.GID = sidecar.BoxProgram, v.owner.UID, v.owner.GID
+	}
 	b, _ := json.Marshal(spec)
 	if err := writeAtomic(filepath.Join(dir, "engine.json"), b, 0o644); err != nil {
 		return err
@@ -182,17 +190,26 @@ func (m *Manager) bootEngine(ctx context.Context, v *vm, img string) (err error)
 		return err
 	}
 	m.mu.Lock()
-	v.cgroup = unitCgroup(ctx, m.units, unit)
+	v.cgroup = m.units.Cgroup(ctx, unit)
 	m.mu.Unlock()
 	m.measureDisk(v)
 	return nil
 }
 
-// engineUnit is the engine's unit: as the chats' user, its memory and CPUs a VM's, the
+// engineUnit is the engine's unit, a container's or a systemd unit: as the chats' user, its memory and CPUs a VM's, the
 // engine's programs and swbctl read-only, its chat's folder and workspace, and the data
 // folders (every chat's) hidden.
 func (m *Manager) engineUnit(v *vm, img string) UnitSpec {
 	binds := [][2]string{{m.chatDir(v.thread), "/sbvm/chat"}, {v.work, "/work"}}
+	if m.cfg.Boxes != nil {
+		return UnitSpec{
+			Engine:    true,
+			Argv:      []string{sidecar.BoxProgram, "vm", "engine", "/sbvm/chat/engine.json"},
+			MemoryMax: int64(m.cfg.MemMB) << 20, CPUQuotaPct: 100 * m.cfg.CPUs,
+			ROBinds: [][2]string{{filepath.Join(img, "engine"), "/sbvm/engine"}},
+			Binds:   binds,
+		}
+	}
 	var hide []string // (each folder once: none inside another, none a bound one: the binding hides what was there)
 	for _, h := range append(append(hostFolders(), m.cfg.Hide...), m.cfg.Dir) {
 		h = filepath.Clean(h)
@@ -333,7 +350,7 @@ func (m *Manager) dialEngine(ctx context.Context, v *vm) (net.Conn, error) {
 	m.mu.Lock()
 	uid := v.owner.UID
 	m.mu.Unlock()
-	if err := enginePeerCheck(c, uid, m.UnitName(v.thread)); err != nil {
+	if err := enginePeerCheck(c, uid, func(pid int) bool { return m.units.Holds(ctx, pid, m.UnitName(v.thread)) }); err != nil {
 		c.Close()
 		return nil, err
 	}

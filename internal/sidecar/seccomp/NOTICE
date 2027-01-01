@@ -1,0 +1,2 @@
+default.json is Docker's default seccomp profile: seccomp/default.json of github.com/moby/profiles
+at 9ee3204f0d0cfa19ca2c6a7b0fcf5a2b353954ae, unchanged. Copyright the Moby authors, Apache License 2.0.

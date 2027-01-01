@@ -7,4 +7,4 @@ import (
 	"net"
 )
 
-var enginePeerCheck = func(net.Conn, int, string) error { return errors.ErrUnsupported }
+var enginePeerCheck = func(net.Conn, int, func(int) bool) error { return errors.ErrUnsupported }

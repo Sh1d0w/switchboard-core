@@ -37,6 +37,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/machine/follow"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
@@ -78,9 +79,8 @@ type Agent struct {
 	RunDir  string   // sockets, secrets (tmpfs, short path)
 	// SecretDir holds the secrets where RunDir isn't a tmpfs ("": RunDir)
 	SecretDir string
-	// Image is this agent's container's, with a Host: its chats' engines and browsers run in
-	// containers of it, as there is no systemd to run them
-	Image string
+	// Boxes, with a Host: how its chats' engines and browsers run, as there is no systemd to run them
+	Boxes *sidecar.Boxes
 
 	server string       // Up's address
 	tokens atomic.Int64 // how many times the token changed (postResult waits for the next)

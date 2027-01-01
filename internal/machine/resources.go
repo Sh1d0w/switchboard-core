@@ -50,7 +50,7 @@ func (a *Agent) startVMs(ctx context.Context) {
 // vmConfig is this machine's VM manager's: its reports, notes and egress.
 func (a *Agent) vmConfig(exe string) chatvm.Config {
 	return chatvm.Config{
-		Dir: filepath.Join(a.DataDir, "vm"), Program: exe,
+		Dir: filepath.Join(a.DataDir, "vm"), Program: exe, Boxes: a.Boxes,
 		Hide: []string{a.DataDir, a.RunDir}, // (the compose tier's engines: every chat's workspace, sockets and secrets are the same user's)
 		Egress: func(t string) http.Handler {
 			a.mu.Lock()

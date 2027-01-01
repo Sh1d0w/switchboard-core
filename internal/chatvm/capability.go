@@ -78,7 +78,7 @@ func (m *Manager) Capability() Capability {
 
 // Recheck probes again (Check again; every agent start; every 10 minutes).
 func (m *Manager) Recheck() Capability {
-	c := ProbeWith(m.cfg.User, m.NoVM())
+	c := m.probe()
 	m.mu.Lock()
 	m.cap, m.capAt = c, time.Now()
 	m.mu.Unlock()
@@ -88,6 +88,16 @@ func (m *Manager) Recheck() Capability {
 		}
 	}
 	return c
+}
+
+func (m *Manager) probe() Capability {
+	if m.cfg.Boxes == nil {
+		return ProbeWith(m.cfg.User, m.NoVM())
+	}
+	if _, err := os.Stat("/sys/fs/cgroup/cgroup.controllers"); err != nil {
+		return withHelp(Capability{Tier: TierNone, Reason: "its Docker app's virtual machine has no cgroup v2"})
+	}
+	return withHelp(Capability{Tier: TierCompose})
 }
 
 // Probe checks this machine for a VM per chat: an x86-64 or arm64 CPU, the KVM and vsock devices

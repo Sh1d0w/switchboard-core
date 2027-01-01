@@ -57,6 +57,10 @@ type EngineSpec struct {
 	Chat    string `json:"chat"`    // the chat's folder: data/ (Docker's), run/ (the engine's own)
 	Egress  string `json:"egress"`  // the host's socket for the egress proxy
 	Mirror  string `json:"mirror"`  // the host's socket for the registry cache ("": none)
+	// UID and GID: the engine is in a container (boxUnits), started as its root, and goes on as
+	// these (0: a systemd unit, which has the chats' user already)
+	UID int `json:"uid,omitempty"`
+	GID int `json:"gid,omitempty"`
 }
 
 // GuestStats is what the guest tells the host about itself.

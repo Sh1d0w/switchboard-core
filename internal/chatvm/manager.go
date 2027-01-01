@@ -28,6 +28,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 	"github.com/Sh1d0w/switchboard-core/internal/vsock"
 )
 
@@ -97,7 +98,9 @@ type Owner struct{ UID, GID int }
 type Config struct {
 	Dir     string // where the VMs' files go (0700, this process's)
 	Program string // this program (the launcher and the guest agent: swbctl)
-	Units   Units  // nil: systemd's
+	Units   Units  // nil: systemd's, or Boxes
+	// Boxes: this process is in a container itself (a Mac's helper), and so are the chats' engines
+	Boxes *sidecar.Boxes
 	// User and Group name the chats' user for the units (system units, as root); SubUID and
 	// SubGID start its 65535 subordinate ids (0: guest users other than root can't own files
 	// in /work).
@@ -217,6 +220,9 @@ func New(cfg Config) (*Manager, error) {
 		cfg.UnservedAfter = max(defaultUnserved, cfg.IdleAfter)
 	}
 	cfg.MemMB, cfg.CPUs = vmSize(cfg.MemMB, cfg.CPUs)
+	if cfg.Units == nil && cfg.Boxes != nil {
+		cfg.Units = newBoxUnits(*cfg.Boxes)
+	}
 	if cfg.Units == nil {
 		cfg.Units = systemdUnits{user: os.Geteuid() != 0}
 	}
@@ -271,12 +277,14 @@ func vmSize(memMB, cpus int) (int, int) {
 // Run serves the VMs' egress and stops idle ones, until ctx ends. It adopts the VMs a
 // previous run left running (their state files), and stops units nothing knows.
 func (m *Manager) Run(ctx context.Context) {
-	if err := m.listenEgress(); err != nil {
-		log.Printf("docker for agents: egress: %v", err)
-	}
 	m.mirror.start() // (before it serves: a part a fetch writes isn't an earlier run's)
-	if err := m.listenMirror(); err != nil {
-		log.Printf("docker for agents: registry cache: %v", err)
+	if m.cfg.Boxes == nil {
+		if err := m.listenEgress(); err != nil {
+			log.Printf("docker for agents: egress: %v", err)
+		}
+		if err := m.listenMirror(); err != nil {
+			log.Printf("docker for agents: registry cache: %v", err)
+		}
 	}
 	go m.mirror.loop(ctx)
 	m.adoptOnce.Do(func() { m.adopt(ctx) })
@@ -378,7 +386,7 @@ func (m *Manager) adopt(ctx context.Context) {
 		if ok, _ := m.units.Active(ctx, n); !ok {
 			continue
 		}
-		cg := unitCgroup(ctx, m.units, n)
+		cg := m.units.Cgroup(ctx, n)
 		m.mu.Lock()
 		v := m.vmLocked(t)
 		if v.boot != nil || v.state != Stopped { // (started since: it is this run's)
@@ -1077,7 +1085,7 @@ func (m *Manager) boot(ctx context.Context, v *vm, img string) error {
 		}
 		if lastErr = m.waitGuest(ctx, v, unit); lastErr == nil {
 			m.mu.Lock()
-			v.cgroup = unitCgroup(ctx, m.units, unit)
+			v.cgroup = m.units.Cgroup(ctx, unit)
 			m.mu.Unlock()
 			return nil
 		}
@@ -1757,19 +1765,6 @@ func allocated(path string) int64 {
 		return st.Blocks * 512
 	}
 	return fi.Size()
-}
-
-// unitCgroup is the unit's control group folder (for its memory).
-func unitCgroup(ctx context.Context, u Units, unit string) string {
-	su, ok := u.(systemdUnits)
-	if !ok {
-		return ""
-	}
-	out, err := su.ctl(ctx, "show", "-p", "ControlGroup", "--value", unit+".service")
-	if err != nil || !strings.HasPrefix(out, "/") {
-		return ""
-	}
-	return filepath.Join("/sys/fs/cgroup", out)
 }
 
 func cgroupMemory(cg string) int64 {

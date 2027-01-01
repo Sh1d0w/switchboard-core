@@ -13,6 +13,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/machine"
 	"github.com/Sh1d0w/switchboard-core/internal/machine/link"
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // MachineHelper is `swbctl machine helper`: the machine agent in a container of a Mac's Docker app,
@@ -21,6 +22,7 @@ func MachineHelper(args []string) error {
 	fs := flag.NewFlagSet("machine helper", flag.ContinueOnError)
 	socket := fs.String("link", "", "the socket this computer's links come to")
 	image := fs.String("image", "", "this container's image")
+	label := fs.String("label", "", "the label of what it makes for its chats")
 	volumes := map[string]string{} // path -> name
 	folder := func(name, usage string) *string {
 		at := new(string)
@@ -38,7 +40,7 @@ func MachineHelper(args []string) error {
 	if err := parseFlags(fs, args); err != nil {
 		return err
 	}
-	if *socket == "" || *image == "" || len(volumes) != 3 || fs.NArg() > 0 {
+	if *socket == "" || *image == "" || *label == "" || len(volumes) != 3 || fs.NArg() > 0 {
 		return usageErr("swbctl machine helper is run by swbctl machine serve on a Mac")
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -52,7 +54,8 @@ func MachineHelper(args []string) error {
 	if err != nil {
 		return err
 	}
-	a := &machine.Agent{Up: h, Host: h, DataDir: *data, RunDir: *run, SecretDir: *secrets, Image: *image}
+	a := &machine.Agent{Up: h, Host: h, DataDir: *data, RunDir: *run, SecretDir: *secrets,
+		Boxes: &sidecar.Boxes{Docker: core.Docker, Image: *image, Label: *label}}
 	if err := a.Run(ctx); err != nil {
 		return err
 	}
