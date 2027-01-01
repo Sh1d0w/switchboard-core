@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-57v+T7mgwFsQ4Wv+emJNsuWSF/jwH8Sn7c9i/SxL/s4='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-PgZ11YW/V+qhCqDxjUBqNXhmin17mVN/87U2QSZ3naU='; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; object-src 'none'; frame-src 'none'; child-src 'none'; worker-src 'none'; manifest-src 'none'; base-uri 'none'; form-action 'none'">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="switchboard-theme" content="app">
@@ -1173,8 +1173,13 @@ body { margin: 0; background: var(--paper); color: var(--ink); }
     measure();
     at.forEach(function (s) {
       if (!/auto|scroll|hidden/.test(getComputedStyle(s.el).overflow)) return;
-      var q = s.el.getBoundingClientRect();
-      to(s.el, r > q.right ? (Math.min(l - q.left, r - q.right)) / k : 0, d > q.bottom ? (Math.min(t - q.top, d - q.bottom)) / k : 0);
+      // (what it shows, inside its border and scrollbars; by its own scale, a transform's too)
+      var e = s.el, o = e.getBoundingClientRect(), kx = o.width / e.offsetWidth || k, ky = o.height / e.offsetHeight || k;
+      var q = { left: o.left + e.clientLeft * kx, top: o.top + e.clientTop * ky };
+      q.right = q.left + e.clientWidth * kx; q.bottom = q.top + e.clientHeight * ky;
+      // (back from its start too: a right-to-left or reversed list)
+      function by(a, z, from, end) { return z > end ? Math.min(a - from, z - end) : a < from ? Math.max(a - from, z - end) : 0; }
+      to(e, by(l, r, q.left, q.right) / kx, by(t, d, q.top, q.bottom) / ky);
       if (s.el.scrollLeft || s.el.scrollTop) moves.push({ el: s.el, x: s.el.scrollLeft, y: s.el.scrollTop });
       measure();
       // (only what the list shows of it)
@@ -1212,20 +1217,33 @@ body { margin: 0; background: var(--paper); color: var(--ink); }
     var box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: b.frame.offsetWidth, h: b.frame.offsetHeight, moves: [] };
     if (!(box.w > 0 && box.h > 0)) throw new Error('nothing of ' + reg.id + ' shows');
     // (a picture has no script to scroll with: each list snaps, as it is laid out, to a mark as
-    // large as what it shows, placed where it is to be. The mark is a pseudo-element the design
-    // leaves free, so its :last-child and :empty rules still hold)
+    // large as what it shows, placed where it is to be)
     if (box.moves.length) css += '\n@layer sb-ua{*,*::before,*::after{scroll-snap-align:none!important}}';
     box.moves.forEach(function (m, i) {
-      var path = [], twin = clone, free = getComputedStyle(m.el, '::after').content === 'none' ? '::after' : '::before';
-      for (var n = m.el; n !== b.frame; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
+      var path = [], twin = clone, e = m.el, cs = getComputedStyle(e), x = m.x, y = m.y;
+      for (var n = e; n !== b.frame; n = n.parentNode) path.unshift(Array.prototype.indexOf.call(n.parentNode.childNodes, n));
       path.forEach(function (at) { twin = twin.childNodes[at]; });
       twin.setAttribute('data-sb-at', i);
       function set(p, v) { twin.style.setProperty(p, v, 'important'); }
+      function taken(which) { return getComputedStyle(e, which).content !== 'none'; }
       set('scroll-snap-type', 'both mandatory'); set('scroll-padding', '0'); set('scroll-behavior', 'auto');
-      if (getComputedStyle(m.el).position === 'static') set('position', 'relative');
-      css += '\n@layer sb-ua{[data-sb-at="' + i + '"]' + free + '{all:initial!important;content:""!important;display:block!important;position:absolute!important;' +
-        'left:0!important;top:0!important;width:0!important;height:0!important;scroll-snap-align:start!important;' +
-        'scroll-margin:' + -m.y + 'px ' + (m.x + m.el.clientWidth) + 'px ' + (m.y + m.el.clientHeight) + 'px ' + -m.x + 'px!important}}';
+      // (a scrollbar over the content, a phone's, isn't the design's)
+      if (e.offsetWidth - e.clientWidth <= parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth) + 1 &&
+        e.offsetHeight - e.clientHeight <= parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth) + 1) set('scrollbar-color', 'transparent transparent');
+      // The mark moves nothing: a pseudo-element the design leaves free (:last-child and :empty
+      // still hold), else an element. In a list that isn't positioned it floats at the content's
+      // start, as making the list positioned would move what is placed by an element around it.
+      var floats = cs.position === 'static' && /^(block|flow-root|inline-block|list-item)$/.test(cs.display) && !taken('::before') && x >= 0 && y >= 0;
+      var mark = floats || !taken('::before') ? '::before' : !taken('::after') ? '::after' : '>sb-mark';
+      if (mark === '>sb-mark') twin.appendChild(document.createElement('sb-mark'));
+      if (floats) { x -= parseFloat(cs.paddingLeft); y -= parseFloat(cs.paddingTop); }
+      else if (cs.position === 'static') set('position', 'relative');
+      css += '\n@layer sb-ua{[data-sb-at="' + i + '"]' + mark + '{all:initial!important;content:""!important;display:block!important;' +
+        (floats ? 'float:left' : 'position:absolute!important;left:' + Math.min(x, 0) + 'px!important;top:' + Math.min(y, 0) + 'px') + '!important;' +
+        // (no size where that will do: it could call for a scrollbar; a list scrolled back from its start needs one)
+        (floats || x >= 0 && y >= 0 ? 'width:0!important;height:0!important;scroll-margin:' + -y + 'px ' + (x + e.clientWidth) + 'px ' + (y + e.clientHeight) + 'px ' + -x + 'px'
+          : 'width:' + e.clientWidth + 'px!important;height:' + e.clientHeight + 'px') +
+        '!important;scroll-snap-align:start!important}}';
     });
     xmlSafe(clone);
     var labs = clone.querySelector(':scope > .sb-labs');

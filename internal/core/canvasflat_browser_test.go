@@ -713,7 +713,7 @@ html>body { border-top: 4px solid #393 } [data-kind="html body"] { color: #a00 }
 func TestCanvasDrawsOneSection(t *testing.T) {
 	c := startCDP(t, canvasBrowser(t))
 	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Sections</title>
-<style id="design">body { margin: 0; background: #fff } .strip { scrollbar-width: none; position: absolute; margin: 0; left: 20px; width: 200px; height: 60px; overflow: auto; white-space: nowrap; font: 16px/20px monospace } .list { position: absolute; left: 20px; top: 200px; width: 200px; height: 120px; overflow: auto; scroll-behavior: smooth } .head { position: sticky; top: 0; height: 20px; background: rgb(0, 160, 0) } .row { height: 40px; background: rgb(220, 220, 220) } .row:last-child { height: 70px } .fade::after { content: 'x' }</style></head><body>
+<style id="design">body { margin: 0; background: #fff } .strip { scrollbar-width: none; position: absolute; margin: 0; left: 20px; width: 200px; height: 60px; overflow: auto; white-space: nowrap; font: 16px/20px monospace } .list { position: absolute; left: 20px; top: 200px; width: 200px; height: 120px; overflow: auto; scroll-behavior: smooth } .head { position: sticky; top: 0; height: 20px; background: rgb(0, 160, 0) } .row { height: 40px; background: rgb(220, 220, 220) } .row:last-child { height: 70px } .fade::after { content: 'x' } .ends::before, .ends::after { content: ''; flex: 0 0 24px }</style></head><body>
 <section class="artboard" data-artboard="A" data-title="A · Parts" data-width="400" data-height="400">
 <div data-region="A1" data-label="Red box" style="position:absolute;left:50px;top:50px;width:100px;height:40px;background:rgb(200,0,0)"></div>
 <div class="list"><div class="head"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="A2" style="background:rgb(0,0,200)">Six</div><div class="row"></div></div>
@@ -735,6 +735,13 @@ func TestCanvasDrawsOneSection(t *testing.T) {
 12</pre>
 <div class="strip fade" style="top:160px;overflow:hidden"><div style="display:contents"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="C3" style="background:rgb(0,0,200)"></div><div class="row"></div></div></div>
 <div class="strip" style="top:240px;scroll-snap-type:y mandatory"><div class="row" style="scroll-snap-align:start"></div><div class="row"></div><div class="row"></div><div data-region="C4" style="position:relative;left:50%;translate:-50% 0;width:80px;height:40px;background:rgb(0,0,200)"></div><div class="row" style="scroll-snap-align:start"></div></div></section>
+<section class="artboard" data-artboard="D" data-title="D · More lists" data-width="500" data-height="500">
+<div class="strip ends" style="top:0;display:flex"><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" data-region="D1" style="flex:none;width:90px;background:rgb(0,0,200)"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div></div>
+<div class="strip " style="top:80px;display:flex;direction:rtl"><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" data-region="D2" style="flex:none;width:90px;background:rgb(0,0,200)"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div></div>
+<div class="strip " style="top:160px;display:flex;flex-direction:column-reverse"><div class="row" style="flex:none"></div><div class="row" style="flex:none"></div><div class="row" style="flex:none"></div><div class="row" style="flex:none"></div><div class="row" data-region="D3" style="flex:none;background:rgb(0,0,200)"></div><div class="row" style="flex:none"></div></div>
+<div class="strip " style="top:240px;transform:scale(.5);transform-origin:0 0"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="D4" style="background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div></div>
+<div style="position:absolute;left:250px;top:20px;width:200px;height:60px"><div class="strip" style="position:static;box-sizing:border-box;padding:10px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="D5" style="background:rgb(0,0,200)"></div><i style="position:absolute;right:0;bottom:0;width:20px;height:10px;background:rgb(200,0,0)"></i></div></div>
+</section>
 <section class="artboard" data-artboard="B" data-title="B · Tall" data-width="390"><div style="height:9000px"></div><div data-region="B1" data-label="Foot" style="height:50px;background:rgb(200,0,0)"></div></section>
 </body></html>`
 	file := filepath.Join(t.TempDir(), "canvas.html")
@@ -747,7 +754,7 @@ func TestCanvasDrawsOneSection(t *testing.T) {
   async function draw(id, o) { var tok = window.sbCanvas.snapshot(id, o || {}), r; if (!tok) return null;
     while (!(r = window.sbCanvas.snapshotResult(tok))) await new Promise(function (ok) { setTimeout(ok, 20); }); return r; }
   var out = { x: 0, y: 0, w: 1, h: 1, can: window.sbCanvas.can, parts: window.sbCanvas.parts('A'), none: window.sbCanvas.snapshot('A9') };
-  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4']) out[id] = await draw(id);
+  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'D4', 'D5']) out[id] = await draw(id);
   out.mark = await draw('A1', { brand: true });
   out.scroll = list.scrollTop;
   return out; })()`)
@@ -796,8 +803,9 @@ func TestCanvasDrawsOneSection(t *testing.T) {
 	at("A2", a2, 232, 130, white) // (under the list)
 	at("A3", picture("A3", "A3 · Reaches out", (50+16)*2, (30+32)*2), 2, 62, pink)
 	at("B1", picture("B1", "B1 · Foot", 390*2, (50+16)*2), 390, 80, red)
-	// inline, plain text around it, behind display: contents, with a translate of its own in a list that snaps
-	for _, key := range []string{"C1", "C2", "C3", "C4"} {
+	// inline, plain text around it, behind display: contents, with a translate of its own in a list
+	// that snaps; between ::before and ::after, right to left, reversed, scaled, in a list that isn't positioned
+	for _, key := range []string{"C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4", "D5"} {
 		r, _ := got[key].(map[string]any)
 		w, _ := r["w"].(float64)
 		h, _ := r["h"].(float64)
@@ -807,6 +815,9 @@ func TestCanvasDrawsOneSection(t *testing.T) {
 			at(key, im, x, int(h)/2, blue)
 		}
 	}
+	d5, _ := got["D5"].(map[string]any)
+	im := picture("D5", "D5", int(d5["w"].(float64)), int(d5["h"].(float64)))
+	at("D5", im, im.Bounds().Dx()-36, im.Bounds().Dy()-36, red) // (placed by the element around the list)
 	picture("mark", "A1 · Red box", 264, 144+88)
 	if r, _ := got["A4"].(map[string]any); r["ok"] != false || r["error"] != "nothing of A4 shows" {
 		t.Errorf("a hidden part: %v %v", r["ok"], r["error"])
