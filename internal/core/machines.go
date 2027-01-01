@@ -927,6 +927,8 @@ func (e *Engine) pickMachine(ctx context.Context, t *store.Thread, p *store.Proj
 		return true
 	}
 	home := e.homeMachine(t)
+	needs := chatNeeds(t, p)
+	unfit := "" // why a machine that fits otherwise was skipped
 	var candidates []store.Machine
 	offline := false
 	for _, m := range ms {
@@ -942,6 +944,10 @@ func (e *Engine) pickMachine(ctx context.Context, t *store.Thread, p *store.Proj
 			}
 			return m.ID, false, nil
 		}
+		if why := cantRun(m, needs); why != "" {
+			unfit = why
+			continue
+		}
 		if !e.machineOnline(m.ID) {
 			offline = true
 			continue
@@ -949,12 +955,53 @@ func (e *Engine) pickMachine(ctx context.Context, t *store.Thread, p *store.Proj
 		candidates = append(candidates, m)
 	}
 	if len(candidates) == 0 {
+		if unfit != "" && !offline {
+			return "", false, fmt.Errorf("no machine can run this chat: %s", unfit)
+		}
 		if len(p.MachineLabels) > 0 {
 			return "", offline, fmt.Errorf("no online machine has the labels this project needs (%v)", p.MachineLabels)
 		}
 		return "", offline, fmt.Errorf("no machine is available to run this chat")
 	}
 	return e.placeNew(t, p, candidates), false, nil
+}
+
+// chatNeeds are the resource kinds a new chat of p has to have on its machine: what the project
+// turned on, never what is on by default.
+func chatNeeds(t *store.Thread, p *store.Project) []string {
+	if leanChat(t) || isConsult(t) {
+		return nil
+	}
+	var kinds []string
+	if androidOn(p) {
+		kinds = append(kinds, KindAndroid)
+	}
+	return kinds
+}
+
+// tidyCant bounds what a machine says it can never run.
+func tidyCant(said map[string]string) map[string]string {
+	var out map[string]string
+	for _, k := range []string{KindDocker, KindAndroid, KindBrowser} {
+		if why := clip(said[k], 200); why != "" {
+			if out == nil {
+				out = map[string]string{}
+			}
+			out[k] = why
+		}
+	}
+	return out
+}
+
+// cantRun is why m can never run one of kinds ("": it may; a machine that doesn't say is taken as
+// one that can).
+func cantRun(m store.Machine, kinds []string) string {
+	for _, k := range kinds {
+		if why := m.Info.Cant[k]; why != "" {
+			return fmt.Sprintf("%s: %s", m.Name, why)
+		}
+	}
+	return ""
 }
 
 // machineWait: how long placement waits for an offline home machine: the rest of its grace

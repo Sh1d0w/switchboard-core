@@ -319,6 +319,7 @@ func (e *Engine) MachineAPI() http.Handler {
 		}
 		e.conn(m.ID).setOutdated(nil) // (machinesChanged below)
 		req.Info.Docker = tidyDockerHost(req.Info.Docker)
+		req.Info.Provider, req.Info.Cant = clip(req.Info.Provider, 40), tidyCant(req.Info.Cant)
 		e.dockerSeen.Delete(m.ID) // (what it said now is newer)
 		_ = e.st.MachineSeen(m.ID, req.Info)
 		e.registryHello(m.ID) // (a new agent process holds no registry logins: its polls say what it holds)
