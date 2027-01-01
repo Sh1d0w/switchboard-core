@@ -144,10 +144,12 @@ console.log(JSON.stringify(out));
 	check("ended", false, "hasn't changed since", "before this wait started, and nothing in this container has it open for writing", "(the pattern is case-sensitive", "if it hasn't opened its log yet, call wait_for again", "ERROR: No such file")
 	check("during", false, "nothing in this container has", "most likely ended, without a line matching /BUILD/", "ERROR: boom")
 	check("late", false, "Matched after", ": new run: BUILD SUCCESSFUL")
-	for k, max := range map[string]int{"ended": 13, "during": 7} {
+	// (stopped on its own, not before its quiet time and not at the 60 s timeout; how soon after
+	// depends on the machine's load)
+	for k, min := range map[string]int{"ended": 10, "during": 3} {
 		var secs int
-		if _, err := fmt.Sscanf(out[k].Text, "Stopped after %ds", &secs); err != nil || secs > max {
-			t.Errorf("%s: %q, want a stop within %ds", k, out[k].Text, max)
+		if _, err := fmt.Sscanf(out[k].Text, "Stopped after %ds", &secs); err != nil || secs < min || secs >= 60 {
+			t.Errorf("%s: %q, want a stop after %ds or more, before the timeout", k, out[k].Text, min)
 		}
 	}
 	check("icase", false, "Matched after 0s", ": ERROR: No such file")

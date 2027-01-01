@@ -866,7 +866,7 @@
   // (the namespaces as the parser gives them: the page names no address of any kind)
   function nsOf(markup) { var t = document.createElement('template'); t.innerHTML = markup; return t.content.firstChild.namespaceURI; }
   var LOGO = '<svg xmlns="{svg}" viewBox="0 0 64 64" width="64" height="64"><rect width="64" height="64" rx="14" fill="#7aa2f7"/><path d="M16 24h28l-6-6M48 40H20l6 6" fill="none" stroke="#13141c" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/></svg>';
-  var snaps = {}, snapN = 0;
+  var snaps = {}, snapN = 0, CAN = ['image', 'part'];
   // the artboard the user is on: the one with the part picked, the one fitted, else the one most
   // in sight
   function boardInView() {
@@ -915,7 +915,126 @@
     });
     return root;
   }
-  function snapshotOf(b, brand, most) {
+  // Where a region is in its artboard, in the design's own pixels, 16 around it, never past the
+  // artboard. The picture's copy of the artboard has everything scrolled to its start, so it is
+  // measured so; a list that hides the region there is scrolled to it, and so is the copy's
+  // (moves: that list's element, how far, and the boxes it can snap to: snapshotOf).
+  function regionBox(b, el) {
+    var at = [], moves = [], k = b.frame.getBoundingClientRect().width / b.frame.offsetWidth || 1;
+    for (var n = el.parentNode; n && n !== b.frame; n = n.parentNode) {
+      if (n.scrollLeft || n.scrollTop || n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight) at.push({ el: n, x: n.scrollLeft, y: n.scrollTop, style: n.getAttribute('style') });
+    }
+    function to(e, x, y) { e.scrollTo({ left: x, top: y, behavior: 'instant' }); }
+    function restyle(e, was) { if (was === null) e.removeAttribute('style'); else e.setAttribute('style', was); }
+    function scrolls(e) { return /auto|scroll|hidden/.test(getComputedStyle(e).overflow); }
+    // e and all around it upright and at their own size, until the function it answers is called
+    function upright(e) {
+      var was = [];
+      for (; e !== b.frame; e = e.parentNode) {
+        var cs = getComputedStyle(e), turned = { transform: 'translate(0)', rotate: '0deg', scale: '1' };
+        for (var p in turned) if (cs[p] && cs[p] !== 'none') {
+          if (!was.length || was[was.length - 1][0] !== e) { was.push([e, e.getAttribute('style')]); e.style.setProperty('transition', 'none', 'important'); }
+          e.style.setProperty(p, turned[p], 'important');
+        }
+      }
+      // (turned back before its transition is: else it would be seen to swing back)
+      return function () {
+        was.forEach(function (w) { restyle(w[0], w[1]); w[0].style.setProperty('transition', 'none', 'important'); });
+        was.forEach(function (w) { getComputedStyle(w[0]).transform; });
+        was.forEach(function (w) { restyle(w[0], w[1]); });
+      };
+    }
+    var lists = at.map(function (s) { return s.el; }).filter(scrolls);
+    // what the first n lists show of the region
+    function seen(n) {
+      var q = el.getBoundingClientRect(), v = { left: q.left, top: q.top, right: q.right, bottom: q.bottom };
+      lists.slice(0, n).forEach(function (e) {
+        q = e.getBoundingClientRect();
+        v.left = Math.max(v.left, q.left); v.top = Math.max(v.top, q.top); v.right = Math.min(v.right, q.right); v.bottom = Math.min(v.bottom, q.bottom);
+      });
+      return v;
+    }
+    // to the middle of what the list shows; one that is larger, from its start (back from the
+    // list's start too: right-to-left, reversed)
+    function by(a, z, from, end) {
+      if (a >= from && z <= end) return 0;
+      return z - a <= end - from ? (a + z - from - end) / 2 : z > end ? Math.min(a - from, z - end) : Math.max(a - from, z - end);
+    }
+    // want boxes that scroll with e for the picture to snap to (only a box snaps, not inline
+    // text): the region's own or the nearest around it, then any other; where each is from the
+    // corner of what e shows unscrolled (l, t)
+    function boxesIn(e, l, t, kx, ky, want) {
+      var x = e.scrollLeft, y = e.scrollTop, found = [], near = [], flat = /^horizontal/;
+      var mode = flat.test(getComputedStyle(e).writingMode);
+      for (var n = el; n !== e; n = n.parentNode) near.push(n);
+      near.concat(Array.prototype.slice.call(e.querySelectorAll('*'))).some(function (n) {
+        var cs = getComputedStyle(n), q = n.getBoundingClientRect();
+        if (/^(inline|contents|none)$/.test(cs.display) || cs.position === 'sticky' || !q.width || !q.height || found.some(function (f) { return f.el === n; })) return false;
+        // (a target for one direction: an older Chromium reads which by the box's own writing)
+        if (want > 1 && flat.test(cs.writingMode) !== mode) return false;
+        for (var p = n.parentNode; p !== e; p = p.parentNode) if (scrolls(p)) return false;
+        to(e, 0, 0);
+        var o = n.getBoundingClientRect();
+        to(e, x, y);
+        if (Math.abs(o.left - q.left - x * kx) > 1 || Math.abs(o.top - q.top - y * ky) > 1) return false;
+        found.push({ el: n, left: (o.left - l) / kx, top: (o.top - t) / ky, right: (o.right - l) / kx, bottom: (o.bottom - t) / ky });
+        return found.length === want;
+      });
+      return found;
+    }
+    // what bars that stick to e's edges (a header, a first column) leave free of was, by the
+    // region; not one that leaves too little of port, what e shows, for it (or half of port)
+    function clearOf(e, port, was, kx, ky) {
+      var free = { left: was.left, top: was.top, right: was.right, bottom: was.bottom }, w = el.getBoundingClientRect(), pad = getComputedStyle(e);
+      var wide = Math.min(w.width, (port.right - port.left) / 2), high = Math.min(w.height, (port.bottom - port.top) / 2);
+      // (a bar sticks inside the list's padding; NaN, never true, for an edge it doesn't stick to)
+      function inset(cs, edge) { return parseFloat(cs[edge]) + (parseFloat(pad['padding-' + edge]) || 0); }
+      Array.prototype.forEach.call(e.querySelectorAll('*'), function (n) {
+        var cs = getComputedStyle(n);
+        if (cs.position !== 'sticky' || n.contains(el) || el.contains(n)) return;
+        for (var p = n.parentNode; p !== e; p = p.parentNode) if (scrolls(p)) return;
+        var q = n.getBoundingClientRect();
+        if (q.right > w.left && q.left < w.right) {
+          if (q.top <= port.top + inset(cs, 'top') * ky + 1 && q.bottom <= port.bottom - high) free.top = Math.max(free.top, q.bottom);
+          if (q.bottom >= port.bottom - inset(cs, 'bottom') * ky - 1 && q.top >= port.top + high) free.bottom = Math.min(free.bottom, q.top);
+        }
+        if (q.bottom > w.top && q.top < w.bottom) {
+          if (q.left <= port.left + inset(cs, 'left') * kx + 1 && q.right <= port.right - wide) free.left = Math.max(free.left, q.right);
+          if (q.right >= port.right - inset(cs, 'right') * kx - 1 && q.left >= port.left + wide) free.right = Math.min(free.right, q.left);
+        }
+      });
+      return free;
+    }
+    function reach(e, i) {
+      var o = e.getBoundingClientRect(), v = seen(i), kx = o.width / e.offsetWidth || k, ky = o.height / e.offsetHeight || k;
+      var l = o.left + e.clientLeft * kx, t = o.top + e.clientTop * ky, r = l + e.clientWidth * kx, d = t + e.clientHeight * ky; // (what it shows)
+      function into(p) { to(e, Math.round(by(v.left, v.right, p.left, p.right) / kx), Math.round(by(v.top, v.bottom, p.top, p.bottom) / ky)); }
+      var port = { left: l, top: t, right: r, bottom: d }, free = port;
+      into(port);
+      // (v is from the list's start. Twice: a bar can come to stick by the first move)
+      for (var turn = 0; turn < 2; turn++) into(free = clearOf(e, port, free, kx, ky));
+      if (e.scrollLeft || e.scrollTop) {
+        moves.push({ el: e, x: e.scrollLeft, y: e.scrollTop, boxes: boxesIn(e, l, t, kx, ky, e.scrollLeft && e.scrollTop ? 2 : 1) });
+      }
+    }
+    var v, f;
+    try {
+      // (a list that snaps would stop short of the region)
+      at.forEach(function (s) { s.el.style.setProperty('scroll-snap-type', 'none', 'important'); to(s.el, 0, 0); });
+      lists.forEach(function (e, i) { var done = upright(e); try { reach(e, i); } finally { done(); } });
+      v = seen(lists.length); f = b.frame.getBoundingClientRect();
+    } finally {
+      at.forEach(function (s) { restyle(s.el, s.style); to(s.el, s.x, s.y); });
+    }
+    if (v.right <= v.left || v.bottom <= v.top) return { w: 0, h: 0 };
+    // (whole pixels, a zoomed canvas's rounding errors apart)
+    function low(v) { return Math.floor(v / k + 0.02); }
+    function high(v) { return Math.ceil(v / k - 0.02); }
+    var x = Math.max(0, low(v.left - f.left) - 16), y = Math.max(0, low(v.top - f.top) - 16);
+    return { x: x, y: y, w: Math.min(b.frame.offsetWidth, high(v.right - f.left) + 16) - x, h: Math.min(b.frame.offsetHeight, high(v.bottom - f.top) + 16) - y, moves: moves };
+  }
+  // (reg: the region to draw of it, with its own title; none: all of it)
+  function snapshotOf(b, brand, most, reg, title) {
     var sr = b.el.shadowRoot, ser = new XMLSerializer();
     // the design's CSS as the artboard has it, with its root (:host) on the picture's wrapper
     var css = (sr.adoptedStyleSheets || []).map(function (sh) {
@@ -930,7 +1049,49 @@
     css = hoisted + '\n' + css + '\n@layer sb-ua{sb-host{all:initial!important;display:block!important}' +
       ':root,:root>foreignObject{margin:0!important;padding:0!important;border:0!important}}sb-host{' + vars + '}' +
       'sb-host .sb-frame{box-shadow:none;border-radius:0;overflow:hidden}';
-    var clone = xmlSafe(b.frame.cloneNode(true));
+    var clone = b.frame.cloneNode(true);
+    function twinOf(e) {
+      if (e === b.frame) return clone;
+      return twinOf(e.parentNode).childNodes[Array.prototype.indexOf.call(e.parentNode.childNodes, e)];
+    }
+    var box = reg ? regionBox(b, reg.el) : { x: 0, y: 0, w: b.frame.offsetWidth, h: b.frame.offsetHeight, moves: [] };
+    if (!(box.w > 0 && box.h > 0)) throw new Error('nothing of ' + (reg || b).id + ' shows');
+    // (a picture has no script to scroll with: each list snaps, as it is laid out, to a box in it,
+    // the region's own, with margins that make it as large as what the list is to show, and there)
+    if (box.moves.length) css += '\n@layer sb-ua{*,*::before,*::after{scroll-snap-align:none!important}}';
+    function px(v) { return v.map(function (n) { return n.toFixed(3) + 'px'; }).join(' '); }
+    function set(e, o) { for (var p in o) e.style.setProperty(p, o[p], 'important'); }
+    box.moves.map(function (m) { return [m, twinOf(m.el), m.boxes.map(function (q) { return twinOf(q.el); })]; }).forEach(function (t, i) {
+      var m = t[0], list = t[1], x = m.x, y = m.y, e = m.el, w = e.clientWidth, h = e.clientHeight, cs = getComputedStyle(e), at = '[data-sb-at="' + i + '"]';
+      list.setAttribute('data-sb-at', i);
+      set(list, { 'scroll-snap-type': 'both mandatory', 'scroll-padding': '0', 'scroll-behavior': 'auto' });
+      // (a scrollbar that takes no room, hidden or a phone's over the content: not in the picture)
+      if (e.offsetWidth - w <= parseFloat(cs.borderLeftWidth) + parseFloat(cs.borderRightWidth) + 1 &&
+        e.offsetHeight - h <= parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth) + 1) {
+        set(list, { 'scrollbar-width': 'auto', 'scrollbar-color': 'auto' }); // (with either, ::-webkit-scrollbar is not looked at)
+        css += '\n@layer sb-ua{' + at + '::-webkit-scrollbar{display:none!important}}';
+      }
+      // Scrolled both ways it needs a target for each: an older Chromium takes one only if
+      // it is in sight, the other way, before the list has moved. So each reaches back to the start.
+      var flat = /^horizontal/.test(cs.writingMode);
+      var areas = x && y ? [
+        { align: flat ? 'none start' : 'start none', left: x, top: Math.min(y, 0), right: x + w, bottom: Math.max(y, 0) + h },
+        { align: flat ? 'start none' : 'none start', left: Math.min(x, 0), top: y, right: Math.max(x, 0) + w, bottom: y + h }
+      ] : [{ align: 'start', left: x, top: y, right: x + w, bottom: y + h }];
+      // (text right in the list: marks instead, pseudo-elements the design leaves free or elements)
+      var free = ['::after', '::before'].filter(function (p) { return getComputedStyle(e, p).content === 'none'; });
+      areas.forEach(function (a, j) {
+        var q = m.boxes[j], mark;
+        if (q) { set(t[2][j], { 'scroll-snap-align': a.align, 'scroll-margin': px([q.top - a.top, a.right - q.right, a.bottom - q.bottom, q.left - a.left]) }); return; }
+        if (!(mark = free.shift())) { list.appendChild(document.createElement('sb-mark')).className = 'sb-mark' + j; mark = '>.sb-mark' + j; }
+        if (cs.position === 'static') set(list, { position: 'relative' });
+        css += '\n@layer sb-ua{' + at + mark + '{all:initial!important;writing-mode:inherit!important;content:""!important;display:block!important;position:absolute!important;scroll-snap-align:' + a.align + '!important;' +
+          // (no size where that will do: it could call for a scrollbar; a list scrolled back from its start needs one)
+          (x >= 0 && y >= 0 ? 'left:0!important;top:0!important;width:0!important;height:0!important;scroll-margin:' + px([-a.top, a.right, a.bottom, -a.left])
+            : 'left:' + a.left + 'px!important;top:' + a.top + 'px!important;width:' + (a.right - a.left) + 'px!important;height:' + (a.bottom - a.top) + 'px') + '!important}}';
+      });
+    });
+    xmlSafe(clone);
     var labs = clone.querySelector(':scope > .sb-labs');
     if (labs) clone.removeChild(labs);
     Array.prototype.forEach.call(clone.querySelectorAll('.sb-sel,.sb-flash'), function (n) { n.classList.remove('sb-sel'); n.classList.remove('sb-flash'); });
@@ -945,34 +1106,35 @@
     var foot = brand ? 44 : 0;
     // twice the size, less for a large artboard: at most 8,192 px a side and 40 million pixels
     // (160 MB while it is drawn), or the fewer pixels the app asks for (a phone: opts.maxPixels)
-    var k = Math.min(2, 8192 / Math.max(w, h + foot), Math.sqrt(most / (w * (h + foot))));
+    // (by the part drawn: a section of a very tall artboard is as sharp as any)
+    var k = Math.min(2, 8192 / Math.max(box.w, box.h + foot), Math.sqrt(most / (box.w * (box.h + foot))));
     return Promise.all([loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg)), brand ? loadImage('data:image/svg+xml;charset=utf-8,' + encodeURIComponent(LOGO.replace('{svg}', svgNS))) : null])
       .then(function (imgs) {
         var c = document.createElement('canvas');
-        c.width = Math.max(1, Math.round(w * k)); c.height = Math.max(1, Math.round((h + foot) * k));
-        var g = c.getContext('2d');
+        c.width = Math.max(1, Math.round(box.w * k)); c.height = Math.max(1, Math.round((box.h + foot) * k));
+        var g = c.getContext('2d', { willReadFrequently: true }); // (in memory, not the GPU's: it is only read back)
         g.scale(k, k);
         g.fillStyle = getComputedStyle(b.frame).backgroundColor || '#fff';
-        g.fillRect(0, 0, w, h);
-        g.drawImage(imgs[0], 0, 0, w, h);
+        g.fillRect(0, 0, box.w, box.h);
+        g.drawImage(imgs[0], -box.x, -box.y, w, h);
         if (brand) {
-          g.fillStyle = '#16161e'; g.fillRect(0, h, w, foot);
-          g.drawImage(imgs[1], 14, h + 11, 22, 22);
+          g.fillStyle = '#16161e'; g.fillRect(0, box.h, box.w, foot);
+          g.drawImage(imgs[1], 14, box.h + 11, 22, 22);
           g.textBaseline = 'middle';
           g.font = '600 13px system-ui, -apple-system, "Segoe UI", sans-serif';
           g.fillStyle = '#c0caf5';
-          g.fillText('Switchboard', 46, h + foot / 2);
-          var t = b.title;
+          g.fillText('Switchboard', 46, box.h + foot / 2);
+          var t = title;
           g.font = '500 12px system-ui, -apple-system, "Segoe UI", sans-serif';
           g.fillStyle = '#8089b3';
-          var room = w - 46 - g.measureText('Switchboard').width - 40 - 14;
+          var room = box.w - 46 - g.measureText('Switchboard').width - 40 - 14;
           // (cut by whole characters: half an emoji draws as a box)
           var chars = Array.from(t);
           while (chars.length > 1 && g.measureText(t).width > room) { chars.pop(); t = chars.join('') + '\u2026'; }
           g.textAlign = 'right';
-          if (room > 40) g.fillText(t, w - 14, h + foot / 2);
+          if (room > 40) g.fillText(t, box.w - 14, box.h + foot / 2);
         }
-        var out = { data: c.toDataURL('image/png'), w: c.width, h: c.height };
+        var out = { data: c.toDataURL('image/png'), w: c.width, h: c.height, scale: k };
         c.width = c.height = 0; // (its pixels given back now, not whenever it is collected)
         // (a canvas the browser couldn't make that large answers "data:,")
         if (out.data.indexOf('data:image/png;base64,') !== 0 || out.data.length < 100) throw new Error('the artboard is too large to draw');
@@ -981,31 +1143,38 @@
   }
   window.sbCanvas = {
     version: 2,
-    // what this page can do beyond v2 (also in its "ready" line): "image", snapshot below
-    can: ['image'],
+    // what this page can do beyond v2 (also in its "ready" line): "image", snapshot below; "part",
+    // it draws a region too, and parts lists them
+    can: CAN,
     // the artboard the user is on (for the app's "Copy C as an image")
     inView: function () { var id = boardInView(), b = boardOf(id); return b ? { id: b.id, title: b.title } : null; },
-    // starts drawing an artboard ("" the one in view) as a PNG; answers a token for
-    // snapshotResult, or "" for no such artboard. opts.brand: the Switchboard footer;
-    // opts.maxPixels: the most pixels the app takes (1 to 40 million; 40 without it)
+    // an artboard's regions, in the order they are in it: {id, label}
+    parts: function (id) {
+      return regionEls.filter(function (r) { return r.board === String(id); }).map(function (r) { return { id: r.id, label: labelOf(r.el) }; });
+    },
+    // starts drawing an artboard ("" the one in view) or a region (A3, with a margin) as a PNG;
+    // answers a token for snapshotResult, or "" for no such part. opts.brand: the Switchboard
+    // footer; opts.maxPixels: the most pixels the app takes (1 to 40 million; 40 without it)
     snapshot: function (id, opts) {
-      var b = boardOf(String(id || '') || boardInView());
+      var reg = findRegion(String(id || '')), b = boardOf(reg ? reg.board : String(id || '') || boardInView());
       if (!b) return '';
+      var label = reg ? labelOf(reg.el) : '', title = reg ? reg.id + (label ? ' \u00b7 ' + label : '') : b.title;
       var token = 's' + (++snapN);
       snaps[token] = { done: false };
       // (one at a time is kept: a picture is megabytes)
       Object.keys(snaps).forEach(function (k) { if (k !== token) delete snaps[k]; });
       var most = Math.max(1e6, Math.min(40e6, Number(opts && opts.maxPixels) || 40e6));
       // (whatever goes wrong while it is drawn is the picture's answer, never the call's)
-      new Promise(function (ok) { ok(snapshotOf(b, !!(opts && opts.brand), most)); }).then(function (r) {
-        if (snaps[token]) snaps[token] = { done: true, ok: true, data: r.data, w: r.w, h: r.h, board: b.id, title: b.title };
+      new Promise(function (ok) { ok(snapshotOf(b, !!(opts && opts.brand), most, reg, title)); }).then(function (r) {
+        if (snaps[token]) snaps[token] = { done: true, ok: true, data: r.data, w: r.w, h: r.h, scale: r.scale, board: b.id, title: title };
       }, function (e) {
         if (snaps[token]) snaps[token] = { done: true, ok: false, error: String((e && e.message) || e) };
       });
       return token;
     },
-    // null while drawing (or for a token not known); then {ok, data: "data:image/png;base64,…",
-    // w, h, board, title} or {ok: false, error}, given once
+    // null while drawing; then {ok, data: "data:image/png;base64,…",
+    // w, h, scale (its pixels to one of the design's), board, title} or {ok: false, error}, given once
+    // (a token not known, as after the page was loaded again, is an error too)
     snapshotResult: function (token) {
       var s = snaps[String(token)];
       if (!s) return { done: true, ok: false, error: 'no such picture' };
@@ -1325,7 +1494,7 @@
     var ro = new ResizeObserver(function () { requestAnimationFrame(refit); });
     ro.observe(document.body); ro.observe(vp);
   }
-  post({ t: 'ready', v: 2, can: ['image'], boards: boards.map(function (b) { return { id: b.id, title: b.title }; }) });
+  post({ t: 'ready', v: 2, can: CAN, boards: boards.map(function (b) { return { id: b.id, title: b.title }; }) });
 
   // Structural self-check: the user is the visual reviewer, you are the structural one.
   window.__sbCheck = function () {

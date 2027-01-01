@@ -10,6 +10,7 @@ import (
 	"image/color"
 	"image/draw"
 	"image/png"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -704,5 +705,174 @@ html>body { border-top: 4px solid #393 } [data-kind="html body"] { color: #a00 }
 		if r.Copy.Dx() != r.Board.Dx() || r.Copy.Dy() != r.Board.Dy() || r.CopyPct > 2 {
 			t.Errorf("artboard %s copied as a picture: %dx%d, %d pixels differ from the canvas's (%.2f%%)", r.ID, r.Copy.Dx(), r.Copy.Dy(), r.CopyDiff, r.CopyPct)
 		}
+	}
+}
+
+// A region drawn on its own (the app's "Copy A3 as an image"): its part of the artboard with a
+// margin, at twice its size however tall the artboard, never past the artboard; one scrolled out
+// of its list is brought into it, and the user's scroll position stays.
+func TestCanvasDrawsOneSection(t *testing.T) {
+	c := startCDP(t, canvasBrowser(t))
+	src := `<!doctype html><html><head><meta name="switchboard-canvas" content="1"><title>Sections</title>
+<style id="design">body { margin: 0; background: #fff } .strip { scrollbar-width: none; position: absolute; margin: 0; left: 20px; width: 200px; height: 60px; overflow: auto; white-space: nowrap; font: 16px/20px monospace } .list { position: absolute; left: 20px; top: 200px; width: 200px; height: 120px; overflow: auto; scroll-behavior: smooth } .head { position: sticky; top: 0; height: 20px; background: rgb(0, 160, 0) } .row { height: 40px; background: rgb(220, 220, 220) } .row:last-child { height: 70px } .fade::after { content: 'x' } .bare { scrollbar-width: auto } .bare::-webkit-scrollbar { display: none } .last > :last-child { background: rgb(0, 0, 200) !important; height: 40px } .ends::before, .ends::after { content: ''; flex: 0 0 24px }</style></head><body>
+<section class="artboard" data-artboard="A" data-title="A · Parts" data-width="400" data-height="400">
+<div data-region="A1" data-label="Red box" style="position:absolute;left:50px;top:50px;width:100px;height:40px;background:rgb(200,0,0)"></div>
+<div class="list"><div class="head"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="A2" style="background:rgb(0,0,200)">Six</div><div class="row"></div></div>
+<div data-region="A3" data-label="Reaches out" style="position:absolute;left:-30px;top:340px;width:80px;height:30px;background:rgb(200,0,200)"></div>
+<div data-region="A4" data-label="Hidden" style="display:none">x</div></section>
+<section class="artboard" data-artboard="C" data-title="C · Lists" data-width="400" data-height="400">
+<div class="strip" style="top:0"><span>one one one one</span> <span>two two two two</span> <span>three three three</span> <span data-region="C1" style="background:rgb(0,0,200);color:rgb(0,0,200)">four four</span> <span>five five five five five</span></div>
+<pre class="strip" style="top:80px">1
+2
+3
+4
+5
+6
+7
+<span data-region="C2" style="background:rgb(0,0,200);color:rgb(0,0,200)">eight eight</span>
+9
+10
+11
+12</pre>
+<div class="strip fade" style="top:160px;overflow:hidden"><div style="display:contents"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="C3" style="background:rgb(0,0,200)"></div><div class="row"></div></div></div>
+<div class="strip" style="top:240px;scroll-snap-type:y mandatory"><div class="row" style="scroll-snap-align:start"></div><div class="row"></div><div class="row"></div><div data-region="C4" style="position:relative;left:50%;translate:-50% 0;width:80px;height:40px;background:rgb(0,0,200)"></div><div class="row" style="scroll-snap-align:start"></div></div></section>
+<section class="artboard" data-artboard="D" data-title="D · More lists" data-width="500" data-height="500">
+<div class="strip ends" style="top:0;display:flex"><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" data-region="D1" style="flex:none;width:90px;background:rgb(0,0,200)"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div></div>
+<div class="strip " style="top:80px;display:flex;direction:rtl"><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" data-region="D2" style="flex:none;width:90px;background:rgb(0,0,200)"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div></div>
+<div class="strip " style="top:160px;display:flex;flex-direction:column-reverse"><div class="row" style="flex:none"></div><div class="row" style="flex:none"></div><div class="row" style="flex:none"></div><div class="row" style="flex:none"></div><div class="row" data-region="D3" style="flex:none;background:rgb(0,0,200)"></div><div class="row" style="flex:none"></div></div>
+<div class="strip " style="top:240px;transform:scale(.5);transform-origin:0 0"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="D4" style="background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div></div>
+<div style="position:absolute;left:250px;top:20px;width:200px;height:60px"><div class="strip" style="position:static;box-sizing:border-box;padding:10px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="D5" style="background:rgb(0,0,200)"></div><i style="position:absolute;right:0;bottom:0;width:20px;height:10px;background:rgb(200,0,0)"></i></div></div>
+</section>
+<section class="artboard" data-artboard="E" data-title="E · Turned" data-width="500" data-height="600">
+<div style="position:absolute;left:40px;top:40px;width:240px;height:200px;rotate:12deg"><div class="strip" style="height:160px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="E1" style="background:rgb(0,0,200)"></div><div class="row"></div></div></div>
+<div class="strip" style="top:300px;transform:rotate(-8deg)"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="E2" style="background:rgb(0,0,200)"></div><div class="row"></div></div>
+<div class="strip bare" style="top:420px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="E3" style="background:rgb(0,0,200)"></div><div class="row"></div></div>
+<div class="strip ends last" style="top:500px;display:flex"><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" style="flex:none;width:90px"></div><div class="row" data-region="E4" style="flex:none;width:90px;background:rgb(200,0,0)"></div></div>
+</section>
+<section class="artboard" data-artboard="F" data-title="F · Both ways" data-width="500" data-height="500">
+<div class="strip" style="top:0;display:flex"><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row" data-region="F1" style="background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div></div>
+<div class="strip" style="top:80px;display:flex"><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="F2" style="background:rgb(0,0,200)"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div></div>
+<pre class="strip" style="top:160px">line
+line
+line
+line
+line
+line
+line
+line
+xxxxxxxxxxxxxxxxxxxxxxxx<span data-region="F3" style="background:rgb(0,0,200);color:rgb(0,0,200)">marked</span>xxxxxxxxxxxxxxxxxxxx
+line</pre>
+<div id="tilt" style="position:absolute;left:40px;top:280px;width:200px;rotate:-8deg;transition:all 9s"><div class="strip" style="left:0"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="F4" style="background:rgb(0,0,200)"></div><div class="row"></div></div></div>
+<div class="strip" style="top:400px;display:flex"><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div data-region="F5" style="writing-mode:vertical-rl;width:90px;height:40px;background:rgb(0,0,200)"></div><div style="height:120px"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div></div>
+<div class="strip" style="left:260px;height:120px;top:20px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="F6" style="background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div style="position:sticky;bottom:0;height:30px;background:rgb(200,0,0)"></div></div>
+<div class="strip" style="left:260px;top:160px;display:flex"><div style="position:sticky;left:0;flex:none;width:50px;height:40px;background:rgb(200,0,0)"></div><div class="row" style="flex:none;width:130px"></div><div class="row" style="flex:none;width:130px"></div><div class="row" style="flex:none;width:130px"></div><div class="row" data-region="F7" style="flex:none;width:130px;background:rgb(0,0,200)"></div><div class="row" style="flex:none;width:130px"></div><div class="row" style="flex:none;width:130px"></div><div class="row" style="flex:none;width:130px"></div></div>
+<div class="strip" style="left:260px;top:240px;height:120px"><div style="position:sticky;top:0;height:30px;background:rgb(200,0,0)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div data-region="F8" style="height:80px;background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div>
+<div class="strip" style="left:260px;top:380px;height:100px"><div class="row"></div><div class="row" data-region="F9" style="background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div style="position:sticky;bottom:0;height:40px;background:rgb(200,0,0)"></div></div>
+</section>
+<section class="artboard" data-artboard="G" data-title="G · Bars" data-width="500" data-height="600">
+<div class="strip" style="top:0;height:140px;box-sizing:border-box;padding:16px 0"><div style="position:sticky;top:0;height:30px;background:rgb(200,0,0)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div data-region="G1" style="height:56px;background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div style="position:sticky;bottom:0;height:20px;background:rgb(200,0,0)"></div></div>
+<div class="strip" style="top:160px;height:120px"><div style="position:sticky;top:0;height:70px;background:rgb(200,0,0)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div data-region="G2" style="height:40px;background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div>
+<div class="strip" style="top:300px;height:140px"><div style="height:30px"></div><div style="position:sticky;top:0;height:20px;background:rgb(200,0,0)"></div><div data-region="G3" style="height:90px;background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div style="position:sticky;bottom:0;height:25px;background:rgb(200,0,0)"></div></div>
+</section>
+<section class="artboard" data-artboard="B" data-title="B · Tall" data-width="390"><div style="height:9000px"></div><div data-region="B1" data-label="Foot" style="height:50px;background:rgb(200,0,0)"></div></section>
+</body></html>`
+	file := filepath.Join(t.TempDir(), "canvas.html")
+	if err := os.WriteFile(file, []byte(canvasAppHead+strings.Replace(expandCanvas(src), canvasCSPMeta, "", 1)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, got, err := c.shot(file, 900, 700, `(async function () {
+  var list = document.querySelector('.artboard[data-artboard=A]').shadowRoot.querySelector('.list');
+  list.scrollTo({ top: 30, behavior: 'instant' });
+  async function draw(id, o) { var tok = window.sbCanvas.snapshot(id, o || {}), r; if (!tok) return null;
+    while (!(r = window.sbCanvas.snapshotResult(tok))) await new Promise(function (ok) { setTimeout(ok, 20); }); return r; }
+  var out = { x: 0, y: 0, w: 1, h: 1, can: window.sbCanvas.can, parts: window.sbCanvas.parts('A'), none: window.sbCanvas.snapshot('A9') };
+  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'D4', 'D5', 'E1', 'E2', 'E3', 'E4', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'G1', 'G2', 'G3']) out[id] = await draw(id);
+  out.moving = document.querySelector('.artboard[data-artboard=F]').shadowRoot.querySelector('#tilt').getAnimations().length;
+  out.mark = await draw('A1', { brand: true });
+  out.scroll = list.scrollTop;
+  return out; })()`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(got["can"]) != "[image part]" || got["none"] != "" || got["scroll"] != 30.0 {
+		t.Errorf("can %v, a part that isn't there %v, the list's scroll after %v", got["can"], got["none"], got["scroll"])
+	}
+	if p := fmt.Sprint(got["parts"]); p != "[map[id:A1 label:Red box] map[id:A2 label:Six] map[id:A3 label:Reaches out] map[id:A4 label:Hidden]]" {
+		t.Errorf("parts: %s", p)
+	}
+	picture := func(key, title string, w, h int) image.Image {
+		t.Helper()
+		r, _ := got[key].(map[string]any)
+		data, _ := r["data"].(string)
+		b, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(data, "data:image/png;base64,"))
+		if err != nil || r["ok"] != true {
+			t.Fatalf("%s: %v %v", key, r["error"], err)
+		}
+		im, err := png.Decode(bytes.NewReader(b))
+		if err != nil {
+			t.Fatalf("%s: %v", key, err)
+		}
+		if im.Bounds().Dx() != w || im.Bounds().Dy() != h || r["scale"] != 2.0 || r["title"] != title {
+			t.Errorf("%s: %dx%d at %v, %q; want %dx%d at 2, %q", key, im.Bounds().Dx(), im.Bounds().Dy(), r["scale"], r["title"], w, h, title)
+		}
+		return im
+	}
+	at := func(key string, im image.Image, x, y int, want color.RGBA) {
+		t.Helper()
+		near := func(a, b uint8) bool { return max(a, b)-min(a, b) <= 2 } // (text on its own colour rounds)
+		if g := color.RGBAModel.Convert(im.At(x, y)).(color.RGBA); !near(g.R, want.R) || !near(g.G, want.G) || !near(g.B, want.B) || g.A != want.A {
+			t.Errorf("%s at %d,%d: %v, want %v", key, x, y, g, want)
+		}
+	}
+	red, blue, pink, white := color.RGBA{200, 0, 0, 255}, color.RGBA{0, 0, 200, 255}, color.RGBA{200, 0, 200, 255}, color.RGBA{255, 255, 255, 255}
+	a1 := picture("A1", "A1 · Red box", 264, 144)
+	at("A1", a1, 34, 34, red)
+	at("A1", a1, 229, 109, red)
+	at("A1", a1, 29, 29, white)
+	at("A1", a1, 234, 114, white)
+	a2 := picture("A2", "A2 · Six", (200+32)*2, (40+32)*2)
+	at("A2", a2, 232, 72, blue)
+	at("A2", a2, 232, 36, blue)
+	at("A2", a2, 232, 108, blue)
+	at("A2", a2, 232, 130, color.RGBA{220, 220, 220, 255}) // (the next row: it is in the middle of the list)
+	at("A3", picture("A3", "A3 · Reaches out", (50+16)*2, (30+32)*2), 2, 62, pink)
+	at("B1", picture("B1", "B1 · Foot", 390*2, (50+16)*2), 390, 80, red)
+	// inline, plain text around it, behind display: contents, with a translate of its own in a list
+	// that snaps; between ::before and ::after, right to left, reversed, scaled, in a list that isn't positioned;
+	// turned with what is around the list, or with it, no scrollbar by ::-webkit-scrollbar, a :last-child;
+	// scrolled both ways, turned with a transition, written downwards, with a bar that sticks to the list's edge
+	for _, key := range []string{"C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4", "D5", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9", "G1", "G2", "G3"} {
+		r, _ := got[key].(map[string]any)
+		w, _ := r["w"].(float64)
+		h, _ := r["h"].(float64)
+		title, _ := r["title"].(string)
+		im := picture(key, title, int(w), int(h))
+		across := []int{40, int(w) / 2, int(w) - 40}
+		if key == "E1" || key == "E2" || key == "F4" { // (turned: its ends aren't at that height)
+			across = across[1:2]
+		}
+		if key >= "F7" { // (clear of the bars: a frozen column, a header, one at the foot it starts under,
+			// two in a list with padding, one over half the list, one that comes to stick)
+			for _, y := range []int{34, int(h) - 34} {
+				at(key, im, 34, y, blue)
+				at(key, im, int(w)-34, y, blue)
+			}
+		}
+		for _, x := range across {
+			at(key, im, x, int(h)/2, blue)
+		}
+	}
+	d5, _ := got["D5"].(map[string]any)
+	im := picture("D5", "D5", int(d5["w"].(float64)), int(d5["h"].(float64)))
+	at("D5", im, im.Bounds().Dx()-36, im.Bounds().Dy()-20, red)                                                                                                                                           // (placed by the element around the list)
+	if f4, e2 := got["F4"].(map[string]any), got["E2"].(map[string]any); got["moving"] != 0.0 || math.Abs(f4["w"].(float64)-e2["w"].(float64)) > 2 || math.Abs(f4["h"].(float64)-e2["h"].(float64)) > 2 { // (2: a pixel of the design's, by rounding)
+		t.Errorf("turned with a transition: %v animations on the page, %vx%v (without one %vx%v)", got["moving"], f4["w"], f4["h"], e2["w"], e2["h"])
+	}
+	picture("mark", "A1 · Red box", 264, 144+88)
+	if r, _ := got["A4"].(map[string]any); r["ok"] != false || r["error"] != "nothing of A4 shows" {
+		t.Errorf("a hidden part: %v %v", r["ok"], r["error"])
+	}
+	if r, _ := got["B"].(map[string]any); r["ok"] != true || !(r["scale"].(float64) < 1) {
+		t.Errorf("a very tall artboard: %v at %v", r["ok"], r["scale"])
 	}
 }
