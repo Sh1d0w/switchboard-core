@@ -81,10 +81,9 @@ func (d *todoTree) checks(id string) []string {
 // the tree has no model).
 func (d *todoTree) mail() []store.Mail {
 	d.t.Helper()
+	drainBackground(d.t, d.e) // (the start first: with its mail gone it wouldn't try, and the next wake needs its lock)
 	got, _ := d.e.st.TakeMail(d.main.ID, 20, false)
 	if len(got) > 0 {
-		eventually(d.t, "the wake's start to fail", func() bool { return d.thread(d.t, d.main.ID).Status == "error" })
-		drainBackground(d.t, d.e) // (the failed start holds its lock a little longer, and the next wake needs it)
 		d.status(d.main.ID, "idle")
 	}
 	return got
