@@ -144,12 +144,17 @@ func (e *Engine) stateBrief(t *store.Thread, mails []store.Mail) string {
 
 	// its open todos (the list itself stays: the todo tool still has it)
 	if raw, err := e.st.Todos(t.ID); err == nil && len(raw) > 2 {
-		var items []struct{ Content, Status string }
+		var items []todoItem
 		if json.Unmarshal(raw, &items) == nil {
 			var open []string
-			for _, it := range items {
+			checks := e.todoChecks(t, items)
+			for i, it := range items {
 				if it.Status == "pending" || it.Status == "in_progress" {
-					open = append(open, fmt.Sprintf("- [%s] %s", it.Status, clip(it.Content, 200)))
+					line := fmt.Sprintf("- [%s] %s", it.Status, clip(it.Content, 200))
+					if c := checks[i]; c != nil && c.rec != "" {
+						line += " (records: " + c.rec + ")"
+					}
+					open = append(open, line)
 				}
 			}
 			if len(open) > 0 {

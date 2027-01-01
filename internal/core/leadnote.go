@@ -284,7 +284,7 @@ func (e *Engine) leadTodosLeftOpen(t *store.Thread, stopReason string) {
 	if n, _ := e.st.PendingMail(cur.ID); n > 0 {
 		return // a turn comes anyway (a plain chat's own todo reminder, maybe: one is enough)
 	}
-	if evs, _ := e.st.RecentEvents(cur.ID, []string{"todo_update"}, 1); len(evs) > 0 && evs[len(evs)-1].ID > e.handedOver(cur.ID, note) {
+	if e.updatedList(cur.ID, e.handedOver(cur.ID, note)) {
 		return // it updated the list after it read the note
 	}
 	open := e.openTodoLines(cur)
@@ -293,8 +293,11 @@ func (e *Engine) leadTodosLeftOpen(t *store.Thread, stopReason string) {
 	}
 	body := fmt.Sprintf("[Switchboard] The user changed your agents (the note above), and your todo list still shows open items you "+
 		"didn't update since: %s. Update it now with your todo tool for what those changes settled: completed, cancelled, or still "+
-		"open with what's left (if nothing changed, save it as it is). Don't redo any work: just update the list.", strings.Join(open, "; "))
+		"open when an agent is on it (if nothing changed, save it as it is). Don't redo any work: just update the list.", strings.Join(open, "; "))
 	if err := e.st.PutMail(&store.Mail{ThreadID: cur.ID, FromThread: "system", Kind: "system", Body: body}); err == nil {
+		if v, ok := e.todoTold.LoadAndDelete(cur.ID); ok { // (one reminder is enough: todocheck.go)
+			_ = e.st.TellTodoFacts(cur.ID, v.([]string), e.now().UnixMilli())
+		}
 		e.wake(cur.ID)
 	}
 }

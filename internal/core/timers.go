@@ -16,7 +16,8 @@ import (
 // chat's next turn; a repeating one does so again until it's cancelled, reaches its fire cap or
 // its lifetime. What Switchboard knows of itself wakes the agent without one (tellOutcome,
 // pulls.go, an agent's report), and a wait of minutes on something in its own container is
-// wait_for's. No heartbeat: nothing wakes a chat that didn't ask.
+// wait_for's. No heartbeat: nothing wakes a chat that didn't ask, but for the one deliberate
+// exception: a coordinator whose todo list a new fact contradicts (sweepTodos).
 //
 // A chat's timers go with it: when it's deleted (store.DeleteThreads), stopped by the user
 // (Stop), or finished or archived (dropped at the next look, never fired: a timer doesn't

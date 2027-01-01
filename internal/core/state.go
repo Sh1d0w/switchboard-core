@@ -351,7 +351,7 @@ func (e *Engine) stateNote(t *store.Thread) (string, error) {
 	// its own todo list: OpenCode doesn't show it again, so after a context clear or a
 	// compaction a small model didn't know it had one, called the user's "clear the todos"
 	// impossible and made up a rule that only the user may tick items
-	b.WriteString(stateOwnTodos(e.todosOf(t)))
+	b.WriteString(e.stateTodos(t))
 
 	// spawns refused at the limit, still pending
 	pend, err := e.st.PendingSpawns(t.ID)
@@ -630,7 +630,7 @@ func (e *Engine) turnPrompt(t *store.Thread, mails []store.Mail, text string) st
 
 // trackRefusedSpawn records a coordinator's spawn refused at the agent limit as pending (or
 // counts a retry of one), and is the refusal it's told.
-func (e *Engine) trackRefusedSpawn(t *store.Thread, role, task, model, effort string, refusal error) error {
+func (e *Engine) trackRefusedSpawn(t *store.Thread, role, task, model, effort, todo string, refusal error) error {
 	if role = store.CleanRole(role); role == "" {
 		role = "agent"
 	}
@@ -642,6 +642,7 @@ func (e *Engine) trackRefusedSpawn(t *store.Thread, role, task, model, effort st
 	if err != nil {
 		return refusal
 	}
+	e.linkTodo(t, todo, p.ID)
 	if created {
 		e.Emit(t.ProjectID, t.ID, "pending_spawn", map[string]any{"action": "added", "id": p.ID, "role": p.Role, "model": p.Model, "task": clip(task, 500)}, false)
 		return fmt.Errorf("%v. Not started: Switchboard tracks it as pending spawn %s%s and lists it in its state note at the start of each of your turns, "+
@@ -669,10 +670,20 @@ func (e *Engine) pendingStarted(t *store.Thread, child *store.Thread, task, id s
 	if i < 0 {
 		i = slices.IndexFunc(pend, func(p store.PendingSpawn) bool { return store.SameTask(p.Task, task) })
 	}
-	if i < 0 || e.st.DeletePendingSpawn(pend[i].ID) != nil {
+	if i < 0 {
 		return nil
 	}
 	p := pend[i]
+	l := e.lock("todos:" + t.ID) // (its links never point at nobody meanwhile)
+	l.Lock()
+	err = e.st.DeletePendingSpawn(p.ID)
+	if err == nil {
+		_ = e.st.MoveTodoLinks(t.ID, p.ID, child.ID)
+	}
+	l.Unlock()
+	if err != nil {
+		return nil
+	}
 	e.Emit(t.ProjectID, t.ID, "pending_spawn", map[string]any{"action": "started", "id": p.ID, "role": p.Role, "child": child.ID}, false)
 	return &p
 }

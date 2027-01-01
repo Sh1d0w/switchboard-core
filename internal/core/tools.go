@@ -41,6 +41,7 @@ var allTools = []ToolDef{
 		obj(map[string]any{"role": str("Short role name, e.g. 'tester', 'backend', 'reviewer'"), "task": str("Complete task description: goal, relevant files, constraints, definition of done"), "title": str("Optional: the agent's title, which the user sees: 2 to 6 words naming the work (e.g. 'Fix login redirect'), without constraints such as read-only (those go in the task). Give one: without it, an agent on a Claude subscription is titled with its task's first line, cut short"),
 			"model":   str("Optional: a model id or name from \"Models you can give agents\" (e.g. 'Opus 5.5'), or the id in a model the user mentioned ([model \"…\" on account \"…\", id \"…\"] in the user's own message). Left out: the project's default agent model, or yours when none is set; in the coordinator, the model the user mentioned when no agent was started on it yet (with several, or once one runs it, name the model). \"default\": that default although the user mentioned a model (work the mention isn't for)"),
 			"effort":  map[string]any{"type": "string", "enum": effortLevels, "description": "Optional: the agent's reasoning effort, only when the user asked for one; a level its model takes (\"Models you can give agents\" lists them). Left out: the project's effort for its default agent model when it runs that and one is set, else yours when it runs your model, else its model's default"},
+			"todo":    str("Optional, give it whenever you keep a todo list: the exact text of the item this agent is for. Switchboard then shows on the item how the agent stands and completes it once the agent's pull requests are merged and it's done. Don't reword the item afterwards: that drops the link"),
 			"pending": str("Optional: the id of the pending spawn (ps_…, from Switchboard's state note) this agent is for, when you start one; it's then no longer listed. Without it, only a pending spawn with the very same task is")}, "role", "task")},
 	{"stop_agent", "Stop an agent you started, and its own agents, as the user's Stop does: its turn ends, its waiting messages and timers go, and it stays stopped. Its workspace and branch are kept; a message from you brings it back. Use it for an agent that shouldn't go on: started by mistake (the wrong model, the same task twice), or work the user called off. Never message an agent to 'stand down' instead. Then tell the user.",
 		obj(map[string]any{"agent": str("The id of the agent you started"), "reason": str("Why it's stopped, in a sentence (the agent reads it if it's brought back)")}, "agent", "reason")},
@@ -433,7 +434,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			if why == modelMentioned { // (the pending spawn holds it now)
 				e.st.UseMention(t.ID, model)
 			}
-			return "", e.trackRefusedSpawn(t, role, task, model, s("effort"), err) // (the model it was to run: a mention's too)
+			return "", e.trackRefusedSpawn(t, role, task, model, s("effort"), s("todo"), err) // (the model it was to run: a mention's too)
 		}
 		if err != nil {
 			return "", err
@@ -450,6 +451,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 				out += fmt.Sprintf(" It takes the place of pending spawn %s%s, which is no longer listed.", p.ID, roleTag(p.Role))
 			}
 		}
+		out += e.linkTodo(t, s("todo"), child.ID)
 		if s("title") != "" && prep == nil {
 			out += " The title you gave wasn't used: a title is 2 to 6 plain words, no paths, code or sentences."
 		}

@@ -100,9 +100,16 @@ the heavy lifting happens in agents, each in its own chat.
    artifact. Then start the implementers from those parts. Don't investigate or write the
    plan yourself.
 4. **Track with todos (recommended).** A short todo list with your todo tool (`todowrite`) helps the user
-   follow along: one item per agent (named after what it delivers), plus integrate and report.
-   Tick items as reports arrive and rewrite the list whenever the plan changes. An item for work
-   that goes out as a pull request stays open until it's merged: tick it when Switchboard's
+   follow along: one item per agent (named after what it delivers), and only for work an agent
+   is doing or has a pull request open for. Give `switchboard_spawn_agent` the item's exact text as
+   `todo`: that links them, the item then shows how the agent stands, and Switchboard ticks it
+   itself once the agent's requests are merged. Keep a linked item's words; for an agent already at
+   work, put its id in the item. An item with no agent, or whose agent stopped or finished with
+   no request open, is outdated: tick or drop it at once. What's still to come (a later phase, a
+   release, an answer you wait for) isn't an item until an agent is on it: tell the user in your
+   message. Your state note marks what the records say of an item ("(records: …)"): act on it.
+   Tick items as reports arrive and rewrite the list whenever the plan changes. An item you didn't link,
+   for work that goes out as a pull request, stays open until it's merged: tick it when Switchboard's
    merge notice arrives (or the state note lists it merged); when you merge it yourself (`switchboard_merge_pull_request`), tick it
    right after (the notice that follows then needs nothing more). (Without one, the app shows
    the team's plan from your agents' cards.)

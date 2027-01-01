@@ -257,9 +257,11 @@ func (e *Engine) checkPull(ctx context.Context, pr *store.PullRequest) {
 	}
 	newReviews := len(fresh) > 0 || (pr.ChangesRequested && !before.ChangesRequested)
 	news, key, reason := prNews(&before, pr, st, newReviews)
-	if news != "" && (!finished || reason == "merged") {
+	if news != "" && (!finished || reason == "merged" || reason == "closed") {
 		var told bool
 		switch {
+		case reason == "closed" && finished:
+			told = e.tellParentClosed(t, pr)
 		case reason == "merged" && finished: // (its coordinator still hears of it; the helper isn't woken)
 			told = e.tellParentMerged(t, pr)
 		case reason == "merged":
@@ -292,6 +294,9 @@ func (e *Engine) checkPull(ctx context.Context, pr *store.PullRequest) {
 	}
 	if changed(&before, pr) {
 		e.emitPullStatus(t, pr)
+	}
+	if pr.State == "merged" { // (pullMerged marked the helper done before this was saved)
+		e.tickAbove(t)
 	}
 }
 
@@ -532,9 +537,29 @@ func (e *Engine) pullMerged(ctx context.Context, t *store.Thread, pr *store.Pull
 	return true // (its coordinator knows; finishMerged marks it done when its turn ends)
 }
 
+// tellParentClosed leaves a finished helper's coordinator the news that its request was closed
+// without merging, for its next turn (the helper itself isn't told any more); false when it
+// couldn't be left.
+func (e *Engine) tellParentClosed(t *store.Thread, pr *store.PullRequest) bool {
+	parent, err := e.st.Thread(t.ParentID)
+	if t.ParentID == "" || errors.Is(err, store.ErrNotFound) {
+		return true
+	}
+	if err != nil {
+		return false
+	}
+	if parent.DoneBy != "" || doneRequestOf(parent) != nil {
+		return true
+	}
+	return e.st.PutMail(&store.Mail{ThreadID: parent.ID, FromThread: "system", Kind: store.NoteMail, Body: fmt.Sprintf(
+		"[Switchboard] The %s #%d of your agent %s (%s), which has finished, was closed without being merged: %s\n"+
+			"The user decides what happens to that work: don't redo it or open another request unless they ask.",
+		prWord(pr), pr.Number, e.agentLabel(t.ID), pr.Repo, pr.URL)}) == nil
+}
+
 // tellParentMerged tells the helper's coordinator that its request was merged, and to tick the
-// item tracking it (its todo list is its own: Switchboard can't tick it); false when the
-// message couldn't be left. Without a coordinator (none, deleted, or itself finished) there's
+// item tracking it (Switchboard ticks only an item linked to the helper, once the helper is
+// done: tickMerged); false when the message couldn't be left. Without a coordinator (none, deleted, or itself finished) there's
 // no one to tell: waking a finished chat would bring it back.
 func (e *Engine) tellParentMerged(t *store.Thread, pr *store.PullRequest) bool {
 	if t.ParentID == "" {
@@ -551,7 +576,7 @@ func (e *Engine) tellParentMerged(t *store.Thread, pr *store.PullRequest) bool {
 		return true
 	}
 	msg := fmt.Sprintf("[Switchboard] The %s #%d of your agent %s (%s) was merged: %s\n"+
-		"If your todo list tracks it, mark that item completed now (todowrite).",
+		"If your todo list tracks it, mark that item completed now (todowrite); Switchboard ticks an item you linked to the agent (spawn_agent's todo) itself.",
 		prWord(pr), pr.Number, e.agentLabel(t.ID), pr.Repo, pr.URL)
 	if err := e.st.PutMail(&store.Mail{ThreadID: t.ParentID, Kind: "system", Body: msg}); err != nil {
 		return false

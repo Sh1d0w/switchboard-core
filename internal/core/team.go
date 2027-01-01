@@ -290,7 +290,7 @@ func openTodoLines(items []todoItem, indent string) (open string, done int) {
 			if it.Status == "in_progress" {
 				mark = "[>]"
 			}
-			fmt.Fprintf(&b, "%s%s %s\n", indent, mark, clip(it.Content, 160))
+			fmt.Fprintf(&b, "%s%s %s\n", indent, mark, clip(it.Content, 160)+it.note)
 		}
 	}
 	return b.String(), done

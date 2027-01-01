@@ -113,6 +113,9 @@ type Engine struct {
 	// todoEndAsked: chats asked to update their list at a turn's end, with the user's latest
 	// message then (thread id → its event id; todoend.go)
 	todoEndAsked sync.Map
+	// todoTold: what a coordinator's state note showed of its list this turn (thread id →
+	// []string); todoShown: the list as the apps were last told of it, with its checks (todocheck.go)
+	todoTold, todoShown sync.Map
 	// devTurnEnded: when each chat's last turn ended (an Android device stops sooner while its
 	// chat isn't working: devicequiet.go); devReminded: the device start each chat was last
 	// reminded to stop, at a turn's end
@@ -456,12 +459,13 @@ func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bo
 		e.hub.Publish(ev)
 		return ev
 	}
+	live := e.liveTodos(ev)
 	e.emitMu.Lock() // publish in id order, or SSE clients would skip events
 	defer e.emitMu.Unlock()
 	if err := e.st.AppendEvent(ev); err != nil {
 		log.Printf("emit %s: %v", typ, err)
 	}
-	e.hub.Publish(ev)
+	e.publishList(ev, live)
 	return ev
 }
 
@@ -513,9 +517,11 @@ func (e *Engine) flushEmits(b *emitBatch) {
 	evs := b.evs
 	b.evs = nil
 	var durable []*store.Event
-	for _, ev := range evs {
+	live := make([]json.RawMessage, len(evs))
+	for i, ev := range evs {
 		if !ev.Ephemeral {
 			durable = append(durable, ev)
+			live[i] = e.liveTodos(ev)
 		}
 	}
 	e.emitMu.Lock()
@@ -523,8 +529,8 @@ func (e *Engine) flushEmits(b *emitBatch) {
 	if err := e.st.AppendEvents(durable); err != nil {
 		log.Printf("emit %d events: %v", len(durable), err)
 	}
-	for _, ev := range evs {
-		e.hub.Publish(ev)
+	for i, ev := range evs {
+		e.publishList(ev, live[i])
 	}
 }
 

@@ -460,6 +460,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 						}
 						e.leadTodosLeftOpen(cur, fin.StopReason) // (a coordinator the user's changes woke: leadnote.go; first, so a plain chat isn't reminded twice)
 						e.todosLeftOpen(cur, fin.StopReason)
+						e.todosIgnored(cur, fin.StopReason) // (facts a coordinator was shown: todocheck.go)
 					}
 				})
 			case "session":
@@ -477,12 +478,19 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 					continue
 				}
 				p.Items = capTodos(p.Items)
+				lists := e.lock("todos:" + t.ID)
+				lists.Lock()
+				e.keepTicks(t, p.Items)
 				items, _ := json.Marshal(p.Items)
 				prev, _ := e.st.Todos(t.ID)
-				if bytes.Equal(prev, items) { // (the same list again: OpenCode sends it as a plan too, after the todo call)
+				same := bytes.Equal(prev, items)
+				if !same {
+					_ = e.st.SetTodos(t.ID, items)
+				}
+				lists.Unlock()
+				if same { // (the same list again: OpenCode sends it as a plan too, after the todo call)
 					continue
 				}
-				_ = e.st.SetTodos(t.ID, items)
 				ev.Payload, _ = json.Marshal(p)
 				e.advisorWatch(rt, t, ev.Type, ev.Payload, prev)
 				e.watchTodos(rt, t, ev.Type, ev.Payload) // (a list standing still, todowatch.go)
@@ -1094,6 +1102,8 @@ type todoItem struct {
 	Content  string `json:"content"`
 	Status   string `json:"status"`
 	Priority string `json:"priority,omitempty"`
+
+	note string // what the records say of it (todocheck.go), for the agent's eyes
 }
 
 const maxTodos, maxTodoText = 200, 500

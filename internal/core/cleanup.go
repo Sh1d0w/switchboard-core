@@ -73,7 +73,7 @@ func (e *Engine) reclaim(t *store.Thread) {
 func (e *Engine) forgetChatMemos(id string) {
 	for _, m := range []*sync.Map{&e.verifyAsked, &e.uncommittedAsked, &e.todoEndAsked, &e.verifyEndAsked, &e.questionEndAsked, &e.questionClosed, &e.verifyChecked,
 		&e.readyBuildAsked, &e.textCallAsked, &e.leads.noted, &e.proofAsks,
-		&e.toolDenialAsked, &e.videoAsked, &e.reviewAsks} {
+		&e.toolDenialAsked, &e.videoAsked, &e.reviewAsks, &e.todoTold, &e.todoShown} {
 		m.Delete(id)
 	}
 	e.acceptedChecks.Range(func(k, _ any) bool { // (by chat/repository)

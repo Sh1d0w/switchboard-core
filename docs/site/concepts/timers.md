@@ -65,6 +65,8 @@ What happens to a timer:
 
 A coordinator's state note shows an agent waiting on a timer ("idle, waiting on its timer …
 in 12m"), and an agent waiting on one isn't reported as having ended its turn without a word,
-nor nudged about its open todos: it's waiting on purpose.
+nor nudged about its open todos: it's waiting on purpose. (One thing wakes a chat that set no timer:
+a coordinator whose [todo list](todos-and-plan.md#a-coordinators-list-is-checked-against-the-records)
+a new fact contradicts.)
 
 <!-- source: internal/core/timers.go, internal/core/prompts/common.md (Check back later), internal/core/outcome.go, internal/core/pulls.go, internal/store/timers.go -->

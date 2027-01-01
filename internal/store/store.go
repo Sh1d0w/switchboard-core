@@ -414,6 +414,9 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(pullsSchema); err != nil { // pull requests chats opened (pulls.go)
 		return nil, fmt.Errorf("pull requests schema: %w", err)
 	}
+	if _, err := db.Exec(todoLinksSchema); err != nil { // todo items' agents (todolinks.go)
+		return nil, fmt.Errorf("todo links schema: %w", err)
+	}
 	if _, err := db.Exec(mcpSchema); err != nil { // connected tools (mcp.go)
 		return nil, fmt.Errorf("connected tools schema: %w", err)
 	}
