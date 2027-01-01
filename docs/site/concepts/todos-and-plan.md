@@ -73,8 +73,8 @@ counts only when the item names the repository).
 all their requests are merged. An item that only names a request is never ticked ("Release after
 PR #9" isn't done when #9 lands), nor is anything ever cancelled for the coordinator. If the
 coordinator then rewrites its list from an older copy, the tick stays; in a later turn it may
-reopen the item. Rewording an item drops its link, and so does completing it
-yourself, once its agents are done with no request open: opened again, it needs a new agent or
+reopen the item. Rewording an item drops its link, and so does the
+coordinator completing it, once its agents are done with no request open: opened again, it needs a new agent or
 the agent's id. An agent that was deleted no longer counts when another has the item.
 
 **Telling the coordinator.** Its state note shows the fact beside the item (`Fix login (records: PR #9

@@ -315,6 +315,9 @@ func (e *Engine) checkTodos(r *todoRecords, t *store.Thread, items []todoItem) [
 				ids = append(ids, id)
 			}
 		}
+		if slices.ContainsFunc(ids, func(id string) bool { return !e.agentGone(id) }) {
+			ids = slices.DeleteFunc(ids, e.agentGone)
+		}
 		var cs []*todoCheck
 		for _, id := range ids {
 			if strings.HasPrefix(id, "ps_") {
@@ -710,6 +713,17 @@ func (e *Engine) linkTodo(t *store.Thread, content, agent string) string {
 	return fmt.Sprintf(" Your todo list may not have the item %q: unless you just wrote it, add it in exactly these words, or the link has nothing to tick.", clip(content, 120))
 }
 
+// agentGone: a linked agent was deleted, or its pending spawn dropped.
+func (e *Engine) agentGone(id string) bool {
+	var err error
+	if strings.HasPrefix(id, "ps_") {
+		_, err = e.st.PendingSpawn(id)
+	} else {
+		_, err = e.st.Thread(id)
+	}
+	return errors.Is(err, store.ErrNotFound)
+}
+
 // todoLinks are a chat's links, without those to an agent that's gone (deleted, or a pending
 // spawn dropped) when another has its item: those are removed. (Under the list's lock.)
 func (e *Engine) todoLinks(id string) ([]store.TodoLink, error) {
@@ -719,12 +733,7 @@ func (e *Engine) todoLinks(id string) ([]store.TodoLink, error) {
 	}
 	gone, held := make([]bool, len(links)), map[string]bool{}
 	for i, l := range links {
-		if strings.HasPrefix(l.Agent, "ps_") {
-			_, err = e.st.PendingSpawn(l.Agent)
-		} else {
-			_, err = e.st.Thread(l.Agent)
-		}
-		gone[i] = errors.Is(err, store.ErrNotFound)
+		gone[i] = e.agentGone(l.Agent)
 		held[l.Item] = held[l.Item] || !gone[i]
 	}
 	var out []store.TodoLink
@@ -811,10 +820,7 @@ func (e *Engine) tickMerged(id string) {
 func (e *Engine) agentLanded(id string) (landed, over bool) {
 	t, err := e.st.Thread(id)
 	if err != nil {
-		if strings.HasPrefix(id, "ps_") {
-			_, err = e.st.PendingSpawn(id)
-		}
-		return false, errors.Is(err, store.ErrNotFound)
+		return false, e.agentGone(id)
 	}
 	if t.DoneBy == "" {
 		return false, false

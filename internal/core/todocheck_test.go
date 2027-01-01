@@ -461,6 +461,27 @@ func TestTodoTickAfterAgentReplaced(t *testing.T) {
 	}
 }
 
+// Nor does it give the reason for an item another agent has, before the links are tidied.
+func TestTodoGoneAgentGivesNoReason(t *testing.T) {
+	d := newTodoTree(t)
+	d.list(d.main.ID, "> Research")
+	old := &store.Thread{ProjectID: d.p.ID, ParentID: d.main.ID, Kind: "sub", Status: "error"}
+	if err := d.e.st.CreateThread(old); err != nil {
+		t.Fatal(err)
+	}
+	d.link("Research")
+	d.e.linkTodo(d.main, "Research", old.ID)
+	if _, err := d.e.MarkDone(context.Background(), d.helper.ID, "user", false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.e.st.DeleteThreads([]string{old.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if got := d.checks(d.main.ID); !strings.Contains(got[0], "finished") {
+		t.Errorf("reads %q", got)
+	}
+}
+
 // A completed item whose agent ended without a request has nothing left to settle.
 func TestTodoLinkEndsWithoutRequest(t *testing.T) {
 	d := newTodoTree(t)
@@ -487,8 +508,9 @@ func TestTodoReopenedAfterNestedMerge(t *testing.T) {
 		d.link("Fix login")
 		_ = d.e.st.SetTodos(d.main.ID, []byte(`[{"content":"Fix login","status":"completed"}]`))
 		d.pr(d.helper.ID, "app", 9, "merged")
-		if _, err := d.e.st.SetThreadDone(d.helper.ID, "merged"); err != nil {
-			t.Fatal(err)
+		_ = d.e.st.SetArchived(d.helper.ID, true)
+		if ok, err := d.e.st.SetThreadDone(d.helper.ID, "merged"); !ok || err != nil {
+			t.Fatal("mark done", err)
 		}
 		d.pr(d.grand.ID, "web", 4, "merged")
 		if how == "merge" {
