@@ -61,7 +61,7 @@ compares each open item with what it knows, without a model:
 |---|---|
 | At work (or one of its own agents is), or a message is about to start it | as usual |
 | It waits for your answer, a timer, its model or a free slot, or its request is open | **waiting**, with what for |
-| It was stopped, failed, or went idle without a report | **paused**, with why |
+| It was stopped, failed, or went idle without a report (a request of its closed without merging counts as outdated, one merged doesn't) | **paused**, with why |
 | Its request was merged or closed, it finished or was deleted, or no agent is on the item | **outdated**, with why |
 
 **Which agent is an item's:** the coordinator links them when it starts the agent (`todo`, the
