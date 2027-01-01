@@ -67,7 +67,7 @@ func (a *Agent) handler() (http.Handler, error) {
 		if resp, err := probe(r.Context(), a.Up); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
-		} else if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get(core.MachineRemovedHeader) == "" {
+		} else if resp.StatusCode != http.StatusUnauthorized || resp.Header.Get(core.MachineRemovedHeader) != "1" {
 			http.Error(w, "the control plane didn't remove this machine", http.StatusConflict)
 			return
 		}

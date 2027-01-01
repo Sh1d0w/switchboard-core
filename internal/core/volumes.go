@@ -61,7 +61,8 @@ func mountsHere(ctx context.Context, at, image string) error {
 }
 
 // bindArgs is args with each `-v path:…` of a volume to mount by subpath as that mount. (Only -v:
-// a `--mount type=bind` of such a path stays one.)
+// a `--mount type=bind` of such a path stays one. A -v path:/target after the image is taken for
+// Docker's too: no caller passes one.)
 func bindArgs(args []string) ([]string, error) {
 	m := subpathVolumes.Load()
 	if m == nil {

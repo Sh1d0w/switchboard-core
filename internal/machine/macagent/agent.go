@@ -118,7 +118,7 @@ func (a *Agent) link(ctx context.Context, h http.Handler) error {
 	err = link.Serve(ctx, stream{out, in, cancel}, h)
 	cancel()
 	_ = cmd.Wait()
-	if s := strings.TrimSpace(said.String()); s != "" {
+	if s := strings.TrimSpace(strings.ToValidUTF8(said.String(), "")); s != "" {
 		return errors.New(s)
 	}
 	return err
