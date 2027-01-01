@@ -459,13 +459,13 @@ func (e *Engine) Emit(projectID, threadID, typ string, payload any, ephemeral bo
 		e.hub.Publish(ev)
 		return ev
 	}
+	live := e.liveTodos(ev)
 	e.emitMu.Lock() // publish in id order, or SSE clients would skip events
 	defer e.emitMu.Unlock()
 	if err := e.st.AppendEvent(ev); err != nil {
 		log.Printf("emit %s: %v", typ, err)
 	}
-	e.hub.Publish(ev)
-	e.listPublished(ev)
+	e.publishList(ev, live)
 	return ev
 }
 
@@ -517,9 +517,11 @@ func (e *Engine) flushEmits(b *emitBatch) {
 	evs := b.evs
 	b.evs = nil
 	var durable []*store.Event
-	for _, ev := range evs {
+	live := make([]json.RawMessage, len(evs))
+	for i, ev := range evs {
 		if !ev.Ephemeral {
 			durable = append(durable, ev)
+			live[i] = e.liveTodos(ev)
 		}
 	}
 	e.emitMu.Lock()
@@ -527,9 +529,8 @@ func (e *Engine) flushEmits(b *emitBatch) {
 	if err := e.st.AppendEvents(durable); err != nil {
 		log.Printf("emit %d events: %v", len(durable), err)
 	}
-	for _, ev := range evs {
-		e.hub.Publish(ev)
-		e.listPublished(ev)
+	for i, ev := range evs {
+		e.publishList(ev, live[i])
 	}
 }
 

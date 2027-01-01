@@ -185,6 +185,8 @@ func TestTodoChecks(t *testing.T) {
 			d.pr(d.sibl.ID, "app", 9, "merged")
 			d.pr(d.helper.ID, "web", 9, "open")
 		}, false},
+		{"an issue's number", "Triage issue #9 with the user", "outdated: No agent is working on this", func(d *todoTree) { d.pr(d.sibl.ID, "app", 9, "merged") }, true},
+		{"a number that's no request", "#9 priority: the release", "outdated: No agent is working on this", func(d *todoTree) { d.pr(d.sibl.ID, "app", 9, "merged") }, true},
 		{"the repository named", "Land web #9", "waiting: PR #9 is open", func(d *todoTree) {
 			d.pr(d.sibl.ID, "app", 9, "merged")
 			d.pr(d.helper.ID, "web", 9, "open")
@@ -394,6 +396,51 @@ func TestTodoTickedOnMerge(t *testing.T) {
 	}
 }
 
+// An item its coordinator completed itself is settled: opened again, the merge before doesn't
+// tick it. Nor does one tick an item that wasn't on the list when it landed.
+func TestTodoReopenedNotTicked(t *testing.T) {
+	d := newTodoTree(t)
+	d.list(d.main.ID, "Plan")
+	d.link("Fix login")
+	_ = d.e.st.LinkTodo(d.main.ID, "Never listed", d.helper.ID)
+	_ = d.e.st.SetTodos(d.main.ID, []byte(`[{"content":"Fix login","status":"completed"},{"content":"Plan","status":"pending"}]`))
+	d.pr(d.helper.ID, "app", 9, "merged")
+	if _, err := d.e.MarkDone(context.Background(), d.helper.ID, "merged", false); err != nil {
+		t.Fatal(err)
+	}
+	d.list(d.main.ID, "> Fix login", "Never listed")
+	d.e.sweepTodos()
+	for _, it := range d.e.todosOf(d.main) {
+		if it.Status == "completed" {
+			t.Errorf("ticked: %+v", it)
+		}
+	}
+}
+
+// A request of the agent's own agent still open holds the tick.
+func TestTodoTickWaitsForSubAgents(t *testing.T) {
+	d := newTodoTree(t)
+	d.list(d.main.ID, "> Fix login")
+	d.link("Fix login")
+	d.pr(d.helper.ID, "app", 9, "merged")
+	d.pr(d.grand.ID, "web", 4, "open")
+	_ = d.e.st.SetArchived(d.helper.ID, true)
+	if ok, err := d.e.st.SetThreadDone(d.helper.ID, "user"); !ok || err != nil {
+		t.Fatal("mark done", err)
+	}
+	d.e.tickMerged(d.main.ID)
+	if it := d.e.todosOf(d.main); it[0].Status != "in_progress" {
+		t.Fatal("ticked with its agent's agent's request open")
+	}
+	pr, _ := d.e.st.PullRequest(d.grand.ID, "web")
+	pr.State = "merged"
+	_ = d.e.st.UpdatePullRequest(pr)
+	d.e.tickMerged(d.main.ID)
+	if it := d.e.todosOf(d.main); it[0].Status != "completed" {
+		t.Fatal("not ticked once all are merged")
+	}
+}
+
 // A closed request keeps the item open, and a finished agent's coordinator hears of it with its
 // next turn.
 func TestTodoClosedRequestNotTicked(t *testing.T) {
@@ -509,6 +556,16 @@ func TestTodoChecksGoToTheApps(t *testing.T) {
 		t.Errorf("at work again: %q", got)
 	}
 	if evs, _ := d.e.st.RecentEvents(d.main.ID, []string{"todo_update"}, 5); len(evs) != 0 {
+		t.Errorf("stored: %+v", evs)
+	}
+
+	// a list as its agent writes it: the apps get the states with it, the stored event stays as written
+	d.status(d.helper.ID, "error")
+	d.e.Emit(d.p.ID, d.main.ID, "todo_update", json.RawMessage(`{"items":[{"content":"Fix login","status":"in_progress"}]}`), false)
+	if got := next(); !strings.Contains(got, `"check":{"state":"paused"`) {
+		t.Errorf("written: %s", got)
+	}
+	if evs, _ := d.e.st.RecentEvents(d.main.ID, []string{"todo_update"}, 5); len(evs) != 1 || strings.Contains(string(evs[0].Payload), "check") {
 		t.Errorf("stored: %+v", evs)
 	}
 }

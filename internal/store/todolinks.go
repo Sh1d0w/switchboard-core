@@ -166,9 +166,9 @@ func (s *Store) TodoChats(projectID string, since int64) ([]string, error) {
 	return s.todoChats(`t.project_id=? AND (t.archived=0 OR t.updated>=?)`, projectID, since)
 }
 
-// TodoChatsSince: every chat not archived whose list has open items and that changed since.
+// TodoChatsSince: every coordinator not archived whose list has open items and that changed since.
 func (s *Store) TodoChatsSince(since int64) ([]string, error) {
-	return s.todoChats(`t.archived=0 AND t.updated>=?`, since)
+	return s.todoChats(`t.kind='orchestrator' AND t.archived=0 AND t.updated>=?`, since)
 }
 
 func (s *Store) todoChats(where string, args ...any) ([]string, error) {

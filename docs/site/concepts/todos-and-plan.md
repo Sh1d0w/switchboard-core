@@ -66,14 +66,15 @@ compares each open item with what it knows, without a model:
 
 **Which agent is an item's:** the coordinator links them when it starts the agent (`todo`, the
 item's text, on `spawn_agent`). Without a link, an agent's id in the item counts, or a pull request's
-number or address (a number two repositories have counts only when the item names the
-repository).
+address or number ("PR #9", "app#9"; a bare "#9" doesn't, and a number two repositories have
+counts only when the item names the repository).
 
 **Ticked on merge.** Switchboard completes a linked item itself once each of its agents is done and
 all their requests are merged. An item that only names a request is never ticked ("Release after
 PR #9" isn't done when #9 lands), nor is anything ever cancelled for the coordinator. If the
 coordinator then rewrites its list from an older copy, the tick stays; in a later turn it may
-reopen the item. Rewording an item drops its link.
+reopen the item. Rewording an item drops its link, and so does completing it
+before Switchboard does: opened again, it needs a new agent or the agent's id.
 
 **Telling the coordinator.** Its state note shows the fact beside the item (`Fix login (records: PR #9
 was merged)`), and so does the brief after a context refresh. When a turn that was shown one ends
@@ -141,7 +142,7 @@ coordinator reads the same lists with `switchboard_team_status` to answer "how's
 `GET /api/v1/threads/{id}` returns the chat with its `todos`; later changes arrive as
 `todo_update` events on the stream. An open item that stands still carries `check`:
 `{"state": "waiting" | "paused" | "outdated", "why": "PR #9 is open"}`. When only that changes, the
-`todo_update` is transient (not stored); a stored one, the list as its agent wrote it, has no
-`check`, which follows a moment later.
+`todo_update` is transient (not stored). A stored one is the list as its agent wrote it: it comes
+with the `check`s live, without them in a replay, so read the chat again after a reconnect.
 
 <!-- source: internal/api/api.go:391-403 -->
