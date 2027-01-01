@@ -169,7 +169,7 @@ func (a *Agent) cant() map[string]string {
 }
 
 // noDevicesHere: why a Mac has no Android devices.
-const noDevicesHere = "Android devices can't run on a Mac: Google has no emulator for Linux on arm64"
+const noDevicesHere = "a Mac has no Android devices: Google makes no emulator for Linux on arm64"
 
 // uninstall removes this machine from this computer, or from the Host's VM and the Host.
 func (a *Agent) uninstall(ctx context.Context) ([]string, error) {
