@@ -956,8 +956,8 @@
       });
       return v;
     }
-    // to the middle of what the list shows, where no bar that sticks to its edge is over it; one
-    // that is larger, from its start (back from the list's start too: right-to-left, reversed)
+    // to the middle of what the list shows; one that is larger, from its start (back from the
+    // list's start too: right-to-left, reversed)
     function by(a, z, from, end) {
       if (a >= from && z <= end) return 0;
       return z - a <= end - from ? (a + z - from - end) / 2 : z > end ? Math.min(a - from, z - end) : Math.max(a - from, z - end);
@@ -984,10 +984,33 @@
       });
       return found;
     }
+    // what bars that stick to e's edges (a header, a first column) leave free of port, by the region
+    function clearOf(e, port, kx, ky) {
+      var free = { left: port.left, top: port.top, right: port.right, bottom: port.bottom }, w = el.getBoundingClientRect();
+      var mx = (port.left + port.right) / 2, my = (port.top + port.bottom) / 2;
+      Array.prototype.forEach.call(e.querySelectorAll('*'), function (n) {
+        var cs = getComputedStyle(n);
+        if (cs.position !== 'sticky' || n.contains(el) || el.contains(n)) return;
+        for (var p = n.parentNode; p !== e; p = p.parentNode) if (scrolls(p)) return;
+        var q = n.getBoundingClientRect();
+        if (q.right > w.left && q.left < w.right) {
+          if (q.top <= port.top + parseFloat(cs.top) * ky + 1 && q.bottom < my) free.top = Math.max(free.top, q.bottom);
+          if (q.bottom >= port.bottom - parseFloat(cs.bottom) * ky - 1 && q.top > my) free.bottom = Math.min(free.bottom, q.top);
+        }
+        if (q.bottom > w.top && q.top < w.bottom) {
+          if (q.left <= port.left + parseFloat(cs.left) * kx + 1 && q.right < mx) free.left = Math.max(free.left, q.right);
+          if (q.right >= port.right - parseFloat(cs.right) * kx - 1 && q.left > mx) free.right = Math.min(free.right, q.left);
+        }
+      });
+      return free;
+    }
     lists.forEach(function (e, i) {
       var done = upright(e), o = e.getBoundingClientRect(), v = seen(i), kx = o.width / e.offsetWidth || k, ky = o.height / e.offsetHeight || k;
       var l = o.left + e.clientLeft * kx, t = o.top + e.clientTop * ky, r = l + e.clientWidth * kx, d = t + e.clientHeight * ky; // (what it shows)
-      to(e, Math.round(by(v.left, v.right, l, r) / kx), Math.round(by(v.top, v.bottom, t, d) / ky));
+      function into(p) { to(e, Math.round(by(v.left, v.right, p.left, p.right) / kx), Math.round(by(v.top, v.bottom, p.top, p.bottom) / ky)); }
+      var port = { left: l, top: t, right: r, bottom: d };
+      into(port);
+      into(clearOf(e, port, kx, ky)); // (v is from the list's start)
       if (e.scrollLeft || e.scrollTop) {
         moves.push({ el: e, x: e.scrollLeft, y: e.scrollTop, boxes: boxesIn(e, l, t, kx, ky, e.scrollLeft && e.scrollTop ? 2 : 1) });
       }
@@ -1054,7 +1077,7 @@
         if (q) { set(t[2][j], { 'scroll-snap-align': a.align, 'scroll-margin': px([q.top - a.top, a.right - q.right, a.bottom - q.bottom, q.left - a.left]) }); return; }
         if (!(mark = free.shift())) { list.appendChild(document.createElement('sb-mark')).className = 'sb-mark' + j; mark = '>.sb-mark' + j; }
         if (cs.position === 'static') set(list, { position: 'relative' });
-        css += '\n@layer sb-ua{' + at + mark + '{all:initial!important;content:""!important;display:block!important;position:absolute!important;scroll-snap-align:' + a.align + '!important;' +
+        css += '\n@layer sb-ua{' + at + mark + '{all:initial!important;writing-mode:inherit!important;content:""!important;display:block!important;position:absolute!important;scroll-snap-align:' + a.align + '!important;' +
           // (no size where that will do: it could call for a scrollbar; a list scrolled back from its start needs one)
           (x >= 0 && y >= 0 ? 'left:0!important;top:0!important;width:0!important;height:0!important;scroll-margin:' + px([-a.top, a.right, a.bottom, -a.left])
             : 'left:' + a.left + 'px!important;top:' + a.top + 'px!important;width:' + (a.right - a.left) + 'px!important;height:' + (a.bottom - a.top) + 'px') + '!important}}';

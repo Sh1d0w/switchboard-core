@@ -765,6 +765,9 @@ line</pre>
 <div id="tilt" style="position:absolute;left:40px;top:280px;width:200px;rotate:-8deg;transition:all 9s"><div class="strip" style="left:0"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="F4" style="background:rgb(0,0,200)"></div><div class="row"></div></div></div>
 <div class="strip" style="top:400px;display:flex"><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div data-region="F5" style="writing-mode:vertical-rl;width:90px;height:40px;background:rgb(0,0,200)"></div><div style="height:120px"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div><div style="flex:none;width:90px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div></div>
 <div class="strip" style="left:260px;height:120px;top:20px"><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row" data-region="F6" style="background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div style="position:sticky;bottom:0;height:30px;background:rgb(200,0,0)"></div></div>
+<div class="strip" style="left:260px;top:160px;display:flex"><div style="position:sticky;left:0;flex:none;width:50px;height:40px;background:rgb(200,0,0)"></div><div class="row" style="flex:none;width:130px"></div><div class="row" style="flex:none;width:130px"></div><div class="row" style="flex:none;width:130px"></div><div class="row" data-region="F7" style="flex:none;width:130px;background:rgb(0,0,200)"></div><div class="row" style="flex:none;width:130px"></div><div class="row" style="flex:none;width:130px"></div><div class="row" style="flex:none;width:130px"></div></div>
+<div class="strip" style="left:260px;top:240px;height:120px"><div style="position:sticky;top:0;height:30px;background:rgb(200,0,0)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div data-region="F8" style="height:80px;background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div></div>
+<div class="strip" style="left:260px;top:380px;height:100px"><div class="row"></div><div class="row" data-region="F9" style="background:rgb(0,0,200)"></div><div class="row"></div><div class="row"></div><div class="row"></div><div class="row"></div><div style="position:sticky;bottom:0;height:40px;background:rgb(200,0,0)"></div></div>
 </section>
 <section class="artboard" data-artboard="B" data-title="B · Tall" data-width="390"><div style="height:9000px"></div><div data-region="B1" data-label="Foot" style="height:50px;background:rgb(200,0,0)"></div></section>
 </body></html>`
@@ -778,7 +781,7 @@ line</pre>
   async function draw(id, o) { var tok = window.sbCanvas.snapshot(id, o || {}), r; if (!tok) return null;
     while (!(r = window.sbCanvas.snapshotResult(tok))) await new Promise(function (ok) { setTimeout(ok, 20); }); return r; }
   var out = { x: 0, y: 0, w: 1, h: 1, can: window.sbCanvas.can, parts: window.sbCanvas.parts('A'), none: window.sbCanvas.snapshot('A9') };
-  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'D4', 'D5', 'E1', 'E2', 'E3', 'E4', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6']) out[id] = await draw(id);
+  for (var id of ['A1', 'A2', 'A3', 'A4', 'B', 'B1', 'C1', 'C2', 'C3', 'C4', 'D1', 'D2', 'D3', 'D4', 'D5', 'E1', 'E2', 'E3', 'E4', 'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9']) out[id] = await draw(id);
   out.moving = document.querySelector('.artboard[data-artboard=F]').shadowRoot.querySelector('#tilt').getAnimations().length;
   out.mark = await draw('A1', { brand: true });
   out.scroll = list.scrollTop;
@@ -833,7 +836,7 @@ line</pre>
 	// that snaps; between ::before and ::after, right to left, reversed, scaled, in a list that isn't positioned;
 	// turned with what is around the list, or with it, no scrollbar by ::-webkit-scrollbar, a :last-child;
 	// scrolled both ways, turned with a transition, written downwards, with a bar that sticks to the list's edge
-	for _, key := range []string{"C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4", "D5", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4", "F5", "F6"} {
+	for _, key := range []string{"C1", "C2", "C3", "C4", "D1", "D2", "D3", "D4", "D5", "E1", "E2", "E3", "E4", "F1", "F2", "F3", "F4", "F5", "F6", "F7", "F8", "F9"} {
 		r, _ := got[key].(map[string]any)
 		w, _ := r["w"].(float64)
 		h, _ := r["h"].(float64)
@@ -842,6 +845,12 @@ line</pre>
 		across := []int{40, int(w) / 2, int(w) - 40}
 		if key == "E1" || key == "E2" || key == "F4" { // (turned: its ends aren't at that height)
 			across = across[1:2]
+		}
+		if key >= "F7" { // (clear of the bars: a frozen column, a header, one at the foot it starts under)
+			for _, y := range []int{34, int(h) - 34} {
+				at(key, im, 34, y, blue)
+				at(key, im, int(w)-34, y, blue)
+			}
 		}
 		for _, x := range across {
 			at(key, im, x, int(h)/2, blue)
