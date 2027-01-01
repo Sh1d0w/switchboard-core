@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -271,5 +272,91 @@ func TestInstallMachineAgain(t *testing.T) {
 	}
 	if out, code := install(""); code != 1 || !strings.Contains(out, "The machine's service stopped") {
 		t.Fatalf("stopped for good: exit %d: %s", code, out)
+	}
+}
+
+// On a Mac the installer checks the same and hands over to `swbctl machine install`, with the
+// token on stdin: Docker and the service are that command's part, and nothing is put in place
+// before the isolation notice is accepted there.
+func TestInstallMachineOnAMac(t *testing.T) {
+	home, bin := t.TempDir(), t.TempDir()
+	prog := "#!/bin/sh\ncase \"$1\" in\nversion) echo 0.2.0 ;;\nmachine) echo \"$*\" >> \"$HOME/ran\"; cat >> \"$HOME/ran\" ;;\nesac\n"
+	sum := sha256.Sum256([]byte(prog))
+	manifest := fmt.Sprintf(`{"version":"0.2.0","assets":{"swbctl-darwin-arm64":{"sha256":"%s","size":%d},"swbctl-linux-arm64":{"sha256":"%s","size":1}}}`,
+		hex.EncodeToString(sum[:]), len(prog), strings.Repeat("0", 64))
+	sig := release.MarshalUpdateSig([]byte(manifest), []byte("c2lnbmF0dXJl"))
+	var asked []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.String())
+		if strings.HasSuffix(r.URL.Path, ".sig") {
+			w.Write(sig)
+		} else {
+			w.Write([]byte(prog))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	for tool, body := range map[string]string{"uname": "case $1 in -m) echo arm64 ;; *) echo Darwin ;; esac", "docker": "exit 1"} {
+		os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\n"+body+"\n"), 0o755)
+	}
+	cmd := exec.Command("sh", "assets/install-machine.sh", srv.URL)
+	cmd.Env = []string{"HOME=" + home, "PATH=" + bin + ":/usr/bin:/bin", "SB_TOKEN=sbm_test"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	if want := "/machine/v1/binary.sig?os=darwin&arch=arm64 /machine/v1/binary?os=darwin&arch=arm64"; strings.Join(asked, " ") != want {
+		t.Errorf("asked for %q", asked)
+	}
+	ran, _ := os.ReadFile(filepath.Join(home, "ran"))
+	if s := string(ran); !strings.HasPrefix(s, "machine install --server "+srv.URL+" --token-stdin --update-sig ") || !strings.HasSuffix(s, "\nsbm_test\n") {
+		t.Errorf("ran %q", s)
+	}
+	if left, _ := os.ReadDir(filepath.Join(home, ".local", "bin")); len(left) != 0 {
+		t.Errorf("put in place before the notice: %v", left)
+	}
+}
+
+// The mesh check on a Mac, on what route, netstat and ifconfig say there: a utun device with the
+// mesh's addresses and routes only; the scoped default route every utun has doesn't count.
+func TestMeshCheckOnAMac(t *testing.T) {
+	const tailscale = `Destination        Gateway            Flags               Netif Expire
+default            192.168.1.1        UGScg                 en0
+default            link#22            UCSIg               utun4
+100.64/10          link#22            UCS                 utun4
+100.90.1.2         100.90.1.2         UH                  utun4
+224.0.0/4          link#22            UmCSI               utun4
+fe80::%utun4/64    fe80::1%utun4      UcI                 utun4
+fd7a:115c:a1e0::/48 link#22           UCS                 utun4
+ff00::/8           ::1                UmCI                utun4
+`
+	const addrs = "utun4: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1280\n\tinet 100.90.1.2 --> 100.90.1.2 netmask 0xffffffff\n\tinet6 fe80::1%utun4 prefixlen 64 scopeid 0x16\n"
+	for name, c := range map[string]struct {
+		dev, routes, addrs string
+		ok                 bool
+	}{
+		"tailscale":                {"utun4", tailscale, addrs, true},
+		"abbreviated networks":     {"utun4", "10 x UCS utun4\n10.8/16 x UCS utun4\n172.16/12 x UCS utun4\n192.168.5 x UCS utun4\n", addrs, true},
+		"the LAN":                  {"en0", tailscale, addrs, false},
+		"no route":                 {"", tailscale, addrs, false},
+		"a full tunnel":            {"utun4", tailscale + "default x UCS utun4\n", addrs, false},
+		"half the internet":        {"utun4", tailscale + "0/1 x UCS utun4\n", addrs, false},
+		"a public network":         {"utun4", tailscale + "100 x UCS utun4\n", addrs, false},
+		"a public address":         {"utun4", tailscale, addrs + "\tinet 8.8.8.8 --> 8.8.8.8 netmask 0xffffffff\n", false},
+		"only a link-local one":    {"utun4", tailscale, "\tinet6 fe80::1%utun4 prefixlen 64\n", false},
+		"its routes can't be read": {"utun4", "", addrs, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bin := t.TempDir()
+			for tool, says := range map[string]string{"uname": "Darwin\n", "route": "   route to: 100.90.1.9\n  interface: " + c.dev + "\n", "netstat": c.routes, "ifconfig": c.addrs} {
+				os.WriteFile(filepath.Join(bin, tool+".txt"), []byte(says), 0o600)
+				os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\ncat "+filepath.Join(bin, tool+".txt")+"\n"), 0o755)
+			}
+			cmd := exec.Command("sh", "-c", meshCheckSh+"\nsbmesh 100.90.1.9")
+			cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin"}
+			out, err := cmd.Output()
+			if (err == nil && string(out) == c.dev+"\n") != c.ok {
+				t.Errorf("%q, %v", out, err)
+			}
+		})
 	}
 }

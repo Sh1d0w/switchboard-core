@@ -1,10 +1,12 @@
 #!/bin/sh
-# Adds this computer (Linux with systemd, x86-64 or arm64) to a Switchboard server's machines. The
-# command in Settings > Machines > Add a machine fetches it from the server's own release:
+# Adds this computer (Linux with systemd on x86-64 or arm64, or a Mac with Apple silicon) to a
+# Switchboard server's machines. The command in Settings > Machines > Add a machine fetches it from
+# the server's own release:
 #   curl -fsSL <this file> | sh -s -- <release> [--plain-ok] [--network=tailscale] <server's address> [--move-docker-anyway]
 # A new computer can't reach the server yet, so this downloads that release's swbctl from GitHub,
 # checks it and hands over to `swbctl setup machine --here`, which installs what's missing, signs
-# in to the network and joins. Run it again to continue one that stopped, or to repair a machine.
+# in to the network and joins (on a Mac `swbctl machine install`: Docker Desktop and the network are
+# there first). Run it again to continue one that stopped, or to repair a machine.
 # The token is asked for; without a terminal it comes from SB_TOKEN.
 set -eu
 
@@ -31,13 +33,14 @@ main() { # (all of it, so a download cut short runs nothing)
   done
   [ -n "$SERVER" ] && [ -n "$VERSION" ] || die "copy the whole command from Settings > Machines > Add a machine"
   [ -n "${HOME:-}" ] || die "HOME isn't set: run this as the user the machine is to run as"
-  [ "$(uname -s)" = Linux ] || die "a machine runs Linux, and this is $(uname -s): on a Mac, run this inside a Linux VM"
-  case "$(uname -m)" in
-    x86_64) ARCH=amd64 ;;
-    aarch64|arm64) ARCH=arm64 ;;
-    *) die "a machine is x86-64 or arm64, and this is $(uname -m)" ;;
+  case "$(uname -s)/$(uname -m)" in
+    Linux/x86_64) OS=linux ARCH=amd64 ;;
+    Linux/aarch64|Linux/arm64) OS=linux ARCH=arm64 ;;
+    Darwin/arm64) OS=darwin ARCH=arm64 ;;
+    *) die "a machine is Linux on x86-64 or arm64, or a Mac with Apple silicon, and this is $(uname -s) on $(uname -m)" ;;
   esac
-  [ -d /run/systemd/system ] || die "a machine runs systemd, and this computer doesn't"
+  [ "$OS" = darwin ] || [ -d /run/systemd/system ] || die "a machine runs systemd, and this computer doesn't"
+  ASSET="swbctl-$OS-$ARCH"
   TOKEN="${SB_TOKEN:-}"
   unset SB_TOKEN # (from here it is in no child's environment)
   if [ -z "$TOKEN" ] && ! ( : >/dev/tty ) 2>/dev/null; then
@@ -50,25 +53,32 @@ main() { # (all of it, so a download cut short runs nothing)
   trap 'rm -rf "$TMP"' EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM HUP
-  echo "Downloading Switchboard $VERSION for $ARCH ..."
-  for f in manifest.json manifest.json.sig "swbctl-linux-$ARCH"; do
+  echo "Downloading Switchboard $VERSION for $OS-$ARCH ..."
+  for f in manifest.json manifest.json.sig "$ASSET"; do
     fetch "https://github.com/Sh1d0w/switchboard-core/releases/download/v$VERSION/$f" "$TMP/$f" ||
       die "couldn't download $f of release $VERSION from GitHub: is this computer online? Run the same command again"
   done
   # As install-machine.sh: the manifest's hash and size before the download runs at all, then the
   # manifest's signature, by the release keys built into it.
   WANT="$(tr -d ' \t\r\n' <"$TMP/manifest.json" |
-    sed -n 's/.*"swbctl-linux-'"$ARCH"'":{"sha256":"\([0-9a-f]\{64\}\)","size":\([0-9]\{1,\}\)}.*/\1 \2/p')"
-  HAVE="$(sha256sum "$TMP/swbctl-linux-$ARCH" | cut -d' ' -f1) $(stat -c %s "$TMP/swbctl-linux-$ARCH")"
+    sed -n 's/.*"'"$ASSET"'":{"sha256":"\([0-9a-f]\{64\}\)","size":\([0-9]\{1,\}\)}.*/\1 \2/p')"
+  if command -v sha256sum >/dev/null 2>&1; then SUM="$(sha256sum "$TMP/$ASSET")"; else SUM="$(shasum -a 256 "$TMP/$ASSET")"; fi
+  HAVE="${SUM%% *} $(wc -c <"$TMP/$ASSET" | tr -d ' ')"
   if [ -z "$WANT" ] || [ "$HAVE" != "$WANT" ]; then
     die "the swbctl downloaded isn't the one release $VERSION's manifest names: nothing was run"
   fi
-  chmod 700 "$TMP/swbctl-linux-$ARCH"
-  XDG_CACHE_HOME="$TMP/cache" "$TMP/swbctl-linux-$ARCH" release fetch --version "$VERSION" --arch "$ARCH" --from "$TMP" >/dev/null ||
+  chmod 700 "$TMP/$ASSET"
+  XDG_CACHE_HOME="$TMP/cache" "$TMP/$ASSET" release fetch --version "$VERSION" --os "$OS" --arch "$ARCH" --from "$TMP" >/dev/null ||
     die "release $VERSION's signature doesn't verify: nothing was installed"
-  SWBCTL="$TMP/cache/switchboard/releases/$VERSION/linux-$ARCH/swbctl"
+  SWBCTL="$TMP/cache/switchboard/releases/$VERSION/$OS-$ARCH/swbctl"
 
-  if [ -n "$TOKEN" ]; then
+  if [ "$OS" = darwin ]; then
+    if [ -z "$TOKEN" ]; then
+      printf 'Machine token (from Switchboard: Settings > Machines > Add machine; empty: keep this Mac'"'"'s): ' >/dev/tty
+      stty -echo </dev/tty; read -r TOKEN </dev/tty; stty echo </dev/tty; echo >/dev/tty
+    fi
+    printf '%s\n' "$TOKEN" | "$SWBCTL" machine install --server "$SERVER" ${PLAIN:+"$PLAIN"} --token-stdin --update-sig "${SWBCTL%/*/*}/swbctl.sig" ${SB_ACCEPT_ISOLATION:+--accept-isolation}
+  elif [ -n "$TOKEN" ]; then
     printf '%s\n' "$TOKEN" | "$SWBCTL" setup machine --here --server "$SERVER" ${PLAIN:+"$PLAIN"} ${NETWORK:+"$NETWORK"} ${MOVE:+"$MOVE"} --token-stdin
   else
     "$SWBCTL" setup machine --here --server "$SERVER" ${PLAIN:+"$PLAIN"} ${NETWORK:+"$NETWORK"} ${MOVE:+"$MOVE"} </dev/tty

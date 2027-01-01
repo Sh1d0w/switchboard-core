@@ -16,7 +16,7 @@ Each kind has one job.
 | Kind | Example | Says | Compared by |
 |---|---|---|---|
 | **Build version** (`core.Build`) | `1.0.0`, `1.0.1-dev.5+g1a2b3c4`; before 1.0.0, `0.1.0.r976.g97a78e4` | which build this is, and orders builds of **one** repository | the server and its machines (equality), the desktop's update offer, `setup-host.sh` ("a newer install is kept") |
-| **Levels** | `api` 6, `api_min` 1, `protocol` 8, `setup_schema` 1 | what two programs can say to each other | every client and server, machines |
+| **Levels** | `api` 6, `api_min` 1, `protocol` 9, `setup_schema` 1 | what two programs can say to each other | every client and server, machines |
 | **Hashes** | `core.Version`, `RunnerVersion` | exactly these embedded files (runner, base image, protocol) | the server and its machines, chat containers |
 
 No program decides compatibility from another repository's build version. The Android app never reads it.
@@ -34,7 +34,7 @@ Only those two shapes count as development builds: a development machine takes i
 | `protocol` | `core.ProtocolVersion` | inside `core.Version`, which a machine sends on hello | the control plane and its machines stop understanding each other |
 | `setup_schema` | `core.SetupSchema` | the `hello` line of `swbctl setup … --json` | an existing event of that stream changes meaning |
 
-Today: `api` 6, `api_min` 1, `protocol` 8, `setup_schema` 1.
+Today: `api` 6, `api_min` 1, `protocol` 9, `setup_schema` 1.
 
 `swbctl version --json` prints them for a binary:
 
@@ -146,7 +146,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 ## compat.json
 
 ```json
-{"api": 6, "api_min": 1, "protocol": 8, "setup_schema": 1,
+{"api": 6, "api_min": 1, "protocol": 9, "setup_schema": 1,
  "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}, {"api": 3, "since": "1.19.0", "what": "…"}, {"api": 4, "since": "1.20.0", "what": "…"}, {"api": 5, "since": "1.23.0", "what": "…"}, {"api": 6, "since": "1.26.0", "what": "…"}],
  "clients": {"desktop": {"released_api": 5, "range_since": "1.0.0"},
              "android": {"released_api": 5, "range_since": "1.0.0"}},

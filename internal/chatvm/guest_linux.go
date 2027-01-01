@@ -55,7 +55,7 @@ func Guest(seedPath string) error {
 	if err := guestMounts(s); err != nil {
 		return err
 	}
-	if err := guestNetwork(s); err != nil {
+	if err := guestNetwork(s, "sbproxy"); err != nil {
 		return err
 	}
 	ln, err := vsock.Listen(vsock.CIDAny, s.AgentPort)
@@ -78,19 +78,21 @@ func Guest(seedPath string) error {
 	}
 }
 
-// guestNetwork: loopback up, the proxy's dummy address, and the relays of the proxy and the
-// registry cache to the host.
-func guestNetwork(s Seed) error {
+// guestNetwork: loopback up, the proxy's address on dev (a dummy device to make, or "lo"), and the
+// relays of the proxy and the registry cache to the host.
+func guestNetwork(s Seed, dev string) error {
 	if err := run("ip", "link", "set", "lo", "up"); err != nil {
 		return err
 	}
-	if err := run("ip", "link", "add", "sbproxy", "type", "dummy"); err != nil {
+	if dev != "lo" {
+		if err := run("ip", "link", "add", dev, "type", "dummy"); err != nil {
+			return err
+		}
+	}
+	if err := run("ip", "addr", "add", proxyAddr+"/32", "dev", dev); err != nil {
 		return err
 	}
-	if err := run("ip", "addr", "add", proxyAddr+"/32", "dev", "sbproxy"); err != nil {
-		return err
-	}
-	if err := run("ip", "link", "set", "sbproxy", "up"); err != nil {
+	if err := run("ip", "link", "set", dev, "up"); err != nil {
 		return err
 	}
 	for _, a := range []string{"127.0.0.1:3128", proxyAddr + ":3128"} {
@@ -362,13 +364,6 @@ func dockerGet(ctx context.Context, path string) ([]byte, error) {
 		return nil, fmt.Errorf("%s: %s", path, resp.Status)
 	}
 	return b, err
-}
-
-// GuestStats is what the guest tells the host about itself.
-type GuestStats struct {
-	Containers int      `json:"containers"` // running
-	Ports      []uint16 `json:"ports"`      // TCP ports its containers publish
-	MemUsed    int64    `json:"mem_used"`   // bytes (total less available)
 }
 
 func guestStats(ctx context.Context) GuestStats {

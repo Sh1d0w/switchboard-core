@@ -33,20 +33,10 @@ func ReadSystem() (System, error) {
 			return System{}, err
 		}
 		for _, a := range addrs {
-			n, ok := a.(*net.IPNet)
-			if !ok {
-				continue
-			}
-			ip, ok := netip.AddrFromSlice(n.IP)
-			if !ok {
-				continue
-			}
-			ones, bits := n.Mask.Size()
-			if ip.Is4In6() && bits == 128 {
-				ones -= 96
-			}
-			if ip = ip.Unmap(); ones >= 0 && ones <= ip.BitLen() {
-				ifc.Prefixes = append(ifc.Prefixes, netip.PrefixFrom(ip, ones))
+			if n, ok := a.(*net.IPNet); ok {
+				if p, ok := prefixOf(n); ok {
+					ifc.Prefixes = append(ifc.Prefixes, p)
+				}
 			}
 		}
 		// sysfs (of this network namespace): missing means unknown, which is refused

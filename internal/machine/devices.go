@@ -23,6 +23,9 @@ import (
 
 // startDevices starts the manager (nil when it can't: the chats have no devices).
 func (a *Agent) startDevices(ctx context.Context) {
+	if a.Host != nil {
+		return
+	}
 	exe, err := os.Executable()
 	if err != nil {
 		log.Printf("android devices: %v", err)
@@ -95,6 +98,9 @@ func (a *Agent) deviceEgress(thread string) http.Handler {
 // deviceReport adds the devices to a report.
 func (a *Agent) deviceReport(rep *core.MachineResourceReport) {
 	if a.devs == nil {
+		if a.Host != nil {
+			rep.Capability.Android = &core.AndroidCapability{Tier: chatdev.TierNone, Reason: noDevicesHere}
+		}
 		return
 	}
 	for _, s := range a.devs.List() {
@@ -274,11 +280,10 @@ func isHex(s string) bool {
 
 // postStream posts body, of type ctype, until it ends (or ctx does).
 func (a *Agent) postStream(ctx context.Context, path, ctype string, body io.Reader) (int, []byte, error) {
-	req, err := http.NewRequestWithContext(ctx, "POST", a.Server+path, body)
+	req, err := http.NewRequestWithContext(ctx, "POST", a.server+path, body)
 	if err != nil {
 		return 0, nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token())
 	req.Header.Set("Content-Type", ctype)
 	resp, err := a.client.Do(req)
 	if err != nil {

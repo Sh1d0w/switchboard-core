@@ -352,6 +352,44 @@ func TestPlaceLabelsAndLocality(t *testing.T) {
 	}
 }
 
+// A machine that says it can never run what the project turned on gets none of its chats: another
+// does, or the chat fails at once with the reason. One that says nothing counts as before, and so
+// does a chat that doesn't use it or lives there already.
+func TestPlaceSkipsMachinesThatCantRunIt(t *testing.T) {
+	f, ids := newPool(t, map[string]*HostUsage{"mac": hostUsage(0.05, 8, 28, 300), "box": hostUsage(0.9, 8, 8, 100)}, nil)
+	f.e.sampleMachines(context.Background())
+	info := store.MachineInfo{OS: "darwin", Arch: "arm64", Cant: map[string]string{KindAndroid: "there is no Android emulator for it"}}
+	if err := f.e.st.MachineSeen(ids["mac"], info); err != nil {
+		t.Fatal(err)
+	}
+	plain := f.project(t)
+	if got := f.place(t, f.chat(t, plain), plain); got != ids["mac"] {
+		t.Fatalf("a chat without Android was placed on %s, want the idler Mac", got)
+	}
+	p := f.project(t)
+	p.Android = "on"
+	if got := f.place(t, f.chat(t, p), p); got != ids["box"] {
+		t.Fatalf("placed on %s, want the machine that can run Android", got)
+	}
+	settled := f.chat(t, p)
+	settled.MachineID = ids["mac"]
+	if got := f.place(t, settled, p); got != ids["mac"] {
+		t.Fatalf("a chat left its home machine for %s", got)
+	}
+	box, _ := f.e.st.Machine(ids["box"])
+	box.State = "draining"
+	if err := f.e.st.UpdateMachine(box); err != nil {
+		t.Fatal(err)
+	}
+	_, waiting, err := f.e.pickMachine(context.Background(), f.chat(t, p), p)
+	if err == nil || waiting || !strings.Contains(err.Error(), "mac: there is no Android emulator for it") {
+		t.Fatalf("with the Mac alone: %v (waits: %v), want its reason at once", err, waiting)
+	}
+	if got := f.place(t, f.orchestrator(t, p), p); got != ids["mac"] {
+		t.Fatalf("the orchestrator, which has no device, was placed on %q", got)
+	}
+}
+
 func TestPlaceHomeMachineStays(t *testing.T) {
 	f, ids := newPool(t, map[string]*HostUsage{"local": hostUsage(0.05, 8, 28, 300), "busy": hostUsage(0.99, 8, 1, 2)}, nil)
 	f.e.sampleMachines(context.Background())

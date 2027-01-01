@@ -98,6 +98,11 @@ jobs:
 
       # Several processes at once, balanced by scripts/shardtest/timings.txt. Tests that need Docker
       # skip themselves without it, and in the fast run; see docs/TESTING.md.
+      # Ubuntu's default (1) stops a chat's engine in a container; Docker Desktop's VM has no such limit
+      - name: Let users make user namespaces
+        if: needs.tier.outputs.tier == 'full'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+
       - name: Every Go test
         if: needs.tier.outputs.tier == 'full'
         run: go run ./scripts/shardtest
@@ -136,6 +141,11 @@ jobs:
       # so Charm stays removable and its size measurable (docs/site/contributing/dependencies.md).
       - name: go vet -tags notui
         run: go vet -tags notui ./...
+
+      # A Mac's machine agent is swbctl too.
+      - name: go build and vet for macOS
+        env: {GOOS: darwin, GOARCH: arm64, CGO_ENABLED: 0}
+        run: go build ./... && go vet ./internal/machine/... ./internal/daemon ./internal/listen ./internal/cli
 
       # Vulnerabilities the code reaches, the toolchain's standard library included (pinned version).
       - name: govulncheck

@@ -21,47 +21,6 @@ import (
 // chat's user: it starts virtiofsd for the workspace, then becomes QEMU. Everything it
 // starts lives in the unit's control group, so stopping the unit ends them all.
 
-// LaunchSpec is what the manager hands the launcher (spec.json in the VM's run folder), with
-// paths as the unit sees them.
-type LaunchSpec struct {
-	Kernel, Initrd, Root string // the guest image (read-only)
-	Data                 string // the chat's disk (qcow2)
-	Backing              string `json:",omitempty"` // its backing disk (raw), if any
-	Seed                 string // the seed disk
-	Work                 string // the chat's workspace (shared over virtiofs)
-	Run                  string // the run folder: virtiofsd's socket, the console log, QEMU's temporary files
-	CID                  uint32
-	MemMB, CPUs          int
-	UID, GID             int // the chat's user: guest root's files are its
-	SubUID, SubGID       int // the first of 65535 subordinate ids for the guest's other users (0: none)
-}
-
-// virtiofsdPath finds virtiofsd (Debian and Ubuntu put it in /usr/libexec; others in PATH).
-func virtiofsdPath() string {
-	for _, p := range []string{"/usr/libexec/virtiofsd", "/usr/lib/qemu/virtiofsd", "/usr/lib/virtiofsd"} {
-		if fi, err := os.Stat(p); err == nil && fi.Mode()&0o111 != 0 {
-			return p
-		}
-	}
-	if p, err := exec.LookPath("virtiofsd"); err == nil {
-		return p
-	}
-	return ""
-}
-
-func qemuPath() string {
-	name := qemuProgram(runtime.GOARCH)
-	if p, err := exec.LookPath(name); err == nil {
-		return p
-	}
-	for _, d := range []string{"/usr/bin", "/usr/local/bin"} {
-		if _, err := os.Stat(filepath.Join(d, name)); err == nil {
-			return filepath.Join(d, name)
-		}
-	}
-	return ""
-}
-
 // qemuArgs is the VM: a microvm (arm64, which has none: QEMU's virt board, with the interrupt
 // controller this machine's KVM offers) with no network device, its disks named by serial, the
 // workspace over virtiofs, a vsock device and free page reporting (memory the guest frees

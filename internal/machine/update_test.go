@@ -17,7 +17,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,6 +24,7 @@ import (
 	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
+	"github.com/Sh1d0w/switchboard-core/internal/machine/follow"
 	"github.com/Sh1d0w/switchboard-core/internal/release"
 	"github.com/Sh1d0w/switchboard-core/internal/release/releasetest"
 )
@@ -40,14 +40,14 @@ func TestMachineUpdateSigned(t *testing.T) {
 	bin := fmt.Sprintf("#!/bin/sh\necho run >> %s\necho 0.2.0\n", ran) // the control plane's: release 0.2.0
 	sum := sha256.Sum256([]byte(bin))
 	manifest := []byte(fmt.Sprintf(`{"version":"0.2.0","commit":"abc","api":2,"api_min":1,"protocol":3,"setup_schema":1,"assets":{%q:{"sha256":%q,"size":%d}}}`,
-		release.BinaryAsset(runtime.GOARCH), hex.EncodeToString(sum[:]), len(bin)))
+		release.BinaryAsset(release.Own()), hex.EncodeToString(sum[:]), len(bin)))
 	sigOf := func(k ed25519.PrivateKey) string {
 		return string(release.MarshalUpdateSig(manifest, []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(k, manifest)))))
 	}
 	var served, servedSig string
 	binaryGets := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer sbm_test" {
+		if r.Header.Get("Authorization") != "Bearer "+testTokOld {
 			http.Error(w, "unknown machine", 401)
 			return
 		}
@@ -84,7 +84,7 @@ func TestMachineUpdateSigned(t *testing.T) {
 		return nil
 	}
 	t.Cleanup(func() { selfExe, runningSelf, execSelf, core.Build = oldExe, oldRun, oldExec, oldBuild })
-	a := &Agent{Server: srv.URL, Token: "sbm_test", client: srv.Client()}
+	a := linked(t, srv.URL, testTokOld, "", &Agent{})
 
 	try := func(name, build, binary, sig, want string) {
 		t.Helper()
@@ -199,7 +199,7 @@ func TestMachineUpdateStalls(t *testing.T) {
 	})
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
-	a := &Agent{Server: srv.URL, Token: testTokOld, TokenFile: filepath.Join(t.TempDir(), "token"), DataDir: t.TempDir(), RunDir: t.TempDir()}
+	a := linked(t, srv.URL, testTokOld, filepath.Join(t.TempDir(), "token"), &Agent{DataDir: t.TempDir(), RunDir: t.TempDir()})
 	if err := a.Run(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -221,11 +221,11 @@ func TestMachineCallsUnanswered(t *testing.T) {
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(over) })
 	setFor(t, &callMax, 100*time.Millisecond)
-	setFor(t, &answerMax, 100*time.Millisecond)
+	setFor(t, &follow.AnswerMax, 100*time.Millisecond)
 	setFor(t, &core.Build, "0.1.0")
 	setFor(t, &selfExe, func() (string, error) { return filepath.Join(t.TempDir(), "swbctl"), nil })
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent")
-	a := &Agent{Server: srv.URL, Token: testTokOld, client: srv.Client(), DataDir: t.TempDir()}
+	a := linked(t, srv.URL, testTokOld, "", &Agent{DataDir: t.TempDir()})
 	for name, call := range map[string]func(context.Context) error{
 		"hello": a.session, "rotation": a.rotateToken,
 		"memory": func(ctx context.Context) error { return a.syncMemory(ctx, "pj_1234567890") },
@@ -282,7 +282,7 @@ func TestMachineSkillsSlowButMoving(t *testing.T) {
 	}
 	dir := t.TempDir()
 	synctest.Test(t, func(t *testing.T) {
-		a := &Agent{Server: "https://box", Token: testTokOld, DataDir: dir, client: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
+		a := &Agent{server: "https://box", DataDir: dir, client: &http.Client{Transport: roundTrip(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: 200, Header: http.Header{}, Request: r, Body: &slowBody{ctx: r.Context(), b: buf.Bytes(), step: buf.Len()/10 + 1}}, nil
 		})}}
 		start := time.Now()

@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !darwin
 
 package listen
 
@@ -8,7 +8,7 @@ import (
 	"syscall"
 )
 
-var errUnsupported = errors.New("mesh interface listeners need Linux (SO_BINDTODEVICE); use the loopback address with tailscale serve or an SSH tunnel")
+var errUnsupported = errors.New("mesh interface listeners need Linux or macOS; use the loopback address with tailscale serve or an SSH tunnel")
 
 func ReadSystem() (System, error) { return System{}, errUnsupported }
 

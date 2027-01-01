@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -17,8 +18,12 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
 	"github.com/Sh1d0w/switchboard-core/internal/machine"
+	"github.com/Sh1d0w/switchboard-core/internal/machine/upstream"
 	"github.com/Sh1d0w/switchboard-core/internal/osutil"
 )
+
+// onMac: this computer runs its chats in a Docker app's VM (mac.go).
+const onMac = runtime.GOOS == "darwin"
 
 // machineFlags are `swbctl machine serve|uninstall`'s -data and -run.
 func machineFlags(name string) (*flag.FlagSet, *string, *string) {
@@ -72,9 +77,16 @@ func MachineServe(args []string) error {
 			tok = t // a rotated token outlives the env file's
 		}
 	}
-	a := &machine.Agent{Server: os.Getenv("SB_SERVER"), Token: tok, TokenFile: tokenFile, DataDir: *data, RunDir: *run, PlainOK: os.Getenv("SB_PLAIN_OK") == "1"}
+	up, err := upstream.New(os.Getenv("SB_SERVER"), tok, tokenFile, os.Getenv("SB_PLAIN_OK") == "1")
+	if err != nil {
+		return err
+	}
+	if onMac {
+		return macServe(ctx, up)
+	}
+	a := &machine.Agent{Up: up, DataDir: *data, RunDir: *run}
 	go hostlimit.Here().Keep(ctx) // the chats' slice's memory ceiling, and this process out of the OOM killer's way
-	err := a.Run(ctx)
+	err = a.Run(ctx)
 	if errors.Is(err, machine.ErrRemoved) {
 		log.Print(err)
 	}
@@ -94,7 +106,7 @@ func MachineCheck(args []string) error {
 	if len(fs.Args()) > 0 {
 		return usageErr("swbctl machine check takes no arguments (it reads SB_SERVER and SB_PLAIN_OK)")
 	}
-	msg, err := machine.CheckServer(strings.TrimRight(os.Getenv("SB_SERVER"), "/"), os.Getenv("SB_PLAIN_OK") == "1")
+	msg, err := upstream.CheckServer(strings.TrimRight(os.Getenv("SB_SERVER"), "/"), os.Getenv("SB_PLAIN_OK") == "1")
 	if err != nil {
 		return err
 	}
@@ -112,6 +124,9 @@ func MachineUninstall(args []string) error {
 	}
 	if fs.NArg() > 0 {
 		return usageErr("swbctl machine uninstall takes -data and -run only, not %q", fs.Arg(0))
+	}
+	if onMac {
+		return macUninstall()
 	}
 	// (run with sudo for an install that ran as another user: that user's manager runs it)
 	owner, _ := machine.InstallOwner(*data)

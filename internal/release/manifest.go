@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"runtime"
+	"slices"
 	"strings"
 )
 
@@ -41,23 +43,27 @@ const (
 	SignatureName = "manifest.json.sig"
 )
 
-// Arches are the CPUs a release is built for. Linux only: the server and its machines run
-// chats in Linux containers (docs/RELEASING.md lists the files).
-var Arches = []string{"amd64", "arm64"}
+// Platform is the system and CPU a swbctl is built for, as Go names them.
+type Platform struct{ OS, Arch string }
 
-// ValidArch says whether arch is one a release has. (An arch read from a server goes into a
+func (p Platform) String() string { return p.OS + "/" + p.Arch }
+
+// Linux is Linux on arch: what servers, and the machines' chats, run on.
+func Linux(arch string) Platform { return Platform{OS: "linux", Arch: arch} }
+
+// Own is the platform this program was built for.
+func Own() Platform { return Platform{OS: runtime.GOOS, Arch: runtime.GOARCH} }
+
+// Platforms are what a release is built for (docs/RELEASING.md lists the files): Linux for
+// servers and machines, macOS for a Mac's machine agent, whose chats run in Linux too.
+var Platforms = []Platform{Linux("amd64"), Linux("arm64"), {OS: "darwin", Arch: "arm64"}}
+
+// Valid says whether p is one a release has. (One read from a server or a machine goes into a
 // file name and a URL: nothing else may.)
-func ValidArch(arch string) bool {
-	for _, a := range Arches {
-		if a == arch {
-			return true
-		}
-	}
-	return false
-}
+func (p Platform) Valid() bool { return slices.Contains(Platforms, p) }
 
-// BinaryAsset is swbctl's asset name for a CPU: swbctl-linux-<arch>.
-func BinaryAsset(arch string) string { return "swbctl-linux-" + arch }
+// BinaryAsset is swbctl's asset name for a platform: swbctl-<os>-<arch>.
+func BinaryAsset(p Platform) string { return "swbctl-" + p.OS + "-" + p.Arch }
 
 var (
 	hexSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -90,11 +96,11 @@ func ParseManifest(b []byte) (*Manifest, error) {
 	return &m, nil
 }
 
-// Binary is the entry for swbctl on arch.
-func (m *Manifest) Binary(arch string) (Asset, error) {
-	a, ok := m.Assets[BinaryAsset(arch)]
+// Binary is the entry for swbctl on p.
+func (m *Manifest) Binary(p Platform) (Asset, error) {
+	a, ok := m.Assets[BinaryAsset(p)]
 	if !ok {
-		return Asset{}, fmt.Errorf("release %s has no swbctl for linux/%s", m.Version, arch)
+		return Asset{}, fmt.Errorf("release %s has no swbctl for %s", m.Version, p)
 	}
 	return a, nil
 }

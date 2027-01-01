@@ -59,7 +59,7 @@ func buildAgent(t *testing.T) (*Agent, string, func() []map[string]any) {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 	t.Cleanup(cp.Close)
-	a.Server, a.Token, a.client = cp.URL, "sbm_x", cp.Client()
+	linked(t, cp.URL, testTokOld, "", a)
 	_ = os.MkdirAll(a.DataDir, 0o700)
 	// (a build and a pull prune in the background: they're waited for before the test's files go)
 	t.Cleanup(func() {

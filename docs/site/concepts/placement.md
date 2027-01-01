@@ -38,8 +38,11 @@ one whose home machine is gone, is a placement.
 A machine can take a new chat when it:
 
 - runs chats (it isn't draining or being removed),
-- is online, and
-- has every label the project asks for.
+- is online,
+- has every label the project asks for, and
+- can run what the project has turned on. Only [Android devices](../how-to/android-devices.md) count here: a
+  [Mac](../how-to/mac-machines.md) can never run them, so it is passed over. If no other machine is left, the chat
+  doesn't start and says why. A machine that could run them after some setup isn't passed over.
 
 If only one machine qualifies, the chat goes there, and nothing is measured.
 

@@ -22,7 +22,7 @@ import (
 //	<cache>/<version>/manifest.json        the signed manifest, verified before it was written
 //	<cache>/<version>/manifest.json.sig
 //	<cache>/<version>/swbctl.sig           both in one file: the PUT /server/update/swbctl.sig body
-//	<cache>/<version>/linux-<arch>/swbctl  the binary, checked against the manifest
+//	<cache>/<version>/<os>-<arch>/swbctl   the binary, checked against the manifest
 //
 // <cache> is $XDG_CACHE_HOME/switchboard/releases (~/.cache/switchboard/releases). Nothing in it
 // is trusted as it lies there: every use verifies the manifest's signature and the binary's hash
@@ -41,7 +41,8 @@ type Fetcher struct {
 	Cache  string  // DefaultCacheDir
 	// Self is this program (os.Executable()) and SelfVersion its version (core.Build): when a
 	// release asks for this very build, it is copied rather than downloaded, if its hash matches.
-	Self, SelfVersion, SelfArch string
+	Self, SelfVersion string
+	SelfPlatform      Platform
 	// Progress reports a binary's download (bytes; total -1 when unknown).
 	Progress func(done, total int64)
 }
@@ -49,8 +50,9 @@ type Fetcher struct {
 // Fetched is a verified release binary in the cache.
 type Fetched struct {
 	Version   string `json:"version"`
+	OS        string `json:"os"`
 	Arch      string `json:"arch"`
-	Binary    string `json:"binary"`     // <cache>/<version>/linux-<arch>/swbctl
+	Binary    string `json:"binary"`     // <cache>/<version>/<os>-<arch>/swbctl
 	Manifest  string `json:"manifest"`   // <cache>/<version>/manifest.json
 	Signature string `json:"signature"`  // <cache>/<version>/manifest.json.sig
 	UpdateSig string `json:"update_sig"` // <cache>/<version>/swbctl.sig
@@ -67,13 +69,13 @@ type Fetched struct {
 }
 
 // Fetch is what the setup engine asks for (internal/setup.ReleaseFetcher): the path of a
-// verified swbctl of version for linux/arch.
-func (f *Fetcher) Fetch(ctx context.Context, version, arch string, progress func(done, total int64)) (string, error) {
+// verified swbctl of version for p.
+func (f *Fetcher) Fetch(ctx context.Context, version string, p Platform, progress func(done, total int64)) (string, error) {
 	g := *f
 	if progress != nil {
 		g.Progress = progress
 	}
-	r, err := g.Get(ctx, version, arch)
+	r, err := g.Get(ctx, version, p)
 	if err != nil {
 		return "", err
 	}
@@ -98,11 +100,11 @@ func (f *Fetcher) UpdateSig(ctx context.Context, version string) ([]byte, error)
 	return MarshalUpdateSig(manifest, sig), nil
 }
 
-// Get makes sure the cache holds release version's swbctl for linux/arch, verified, and says
+// Get makes sure the cache holds release version's swbctl for p, verified, and says
 // where. version "latest" (or "") is the newest release.
-func (f *Fetcher) Get(ctx context.Context, version, arch string) (*Fetched, error) {
-	if !ValidArch(arch) {
-		return nil, fmt.Errorf("there is no release of swbctl for linux/%q (only %v)", arch, Arches)
+func (f *Fetcher) Get(ctx context.Context, version string, p Platform) (*Fetched, error) {
+	if !p.Valid() {
+		return nil, fmt.Errorf("there is no release of swbctl for %q (only %v)", p, Platforms)
 	}
 	if version == "" {
 		version = "latest"
@@ -114,19 +116,19 @@ func (f *Fetcher) Get(ctx context.Context, version, arch string) (*Fetched, erro
 	if err != nil {
 		return nil, err
 	}
-	asset, err := m.Binary(arch)
+	asset, err := m.Binary(p)
 	if err != nil {
 		return nil, err
 	}
 	dir := filepath.Join(f.Cache, m.Version)
-	r := &Fetched{Version: m.Version, Arch: arch, Binary: filepath.Join(dir, "linux-"+arch, BinName),
+	r := &Fetched{Version: m.Version, OS: p.OS, Arch: p.Arch, Binary: filepath.Join(dir, p.OS+"-"+p.Arch, BinName),
 		Manifest: filepath.Join(dir, ManifestName), Signature: filepath.Join(dir, SignatureName),
 		UpdateSig: filepath.Join(dir, UpdateSigName), SHA256: asset.SHA256, Size: asset.Size, Key: key.ID}
 	r.Levels.API, r.Levels.APIMin, r.Levels.Protocol, r.Levels.SetupSchema = m.API, m.APIMin, m.Protocol, m.SetupSchema
 	if err := f.keepManifest(dir, manifest, sig); err != nil {
 		return nil, err
 	}
-	if m.CheckFile(BinaryAsset(arch), r.Binary) == nil {
+	if m.CheckFile(BinaryAsset(p), r.Binary) == nil {
 		r.From = "cache"
 		return r, nil
 	}
@@ -134,13 +136,13 @@ func (f *Fetcher) Get(ctx context.Context, version, arch string) (*Fetched, erro
 		return nil, err
 	}
 	sweepParts(filepath.Dir(r.Binary), partPattern)
-	src, from, size, err := f.binary(ctx, m, arch)
+	src, from, size, err := f.binary(ctx, m, p)
 	if err != nil {
 		return nil, err
 	}
 	defer src.Close()
 	if err := saveChecked(r.Binary, src, asset, size, f.progress()); err != nil {
-		return nil, fmt.Errorf("release %s's swbctl for linux/%s: %v", m.Version, arch, err)
+		return nil, fmt.Errorf("release %s's swbctl for %s: %v", m.Version, p, err)
 	}
 	r.From = from
 	return r, nil
@@ -175,7 +177,7 @@ func (f *Fetcher) manifest(ctx context.Context, version string) (manifest, sig [
 			sig, err = os.ReadFile(filepath.Join(f.Dir, SignatureName))
 		}
 		if err != nil {
-			return nil, nil, nil, Key{}, fmt.Errorf("--from %s: %v (it needs the release's manifest.json, manifest.json.sig and swbctl-linux-<arch>)", f.Dir, err)
+			return nil, nil, nil, Key{}, fmt.Errorf("--from %s: %v (it needs the release's manifest.json, manifest.json.sig and swbctl-<os>-<arch>)", f.Dir, err)
 		}
 	} else {
 		if f.Source == nil {
@@ -240,26 +242,25 @@ func (f *Fetcher) keepManifest(dir string, manifest, sig []byte) error {
 	return nil
 }
 
-// binary opens the release's swbctl for arch: this program when it is that very build, else
+// binary opens the release's swbctl for p: this program when it is that very build, else
 // from Dir, else downloaded.
-func (f *Fetcher) binary(ctx context.Context, m *Manifest, arch string) (io.ReadCloser, string, int64, error) {
-	if f.Self != "" && f.SelfVersion == m.Version && f.SelfArch == arch {
-		if m.CheckFile(BinaryAsset(arch), f.Self) == nil {
+func (f *Fetcher) binary(ctx context.Context, m *Manifest, p Platform) (io.ReadCloser, string, int64, error) {
+	if f.Self != "" && f.SelfVersion == m.Version && p == f.SelfPlatform {
+		if m.CheckFile(BinaryAsset(p), f.Self) == nil {
 			if r, err := os.Open(f.Self); err == nil {
-				return r, "self", m.Assets[BinaryAsset(arch)].Size, nil
+				return r, "self", m.Assets[BinaryAsset(p)].Size, nil
 			}
 		}
 		// (a local build of the same version isn't the release's bytes: download it)
 	}
 	if f.Dir != "" {
-		p := filepath.Join(f.Dir, BinaryAsset(arch))
-		r, err := os.Open(p)
+		r, err := os.Open(filepath.Join(f.Dir, BinaryAsset(p)))
 		if err != nil {
 			return nil, "", 0, fmt.Errorf("--from %s: %v", f.Dir, err)
 		}
-		return r, "dir", m.Assets[BinaryAsset(arch)].Size, nil
+		return r, "dir", m.Assets[BinaryAsset(p)].Size, nil
 	}
-	body, size, err := f.Source.Open(ctx, m.Version, BinaryAsset(arch))
+	body, size, err := f.Source.Open(ctx, m.Version, BinaryAsset(p))
 	if err != nil {
 		return nil, "", 0, err
 	}
@@ -338,11 +339,11 @@ func (p *progressReader) Read(b []byte) (int, error) {
 
 func (p *progressReader) flush() { p.report(p.done, p.total) }
 
-// CachedBinary is the cache's swbctl of version for linux/arch, if the cache holds it verified:
+// CachedBinary is the cache's swbctl of version for p, if the cache holds it verified:
 // its manifest's signature checks out and the binary's hash is the manifest's. For the setup
 // (internal/setup), which must not trust a cached file by its name or CPU alone.
-func CachedBinary(cache, version, arch string) (string, bool) {
-	if !IsRelease(version) || !ValidArch(arch) {
+func CachedBinary(cache, version string, p Platform) (string, bool) {
+	if !IsRelease(version) || !p.Valid() {
 		return "", false
 	}
 	dir := filepath.Join(cache, version)
@@ -355,9 +356,9 @@ func CachedBinary(cache, version, arch string) (string, bool) {
 	if err != nil || m.Version != version {
 		return "", false
 	}
-	p := filepath.Join(dir, "linux-"+arch, BinName)
-	if m.CheckFile(BinaryAsset(arch), p) != nil {
+	bin := filepath.Join(dir, p.OS+"-"+p.Arch, BinName)
+	if m.CheckFile(BinaryAsset(p), bin) != nil {
 		return "", false
 	}
-	return p, true
+	return bin, true
 }

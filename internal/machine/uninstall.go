@@ -77,43 +77,14 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 	var label string
 	hosts := map[string]bool{}
 	if ownData {
-		if b, err := os.ReadFile(filepath.Join(dataDir, "id")); err == nil && validID(strings.TrimSpace(string(b))) {
-			// with an instance, only that label: the bare one is also a twin's (a copied data
-			// directory), and core's ownership check finds this agent's older containers by
-			// their workspace mount
-			label = "machine:" + strings.TrimSpace(string(b))
-			if inst := readInstance(dataDir); inst != "" {
-				label += "@" + inst
-			}
-		}
-		for _, f := range []string{"registry-port", "registry-port.old"} {
-			if b, err := os.ReadFile(filepath.Join(dataDir, f)); err == nil {
-				for _, p := range strings.Fields(string(b)) {
-					if regPortRe.MatchString(p) {
-						hosts["127.0.0.1:"+p] = true
-					}
-				}
-			}
-		}
+		label, hosts = agentLabel(dataDir), registryHosts(dataDir)
 	} else if dataDir != "" && exists(dataDir) {
 		fail("its data", fmt.Errorf("%s doesn't look like a machine agent's data directory, so it's left", dataDir))
 	}
 
 	// 1. its chat containers, running or stopped
 	if label != "" {
-		n := 0
-		if boxes, err := core.HostContainers(dctx, label, dataDir); err != nil {
-			fail("listing containers", err)
-		} else {
-			for id := range boxes {
-				if _, err := core.Docker(dctx, "rm", "-f", "-v", id); err != nil {
-					fail("removing container "+id, err)
-				} else {
-					n++
-				}
-			}
-		}
-		note("removed %d chat container(s)", n)
+		note("removed %d chat container(s)", removeChats(dctx, label, dataDir, fail))
 	}
 
 	// its Android devices' units (devices.go: their files go with the data folder below)
@@ -240,6 +211,75 @@ func Uninstall(ctx context.Context, dataDir, runDir string) (done []string, err 
 		}
 	}
 	return done, errors.Join(errs...)
+}
+
+// RemoveWork removes an agent's work from the Docker it runs in (a Host's VM): its chat containers,
+// its images and, unless another Switchboard uses them, the base image and the build cache. The
+// Host removes the rest with this container: its volumes.
+func RemoveWork(ctx context.Context, dataDir string) (done []string, err error) {
+	var errs []error
+	note := func(format string, args ...any) { done = append(done, fmt.Sprintf(format, args...)) }
+	fail := func(what string, e error) { errs = append(errs, fmt.Errorf("%s: %w", what, e)) }
+	if label := agentLabel(dataDir); label != "" {
+		note("removed %d chat container(s)", removeChats(ctx, label, dataDir, fail))
+		note("removed %d image(s) it pulled or built", removeOwnImages(ctx, label, registryHosts(dataDir), fail))
+	}
+	if len(errs) > 0 {
+		return done, errors.Join(errs...)
+	}
+	if why := sharedDocker(ctx, false); why != "" {
+		note("kept the base image and Switchboard's build cache: %s", why)
+	} else {
+		removeBase(ctx, func(what string, e error) { note("left %s: %v", what, e) }, note)
+	}
+	return done, nil
+}
+
+// agentLabel is the host label of the containers of the agent whose data directory this is (the one
+// with its instance, only: the bare one is also a twin's, from a copied data directory, and core's
+// ownership check finds this agent's older containers by their workspace mount). "": never paired.
+func agentLabel(dataDir string) string {
+	b, err := os.ReadFile(filepath.Join(dataDir, "id"))
+	id := strings.TrimSpace(string(b))
+	if err != nil || !validID(id) {
+		return ""
+	}
+	if inst := readInstance(dataDir); inst != "" {
+		return "machine:" + id + "@" + inst
+	}
+	return "machine:" + id
+}
+
+// registryHosts are the registry names the agent pulled images under.
+func registryHosts(dataDir string) map[string]bool {
+	hosts := map[string]bool{}
+	for _, f := range []string{"registry-port", "registry-port.old"} {
+		if b, err := os.ReadFile(filepath.Join(dataDir, f)); err == nil {
+			for _, p := range strings.Fields(string(b)) {
+				if regPortRe.MatchString(p) {
+					hosts["127.0.0.1:"+p] = true
+				}
+			}
+		}
+	}
+	return hosts
+}
+
+// removeChats removes the agent's chat containers, and says how many.
+func removeChats(ctx context.Context, label, dataDir string, fail func(string, error)) int {
+	boxes, err := core.HostContainers(ctx, label, dataDir)
+	if err != nil {
+		fail("listing containers", err)
+	}
+	n := 0
+	for id := range boxes {
+		if _, err := core.Docker(ctx, "rm", "-f", "-v", id); err != nil {
+			fail("removing container "+id, err)
+		} else {
+			n++
+		}
+	}
+	return n
 }
 
 // InstallOwner is the user whose install dataDir is, with that user's home, when this runs as

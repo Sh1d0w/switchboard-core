@@ -68,7 +68,7 @@ const maxUpdateFile = release.MaxBinary
 // that isn't one only when the request asks for it (prerelease).
 func (u *updater) verifyUpdate(sum string, size int64, version string, prerelease bool, sig []byte) error {
 	p := release.UpdatePolicy{AllowUnsigned: u.allowUnsigned, Prerelease: prerelease}
-	return release.CheckUpdate(core.Build, p, sum, size, version, runtime.GOARCH, sig)
+	return release.CheckUpdate(core.Build, p, sum, size, version, release.Own(), sig)
 }
 
 // Updates is how the server takes updates: serve's settings.
@@ -162,7 +162,7 @@ func (u *updater) runningSig() []byte {
 	if !u.hashRunning(run, runKey) {
 		return nil
 	}
-	u.sig = release.SigMatching(u.runSum, u.runSize, exe, runtime.GOARCH)
+	u.sig = release.SigMatching(u.runSum, u.runSize, exe, release.Own())
 	u.sigKey = key
 	return u.sig
 }

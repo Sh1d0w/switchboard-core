@@ -36,7 +36,9 @@ a time; Docker running, or the Docker tests keep the times they had).
 
 With Docker, the base image is built once before the tests, within 15 minutes. `internal/core`'s
 Docker tests also need `busybox:1.37`, pulled when it isn't there; if that or the rest of their
-setup fails, each of them fails at once with the reason. A plain `go test -timeout 30m ./...`
+setup fails, each of them fails at once with the reason. On Ubuntu 23.10 and later,
+`TestEnginesInContainers` (a Mac's chat engines) skips unless
+`sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0` was run first. A plain `go test -timeout 30m ./...`
 still runs everything, one test at a time in each package.
 
 CI runs the fast tests on a draft pull request, and everything once it is ready for review: that

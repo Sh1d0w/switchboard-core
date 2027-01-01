@@ -13,7 +13,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
-	"unsafe"
+
+	"golang.org/x/sys/unix"
 )
 
 // Snapshots of git directories, taken while they may be changing and without running git:
@@ -296,21 +297,7 @@ func (c *copier) file(rel string, link bool) error {
 
 // linkOpen hard-links an open file to dst: linkat(AT_SYMLINK_FOLLOW) of /proc/self/fd/N.
 func linkOpen(f *os.File, dst string) error {
-	const atFDCWD, atSymlinkFollow = -100, 0x400
-	from, err := syscall.BytePtrFromString("/proc/self/fd/" + strconv.Itoa(int(f.Fd())))
-	if err != nil {
-		return err
-	}
-	to, err := syscall.BytePtrFromString(dst)
-	if err != nil {
-		return err
-	}
-	cwd := atFDCWD
-	_, _, errno := syscall.Syscall6(syscall.SYS_LINKAT, uintptr(cwd), uintptr(unsafe.Pointer(from)), uintptr(cwd), uintptr(unsafe.Pointer(to)), atSymlinkFollow, 0)
-	if errno != 0 {
-		return errno
-	}
-	return nil
+	return unix.Linkat(unix.AT_FDCWD, "/proc/self/fd/"+strconv.Itoa(int(f.Fd())), unix.AT_FDCWD, dst, unix.AT_SYMLINK_FOLLOW)
 }
 
 // GitSkeleton makes the directories git needs to see a repository (an archive has no empty

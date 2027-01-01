@@ -200,6 +200,8 @@ func (nopUnits) Start(context.Context, string, UnitSpec) error { return nil }
 func (nopUnits) Stop(context.Context, string) error            { return nil }
 func (nopUnits) Active(context.Context, string) (bool, error)  { return false, nil }
 func (nopUnits) List(context.Context) ([]string, error)        { return nil, nil }
+func (nopUnits) Cgroup(context.Context, string) string         { return "" }
+func (nopUnits) Holds(context.Context, int, string) bool       { return false }
 
 // Public content is shared by digest, whatever registry asks for it; private content is never
 // kept, nor a login passed on; the chat's policy applies to what's kept too; a tag always

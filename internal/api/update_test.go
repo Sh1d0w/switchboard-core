@@ -37,7 +37,7 @@ func TestServerUpdateSigned(t *testing.T) {
 	bin := fmt.Sprintf("#!/bin/sh\necho run >> %s\necho 0.2.0\n", ran)
 	sum := sha256.Sum256([]byte(bin))
 	manifest := []byte(fmt.Sprintf(`{"version":"0.2.0","commit":"abc","api":2,"api_min":1,"protocol":3,"setup_schema":1,"assets":{%q:{"sha256":%q,"size":%d}}}`,
-		release.BinaryAsset(runtime.GOARCH), hex.EncodeToString(sum[:]), len(bin)))
+		release.BinaryAsset(release.Own()), hex.EncodeToString(sum[:]), len(bin)))
 	sign := func(k ed25519.PrivateKey) string {
 		return string(release.MarshalUpdateSig(manifest, []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(k, manifest)))))
 	}
@@ -140,7 +140,7 @@ func TestServerUpdateSigned(t *testing.T) {
 	if b, _ := os.ReadFile(up.exe + ".prev"); string(b) != "old" {
 		t.Errorf("swbctl.prev is %q", b)
 	}
-	if got := release.SigFor(up.exe, up.exe, runtime.GOARCH); string(got) != sign(priv) {
+	if got := release.SigFor(up.exe, up.exe, release.Own()); string(got) != sign(priv) {
 		t.Errorf("the new build's signature isn't found for it: %q", got)
 	}
 	// what it serves its machines: found now, though it was looked for (and missing) before
@@ -244,7 +244,7 @@ func TestRunningSigCached(t *testing.T) {
 	// a signature put beside it later is found, without hashing the binary again
 	sum := sha256.Sum256([]byte(bin))
 	manifest := []byte(fmt.Sprintf(`{"version":"0.2.0","commit":"abc","api":2,"api_min":1,"protocol":3,"setup_schema":1,"assets":{%q:{"sha256":%q,"size":%d}}}`,
-		release.BinaryAsset(runtime.GOARCH), hex.EncodeToString(sum[:]), len(bin)))
+		release.BinaryAsset(release.Own()), hex.EncodeToString(sum[:]), len(bin)))
 	sig := release.MarshalUpdateSig(manifest, []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(priv, manifest))))
 	os.WriteFile(exe+".sig", sig, 0o644)
 	if got := up.runningSig(); string(got) != string(sig) {
@@ -271,7 +271,7 @@ func TestServerUpdateRefusalCodes(t *testing.T) {
 	manifestFor := func(bin, version string) []byte {
 		sum := sha256.Sum256([]byte(bin))
 		return []byte(fmt.Sprintf(`{"version":%q,"commit":"abc","api":2,"api_min":1,"protocol":3,"setup_schema":1,"assets":{%q:{"sha256":%q,"size":%d}}}`,
-			version, release.BinaryAsset(runtime.GOARCH), hex.EncodeToString(sum[:]), len(bin)))
+			version, release.BinaryAsset(release.Own()), hex.EncodeToString(sum[:]), len(bin)))
 	}
 	sign := func(k ed25519.PrivateKey, manifest []byte) string {
 		return string(release.MarshalUpdateSig(manifest, []byte(base64.StdEncoding.EncodeToString(ed25519.Sign(k, manifest)))))

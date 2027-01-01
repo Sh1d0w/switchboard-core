@@ -204,7 +204,7 @@ func TestMachineBrowserScreen(t *testing.T) {
 		got <- kinds
 	}))
 	defer cp.Close()
-	a.Server, a.Token, a.client = cp.URL, "sbm_x", cp.Client()
+	linked(t, cp.URL, testTokOld, "", a)
 	if err := a.browserScreen(th, "sid1"); err == nil {
 		t.Fatal("a browser that doesn't run was cast")
 	}
@@ -236,7 +236,7 @@ func TestMachineBrowserControl(t *testing.T) {
 	cid := strings.Repeat("ab", 16)
 	end := make(chan struct{})
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet || r.URL.Path != "/machine/v1/t/"+th+"/input/"+cid || r.Header.Get("Authorization") != "Bearer sbm_x" {
+		if r.Method != http.MethodGet || r.URL.Path != "/machine/v1/t/"+th+"/input/"+cid || r.Header.Get("Authorization") != "Bearer "+testTokOld {
 			http.Error(w, "no", http.StatusForbidden)
 			return
 		}
@@ -251,7 +251,7 @@ func TestMachineBrowserControl(t *testing.T) {
 	}))
 	defer cp.Close()
 	defer close(end)
-	a.Server, a.Token, a.client = cp.URL, "sbm_x", cp.Client()
+	linked(t, cp.URL, testTokOld, "", a)
 	cmd := func(tid, c string) error {
 		b, _ := json.Marshal(map[string]string{"thread_id": tid, "cid": c})
 		return a.browserControl(b)

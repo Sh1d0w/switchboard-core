@@ -20,8 +20,8 @@ run more chats at once, or to give some projects bigger hardware.
 - The machine runs **Linux on x86-64 or arm64** with systemd, and your user there can use `sudo`.
   The setup installs what's missing: git, Docker, Tailscale when the server is on Tailscale, and
   what [Docker for agents](docker-for-agents.md) needs where the hardware has it. It is tried on
-  Debian 13 and Ubuntu 24.04. A Mac runs one in a VM: [Run a machine on an Apple Silicon
-  Mac](arm-machines.md).
+  Debian 13 and Ubuntu 24.04. An Apple Silicon Mac needs only Docker Desktop: [Use a Mac as a
+  machine](mac-machines.md); the rest of this page is about Linux.
 - Agents never run as root. Where the machine agent runs as root, it makes the `sb-chat`
   system user (no login, no home, no sudo) at start, and chats run as it; otherwise they run
   as the user the agent runs as. See [Containers](../concepts/containers.md).
@@ -486,8 +486,8 @@ Turn **Runs chats** off on **This machine** to keep the server's CPU and memory 
 
 ## Known limits
 
-- Pool machines run Linux, on x86-64 or arm64. A Mac runs chats in a
-  [Linux VM](arm-machines.md), not in macOS itself.
+- Pool machines run Linux, on x86-64 or arm64, or are an [Apple Silicon Mac](mac-machines.md), whose
+  chats run Linux too, not macOS. An Intel Mac can't be one.
 - An arm64 machine has no Android devices.
 - Run one machine service on a computer, for one user: preparing Docker for agents for a second
   user takes `/dev/kvm` from the first until the next restart.

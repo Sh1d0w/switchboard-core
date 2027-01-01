@@ -60,7 +60,9 @@ const (
 type Config struct {
 	Dir     string // where the browsers' files go (0700, this process's)
 	Program string // this program (swbctl: the launcher), bound into the units
-	Units   Units  // nil: systemd's, as this machine runs browsers (units.go)
+	Units   Units  // nil: systemd's, as this machine runs browsers (units.go), or Boxes
+	// Boxes: this process is in a container itself (a Mac's helper), and so are the browsers
+	Boxes *sidecar.Boxes
 	// User and Group run the units (system units, as root; the chats' user)
 	User, Group string
 	IdleAfter   time.Duration // 0: 5 minutes
@@ -193,6 +195,13 @@ func New(cfg Config) (*Manager, error) {
 		cfg.Facts = readFacts
 	}
 	system := os.Geteuid() == 0
+	if cfg.Boxes != nil {
+		read := cfg.Facts
+		cfg.Facts = func() hostFacts { h := read(); h.boxes = true; return h }
+		if cfg.Units == nil {
+			cfg.Units = boxUnits(*cfg.Boxes)
+		}
+	}
 	p, why, fix := planFor(cfg.Facts())
 	var box *unitsBox
 	if cfg.Units == nil {

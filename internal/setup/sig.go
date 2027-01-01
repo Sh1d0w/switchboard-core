@@ -44,7 +44,7 @@ func (e *Engine) sigFor(ctx context.Context, bin, arch string, given bool, where
 		return nil, sigWarning(version, where, err.Error())
 	}
 	check := func(b []byte) error {
-		_, err := release.CheckSigned(sum, size, arch, b)
+		_, err := release.CheckSigned(sum, size, release.Linux(arch), b)
 		return err
 	}
 	read := func(p string) ([]byte, error) { return readSmall(p, release.MaxUpdateSig) }

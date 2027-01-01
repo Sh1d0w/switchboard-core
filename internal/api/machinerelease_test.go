@@ -24,6 +24,10 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
+var mac = release.Platform{OS: "darwin", Arch: "arm64"}
+
+const macBin = "swbctl 1.1.0 for a Mac"
+
 // otherCPUPool is a control plane of the given build with one machine on another CPU, and a
 // GitHub that has release 1.1.0.
 type otherCPUPool struct {
@@ -31,6 +35,7 @@ type otherCPUPool struct {
 	e         *core.Engine
 	h         http.Handler
 	id, token string
+	os        string
 	arch, bin string       // the machine's CPU, and release 1.1.0's swbctl for it
 	down      atomic.Bool  // GitHub answers 500
 	downloads atomic.Int32 // of the binary
@@ -38,15 +43,15 @@ type otherCPUPool struct {
 }
 
 func newOtherCPUPool(t *testing.T, build string) *otherCPUPool {
-	p := &otherCPUPool{t: t, arch: "arm64", bin: "swbctl 1.1.0 for the machine's CPU"}
+	p := &otherCPUPool{t: t, os: "linux", arch: "arm64", bin: "swbctl 1.1.0 for the machine's CPU"}
 	if runtime.GOARCH == "arm64" {
 		p.arch = "amd64"
 	}
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	releasetest.UseKeys(t, priv.Public().(ed25519.PublicKey))
-	sum := sha256.Sum256([]byte(p.bin))
-	manifest := []byte(fmt.Sprintf(`{"version":"1.1.0","commit":"abc","api":5,"api_min":1,"protocol":8,"setup_schema":1,"assets":{%q:{"sha256":%q,"size":%d}}}`,
-		release.BinaryAsset(p.arch), hex.EncodeToString(sum[:]), len(p.bin)))
+	sum, macSum := sha256.Sum256([]byte(p.bin)), sha256.Sum256([]byte(macBin))
+	manifest := []byte(fmt.Sprintf(`{"version":"1.1.0","commit":"abc","api":5,"api_min":1,"protocol":8,"setup_schema":1,"assets":{%q:{"sha256":%q,"size":%d},%q:{"sha256":%q,"size":%d}}}`,
+		release.BinaryAsset(release.Linux(p.arch)), hex.EncodeToString(sum[:]), len(p.bin), release.BinaryAsset(mac), hex.EncodeToString(macSum[:]), len(macBin)))
 	sig := base64.StdEncoding.EncodeToString(ed25519.Sign(priv, manifest))
 	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p.asked.Add(1)
@@ -59,9 +64,11 @@ func newOtherCPUPool(t *testing.T, build string) *otherCPUPool {
 			w.Write(manifest)
 		case release.SignatureName:
 			fmt.Fprint(w, sig)
-		case release.BinaryAsset(p.arch):
+		case release.BinaryAsset(release.Linux(p.arch)):
 			p.downloads.Add(1)
 			fmt.Fprint(w, p.bin)
+		case release.BinaryAsset(mac):
+			fmt.Fprint(w, macBin)
 		default:
 			http.NotFound(w, r)
 		}
@@ -100,7 +107,7 @@ func (p *otherCPUPool) hello(version, build string) *httptest.ResponseRecorder {
 
 // helloFailed is the hello of a machine whose last update failed.
 func (p *otherCPUPool) helloFailed(version, build, updateError string) *httptest.ResponseRecorder {
-	b, _ := json.Marshal(map[string]any{"boot": "b", "update_error": updateError, "info": map[string]any{"version": version, "build": build, "arch": p.arch, "os": "linux", "hostname": "vm"}})
+	b, _ := json.Marshal(map[string]any{"boot": "b", "update_error": updateError, "info": map[string]any{"version": version, "build": build, "arch": p.arch, "os": p.os, "hostname": "vm"}})
 	return p.send("POST", "/machine/v1/hello", string(b))
 }
 
@@ -117,6 +124,44 @@ func (p *otherCPUPool) outdated() *core.MachineOutdated {
 	}
 	p.t.Fatal("not in the pool")
 	return nil
+}
+
+// A Mac is served this release's swbctl for macOS, and for Linux when it names that (its helper
+// runs there), each of which passes the machine's check for its platform only. A server with the
+// Mac's own CPU serves it a release too, never its own program.
+func TestMacIsServedItsOwnBinary(t *testing.T) {
+	p := newOtherCPUPool(t, "1.1.0")
+	p.os, p.arch = mac.OS, mac.Arch
+	if w := p.hello("an-older-runner", "1.0.0"); w.Code != 409 {
+		t.Fatalf("hello: %d %s", w.Code, w.Body)
+	}
+	if o := p.outdated(); o == nil || !o.SelfUpdate || o.OS != "darwin" {
+		t.Fatalf("outdated: %+v", o)
+	}
+	sig := p.send("GET", "/machine/v1/binary.sig", "").Body.Bytes()
+	for _, path := range []string{"/machine/v1/binary", "/machine/v1/binary?os=darwin&arch=arm64"} {
+		bin := p.send("GET", path, "")
+		if bin.Code != 200 || bin.Body.String() != macBin {
+			t.Fatalf("%s: %d %q", path, bin.Code, bin.Body)
+		}
+		sum := sha256.Sum256(bin.Body.Bytes())
+		if _, err := release.CheckFollow("1.0.0", hex.EncodeToString(sum[:]), int64(bin.Body.Len()), mac, sig); err != nil {
+			t.Errorf("%s: the Mac's check: %v", path, err)
+		}
+		if _, err := release.CheckFollow("1.0.0", hex.EncodeToString(sum[:]), int64(bin.Body.Len()), release.Linux("arm64"), sig); err == nil {
+			t.Errorf("%s: the Mac's program passed for Linux's", path)
+		}
+	}
+	if runtime.GOARCH != "arm64" {
+		if bin := p.send("GET", "/machine/v1/binary?os=linux&arch=arm64", ""); bin.Code != 200 || bin.Body.String() != p.bin {
+			t.Errorf("the helper's: %d %q", bin.Code, bin.Body)
+		}
+	}
+	for _, q := range []string{"os=windows&arch=arm64", "os=darwin"} {
+		if bin := p.send("GET", "/machine/v1/binary?"+q, ""); bin.Code != http.StatusConflict {
+			t.Errorf("%s, which has no release: %d %q", q, bin.Code, bin.Body)
+		}
+	}
 }
 
 // A machine on another CPU whose runner no longer fits is served this release's swbctl for its
@@ -143,7 +188,7 @@ func TestOtherCPUMachineIsServedItsOwnBinary(t *testing.T) {
 			t.Fatalf("the binary: %d %q", bin.Code, bin.Body)
 		}
 		sum := sha256.Sum256(bin.Body.Bytes())
-		if v, err := release.CheckFollow("1.0.0", hex.EncodeToString(sum[:]), int64(bin.Body.Len()), p.arch, sig.Body.Bytes()); err != nil || v != "1.1.0" {
+		if v, err := release.CheckFollow("1.0.0", hex.EncodeToString(sum[:]), int64(bin.Body.Len()), release.Linux(p.arch), sig.Body.Bytes()); err != nil || v != "1.1.0" {
 			t.Fatalf("the machine's check: %q %v", v, err)
 		}
 	}
@@ -172,7 +217,7 @@ func TestNewMachineIsServedTheBinaryItAsksFor(t *testing.T) {
 		t.Fatalf("another CPU: %d, %d %.200s", sig.Code, bin.Code, bin.Body)
 	}
 	sum := sha256.Sum256(bin.Body.Bytes())
-	if _, err := release.CheckFollow("1.0.0", hex.EncodeToString(sum[:]), int64(bin.Body.Len()), p.arch, sig.Body.Bytes()); err != nil {
+	if _, err := release.CheckFollow("1.0.0", hex.EncodeToString(sum[:]), int64(bin.Body.Len()), release.Linux(p.arch), sig.Body.Bytes()); err != nil {
 		t.Errorf("the machine's check: %v", err)
 	}
 	asked := p.asked.Load()
@@ -211,7 +256,7 @@ func TestOtherCPUMachineThatFitsUpdatesWhenReady(t *testing.T) {
 	if w := p.hello(core.Version, "1.0.0"); w.Code != 200 {
 		t.Fatalf("an older build, before its update is here: %d %s", w.Code, w.Body)
 	}
-	if _, err := p.e.MachineRelease(t.Context(), p.arch); err != nil {
+	if _, err := p.e.MachineRelease(t.Context(), release.Linux(p.arch)); err != nil {
 		t.Fatal(err)
 	}
 	// a reconnect doesn't end its work: only its refused poll does
@@ -266,7 +311,7 @@ func TestOtherCPUReleaseCantBeDownloaded(t *testing.T) {
 		t.Fatalf("one that still fits is kept waiting: %d %s", w.Code, w.Body)
 	}
 	p.hello("an-older-runner", "1.0.0")
-	_, _ = p.e.MachineRelease(t.Context(), p.arch) // (a try that hello may have begun has ended)
+	_, _ = p.e.MachineRelease(t.Context(), release.Linux(p.arch)) // (a try that hello may have begun has ended)
 	restore := core.SetReleaseBackoffForTest(time.Hour)
 	n := p.asked.Load()
 	if w := p.send("GET", "/machine/v1/binary", ""); w.Code != 503 || !strings.Contains(w.Body.String(), "HTTP 500") || p.asked.Load() != n {
@@ -328,7 +373,7 @@ func TestOtherCPUMachineOfADevelopmentServer(t *testing.T) {
 func TestMachineSaysWhyItsUpdateFailed(t *testing.T) {
 	p := newOtherCPUPool(t, "1.1.0")
 	p.hello("an-older-runner", "1.0.0")
-	if _, err := p.e.MachineRelease(t.Context(), p.arch); err != nil {
+	if _, err := p.e.MachineRelease(t.Context(), release.Linux(p.arch)); err != nil {
 		t.Fatal(err)
 	}
 	since := p.outdated().Since

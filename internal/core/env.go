@@ -21,6 +21,10 @@ import (
 // docker runs the docker CLI and returns trimmed stdout.
 func docker(ctx context.Context, args ...string) (string, error) {
 	dockerFresh(args)
+	args, err := bindArgs(args)
+	if err != nil {
+		return "", err
+	}
 	cmd := exec.CommandContext(ctx, "docker", args...)
 	var out, errb bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errb
@@ -166,7 +170,7 @@ const buildCacheAge = 24 * time.Hour
 // spaces: newer Dockerd's filter parser refuses them, so "." stands for each; no braces or commas
 // either, which it splits on.) A step's number is padded to its stage's count ("[sbvm-rootfs
 // 6/10]": up to two spaces of padding before a stage reaches 1000 steps), hence "..?.?" before it.
-const switchboardBuildSteps = `(/sb/bootstrap\.sh|SBBASE_IMAGE=1|\[sbbase-[a-z-]+..?.?[0-9]+/[0-9]|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out|engine-pack|engine)..?.?[0-9]+/[0-9]|SBWEB_IMAGE=1|sbweb-(root|out)..?.?[0-9]+/[0-9]|` + unmarkedBaseSteps + `)`
+const switchboardBuildSteps = `(/sb/bootstrap\.sh|SBBASE_IMAGE=1|\[sbbase-[a-z-]+..?.?[0-9]+/[0-9]|SBVM_IMAGE=1|sbvm-(docker|rootfs|pack|out|engine-pack|engine|helper)..?.?[0-9]+/[0-9]|SBWEB_IMAGE=1|sbweb-(root|out)..?.?[0-9]+/[0-9]|` + unmarkedBaseSteps + `)`
 
 // unmarkedBaseSteps matches the base image's steps as versions before its marks (2026-12-30)
 // built them, whose cache is still on disks. It is history: a new step needs its mark, not a line

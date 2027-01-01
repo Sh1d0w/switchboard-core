@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // The compose tier's engine (machines without KVM, when their owner turns it on): a rootless
@@ -31,17 +33,6 @@ import (
 // `swbctl vm engine <spec>` is the unit's program: it runs RootlessKit around
 // `swbctl vm engine-inner <spec>`, which sets up the namespaces' insides, starts dockerd and
 // serves the host.
-
-// EngineSpec is an engine's settings, written by the host (engine.json in the chat's folder),
-// with the paths as the unit sees them.
-type EngineSpec struct {
-	Token   string `json:"token"`   // asked of every connection to the agent
-	Bin     string `json:"bin"`     // the engine's programs (dockerd, rootlesskit, …)
-	Program string `json:"program"` // swbctl
-	Chat    string `json:"chat"`    // the chat's folder: data/ (Docker's), run/ (the engine's own)
-	Egress  string `json:"egress"`  // the host's socket for the egress proxy
-	Mirror  string `json:"mirror"`  // the host's socket for the registry cache ("": none)
-}
 
 // engineStage, in the inner part's environment: its control groups are set up (engineCgroups).
 const engineStage = "SB_ENGINE_CGROUPS"
@@ -77,6 +68,11 @@ func Engine(specPath string) error {
 	if err != nil {
 		return err
 	}
+	if s.UID != 0 {
+		if err := leaveRoot(s.UID, s.GID); err != nil {
+			return err
+		}
+	}
 	run := filepath.Join(s.Chat, "run")
 	for _, d := range []string{filepath.Join(run, "home"), filepath.Join(run, "config")} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
@@ -96,6 +92,43 @@ func Engine(specPath string) error {
 	argv := []string{filepath.Join(s.Bin, "rootlesskit"), "--net=none", "--pidns", "--copy-up=/etc", "--copy-up=/run",
 		"--state-dir=" + state, "--propagation=rslave", s.Program, "vm", "engine-inner", specPath}
 	return syscall.Exec(argv[0], argv, engineEnv(s))
+}
+
+// leaveRoot has a container's root do what systemd does for a unit (Delegate=, User=): this
+// container's control group given to the chats' user, its processes in the "supervisor" leaf; then
+// this process is that user's, with no capability of its own.
+func leaveRoot(uid, gid int) error {
+	const root = "/sys/fs/cgroup"
+	leaf := filepath.Join(root, engineSubgroup)
+	if err := os.Mkdir(leaf, 0o755); err != nil {
+		return fmt.Errorf("the engine's control group: %v", err)
+	}
+	b, err := os.ReadFile(filepath.Join(root, "cgroup.procs"))
+	if err != nil {
+		return err
+	}
+	for _, pid := range strings.Fields(string(b)) { // (the container's init and this process)
+		if err := os.WriteFile(filepath.Join(leaf, "cgroup.procs"), []byte(pid), 0o644); err != nil {
+			return err
+		}
+	}
+	if err := os.WriteFile(filepath.Join(root, "cgroup.subtree_control"), []byte("+memory +pids +cpu"), 0o644); err != nil {
+		return err
+	}
+	for _, d := range []string{root, leaf} {
+		for _, f := range []string{"", "cgroup.procs", "cgroup.subtree_control"} {
+			if err := os.Chown(filepath.Join(d, f), uid, gid); err != nil {
+				return err
+			}
+		}
+	}
+	if err := syscall.Setgroups(nil); err != nil {
+		return err
+	}
+	if err := syscall.Setresgid(gid, gid, gid); err != nil {
+		return err
+	}
+	return syscall.Setresuid(uid, uid, uid)
 }
 
 // clearPidfile removes the pidfile an earlier engine left (one stopped without its shutdown:
@@ -153,7 +186,11 @@ func EngineInner(specPath string) error {
 		}
 		return (&net.Dialer{}).DialContext(ctx, "unix", p)
 	}
-	if err := guestNetwork(seed); err != nil {
+	proxyDev := "sbproxy"
+	if s.UID != 0 { // (a Docker app's kernel may have no dummy devices)
+		proxyDev = "lo"
+	}
+	if err := guestNetwork(seed, proxyDev); err != nil {
 		return err
 	}
 	if err := engineConfig(s); err != nil {
@@ -167,6 +204,12 @@ func EngineInner(specPath string) error {
 		"-H", "unix://" + guestDocker, "--pidfile", filepath.Join(run, "docker.pid"),
 		"--config-file", "/etc/docker/daemon.json", "--userland-proxy-path", filepath.Join(s.Bin, "docker-proxy"),
 		"--exec-opt", "native.cgroupdriver=cgroupfs"}
+	if s.UID != 0 {
+		if err := serveGuard(); err != nil {
+			return err
+		}
+		args = append(args, "--authorization-plugin", guardName)
+	}
 	d := exec.Command(filepath.Join(s.Bin, "dockerd"), args...)
 	d.Env = append(engineEnv(s), "HTTP_PROXY=http://127.0.0.1:3128", "HTTPS_PROXY=http://127.0.0.1:3128", "NO_PROXY=localhost,127.0.0.0/8")
 	for _, e := range os.Environ() { // (RootlessKit's own: its state folder, for dockerd's port driver)
@@ -267,6 +310,9 @@ func engineCgroups() error {
 	}
 	if _, err := os.Stat(filepath.Join(root, "system.slice")); err == nil {
 		return errors.New("the engine sees the machine's control groups")
+	}
+	if sidecar.ProcessGroup(os.Getpid()) == "/"+engineSubgroup {
+		return nil // (a container's: it has such a namespace already, and leaveRoot did the rest)
 	}
 	runtime.LockOSThread() // (the namespace is this thread's; the exec that follows keeps it)
 	ctl := filepath.Join(root, "cgroup.subtree_control")

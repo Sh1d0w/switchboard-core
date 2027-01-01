@@ -255,6 +255,21 @@ The machine's installer also writes:
 | `~/.config/switchboard-machine/env` | `SB_SERVER` and `SB_TOKEN`, mode `0600`, in a `0700` folder. **Keep it private**: the token lets this machine take chats. |
 | `~/.config/systemd/user/switchboard-machine.service` | The user service (see the [environment page](./environment.md#systemd-services)). |
 
+### On a Mac
+
+[A Mac's machine](../how-to/mac-machines.md) has two places. On macOS, for the agent:
+
+| Path | Holds |
+|---|---|
+| `~/Library/Application Support/Switchboard Machine/` | `token` (mode `0600`), `env` (the server and the token it was first given), and the helper's Linux `swbctl`. **Keep it private.** |
+| `~/Library/LaunchAgents/dev.switchboard.machine.plist` | The service. It holds no token. |
+| `~/Library/Logs/switchboard-machine.log` | Its log, emptied at a start once past 10 MB. |
+| `~/.local/bin/swbctl`, `swbctl.sig` | The program and its release signature. |
+
+In Docker Desktop, for the chats: the volume `switchboard-data` is the machine's data directory above,
+`switchboard-run` its runtime directory, and `switchboard-secrets` (a tmpfs) the start secrets, env
+files and Docker config. The container `switchboard-helper` has all three.
+
 Back up nothing on a machine: what matters is on the control plane, which syncs it again. Work a chat committed there is published back to the control plane's mirror.
 
 <!-- source: internal/machine/images.go (startRegistryProxy, notePulled, tidyPulled), internal/machine/agent.go:36-46, internal/machine/agent.go:100-130, internal/machine/agent.go:170-174, internal/machine/agent.go:295-335, internal/core/machineapi.go:99, internal/core/runtime.go:792-802, internal/machine/agent.go:490, internal/machine/chats.go:27-55, internal/machine/chats.go:105-152, internal/machine/sync.go:60-120, internal/machine/sync.go:270-300, internal/machine/update.go:19-70, internal/api/assets/install-machine.sh:27-57 -->

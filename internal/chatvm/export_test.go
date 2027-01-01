@@ -3,6 +3,8 @@ package chatvm
 import (
 	"context"
 	"time"
+
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // (for the package's external tests)
@@ -47,7 +49,7 @@ func EngineArgsForTests(name string, s UnitSpec) []string {
 	return append(baseArgs(name, s), engineArgs(name, s)...)
 }
 func DirUsageForTests(p string, until time.Time) int64 { return dirUsage(p, until) }
-func InUnitForTests(procCgroup, unit string) bool      { return inUnit(procCgroup, unit) }
+func InUnitForTests(procCgroup, unit string) bool      { return inUnit(sidecar.GroupIn(procCgroup), unit) }
 func CheckEngineUnitForTests(s UnitSpec) error         { return checkEngineUnit(s) }
 
 // RootFoldersForTests makes the machine's top folders these; the returned func undoes it.

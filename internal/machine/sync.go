@@ -312,11 +312,10 @@ func (a *Agent) fetchBundle(ctx context.Context, path string, haves map[string]s
 			q.Add("have", h)
 		}
 	}
-	req, err := http.NewRequestWithContext(ctx, "GET", a.Server+path+"?"+q.Encode(), nil)
+	req, err := http.NewRequestWithContext(ctx, "GET", a.server+path+"?"+q.Encode(), nil)
 	if err != nil {
 		return nil, "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token())
 	resp, err := release.Do(a.client, req, bundleMax)
 	if err != nil {
 		return nil, "", err
@@ -483,11 +482,10 @@ func (a *Agent) upload(ctx context.Context, path, tip, file string) error {
 		defer f.Close()
 		body = f
 	}
-	req, err := http.NewRequestWithContext(ctx, "POST", a.Server+path, body)
+	req, err := http.NewRequestWithContext(ctx, "POST", a.server+path, body)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Authorization", "Bearer "+a.token())
 	req.Header.Set("X-Sb-Tip", tip)
 	resp, err := a.client.Do(req)
 	if err != nil {

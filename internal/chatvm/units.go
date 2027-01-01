@@ -5,11 +5,13 @@ import (
 	"fmt"
 	"log"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // Units runs the VMs as transient systemd units: a reboot leaves none running, and stopping
@@ -18,7 +20,9 @@ type Units interface {
 	Start(ctx context.Context, name string, s UnitSpec) error
 	Stop(ctx context.Context, name string) error
 	Active(ctx context.Context, name string) (bool, error)
-	List(ctx context.Context) ([]string, error) // the loaded sb-vm-* units
+	List(ctx context.Context) ([]string, error)           // the loaded sb-vm-* units
+	Cgroup(ctx context.Context, name string) string       // its control group's folder ("": unknown)
+	Holds(ctx context.Context, pid int, name string) bool // the process runs in it
 }
 
 // UnitSpec is a VM unit: its program, user, limits and the paths it sees (Binds: host path
@@ -205,6 +209,44 @@ func (u systemdUnits) List(ctx context.Context) ([]string, error) {
 		}
 	}
 	return names, nil
+}
+
+func (u systemdUnits) Cgroup(ctx context.Context, name string) string {
+	out, err := u.ctl(ctx, "show", "-p", "ControlGroup", "--value", name+".service")
+	if err != nil || !strings.HasPrefix(out, "/") {
+		return ""
+	}
+	return filepath.Join("/sys/fs/cgroup", out)
+}
+
+// Holds: a system unit's control group is the chats' slice's, or system.slice's when an older
+// build started it. A process's path starts with the unit's group: an engine names the groups
+// below its own, and one named as another chat's unit there isn't that unit.
+func (u systemdUnits) Holds(_ context.Context, pid int, name string) bool {
+	return inUnit(sidecar.ProcessGroup(pid), name)
+}
+
+func inUnit(group, name string) bool {
+	return sidecar.InGroup(group, "/"+hostlimit.Slice+"/"+name+".service") || sidecar.InGroup(group, "/system.slice/"+name+".service")
+}
+
+// boxUnits is Units in containers, where the machine agent is in one itself (a Mac's helper):
+// engines only. An engine starts as root of its container, to hand its control group to the chats'
+// user, and goes on as that user (Engine): the capabilities are for that, and for newuidmap.
+type boxUnits struct{ sidecar.Boxes }
+
+func newBoxUnits(b sidecar.Boxes) boxUnits {
+	return boxUnits{b.For(unitPrefix, func(sidecar.UnitSpec) []string {
+		args := []string{"--cgroupns", "private", "--security-opt", "writable-cgroups=true", "--pids-limit", tasksMax(UnitSpec{Engine: true})}
+		for _, c := range []string{"SETUID", "SETGID", "CHOWN", "DAC_OVERRIDE", "SETFCAP", "FOWNER", "KILL"} {
+			args = append(args, "--cap-add", c)
+		}
+		return args
+	})}
+}
+
+func (u boxUnits) Start(ctx context.Context, name string, s UnitSpec) error {
+	return u.Boxes.Start(ctx, name, sidecar.UnitSpec{Argv: s.Argv, MemoryMax: s.MemoryMax, CPUQuotaPct: s.CPUQuotaPct, Binds: s.Binds, ROBinds: s.ROBinds})
 }
 
 var oldSystemd sync.Once

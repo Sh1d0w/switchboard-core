@@ -147,6 +147,8 @@ Its profile (sign-ins, site data) is kept while the chat lives, until it sits st
   user namespaces, as Ubuntu's own profiles for browsers do.
 
   then **Check again**.
+- **On [a Mac](mac-machines.md)**, neither: each browser runs in a container of Docker Desktop's VM,
+  with Chrome's sandbox on.
 - **Docker**, once, to build the browser's root from Switchboard's image (about 1 GB).
 - An x86-64 or ARM64 CPU (Chrome is pinned for those).
 

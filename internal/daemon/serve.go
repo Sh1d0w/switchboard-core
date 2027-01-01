@@ -16,7 +16,6 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -357,7 +356,7 @@ func warnUnsigned() {
 	if err != nil {
 		return
 	}
-	if release.SigFor(release.RunningBinary(), exe, runtime.GOARCH) == nil {
+	if release.SigFor(release.RunningBinary(), exe, release.Own()) == nil {
 		log.Printf("updates: no release signature for this build beside %s (%s.sig): machines that aren't development builds won't take it; put release %s's swbctl.sig there (docs: Update the server and app, \"By hand\")", exe, filepath.Base(exe), core.Build)
 	}
 }

@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
 	"syscall"
@@ -146,7 +145,7 @@ func selfUpdateEntry(ctx context.Context, env *Env, args []string) error {
 	if want == "" {
 		want = "latest"
 	}
-	r, err := f.Get(ctx, want, runtime.GOARCH)
+	r, err := f.Get(ctx, want, release.Own())
 	if err != nil {
 		return err
 	}
@@ -168,7 +167,7 @@ func selfUpdateEntry(ctx context.Context, env *Env, args []string) error {
 	if restartServer {
 		// the server's binary: the build it runs is kept as .prev until the new one answers its
 		// /health, then as .old (release.PassTrial, in the server)
-		err = release.Replace{Exe: exe, RunningSig: release.SigFor(exe, exe, runtime.GOARCH), Trial: r.Version, Probe: probe}.Do(r.Binary, r.SHA256, r.Size, sig)
+		err = release.Replace{Exe: exe, RunningSig: release.SigFor(exe, exe, release.Own()), Trial: r.Version, Probe: probe}.Do(r.Binary, r.SHA256, r.Size, sig)
 	} else {
 		err = release.Install(r.Binary, exe, r.SHA256, r.Size, sig, probe)
 	}
@@ -238,7 +237,7 @@ func serverUpdate(ctx context.Context, env *Env, args []string) (err error) {
 	if err := call("GET", "/whoami", nil, &w); err != nil {
 		return err
 	}
-	if !release.ValidArch(w.Arch) {
+	if !release.Linux(w.Arch).Valid() {
 		return fmt.Errorf("the server at %s says its CPU is %q: there is no release for it", base, w.Arch)
 	}
 	if !w.Updatable {
@@ -267,7 +266,7 @@ func serverUpdate(ctx context.Context, env *Env, args []string) (err error) {
 			return err
 		}
 		f.Progress = ev.progress("download")
-		r, err := f.Get(ctx, want, w.Arch)
+		r, err := f.Get(ctx, want, release.Linux(w.Arch))
 		if err != nil {
 			return err
 		}
@@ -518,7 +517,7 @@ func installSelfEntry(ctx context.Context, env *Env, args []string) error {
 			return fmt.Errorf("%s is over %d KB: not a release's manifest and signature", *sigPath, release.MaxUpdateSig>>10)
 		}
 		// it must vouch for these very bytes: a server serves it to its machines as this build's
-		if _, err := release.CheckSigned(sum, size, runtime.GOARCH, sig); err != nil {
+		if _, err := release.CheckSigned(sum, size, release.Own(), sig); err != nil {
 			return fmt.Errorf("%s isn't this swbctl's release signature: %v", *sigPath, err)
 		}
 	}

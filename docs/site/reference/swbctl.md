@@ -1757,6 +1757,8 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
   `sudo` for an install that ran as another user (`-data` that user's folder), it acts for that
   user: its service and Android device units through that user's manager, its files in that
   user's home.
+- `machine helper` and `machine clear` are the parts of [a Mac's agent](#a-mac-as-a-machine) that run in
+  its Docker VM. They aren't for use by hand.
 - `machine setup --kvm` (as root) sets this computer up for
   [Docker for agents](../how-to/docker-for-agents.md#machines-that-cant-run-it): it installs
   QEMU, virtiofsd and the subordinate id tools (apt, dnf or pacman), loads `vhost_vsock` now and
@@ -1772,6 +1774,29 @@ mesh is fine) from `~/.config/switchboard-machine/env`.
   `--memory` takes `24G`, `2048M`, `75%` or `auto` (what suits this computer); left out, a ceiling
   set before is kept, else it's `auto`. A size that leaves the computer under
   1 GB is refused. It needs systemd with cgroup v2, and can be given together with `--kvm`.
+
+### A Mac as a machine
+
+<!-- source: internal/daemon/mac.go, internal/daemon/helper.go, internal/machine/macagent -->
+
+```text
+swbctl machine install --server URL [--plain-ok] [--token-stdin] [--update-sig FILE] [--accept-isolation]
+swbctl machine uninstall
+```
+
+`swbctl` runs on macOS (Apple Silicon) only as a machine's agent and as the CLI. `machine install` makes this Mac
+[a machine](../how-to/mac-machines.md), or repairs it. The command in Settings → Machines runs it.
+
+- It asks the server whether it takes the token, and waits for Docker Desktop. At the first install it
+  shows how chats are isolated and wants a typed `yes`; `--accept-isolation` gives it ahead.
+- `--token-stdin` reads the token from stdin. A Mac that is a machine of that server already keeps
+  its own.
+- `--update-sig` is the file with this program's release signature, kept beside the program.
+- It puts itself in `~/.local/bin/swbctl`, writes the LaunchAgent `dev.switchboard.machine`, which runs
+  `swbctl machine serve`, and waits until the server has taken the machine.
+
+`machine uninstall` removes all of it, with the chats' containers, images and volumes in Docker
+Desktop. It needs Docker Desktop to answer, and changes nothing otherwise. `machine setup` (KVM and limits) is for Linux.
 
 ## Usage
 

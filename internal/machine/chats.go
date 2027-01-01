@@ -60,7 +60,7 @@ func (a *Agent) paths(threadID, projectID string) core.ChatPaths {
 	return core.ChatPaths{Work: filepath.Join(td, "work"), Home: filepath.Join(td, "home"), Cfg: filepath.Join(td, "cfg"),
 		Sock: filepath.Join(a.RunDir, "t", threadID), Runner: a.runnerDir, Memory: filepath.Join(pd, "memory"), Skills: a.skillsDir(projectID),
 		Repos: filepath.Join(pd, "repos"), Upstream: filepath.Join(pd, "upstream"),
-		Secrets: filepath.Join(a.RunDir, "s", threadID), EnvFile: filepath.Join(a.RunDir, "s", threadID+".env"),
+		Secrets: filepath.Join(a.secretDir(), "s", threadID), EnvFile: filepath.Join(a.secretDir(), "s", threadID+".env"),
 		Identity: a.identity, Cleaner: a.images.BaseTag(), Cache: filepath.Join(pd, "cache")}
 }
 
@@ -361,16 +361,15 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 	if err := core.ChatOwns(owner, dir); err != nil {
 		return err
 	}
-	target, _ := url.Parse(a.Server + "/machine/v1/t/" + s.ThreadID + "/gw")
+	target, _ := url.Parse(a.server + "/machine/v1/t/" + s.ThreadID + "/gw")
 	gw := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
 			pr.Out.URL.Scheme, pr.Out.URL.Host = target.Scheme, target.Host
 			pr.Out.URL.Path = target.Path + pr.In.URL.Path
 			pr.Out.URL.RawPath = ""
 			pr.Out.Host = target.Host
-			pr.Out.Header.Set("Authorization", "Bearer "+a.token())
 		},
-		Transport:     a.client.Transport,
+		Transport:     a.Up,
 		FlushInterval: -1,
 	}
 	egress := core.NewEgressProxy(func() (core.NetPolicy, error) {

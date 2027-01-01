@@ -1,13 +1,13 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	_ "embed"
 	"errors"
 	"io"
 	"net/http"
 	"os"
-	"runtime"
 	"strings"
 	"time"
 
@@ -178,23 +178,20 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 	machineOnly := func(w http.ResponseWriter, r *http.Request) (*store.Machine, *http.Request, func(), bool) {
 		return core.MachineTokenGate(a.e, w, r, true)
 	}
-	// forCPU: this build's release for a machine on another CPU, waiting a while for its download
-	forCPU := func(r *http.Request, arch string) (*release.Fetched, error) {
+	// fetched: this build's release for a machine on another platform, waiting a while for its download
+	fetched := func(r *http.Request, p release.Platform) (*release.Fetched, error) {
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
 		defer cancel()
-		return a.e.MachineRelease(ctx, arch)
+		return a.e.MachineRelease(ctx, p)
 	}
-	// machineCPU: the other CPU to serve, "" for this server's own. A new machine names its CPU
-	// (?arch=), since it hasn't said hello yet; one that updates is known by its refused hello.
-	machineCPU := func(r *http.Request, m *store.Machine) string {
-		switch arch := r.URL.Query().Get("arch"); arch {
-		case "":
-			return a.e.RefusedMachineCPU(m.ID)
-		case runtime.GOARCH:
-			return ""
-		default:
-			return arch
+	// wanted: the platform to serve. A new machine names it (?arch=, and ?os= unless it's linux),
+	// since it hasn't said hello yet; one that updates is known by its refused hello.
+	wanted := func(r *http.Request, m *store.Machine) release.Platform {
+		q := r.URL.Query()
+		if q.Get("arch") == "" && q.Get("os") == "" {
+			return a.e.RefusedMachinePlatform(m.ID)
 		}
+		return release.Platform{OS: cmp.Or(q.Get("os"), "linux"), Arch: q.Get("arch")}
 	}
 	// the release's manifest and signature for the binary below (the swbctl.sig upload's form):
 	// a machine that isn't a development build runs the binary only when it checks out. 404 when
@@ -206,9 +203,9 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 			return
 		}
 		defer done()
-		sig := a.up.runningSig() // (its manifest names every CPU's binary)
-		if arch := machineCPU(r, m); sig == nil && arch != "" {
-			if got, err := forCPU(r, arch); err == nil {
+		sig := a.up.runningSig() // (its manifest names every platform's binary)
+		if p := wanted(r, m); sig == nil && p != release.Own() {
+			if got, err := fetched(r, p); err == nil {
 				sig, _ = os.ReadFile(got.UpdateSig)
 			}
 		}
@@ -227,8 +224,8 @@ func (a *API) machineRoutes(h func(pattern string, fn func(w http.ResponseWriter
 		}
 		defer done()
 		open := runningBinary
-		if arch := machineCPU(r, m); arch != "" {
-			got, err := forCPU(r, arch)
+		if p := wanted(r, m); p != release.Own() {
+			got, err := fetched(r, p)
 			if err != nil {
 				code := http.StatusServiceUnavailable
 				if errors.As(err, new(core.NoMachineRelease)) {

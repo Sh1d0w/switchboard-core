@@ -25,21 +25,32 @@ type MountWant struct {
 	Dev, Ino uint64
 }
 
+// mountWant is the directory host, as a container must see it at at.
+func mountWant(host, at string) (MountWant, error) {
+	fi, err := os.Lstat(host)
+	if err != nil {
+		return MountWant{}, err
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	if !fi.IsDir() || !ok { // (a link Lstat sees as itself: never followed)
+		return MountWant{}, fmt.Errorf("%s isn't a directory", host)
+	}
+	return MountWant{Path: at, Dev: uint64(st.Dev), Ino: st.Ino}, nil
+}
+
+// seen is w as `stat -c %d:%i` in the container says it.
+func (w MountWant) seen() string { return fmt.Sprintf("%d:%d", dockerDev(w.Dev), w.Ino) }
+
 // ChatMountWants lists the directories a chat's container must see at its read-write
 // mounts of agent-written places.
 func ChatMountWants(spec *ChatSpec, paths ChatPaths) ([]MountWant, error) {
 	var want []MountWant
 	add := func(host, at string) error {
-		fi, err := os.Lstat(host)
-		if err != nil {
-			return err
+		w, err := mountWant(host, at)
+		if err == nil {
+			want = append(want, w)
 		}
-		st, ok := fi.Sys().(*syscall.Stat_t)
-		if !fi.IsDir() || !ok { // (a link Lstat sees as itself: never followed)
-			return fmt.Errorf("%s isn't a directory", host)
-		}
-		want = append(want, MountWant{Path: at, Dev: uint64(st.Dev), Ino: st.Ino})
-		return nil
+		return err
 	}
 	for _, d := range homeParents {
 		if err := add(filepath.Join(paths.Home, d), "/home/sb/"+d); err != nil {
@@ -85,7 +96,7 @@ func VerifyChatMounts(ctx context.Context, container string, want []MountWant) e
 		err = fmt.Errorf("couldn't check the chat's mounts: %v", err)
 	} else {
 		for i, w := range want {
-			if got[i] != fmt.Sprintf("%d:%d", dockerDev(w.Dev), w.Ino) {
+			if got[i] != w.seen() {
 				err = fmt.Errorf("%s in the chat's container isn't the directory Switchboard prepared (something put a link in its place, and Docker followed it): the chat was stopped", w.Path)
 				break
 			}

@@ -122,10 +122,14 @@ jobs:
     timeout-minutes: 15
     strategy:
       matrix:
-        arch: [amd64, arm64]
+        include: # internal/release's Platforms
+          - {os: linux, arch: amd64}
+          - {os: linux, arch: arm64}
+          - {os: darwin, arch: arm64} # a Mac's machine agent
     env:
       VERSION: ${{ needs.plan.outputs.version }}
       ARCH: ${{ matrix.arch }}
+      OS: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -143,21 +147,21 @@ jobs:
           want=$(go mod edit -json | jq -r .Toolchain) got=$(go env GOVERSION)
           [ "$got" = "$want" ] || { echo "::error::Go is $got, go.mod's toolchain is $want"; exit 1; }
 
-      - name: Build swbctl-linux-${{ matrix.arch }}
+      - name: Build swbctl-${{ matrix.os }}-${{ matrix.arch }}
         run: |
           v=$(SB_VERSION="$VERSION" scripts/version.sh) # refuses a version that isn't SemVer
           mkdir -p dist
           var="$(go list -m)/internal/core.Build"
-          CGO_ENABLED=0 GOOS=linux GOARCH=$ARCH go build -trimpath -ldflags "-w -X $var=$v" -o "dist/swbctl-linux-$ARCH" ./cmd/swbctl
+          CGO_ENABLED=0 GOOS=$OS GOARCH=$ARCH go build -trimpath -ldflags "-w -X $var=$v" -o "dist/swbctl-$OS-$ARCH" ./cmd/swbctl
           # stamped (-X adds <pkg>.Build.str; see ci.yml), and for the right CPU
-          go tool nm "dist/swbctl-linux-$ARCH" | awk -v s="$var.str" '$NF == s { f = 1 } END { exit !f }' ||
-            { echo "::error::swbctl-linux-$ARCH isn't stamped ($var)"; exit 1; }
-          grep -qx $'\tbuild\tGOARCH='"$ARCH" <<< "$(go version -m "dist/swbctl-linux-$ARCH")"
+          go tool nm "dist/swbctl-$OS-$ARCH" | awk -v s="$var.str" '$NF == s { f = 1 } END { exit !f }' ||
+            { echo "::error::swbctl-$OS-$ARCH isn't stamped ($var)"; exit 1; }
+          grep -qx $'\tbuild\tGOARCH='"$ARCH" <<< "$(go version -m "dist/swbctl-$OS-$ARCH")"
 
       # The runner runs amd64 only; arm64 is checked by its stamp and GOARCH above, from the same
       # source and flags.
       - name: The binary reports its version, compat.json's levels and the release keys
-        if: matrix.arch == 'amd64'
+        if: matrix.os == 'linux' && matrix.arch == 'amd64'
         run: |
           dist/swbctl-linux-amd64 version --json | tee "$RUNNER_TEMP/version.json"
           jq -e --arg v "$VERSION" --slurpfile c docs/site/reference/compat.json '
@@ -172,8 +176,8 @@ jobs:
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: swbctl-linux-${{ matrix.arch }}
-          path: dist/swbctl-linux-${{ matrix.arch }}
+          name: swbctl-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/swbctl-${{ matrix.os }}-${{ matrix.arch }}
           if-no-files-found: error
           retention-days: 7
 
@@ -191,7 +195,7 @@ jobs:
       SHA: ${{ needs.plan.outputs.sha }}
       PRE: ${{ inputs.prerelease }}
       GH_REPO: ${{ github.repository }}
-      ASSETS: swbctl-linux-amd64 swbctl-linux-arm64 contract-fixtures.tar.gz manifest.json manifest.json.sig checksums.txt
+      ASSETS: swbctl-linux-amd64 swbctl-linux-arm64 swbctl-darwin-arm64 contract-fixtures.tar.gz manifest.json manifest.json.sig checksums.txt
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -218,7 +222,7 @@ jobs:
             echo "### $TAG was published already: nothing done" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      # The two binaries by their exact names (never a pattern another artifact could match).
+      # The binaries by their exact names (never a pattern another artifact could match).
       - if: steps.state.outputs.state != 'published'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -229,6 +233,12 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: swbctl-linux-arm64
+          path: dist
+
+      - if: steps.state.outputs.state != 'published'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: swbctl-darwin-arm64
           path: dist
 
       - if: steps.state.outputs.state != 'published'
@@ -256,8 +266,8 @@ jobs:
         if: steps.state.outputs.state != 'published'
         working-directory: dist
         run: |
-          chmod 755 swbctl-linux-* # artifacts don't keep the mode
-          assets=$(for f in swbctl-linux-amd64 swbctl-linux-arm64 contract-fixtures.tar.gz; do
+          chmod 755 swbctl-*-* # artifacts don't keep the mode
+          assets=$(for f in swbctl-linux-amd64 swbctl-linux-arm64 swbctl-darwin-arm64 contract-fixtures.tar.gz; do
             jq -n --arg n "$f" --arg s "$(sha256sum "$f" | cut -d' ' -f1)" --argjson z "$(stat -c %s "$f")" \
               '{($n): {sha256: $s, size: $z}}'
           done | jq -s add)
@@ -265,7 +275,7 @@ jobs:
             --slurpfile c ../docs/site/reference/compat.json \
             '{version: $version, commit: $commit, api: $c[0].api, api_min: $c[0].api_min,
               protocol: $c[0].protocol, setup_schema: $c[0].setup_schema, assets: $assets}' > manifest.json
-          sha256sum swbctl-linux-amd64 swbctl-linux-arm64 contract-fixtures.tar.gz manifest.json > checksums.txt
+          sha256sum swbctl-linux-amd64 swbctl-linux-arm64 swbctl-darwin-arm64 contract-fixtures.tar.gz manifest.json > checksums.txt
           cat manifest.json
 
       # `swbctl release sign` reads the key from $SB_RELEASE_KEY only (PEM, PKCS#8; never argv or a

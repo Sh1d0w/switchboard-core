@@ -9,6 +9,7 @@ package listen
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"strconv"
 	"strings"
@@ -38,6 +39,22 @@ type System struct {
 	// OpaqueRoutes: a route whose interface couldn't be told (nexthop objects): it might go
 	// out of any interface, so none is safe.
 	OpaqueRoutes bool
+}
+
+// prefixOf is an interface's address with its network's length.
+func prefixOf(n *net.IPNet) (netip.Prefix, bool) {
+	ip, ok := netip.AddrFromSlice(n.IP)
+	if !ok {
+		return netip.Prefix{}, false
+	}
+	ones, bits := n.Mask.Size()
+	if ip.Is4In6() && bits == 128 {
+		ones -= 96
+	}
+	if ip = ip.Unmap(); ones < 0 || ones > ip.BitLen() {
+		return netip.Prefix{}, false
+	}
+	return netip.PrefixFrom(ip, ones), true
 }
 
 // ErrAbsent: the interface isn't there (yet) or has no address to listen on; the server waits

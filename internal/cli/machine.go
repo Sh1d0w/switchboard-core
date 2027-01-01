@@ -18,6 +18,7 @@ const machineUsage = "usage: swbctl machine add <name> [--label L]... [--capacit
 	"       swbctl machine docker-no-vm <id> on|off   (Docker for agents without a VM where it has no KVM: weaker isolation)\n" +
 	"       swbctl machine image-cache <id> SIZE|default   (how much its image cache keeps: 20GB by default)\n" +
 	"       swbctl machine serve [-data DIR] [-run DIR] | check | uninstall [-data DIR] [-run DIR]   (this computer as one of a server's machines)\n" +
+	"       swbctl machine install --server URL [--plain-ok] [--token-stdin] [--accept-isolation]   (this Mac as one, in Docker Desktop's VM)\n" +
 	"       sudo swbctl machine setup --kvm [--user U] | swbctl machine setup --kvm --check   (what Docker for agents needs here)\n" +
 	"       sudo swbctl machine setup --limits [--memory SIZE]   (the most memory all chats here may use together)"
 
@@ -33,6 +34,14 @@ func machineEntry(_ context.Context, _ *Env, args []string) error {
 			return daemon.MachineCheck(args[1:])
 		case "uninstall":
 			return daemon.MachineUninstall(args[1:])
+		case "helper": // (this and the next two: a Mac's, in its Docker app, run by the Mac's own agent)
+			return daemon.MachineHelper(args[1:])
+		case "link":
+			return daemon.MachineLink(args[1:])
+		case "clear":
+			return daemon.MachineClear(args[1:])
+		case "install":
+			return daemon.MachineInstall(args[1:])
 		case "setup":
 			return machineSetup(args[1:])
 		}
@@ -68,7 +77,7 @@ func machineCmd(args []string) error {
 		if err := call("POST", "/machines", map[string]any{"name": strings.Join(pos, " "), "labels": []string(labels), "capacity": *capacity}, &r); err != nil {
 			return err
 		}
-		fmt.Fprintf(cmdOut, "machine %v added. On it (Linux, x86-64 or arm64), run:\n\n  %s\n\nand give it this token when asked (shown only now):\n\n  %s\n", r.Machine["id"], r.Install, r.Token)
+		fmt.Fprintf(cmdOut, "machine %v added. On it (Linux on x86-64 or arm64, or a Mac with Apple silicon and Docker Desktop), run:\n\n  %s\n\nand give it this token when asked (shown only now):\n\n  %s\n", r.Machine["id"], r.Install, r.Token)
 		if strings.Contains(r.Install, "127.0.0.1") || strings.Contains(r.Install, "localhost") {
 			fmt.Fprintln(cmdOut, "\nNote: that address only works on this computer. Make the server reachable on your mesh\n(swbctl setup server, or -public-url / -listen-iface: see the docs, Networks) for the right one,\nor forward the port to the machine over SSH (ssh -N -L 7777:127.0.0.1:7777 <server>).")
 		}

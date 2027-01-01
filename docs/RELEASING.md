@@ -5,6 +5,7 @@ A release is a tag `vX.Y.Z` with these assets, built and signed by `.github/work
 | Asset | What |
 |---|---|
 | `swbctl-linux-amd64`, `swbctl-linux-arm64` | the binary (static, `CGO_ENABLED=0 -trimpath`) |
+| `swbctl-darwin-arm64` | the same for a Mac: a machine's agent, which runs the `linux-arm64` one in Docker's VM. Not signed by Apple: it is downloaded with `curl`, which Gatekeeper doesn't check |
 | `manifest.json` | `version`, `commit`, the levels (`api`, `api_min`, `protocol`, `setup_schema`, from `docs/site/reference/compat.json`) and every other asset's SHA-256 and size |
 | `manifest.json.sig` | one line: the base64 of the Ed25519 signature of `manifest.json` |
 | `checksums.txt` | for `sha256sum -c` (a convenience: the signed manifest is what counts) |
@@ -46,7 +47,7 @@ Merge commits don't count; the commits they bring in do. The release notes list 
    gh run watch -R Sh1d0w/switchboard-core
    ```
 
-The run plans, then calls `ci.yml` (tests at that exact commit), builds both binaries, signs, creates a **draft** release, uploads the assets, downloads them back and checks them, and publishes. Publishing creates the tag at the planned commit, so a failed run leaves no tag behind. The run's summary shows the version and the notes. "Nothing to release" ends the run green.
+The run plans, then calls `ci.yml` (tests at that exact commit), builds the three binaries, signs, creates a **draft** release, uploads the assets, downloads them back and checks them, and publishes. Publishing creates the tag at the planned commit, so a failed run leaves no tag behind. The run's summary shows the version and the notes. "Nothing to release" ends the run green.
 
 **The first release, v1.0.0.** `auto` counts from `v0.1.0` and would give `0.2.0` (or `0.1.1` for fixes only), so the first release runs with **bump: major** both times (the plan job refuses any 0.x version): `v1.0.0-rc.1` first (prerelease on), tested by hand, then a run from the same commit with prerelease off, which gives `v1.0.0`. From then on `auto` is right, and a breaking change (`!` or `BREAKING CHANGE:`) makes a major release.
 

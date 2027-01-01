@@ -299,6 +299,8 @@ See [Connect Jira, Linear, GitHub and other tools](how-to/connect-tools.md).
 - **Settings → Machines says this server is reachable on its own computer only**: It's a Local only or SSH-tunnel server. See
   [Add machines](how-to/add-machines.md#before-you-start).
 
+- **A Mac's machine is offline**: see [Use a Mac as a machine](how-to/mac-machines.md#when-something-is-wrong).
+
 - **`Machines in the pool are x86-64 for now`** (or `Switchboard machines are Linux x86-64 for now`): the server is older
   than the setup for arm64. Update it, then add the machine again.
 

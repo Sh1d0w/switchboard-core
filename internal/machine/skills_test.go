@@ -15,7 +15,7 @@ import (
 func TestSyncSkills(t *testing.T) {
 	files := map[string]int64{"polish/SKILL.md": 0o644, "polish/scripts/run": 0o755, "polish/reference/a.md": 0o644}
 	cp := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/machine/v1/p/p0123456789/skills" || r.Header.Get("Authorization") != "Bearer sbm_x" {
+		if r.URL.Path != "/machine/v1/p/p0123456789/skills" || r.Header.Get("Authorization") != "Bearer "+testTokOld {
 			http.Error(w, "no", http.StatusForbidden)
 			return
 		}
@@ -29,7 +29,7 @@ func TestSyncSkills(t *testing.T) {
 		_, _ = w.Write(buf.Bytes())
 	}))
 	defer cp.Close()
-	a := &Agent{Server: cp.URL, Token: "sbm_x", client: cp.Client(), DataDir: t.TempDir(), RunDir: t.TempDir()}
+	a := linked(t, cp.URL, testTokOld, "", &Agent{DataDir: t.TempDir(), RunDir: t.TempDir()})
 	dir := a.skillsDir("p0123456789")
 	if err := os.MkdirAll(filepath.Join(dir, "gone"), 0o755); err != nil {
 		t.Fatal(err)

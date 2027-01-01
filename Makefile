@@ -81,8 +81,9 @@ smoke: ## End-to-end checks against a real model (ENDPOINT=http://localhost:8000
 	scripts/smoke.sh $(ENDPOINT)
 
 ARCH ?= amd64
+OS ?= linux
 dist: LDFLAGS = -w
-dist: ## Build a static swbctl for a Linux server, as a release does: make dist ARCH=amd64|arm64
+dist: ## Build a static swbctl, as a release does: make dist ARCH=amd64|arm64 [OS=linux|darwin]
 	@mkdir -p dist
-	$(STAMP) CGO_ENABLED=0 GOOS=linux GOARCH=$(ARCH) $(GOBUILD) -trimpath -o dist/swbctl-linux-$(ARCH) ./cmd/swbctl
-	@echo "dist/swbctl-linux-$(ARCH) (for another CPU: swbctl setup server <ssh-target> --binary dist/swbctl-linux-$(ARCH))"
+	$(STAMP) CGO_ENABLED=0 GOOS=$(OS) GOARCH=$(ARCH) $(GOBUILD) -trimpath -o dist/swbctl-$(OS)-$(ARCH) ./cmd/swbctl
+	@echo "dist/swbctl-$(OS)-$(ARCH) (for another CPU: swbctl setup server <ssh-target> --binary dist/swbctl-linux-$(ARCH))"

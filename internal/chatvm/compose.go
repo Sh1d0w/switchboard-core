@@ -15,15 +15,12 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
 
-	"golang.org/x/sys/unix"
-
-	"github.com/Sh1d0w/switchboard-core/internal/hostlimit"
+	"github.com/Sh1d0w/switchboard-core/internal/sidecar"
 )
 
 // The compose tier, the host's side (the engine itself: engine_linux.go). A machine without
@@ -57,6 +54,9 @@ func (m *Manager) SetNoVM(ctx context.Context, on bool) (int, error) {
 	}
 	if err != nil {
 		return 0, err
+	}
+	if m.cfg.Boxes != nil {
+		return 0, nil // (it has no VM to choose)
 	}
 	m.Recheck()
 	if on { // (said again at every connection of a machine: a running engine stays, whatever a probe says now)
@@ -168,6 +168,9 @@ func (m *Manager) bootEngine(ctx context.Context, v *vm, img string) (err error)
 	}()
 	spec := EngineSpec{Token: v.token, Bin: "/sbvm/engine", Program: "/sbvm/swbctl", Chat: "/sbvm/chat",
 		Egress: "/sbvm/chat/sock/egress.sock", Mirror: "/sbvm/chat/sock/mirror.sock"}
+	if m.cfg.Boxes != nil {
+		spec.Program, spec.UID, spec.GID = sidecar.BoxProgram, v.owner.UID, v.owner.GID
+	}
 	b, _ := json.Marshal(spec)
 	if err := writeAtomic(filepath.Join(dir, "engine.json"), b, 0o644); err != nil {
 		return err
@@ -187,17 +190,26 @@ func (m *Manager) bootEngine(ctx context.Context, v *vm, img string) (err error)
 		return err
 	}
 	m.mu.Lock()
-	v.cgroup = unitCgroup(ctx, m.units, unit)
+	v.cgroup = m.units.Cgroup(ctx, unit)
 	m.mu.Unlock()
 	m.measureDisk(v)
 	return nil
 }
 
-// engineUnit is the engine's unit: as the chats' user, its memory and CPUs a VM's, the
+// engineUnit is the engine's unit, a container's or a systemd unit: as the chats' user, its memory and CPUs a VM's, the
 // engine's programs and swbctl read-only, its chat's folder and workspace, and the data
 // folders (every chat's) hidden.
 func (m *Manager) engineUnit(v *vm, img string) UnitSpec {
 	binds := [][2]string{{m.chatDir(v.thread), "/sbvm/chat"}, {v.work, "/work"}}
+	if m.cfg.Boxes != nil {
+		return UnitSpec{
+			Engine:    true,
+			Argv:      []string{sidecar.BoxProgram, "vm", "engine", "/sbvm/chat/engine.json"},
+			MemoryMax: int64(m.cfg.MemMB) << 20, CPUQuotaPct: 100 * m.cfg.CPUs,
+			ROBinds: [][2]string{{filepath.Join(img, "engine"), "/sbvm/engine"}},
+			Binds:   binds,
+		}
+	}
 	var hide []string // (each folder once: none inside another, none a bound one: the binding hides what was there)
 	for _, h := range append(append(hostFolders(), m.cfg.Hide...), m.cfg.Dir) {
 		h = filepath.Clean(h)
@@ -338,57 +350,11 @@ func (m *Manager) dialEngine(ctx context.Context, v *vm) (net.Conn, error) {
 	m.mu.Lock()
 	uid := v.owner.UID
 	m.mu.Unlock()
-	if err := enginePeerCheck(c, uid, m.UnitName(v.thread)); err != nil {
+	if err := enginePeerCheck(c, uid, func(pid int) bool { return m.units.Holds(ctx, pid, m.UnitName(v.thread)) }); err != nil {
 		c.Close()
 		return nil, err
 	}
 	return c, nil
-}
-
-// enginePeerCheck: the peer is uid's, in the unit's control group (tests: their own).
-var enginePeerCheck = func(c net.Conn, uid int, unit string) error {
-	uc, ok := c.(*net.UnixConn)
-	if !ok {
-		return errors.New("not a unix socket")
-	}
-	raw, err := uc.SyscallConn()
-	if err != nil {
-		return err
-	}
-	var cred *unix.Ucred
-	var cerr error
-	if err := raw.Control(func(fd uintptr) { cred, cerr = unix.GetsockoptUcred(int(fd), unix.SOL_SOCKET, unix.SO_PEERCRED) }); err != nil {
-		return err
-	}
-	if cerr != nil {
-		return cerr
-	}
-	if int(cred.Uid) != uid {
-		return fmt.Errorf("the engine's socket answers as uid %d, not the chat's", cred.Uid)
-	}
-	b, err := os.ReadFile("/proc/" + strconv.Itoa(int(cred.Pid)) + "/cgroup")
-	if err != nil || !inUnit(string(b), unit) {
-		return errors.New("the engine's socket answers from outside the chat's unit")
-	}
-	return nil
-}
-
-// inUnit: a process whose /proc/<pid>/cgroup reads so runs in the unit (a system unit: its
-// control group is the chats' slice's, or system.slice's when an older build started it). The path starts with the unit's group: an engine names
-// the groups below its own, and one named as another chat's unit there isn't that unit.
-func inUnit(procCgroup, unit string) bool {
-	for _, l := range strings.Split(procCgroup, "\n") {
-		if p, ok := strings.CutPrefix(l, "0::"); ok {
-			for _, slice := range []string{hostlimit.Slice, "system.slice"} {
-				own := "/" + slice + "/" + unit + ".service"
-				if p == own || strings.HasPrefix(p, own+"/") {
-					return true
-				}
-			}
-			return false
-		}
-	}
-	return false
 }
 
 // measureDisk measures a compose engine's data folder (its DiskOwn): its files' blocks, each
@@ -431,7 +397,7 @@ func dirUsage(root string, until time.Time) int64 {
 			return nil
 		}
 		if st.Nlink > 1 && !e.IsDir() {
-			k := [2]uint64{st.Dev, st.Ino}
+			k := [2]uint64{uint64(st.Dev), st.Ino}
 			if seen[k] {
 				return nil
 			}

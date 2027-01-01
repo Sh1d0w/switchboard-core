@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -207,7 +208,7 @@ func TestNetworkSummary(t *testing.T) {
 		{Network{Kind: "headscale", Loopback: "127.0.0.1:7777", PublicURLs: []string{"http://100.64.0.3:7777"}}, "headscale", true},
 	} {
 		s := c.n.Summary()
-		if s["kind"] != c.kind || s["machines"] != c.mach {
+		if s["kind"] != c.kind || s["machines"] != c.mach || !slices.Contains(s["machine_os"].([]string), "darwin") {
 			t.Errorf("%+v: %v", c.n, s)
 		}
 	}

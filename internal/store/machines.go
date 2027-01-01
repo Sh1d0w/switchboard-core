@@ -54,6 +54,11 @@ type MachineInfo struct {
 	TailscaleVersion string `json:"tailscale_version,omitempty"`
 	// Docker is its Docker when it said hello (the machines list shows a newer reading)
 	Docker *DockerHost `json:"docker,omitempty"`
+	// Provider is the Docker app whose VM runs its chats ("docker-desktop"), on a Mac.
+	Provider string `json:"provider,omitempty"`
+	// Cant is what this kind of machine can never run, whatever is set up on it, by resource
+	// kind, and why: placement skips it for chats that need it.
+	Cant map[string]string `json:"cant,omitempty"`
 }
 
 // DockerHost is the Docker a computer runs chats with: its version, where it came from, and

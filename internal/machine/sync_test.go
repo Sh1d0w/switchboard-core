@@ -78,7 +78,7 @@ func TestSyncProjectSyncsRepositoriesTogether(t *testing.T) {
 		}
 	}))
 	defer cp.Close()
-	a := &Agent{Server: cp.URL, Token: "sbm_x", client: cp.Client(), DataDir: data, images: &core.ImageBuilder{}}
+	a := linked(t, cp.URL, testTokOld, "", &Agent{DataDir: data, images: &core.ImageBuilder{}})
 	if err := os.MkdirAll(a.spool(), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -128,7 +128,7 @@ func TestSyncProjectStopsWhenTheControlPlaneIsGone(t *testing.T) {
 		}
 	}))
 	defer cp.Close()
-	a := &Agent{Server: cp.URL, Token: "sbm_x", client: cp.Client(), DataDir: data, images: &core.ImageBuilder{}}
+	a := linked(t, cp.URL, testTokOld, "", &Agent{DataDir: data, images: &core.ImageBuilder{}})
 	if err := os.MkdirAll(a.spool(), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestSyncProjectShowsTheCopy(t *testing.T) {
 		}
 	}))
 	defer cp.Close()
-	a := &Agent{Server: cp.URL, Token: "sbm_x", client: cp.Client(), DataDir: data, images: &core.ImageBuilder{}}
+	a := linked(t, cp.URL, testTokOld, "", &Agent{DataDir: data, images: &core.ImageBuilder{}})
 	if err := os.MkdirAll(a.spool(), 0o700); err != nil {
 		t.Fatal(err)
 	}
