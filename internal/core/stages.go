@@ -115,6 +115,7 @@ type stageRecord struct {
 	Partial   bool       `json:"partial,omitempty"`   // Code is without what wasn't committed then
 	Reported  int64      `json:"reported,omitempty"`  // its newest event when it last reported
 	Delivered string     `json:"delivered,omitempty"` // the code it reported, with the fixes for its request since, up to DeliveredAt
+	Kept      string     `json:"kept,omitempty"`      // ... without what it left uncommitted then ("": nothing, or not known)
 	FollowUp  bool       `json:"follow_up,omitempty"` // more work was asked for: waiting for it then, or a review's comments since
 	Reminded  bool       `json:"reminded,omitempty"`  // of the planner, in this task
 
@@ -373,8 +374,8 @@ func (e *Engine) stagesOf(t *store.Thread, a map[string]any) (*stageView, error)
 			r.Changed = max(r.Changed, v.led.changes[n-1].id)
 		}
 		code := code
-		if since := max(r.Reported, r.DeliveredAt); left && r.Reported > 0 && r.Changed <= since && v.led.headID <= since {
-			code = "" // (it reported with work left uncommitted on purpose, which this list is without)
+		if left && r.Reported > 0 && r.Kept != "" && v.same(code, r.Kept, max(r.Reported, r.DeliveredAt)) {
+			code = r.Delivered // (it has committed nothing since: what it reported is as it was)
 		}
 		if code != "" && at >= r.CodeAt {
 			r.Code, r.Files, r.CodeAt, r.Partial = code, files, max(at, 1), left
@@ -401,12 +402,12 @@ func (e *Engine) stagesOf(t *store.Thread, a map[string]any) (*stageView, error)
 		if !r.asked(v.said) && v.fixing(r, open, since) {
 			r.DeliveredAt = at
 			if r.codeKnown() {
-				r.Delivered = r.Code
+				r.Delivered, r.Kept = r.Code, ""
 			}
 			return
 		}
 		r.Since, r.Base, r.Slots = since, r.Delivered, setStages(p)
-		r.Reported, r.Delivered, r.DeliveredAt, r.FollowUp = 0, "", 0, false
+		r.Reported, r.Delivered, r.Kept, r.DeliveredAt, r.FollowUp = 0, "", "", 0, false
 	}
 	next := rec
 	turn(&next)
@@ -554,7 +555,7 @@ func (e *Engine) stagePullState(t *store.Thread, before, pr *store.PullRequest) 
 			return err
 		}
 		if !v.held && !v.rec.Partial && (v.rec.Reported == 0 || v.rec.asked(v.said)) && !slices.ContainsFunc(v.states(), func(s stageState) bool { return !s.ok() }) {
-			if err := e.stagesHandedOver(t); err != nil {
+			if err := e.stagesHandedOver(t, ""); err != nil {
 				return err
 			}
 		}
@@ -867,11 +868,11 @@ func stagesLine(states []stageState) string {
 
 // stagesReported: the chat's report goes out: code it changes after this is new work (stagesOf),
 // held to the stages set by then, also when the project had none before.
-func (e *Engine) stagesReported(t *store.Thread) error {
+func (e *Engine) stagesReported(t *store.Thread, a map[string]any) error {
 	if !e.stageGated(t) {
 		return nil
 	}
-	if err := e.stagesHandedOver(t); err != nil {
+	if err := e.stagesHandedOver(t, keptCode(a)); err != nil {
 		return err
 	}
 	if rt := e.liveRuntime(t.ID); rt != nil {
@@ -882,8 +883,8 @@ func (e *Engine) stagesReported(t *store.Thread) error {
 	return nil
 }
 
-// stagesHandedOver takes the chat's code as delivered, with what's still waiting for it as new work.
-func (e *Engine) stagesHandedOver(t *store.Thread) error {
+// stagesHandedOver takes the chat's code as delivered (kept: see stageRecord), with what's still waiting for it as new work.
+func (e *Engine) stagesHandedOver(t *store.Thread, kept string) error {
 	at, err := e.lastEvent(t.ID)
 	if err != nil {
 		return err
@@ -893,15 +894,31 @@ func (e *Engine) stagesHandedOver(t *store.Thread) error {
 		return err
 	}
 	_, err = e.updateStages(t.ID, func(r *stageRecord) {
-		r.Reported, r.Delivered, r.DeliveredAt, r.Reminded = at, "", 0, false
+		r.Reported, r.Delivered, r.Kept, r.DeliveredAt, r.Reminded = at, "", "", 0, false
 		r.FollowUp = slices.ContainsFunc(mail, func(m store.Mail) bool {
 			return m.Kind == "user" || m.Kind == store.OperatorMail || m.FromThread == t.ParentID || m.ID == r.Reviewed
 		})
 		if r.codeKnown() {
-			r.Delivered = r.Code
+			r.Delivered, r.Kept = r.Code, kept
 		}
 	})
 	return err
+}
+
+// keptCode is the code a list of the branch's files has committed, when the rest is only added to
+// it ("" otherwise: a commit undone in the work tree isn't what the stages looked at).
+func keptCode(a map[string]any) string {
+	files, _ := a["branch_files"].(map[string]any)
+	committed, ok := a["branch_committed"].(map[string]any)
+	if !ok {
+		return ""
+	}
+	for f, id := range committed {
+		if files[f] != id {
+			return ""
+		}
+	}
+	return branchCode(map[string]any{"branch_files": committed})
 }
 
 // ---------- starting one ----------

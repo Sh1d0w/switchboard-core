@@ -44,7 +44,7 @@ const toolSync = new ToolSync(
 );
 
 // What the chat's branch changed, for the server's checks: the paths (changed_files), and with
-// the files' ids what the project's stages go by (branch_files, branch_unread, branch_left).
+// the files' ids what the project's stages go by (branchList).
 async function addWorkFiles(args: any, withUncommitted: boolean): Promise<void> {
   Object.assign(args, await branchList(withUncommitted));
   args.changed_files = Object.keys(args.branch_files);
@@ -122,7 +122,7 @@ async function handle(msg: any) {
         const args: Record<string, unknown> = { ...(params?.arguments ?? {}) };
         // Helpers start from, pushes/PRs carry, a report points to and marking done checks, our latest commits.
         const refuse = (text: string) => reply(id, { content: [{ type: "text", text: `Error: ${text}` }], isError: true });
-        delete args.changed_files, delete args.branch_files, delete args.branch_unread, delete args.branch_left; // (only the runner fills them in: addWorkFiles)
+        delete args.changed_files, delete args.branch_files, delete args.branch_unread, delete args.branch_left, delete args.branch_committed; // (only the runner fills them in: addWorkFiles)
         if (name === "wait_for") {
           // answered here, in the container (waitfor.ts); a message for the agent ends the wait
           const { waitFor } = await import("./waitfor.ts");

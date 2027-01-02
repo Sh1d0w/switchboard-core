@@ -382,10 +382,13 @@ export async function branchFiles(withUncommitted: boolean): Promise<BranchFiles
   return { files, unread };
 }
 
-// branchList is branchFiles as the server takes it. branch_left: work not committed isn't in it.
+// branchList is branchFiles as the server takes it. branch_left: work not committed isn't in it;
+// branch_committed: it is, and this is the list without it.
 export async function branchList(withUncommitted: boolean) {
   const { files, unread } = await branchFiles(withUncommitted);
-  return { branch_files: files, branch_unread: unread, branch_left: !withUncommitted && (await uncommitted()).length > 0 };
+  const left = (await uncommitted()).length > 0;
+  const committed = withUncommitted && left ? await branchFiles(false) : null;
+  return { branch_files: files, branch_unread: unread, branch_left: !withUncommitted && left, branch_committed: committed && !committed.unread.length ? committed.files : undefined };
 }
 
 // Tells the server what the branch holds as a turn ends, for the project's stages: a turn that

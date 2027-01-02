@@ -150,8 +150,16 @@ func TestTellBranch(t *testing.T) {
 	if b := tell(); b.Left == nil || !*b.Left || len(b.Files) != 1 || b.Files["app/main.go"] == "" {
 		t.Errorf("a file not committed: %+v", b)
 	}
+	// (a report's list: all of it, and beside it what is committed, with the same ids)
+	c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e",
+		`import { branchList } from "`+gitTS+`"; const b = await branchList(true); const c = Object.entries(b.branch_committed); `+
+			`process.stdout.write([Object.keys(b.branch_files).length, c.length, b.branch_left, c.every(([f, id]) => b.branch_files[f] === id)].join())`)
+	c.Env = append(os.Environ(), "SB_GUEST=", "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
+	if out, err := c.CombinedOutput(); err != nil || string(out) != "2,1,false,true" {
+		t.Errorf("a report's list: %v: %s", err, out)
+	}
 	_ = srv.Close()
-	c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `import { tellBranch } from "`+gitTS+`"; await tellBranch()`)
+	c = exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `import { tellBranch } from "`+gitTS+`"; await tellBranch()`)
 	c.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+dir, "SB_BRANCH=sb/t1", "SB_PUBLISHED_RETRY_MS=1", "SB_WORK_DIR="+r.work, `SB_REPOS=[]`)
 	if out, err := c.CombinedOutput(); err != nil {
 		t.Errorf("no server to tell: %v: %s", err, out)

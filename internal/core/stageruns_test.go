@@ -162,7 +162,7 @@ func (s *stageRig) reported(t *testing.T) {
 	if _, err := s.e.stageStates(s.agent, s.args(map[string]any{})); err != nil { // (as its report's gate)
 		t.Fatal(err)
 	}
-	if err := s.e.stagesReported(s.agent); err != nil {
+	if err := s.e.stagesReported(s.agent, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -860,19 +860,40 @@ func TestStagesOutliveAQuestion(t *testing.T) {
 		}
 	})
 	t.Run("it reported with a file left uncommitted on purpose", func(t *testing.T) {
-		s := newStageRig(t, stageTester, stageReviewer)
-		s.edit(s.agent.ID, "app/main.go")
-		s.edit(s.agent.ID, "app/wip.go")
-		s.bothPass(t)
-		s.reported(t)
-		ends(t, s, "app/wip.go")
+		left := func(t *testing.T, undone bool) *stageRig {
+			s := newStageRig(t, stageTester, stageReviewer)
+			s.edit(s.agent.ID, "app/main.go")
+			s.edit(s.agent.ID, "app/wip.go")
+			s.bothPass(t)
+			committed := maps.Clone(s.branch)
+			delete(committed, "app/wip.go")
+			if undone {
+				committed["app/main.go"] = "untested"
+			}
+			a := s.args(map[string]any{"branch_committed": committed})
+			if _, err := s.e.stageStates(s.agent, a); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.e.stagesReported(s.agent, a); err != nil {
+				t.Fatal(err)
+			}
+			if undone {
+				s.branch["app/main.go"] = "untested"
+			}
+			ends(t, s, "app/wip.go")
+			return s
+		}
+		s := left(t, false)
 		seen(t, s, passed)
 		s.say("user")
+		s.merged()
+		s.step(s.agent.ID, map[string]any{"title": "git commit -qm docs README.md", "kind": "execute", "exit": 0, "head": "h3"})
 		ends(t, s, "app/wip.go")
 		seen(t, s, passed)
-		s.edit(s.agent.ID, "app/main.go")
+		s.changed("app/main.go") // (committed by what no step shows)
 		ends(t, s, "app/wip.go")
 		seen(t, s, again)
+		seen(t, left(t, true), again) // (the commit isn't what the stages looked at)
 	})
 }
 
