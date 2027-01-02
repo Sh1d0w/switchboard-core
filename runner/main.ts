@@ -12,6 +12,7 @@ import { agentPath, cleanStale, guestCommand } from "./guests.ts";
 import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDirs, type RepoFailure } from "./git.ts";
 import { checkConfigMounts } from "./mounts.ts";
 import { holdAfterTurn } from "./held.ts";
+import { containerNote, counters, ExitWatch, type Counters } from "./lost.ts";
 import { recordOutput, shellResult } from "./toolcall.ts";
 import { turnEnd } from "./turnend.ts";
 import { mayTouchFiles, WorkTree } from "./tree.ts";
@@ -76,6 +77,8 @@ class Acp {
   dead = false;
   stopping = false; // an intentional stop is not reported as a crash
   exited!: Promise<void>;
+  private watch!: ExitWatch;
+  private before?: Counters; // the container's, as the turn began
   private nextId = 0;
   private pending = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();
   onUpdate: (u: any) => void = () => {};
@@ -95,17 +98,35 @@ class Acp {
     this.proc = spawn("opencode", ["acp"], { stdio: ["pipe", "pipe", "pipe"], cwd: "/work", env: commitHookEnv({ ...process.env, PATH: agentPath() }) });
     const rl = readline.createInterface({ input: this.proc.stdout! });
     rl.on("line", (line) => this.onLine(line));
-    let errTail = "";
-    this.proc.stderr!.on("data", (d: Buffer) => (errTail = (errTail + d.toString()).slice(-4000)));
+    this.watch = new ExitWatch(this.proc);
     this.proc.stdin!.on("error", () => {}); // writes after exit; handled via `dead`
     this.exited = new Promise((resolve) =>
-      this.proc.on("exit", (code) => {
+      this.proc.on("exit", (code, signal) => {
         this.dead = true;
-        for (const p of this.pending.values()) p.reject(new Error(`agent exited (${code}): ${errTail.slice(-500)}`));
+        const waiting = [...this.pending.values()];
         this.pending.clear();
+        const told = () => `agent exited (${code ?? signal}): ${this.watch.tail(500)}`;
+        if (this.stopping) for (const p of waiting) p.reject(new Error(told()));
+        else if (waiting.length) void this.lost(async () => (await this.watch.settled(), told())).then((e) => waiting.forEach((p) => p.reject(e)));
         resolve();
       }),
     );
+  }
+
+  mark() {
+    this.before = counters();
+  }
+
+  // (the container first: what it ran ends while the reason is waited for)
+  private async lost(why: () => Promise<string>): Promise<Error> {
+    const note = containerNote(this.before);
+    const message = await why();
+    return new Error(note ? `${message}\n${note}` : message);
+  }
+
+  private async unavailable(message: string): Promise<string> {
+    const reason = await this.watch.reason();
+    return reason ? `${message}: ${reason}` : message;
   }
 
   private write(msg: unknown) {
@@ -137,7 +158,10 @@ class Acp {
       const p = this.pending.get(m.id);
       if (!p) return;
       this.pending.delete(m.id);
-      m.error ? p.reject(new Error(m.error.message ?? "ACP error")) : p.resolve(m.result);
+      if (!m.error) return p.resolve(m.result);
+      const message = m.error.message ?? "ACP error";
+      if (m.error.data?.errorName === "ServerUnavailable" && !this.stopping) void this.lost(() => this.unavailable(message)).then(p.reject);
+      else p.reject(new Error(message));
       return;
     }
     if (m.method === "session/update") return this.onUpdate(m.params?.update);
@@ -214,6 +238,7 @@ async function sendPrompt(params: any): Promise<any> {
   cutShort = false;
   try {
     await syncTools(TOOLS_SOCK); // (a tool a /name skill brought, or one a clear took: there from the turn's first step)
+    acp.mark();
     return await acp.request("session/prompt", params);
   } finally {
     prompting--;
@@ -388,7 +413,8 @@ async function startAgent(resumeId: string, brief = "") {
       await acp.request("session/load", { sessionId: resumeId, cwd: "/work", mcpServers: MCP });
       sessionId = resumeId;
       emit("runner", { state: "resumed" });
-    } catch {
+    } catch (e) {
+      if (acp.dead) throw e; // (it says why; no session can be made on it)
       sessionId = "";
       if (!brief) {
         try {

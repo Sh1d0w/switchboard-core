@@ -141,10 +141,17 @@ make status                                # running? which chat containers are 
   the machine names the group that ran out (`docker-….scope` or `switchboard.slice`). Run fewer workers, fewer
   heavy chats on that machine, or raise the shared ceiling.
 
+- **`OpenCode server is unavailable`** or **`agent exited (…)`**: OpenCode ended during the turn. Send a message to carry on: it starts again in
+  the same session. The error says how it ended and how the container stood:
+  - `limit hit N times this turn`: the container was at its 2,048 processes and threads; **Most threads** names what filled it.
+  - `N processes killed for memory this turn`: the chat passed its own memory limit or, with `by a limit outside the container`, all chats
+    together (or the machine) ran out.
+  - neither, with `signal SIGKILL`: something else killed it, such as a command the agent ran.
+
 - **The agent is stuck asking to run a command**: The project is in **Ask me first** mode: answer the card in the chat or under **Needs you**
  . Unanswered requests are denied after 30 minutes.
 
-<!-- source: internal/core/machines.go:340-365; internal/core/tools.go:493-510; internal/core/images.go:121-155; internal/core/net.go:230-245; internal/core/permissions.go:16 -->
+<!-- source: internal/core/machines.go:340-365; internal/core/tools.go:493-510; internal/core/images.go:121-155; internal/core/net.go:230-245; internal/core/permissions.go:16; runner/lost.ts -->
 
 ## Done, archive and deletion
 
