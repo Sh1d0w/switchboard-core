@@ -319,7 +319,7 @@ type stageView struct {
 	code  bool       // its task changed code
 	said  []stageMsg // the messages to it, oldest first
 	gated bool
-	held  bool // its steps may have changed what it handed over: not known until its runner lists the branch's files
+	held  bool // it merged the base since it handed over: taken as no change until its runner lists the branch's files
 }
 
 // stageMsg is a message to the chat from the user, or from the agent that started it.
@@ -329,9 +329,8 @@ type stageMsg struct {
 }
 
 // stagesOf reads a chat's stages. a: the call that asks, with the branch's files as its runner
-// tells them (nil none); without them what was last told holds until the next change, and work
-// handed over holds until they are told: a step may move the work tree and leave the branch's
-// code as it was (the base merged in), and a request gets no new code without a list of it.
+// tells them (nil none); without them what was last told holds until the next change, which for
+// work handed over a merge of the base alone isn't.
 func (e *Engine) stagesOf(t *store.Thread, a map[string]any) (*stageView, error) {
 	code, files := branchCodeFiles(a)
 	committed, committedFiles := "", []string(nil) // (told only where it isn't all of it)
@@ -390,7 +389,10 @@ func (e *Engine) stagesOf(t *store.Thread, a map[string]any) (*stageView, error)
 		// code it changes after its report is a task of its own, which the passes from before
 		// don't cover, but for what its request's checks or a conflict had it fix
 		since := max(r.Reported, r.DeliveredAt)
-		if a == nil && r.Delivered != "" && !r.codeKnown() {
+		if r.Left { // (what wasn't committed then may be now)
+			r.Changed = max(r.Changed, v.led.headID)
+		}
+		if a == nil && r.Delivered != "" && !r.codeKnown() && !r.Left && v.led.baseMerged(max(since, r.CodeAt)) {
 			r.Code, r.CodeAt, v.held = r.Delivered, r.Changed, true
 			return
 		}
@@ -488,6 +490,20 @@ func (e *Engine) stagesTold(t *store.Thread, now, committed map[string]any) erro
 	}
 	_, err := e.stagesOf(t, now)
 	return err
+}
+
+// baseMerged: all that changed after the event since is merges of the base.
+func (led *runLedger) baseMerged(since int64) bool {
+	merged := false
+	for _, c := range led.changes {
+		if c.id > since {
+			if !c.base {
+				return false
+			}
+			merged = true
+		}
+	}
+	return merged && !(led.cut && led.oldest > since)
 }
 
 // fixing: a request of its is to be fixed, and it had changed nothing of its own accord since

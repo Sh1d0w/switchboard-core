@@ -109,10 +109,15 @@ func TestTellBranch(t *testing.T) {
 	}
 	type body struct{ Now, Committed *list }
 	got := make(chan body, 1)
+	calls := 0
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var b body
 		if r.Method != "POST" || r.URL.Path != "/branch" || json.NewDecoder(r.Body).Decode(&b) != nil {
 			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		if calls++; calls == 1 { // (the server away a moment: told again)
+			w.WriteHeader(http.StatusBadGateway)
+			return
 		}
 		got <- b
 		w.WriteHeader(http.StatusNoContent)
@@ -123,7 +128,7 @@ func TestTellBranch(t *testing.T) {
 	tell := func() body {
 		t.Helper()
 		c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `import { tellBranch } from "`+gitTS+`"; await tellBranch()`)
-		c.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+dir, "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
+		c.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+dir, "SB_BRANCH=sb/t1", "SB_PUBLISHED_RETRY_MS=1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
 		if out, err := c.CombinedOutput(); err != nil {
 			t.Fatalf("node: %v: %s", err, out)
 		}
@@ -144,7 +149,7 @@ func TestTellBranch(t *testing.T) {
 	}
 	_ = srv.Close()
 	c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `import { tellBranch } from "`+gitTS+`"; await tellBranch()`)
-	c.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+dir, "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[]`)
+	c.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+dir, "SB_BRANCH=sb/t1", "SB_PUBLISHED_RETRY_MS=1", "SB_WORK_DIR="+r.work, `SB_REPOS=[]`)
 	if out, err := c.CombinedOutput(); err != nil {
 		t.Errorf("no server to tell: %v: %s", err, out)
 	}
