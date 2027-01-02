@@ -322,7 +322,7 @@ type runLedger struct {
 	ChangeByGit bool
 	LastID      int64          // the newest event read
 	changes     []ledgerChange // every change of the task's, oldest first (stages.go)
-	headID      int64          // the newest step that may have committed something
+	headID      int64          // the newest step that may have committed something, a merge of the base aside
 	oldest      int64          // the oldest event read; cut: older ones were left out
 	cut         bool
 	exercised   bool     // it ran something that does more than build or lint
@@ -361,8 +361,8 @@ func codeFilesOf(s toolStep, c workChange) []string {
 
 var (
 	mergeCmd = regexp.MustCompile(`\bgit\b[^;&|]*\b(merge|pull)\b`)
-	// (the whole line: nothing else on it may bring or commit anything)
-	baseMerge  = regexp.MustCompile(`^\s*(?:cd [\w./-]+\s*(?:&&|;)\s*)?(?:git fetch(?: [\w./-]+)*\s*(?:&&|;)\s*)?git (?:-C [\w./-]+ )?merge(?: --no-edit| --no-ff| --ff| -q| --quiet)* upstream/([\w./-]+)(?: --no-edit)?(?:\s*2>&1)?(?:\s*\|\s*tail(?: -n)?(?: -?\d+)?)?\s*$`)
+	// (the whole line: nothing else on it may bring or commit anything, nor a pipe hide a conflict)
+	baseMerge  = regexp.MustCompile(`^\s*(?:cd [\w./-]+\s*(?:&&|;)\s*)?(?:git fetch(?: [\w./-]+)*\s*(?:&&|;)\s*)?git (?:-C [\w./-]+ )?merge(?: --no-edit| --no-ff| --ff| -q| --quiet)* upstream/([\w./-]+)(?: --no-edit)?(?:\s*2>&1)?\s*$`)
 	notMerging = regexp.MustCompile(`\b(revert|reset|checkout|restore|rm|mv|switch|stash|rebase|am|apply|cherry-pick)\b`)
 )
 
@@ -473,16 +473,16 @@ func (led *runLedger) add(s toolStep, id int64) {
 	}
 	headWas := led.work.head
 	c := led.work.step(s)
-	if c.sh != nil && c.sh.headOther || s.Head != "" && headWas != "" && s.Head != headWas {
+	base := ""
+	if m := baseMerge.FindStringSubmatch(s.Title); m != nil && c.sh != nil && mergeOnly(s.Title) && (s.Exit == nil || *s.Exit == 0) {
+		base = m[1]
+	}
+	if base == "" && (c.sh != nil && c.sh.headOther || s.Head != "" && headWas != "" && s.Head != headWas) {
 		led.headID = id
 	}
 	if c.changed {
 		idle := !c.edit && (c.sh == nil || !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther)
-		ch := ledgerChange{id: id, idle: idle, files: codeFilesOf(s, c), merge: c.sh != nil && mergeOnly(s.Title)}
-		if m := baseMerge.FindStringSubmatch(s.Title); m != nil && ch.merge && (s.Exit == nil || *s.Exit == 0) {
-			ch.base = m[1]
-		}
-		led.changes = append(led.changes, ch)
+		led.changes = append(led.changes, ledgerChange{id: id, idle: idle, files: codeFilesOf(s, c), merge: c.sh != nil && mergeOnly(s.Title), base: base})
 		led.took(s, c)
 	}
 	if s.Status == "completed" && (s.Title == "switchboard_record" || c.sh != nil && c.sh.runs && !buildOnly(s.Title)) {

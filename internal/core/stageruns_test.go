@@ -803,14 +803,15 @@ func TestStagesOutliveAQuestion(t *testing.T) {
 	})
 	t.Run("what it merges", func(t *testing.T) {
 		for cmd, want := range map[string]string{
-			"cd /work/app && git fetch upstream && git merge --no-edit upstream/main 2>&1 | tail -3": passed,
-			"git merge origin/sb/t2":                        again,
-			"git merge feature upstream/main":               again,
-			"git merge upstream/feature-x":                  again,
-			"git merge upstream/main || git commit -qam x":  again,
-			"git merge -X theirs upstream/main":             again,
-			"git commit -qam 'git merge upstream/main'":     again,
-			"git merge upstream/main && git merge sb/other": again,
+			"cd /work/app && git fetch upstream && git merge --no-edit upstream/main 2>&1": passed,
+			"git merge upstream/main | tail -3":                                            again, // (a conflict exits 0 there)
+			"git merge origin/sb/t2":                                                       again,
+			"git merge feature upstream/main":                                              again,
+			"git merge upstream/feature-x":                                                 again,
+			"git merge upstream/main || git commit -qam x":                                 again,
+			"git merge -X theirs upstream/main":                                            again,
+			"git commit -qam 'git merge upstream/main'":                                    again,
+			"git merge upstream/main && git merge sb/other":                                again,
 		} {
 			s := asked(t)
 			s.step(s.agent.ID, map[string]any{"title": "ls", "kind": "execute", "exit": 0, "tree": "a", "head": "h1"})
@@ -818,6 +819,28 @@ func TestStagesOutliveAQuestion(t *testing.T) {
 			t.Log(cmd)
 			seen(t, s, want)
 		}
+	})
+	t.Run("it merges another repository's base", func(t *testing.T) {
+		s := asked(t)
+		p, _ := s.e.st.Project(s.agent.ProjectID)
+		p.Repos = []store.Repo{{Name: "app", URL: "https://github.com/acme/app.git", Branch: "develop"}, {Name: "web", URL: "https://github.com/acme/web.git"}}
+		if err := s.e.st.UpdateProject(p); err != nil {
+			t.Fatal(err)
+		}
+		s.merged()
+		seen(t, s, again)
+	})
+	t.Run("it pushes with an edit left, commits that and merges the base", func(t *testing.T) {
+		s := asked(t)
+		had := maps.Clone(s.branch)
+		s.edit(s.agent.ID, "app/main.go")
+		s.branch = had
+		if _, err := s.e.stageStates(s.agent, s.args(map[string]any{})); err != nil { // (as push_branch's)
+			t.Fatal(err)
+		}
+		s.step(s.agent.ID, map[string]any{"title": "git commit -qam more", "kind": "execute", "exit": 0})
+		s.merged()
+		seen(t, s, again)
 	})
 	// (the work tree is as it was handed over, the branch isn't)
 	t.Run("it commits a change and undoes it uncommitted", func(t *testing.T) {

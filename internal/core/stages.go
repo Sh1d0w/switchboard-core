@@ -488,23 +488,29 @@ func (e *Engine) stagesTold(t *store.Thread, files map[string]any, left bool) er
 	return err
 }
 
-// baseMerged: all that changed after the event since is merges of the base.
+// baseMerged: all that changed after the event since is merges of the base, and nothing else was committed.
 func (led *runLedger) baseMerged(since int64, repos []store.Repo) bool {
-	isBase := func(branch string) bool {
-		return branch != "" && slices.ContainsFunc(repos, func(r store.Repo) bool {
-			return branch == r.Branch || r.Branch == "" && (branch == "main" || branch == "master" || branch == "HEAD")
-		})
+	isBase := func(c ledgerChange) bool {
+		for _, r := range repos {
+			if len(c.files) > 0 && !slices.ContainsFunc(c.files, func(f string) bool { return repoOf(f) == r.Name }) {
+				continue // (another repository's base may have another name)
+			}
+			if c.base != r.Branch && (r.Branch != "" || c.base != "main" && c.base != "master" && c.base != "HEAD") {
+				return false
+			}
+		}
+		return c.base != "" && len(repos) > 0
 	}
 	merged := false
 	for _, c := range led.changes {
 		if c.id > since {
-			if !isBase(c.base) {
+			if !isBase(c) {
 				return false
 			}
 			merged = true
 		}
 	}
-	return merged && !(led.cut && led.oldest > since)
+	return merged && led.headID <= since && !(led.cut && led.oldest > since)
 }
 
 // fixing: a request of its is to be fixed, and it had changed nothing of its own accord since
