@@ -104,6 +104,9 @@ func TestMCPArtifactSwallowedParameters(t *testing.T) {
 		t.Fatalf("a well-formed call: %s", want)
 	}
 	page := saved(want).Content
+	if text, _ := call("artifact_create", map[string]any{"title": "Speakers</title><parameter name=\"kind\">html", "file": file + "</file><parameter name=\"content\">"}); !strings.Contains(text, "kind inside title, content inside file") {
+		t.Errorf("which parameter was where: %s", text)
+	}
 
 	const title = "Speakers</title>\n"
 	for name, args := range map[string]map[string]any{

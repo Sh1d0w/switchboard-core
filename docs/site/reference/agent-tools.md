@@ -754,7 +754,7 @@ Every chat's instructions and `artifact_create`'s description say which kind a d
 
 **Returns** `Created artifact <id> (version 1).` and emits an `artifact` event with action `created`. Empty content is refused (`no content: …`). Saved from `file`, the runner adds `The user sees the artifact, not <file>: a later change reaches them only through artifact_update on this artifact.`
 
-**Parameters run together.** Some models close a parameter with the wrong tag (`title` with `</title>`), and the ones after it arrive inside its value. For `artifact_create` and `artifact_update` the runner puts them back and tells the agent (`Your call was malformed: file arrived inside title and was put back. …`). A call that could be read in two ways (a parameter given twice, both `file` and `content`, one inside swallowed `content`, no `kind`) is refused with `this call is malformed: …`, and nothing is saved. Markup in a `content` that arrived as its own parameter is never touched. A `file` put back goes through the same workspace checks as one sent on its own.
+**Parameters run together.** Some models close a parameter with the wrong tag (`title` with `</title>`), and the ones after it arrive inside its value. For `artifact_create` and `artifact_update` the runner puts them back and tells the agent (`Your call was malformed and was put right: file inside title. …`). A call that could be read in two ways (a parameter given twice, both `file` and `content`, one inside swallowed `content`, no `kind`) is refused with `this call is malformed: …`, and nothing is saved. Markup in a `content` that arrived as its own parameter is never touched. A `file` put back goes through the same workspace checks as one sent on its own.
 
 <!-- source: runner/toolargs.ts -->
 
