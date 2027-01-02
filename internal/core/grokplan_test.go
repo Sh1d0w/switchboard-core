@@ -367,6 +367,51 @@ func TestGrokRefusedToolResultEndsTheStep(t *testing.T) {
 	}
 }
 
+// A refusal ends the steps its call was made for, not the next message's; xAI out for ten calls in
+// a row ends the turn instead of starting run after run.
+func TestGrokRefusalsOfCalls(t *testing.T) {
+	q := newGrokQueue()
+	out := grokFailure{"unavailable", "xAI answered 503"}
+	step := func(id string) []string {
+		q.push(&grokStep{ID: id, answer: make(chan *http.Response, 1)})
+		q.take()
+		return q.underway()
+	}
+	late := step("a")
+	q.drop("a")
+	q.take() // (its cancel)
+	now := step("b")
+	q.fail(late, out)
+	if s := q.take(); s != nil {
+		t.Errorf("a late refusal: %+v", s)
+	}
+	outcome := ""
+	for range grokOuts - 1 {
+		q.fail(now, out)
+		s := q.take()
+		if s == nil || s.Fail == nil || s.ID != "b" {
+			t.Fatalf("the bridge hears %+v", s)
+		}
+		outcome = s.Fail.Outcome
+	}
+	if outcome != "error" { // (the late one counted too)
+		t.Errorf("ten in a row: %q", outcome)
+	}
+	q.fail(now, out)
+	if s := q.take(); s.Fail.Outcome != "unavailable" {
+		t.Errorf("then: %+v", s.Fail)
+	}
+	for range 3 {
+		for range grokOuts - 2 {
+			q.fail(now, out)
+			if s := q.take(); s.Fail.Outcome != "unavailable" {
+				t.Fatal("ended though xAI had taken a call")
+			}
+		}
+		q.tookCall()
+	}
+}
+
 // Stop: OpenCode drops its request, and the SDK's run at xAI ends with it.
 func TestGrokStopEndsTheRun(t *testing.T) {
 	q := newGrokQueue()

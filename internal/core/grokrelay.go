@@ -30,6 +30,7 @@ import (
 const (
 	grokPoll       = 25 * time.Second
 	grokBridgeWait = 90 * time.Second // (a container starting)
+	grokOuts       = 10
 )
 
 // grokRoutes are the SDK's calls that reach xAI. Its telemetry, its settings service and every
@@ -76,6 +77,7 @@ type grokQueue struct {
 	todo  []*grokStep
 	wake  chan struct{}
 	taken map[string]*grokStep // handed to the bridge, not answered to the end
+	outs  int                  // calls in a row that xAI was out for (fail)
 }
 
 func newGrokQueue() *grokQueue {
@@ -138,18 +140,43 @@ func (q *grokQueue) restarted() {
 	}
 }
 
-// fail has the bridge end the steps it works on, so that a run whose call was refused isn't
-// waited for, whatever the SDK makes of the refusal.
-func (q *grokQueue) fail(f grokFailure) {
+// underway are the steps the bridge works on.
+func (q *grokQueue) underway() (ids []string) {
 	q.mu.Lock()
-	var ids []string
+	defer q.mu.Unlock()
 	for id := range q.taken {
 		ids = append(ids, id)
 	}
-	q.mu.Unlock()
-	for _, id := range ids {
-		q.push(&grokStep{ID: id, Fail: &f})
+	return ids
+}
+
+// fail has the bridge end the steps a refused call was made for, so that their run isn't waited
+// for, whatever the SDK makes of the refusal. OpenCode tries an "unavailable" one again with a
+// new run, which costs the plan: after grokOuts in a row the turn ends instead.
+func (q *grokQueue) fail(ids []string, f grokFailure) {
+	q.mu.Lock()
+	if f.Outcome == "unavailable" {
+		if q.outs++; q.outs >= grokOuts {
+			q.outs = 0
+			f = grokFailure{"error", "xAI keeps failing to take the results of this chat's tools. Send a message to carry on."}
+		}
 	}
+	var over []*grokStep
+	for _, id := range ids {
+		if q.taken[id] != nil {
+			over = append(over, &grokStep{ID: id, Fail: &f})
+		}
+	}
+	q.mu.Unlock()
+	for _, s := range over {
+		q.push(s)
+	}
+}
+
+func (q *grokQueue) tookCall() {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	q.outs = 0
 }
 
 func (q *grokQueue) running(id string) bool {
@@ -455,6 +482,7 @@ func (g *gateway) grokRelay(w http.ResponseWriter, r *http.Request, t *store.Thr
 		http.Error(w, "no step of this chat is waiting for an answer", http.StatusForbidden)
 		return
 	}
+	steps := g.grok.underway() // (a refusal that comes late isn't the next message's)
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxModelRequest))
 	if err != nil {
 		http.Error(w, "the request is too large", http.StatusRequestEntityTooLarge)
@@ -499,7 +527,9 @@ func (g *gateway) grokRelay(w http.ResponseWriter, r *http.Request, t *store.Thr
 				g.e.planStopped(t.ID, grokStopOf(why, ""))
 			}
 			if why != "" && route == grokAppend { // (a refused run ends by itself)
-				g.grok.fail(grokFailure{why, "xAI answered " + resp.Status})
+				g.grok.fail(steps, grokFailure{why, "xAI answered " + resp.Status})
+			} else if route == grokAppend {
+				g.grok.tookCall()
 			}
 			return nil
 		},
@@ -509,7 +539,7 @@ func (g *gateway) grokRelay(w http.ResponseWriter, r *http.Request, t *store.Thr
 			if over := (errPlanSignIn{}); errors.As(err, &over) {
 				g.e.planStopped(t.ID, grokStopSignIn(over.why))
 				if route == grokAppend {
-					g.grok.fail(grokFailure{"auth", over.why})
+					g.grok.fail(steps, grokFailure{"auth", over.why})
 				}
 				http.Error(w, over.why, http.StatusUnauthorized)
 				return
@@ -517,7 +547,7 @@ func (g *gateway) grokRelay(w http.ResponseWriter, r *http.Request, t *store.Thr
 			if r.Context().Err() == nil {
 				log.Printf("gateway %s: Grok SDK: %v", g.threadID, err)
 				if route == grokAppend {
-					g.grok.fail(grokFailure{"unavailable", "xAI can't be reached: " + err.Error()})
+					g.grok.fail(steps, grokFailure{"unavailable", "xAI can't be reached: " + err.Error()})
 				}
 			}
 			http.Error(w, "xAI can't be reached: "+err.Error(), http.StatusServiceUnavailable)
