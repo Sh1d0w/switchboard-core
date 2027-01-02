@@ -34,8 +34,9 @@ type acpClient struct {
 }
 
 type acpReply struct {
-	Result json.RawMessage
-	Err    string
+	Result  json.RawMessage
+	Err     string
+	ErrName string
 }
 
 // endHome ends what OpenCode started and left (its server, Claude Code, the tools), known by
@@ -89,6 +90,9 @@ func startACP(t *testing.T, bin string, env []string, work string) *acpClient {
 				Result json.RawMessage `json:"result"`
 				Error  *struct {
 					Message string `json:"message"`
+					Data    struct {
+						ErrorName string `json:"errorName"`
+					} `json:"data"`
 				} `json:"error"`
 			}
 			if json.Unmarshal(sc.Bytes(), &m) != nil {
@@ -103,7 +107,7 @@ func startACP(t *testing.T, bin string, env []string, work string) *acpClient {
 				if ch != nil {
 					r := acpReply{Result: m.Result}
 					if m.Error != nil {
-						r.Err = m.Error.Message
+						r.Err, r.ErrName = m.Error.Message, m.Error.Data.ErrorName
 					}
 					ch <- r
 				}

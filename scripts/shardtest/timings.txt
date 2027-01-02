@@ -849,6 +849,7 @@ runner TestRecordDevice 33.1
 runner TestRecordOutput 0.1
 runner TestRecordPace 4.6
 runner TestRenderOffline 5.2
+runner TestRunnerSaysWhyOpenCodeEnded 1.7
 runner TestRunnerStreamsBigFiles 6.2
 runner TestShellExit 0.2
 runner TestStackPortReachesTheBrowser 0.1

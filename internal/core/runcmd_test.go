@@ -103,13 +103,14 @@ func TestAFailedTurnShowsAndIsTold(t *testing.T) {
 	rt.busy = true
 	rt.mu.Unlock()
 	_ = e.st.SetThreadStatus(a.helper.ID, "running")
-	post("error", `{"message":"HTTP 400: context length exceeded"}`)
+	// (as long as a lost OpenCode's error gets before its last figures: runner/lost.ts)
+	post("error", `{"message":"HTTP 400: context length exceeded`+strings.Repeat(" and more", 45)+` CPU 3%"}`)
 	post("run_finished", `{"stop_reason":"error"}`)
 	if h, _ := e.st.Thread(a.helper.ID); h.Status != "error" {
 		t.Fatalf("status %q after a failed turn, want error", h.Status)
 	}
 	m := leadMail()
-	if len(m) != 1 || !strings.Contains(m[0].Body, "failed") || !strings.Contains(m[0].Body, "context length exceeded") {
+	if len(m) != 1 || !strings.Contains(m[0].Body, "failed") || !strings.Contains(m[0].Body, "context length exceeded") || !strings.Contains(m[0].Body, "CPU 3%") {
 		t.Fatalf("coordinator's mail %v", m)
 	}
 	if e.ModelWaitOf(a.helper.ID) != nil {
