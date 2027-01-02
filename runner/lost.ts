@@ -58,7 +58,8 @@ export class ExitWatch {
     await this.settled(ms);
     const text = this.exit !== null ? this.err : this.seen > before ? this.err.slice(before - this.seen) : "";
     const last = text.trim().split("\n").at(-1)!.trim().slice(0, 500);
-    return last || (this.exit !== null ? `opencode exited (${this.exit})` : "opencode is still running");
+    if (this.exit === null) return "opencode is still running" + (last && `, and wrote: ${last}`);
+    return last || `opencode exited (${this.exit})`;
   }
 }
 

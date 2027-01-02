@@ -72,7 +72,7 @@ await run(async ({ p, w, err, ask }) => { ask(); const two = w.reason(); await e
 console.log(JSON.stringify([...out, String(EXIT_WAIT_MS)]));
 `)
 	line := "opencode acp: server exited unexpectedly (signal SIGKILL)"
-	want := []string{line, line, line, line, "opencode exited (SIGKILL)", "(waiting)", "opencode is still running", line, line, line, "1000"}
+	want := []string{line, line, line, line, "opencode exited (SIGKILL)", "(waiting)", "opencode is still running", "opencode is still running, and wrote: " + line, line, line, "1000"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
