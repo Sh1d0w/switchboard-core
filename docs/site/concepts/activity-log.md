@@ -34,7 +34,8 @@ Model requests, connected tools, web search and pushes run on the server, not in
 container, so they aren't under Network. A consult agent works in another chat's container:
 what it reaches is logged with that chat.
 
-A host with no connections was served from the machine's image cache.
+Connections are counted, or for plain HTTP each request. A host with none was served from the
+machine's image cache.
 
 ## How long it stays
 
