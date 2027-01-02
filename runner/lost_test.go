@@ -71,6 +71,8 @@ await run(async ({ err, ask, tick }) => { await err("a warning\n"); ask(); await
 await run(async ({ p, err, ask }) => { await err("a warning\n"); ask(); p.emit("exit", null, "SIGKILL"); p.emit("close"); });
 // a stack trace, in colour: the error, not its last frame
 await run(async ({ p, err, ask }) => { ask(); await err("\x1b[31mError: no space left\x1b[0m\r\n    at foo (a.js:1:1)\n    at bar (a.js:2:2)\n"); p.emit("exit", 1, null); p.emit("close"); });
+// still running, and only the frames came during the wait
+await run(async ({ err, ask, tick }) => { await err("Error: boom\n"); ask(); await err("    at foo (a.js:1:1)\n"); await tick(EXIT_WAIT_MS); });
 // two requests failed at once: both hear
 await run(async ({ p, w, err, ask }) => { ask(); const two = w.reason(); await err(LINE); p.emit("exit", 1, null); p.emit("close"); out.push(await two); });
 console.log(JSON.stringify([...out, String(EXIT_WAIT_MS)]));
@@ -78,7 +80,7 @@ console.log(JSON.stringify([...out, String(EXIT_WAIT_MS)]));
 	const wrote = "; its last line: opencode acp: server exited unexpectedly (signal SIGKILL)"
 	const line, running = "opencode exited (1)" + wrote, "opencode is still running"
 	want := []string{line, line, line, line, "opencode exited (SIGKILL)", "(waiting)", running, running + wrote,
-		"opencode exited (SIGKILL); its last line: a warning", "opencode exited (1); its last line: Error: no space left", line, line, "1000"}
+		"opencode exited (SIGKILL); its last line: a warning", "opencode exited (1); its last line: Error: no space left", running, line, line, "1000"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
