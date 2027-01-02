@@ -385,15 +385,19 @@ func (e *Engine) AuditNetwork(threadID string, q AuditQuery) (*AuditNetwork, err
 
 var errAuditFull = errors.New("full")
 
+// auditMore is the last line of JSON Lines that stop at maxBytes.
+const auditMore = `{"more":true}` + "\n"
+
 // AuditLines writes a chat's commands, or its stretches of connections, as JSON Lines, newest
-// first: all the filters keep, up to about maxBytes (0: no limit), whole lines only.
+// first: all the filters keep, up to maxBytes (0: no limit), whole lines only, auditMore after
+// them when there was more.
 func (e *Engine) AuditLines(w io.Writer, threadID string, network bool, q AuditQuery, maxBytes int64) error {
 	t, err := e.st.Thread(threadID)
 	if err != nil {
 		return err
 	}
 	q.norm()
-	var size int64
+	size := int64(len(auditMore))
 	write := func(v any) error {
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -436,7 +440,7 @@ func (e *Engine) AuditLines(w io.Writer, threadID string, network bool, q AuditQ
 		err = cmp.Or(err, serr)
 	}
 	if errors.Is(err, errAuditFull) {
-		return nil
+		_, err = io.WriteString(w, auditMore)
 	}
 	return err
 }

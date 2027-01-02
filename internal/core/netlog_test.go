@@ -219,6 +219,8 @@ func TestMachineNetLog(t *testing.T) {
 	batch := NetBatch{ID: "b1", SentAt: behind, Lines: []store.NetLine{
 		{TS: behind - 1000, Last: behind, Via: ViaDevice, Host: "a.example", Port: 443, Outcome: netOK, N: 3},
 		{TS: 1, Last: 2, Via: "nowhere", Host: "x", Outcome: netOK, N: 1},
+		{TS: 1, Last: 2, Via: ViaDevice, Host: "x", Port: 70000, Outcome: netOK, N: 1},
+		{TS: 1, Last: 2, Via: ViaDevice, Host: "x", Port: 443, Outcome: netRefused, Reason: netPrivate},
 	}}
 	for range 2 {
 		if code := post(a.ID, batch); code != http.StatusNoContent {
@@ -309,8 +311,12 @@ func TestAuditNetwork(t *testing.T) {
 			t.Errorf("a broken line: %s", s.Text())
 		}
 	}
-	if n == 0 || n > 3 || b.Len() > 400 {
-		t.Errorf("%d lines, %d bytes", n, b.Len())
+	if n < 2 || n > 4 || b.Len() > 400 || !strings.HasSuffix(b.String(), "\n"+auditMore) {
+		t.Errorf("%d lines, %d bytes: %s", n, b.Len(), b.String())
+	}
+	b.Reset()
+	if err := c.e.AuditLines(&b, th.ID, true, AuditQuery{}, 1<<20); err != nil || strings.Contains(b.String(), auditMore) {
+		t.Errorf("%v: %s", err, b.String())
 	}
 }
 

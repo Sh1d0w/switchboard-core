@@ -465,11 +465,15 @@ func validNetLine(l store.NetLine) bool {
 		return false
 	}
 	switch l.Outcome {
-	case netOK, netRefused, netFailed:
+	case netOK:
+	case netRefused, netFailed:
+		if l.N == 0 {
+			return false
+		}
 	default:
 		return false
 	}
-	return l.N >= 0 && l.Up >= 0 && l.Down >= 0 && l.TS <= l.Last && len(l.Reason) <= 32
+	return l.N >= 0 && l.Port >= 0 && l.Port <= 65535 && l.Up >= 0 && l.Down >= 0 && l.TS <= l.Last && len(l.Reason) <= 32
 }
 
 // serveNetBatch is POST /machine/v1/t/{tid}/netlog. The chat may have stopped already: its

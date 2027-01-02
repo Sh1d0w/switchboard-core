@@ -187,7 +187,8 @@ func (s *Store) NetLog(threadID string) ([]NetLine, error) {
 }
 
 // ShellCalls calls f with a chat's finished shell commands (tool_call events), newest first,
-// those before an event id (0: all), until f returns false.
+// those before an event id (0: all), until f returns false. (Payloads are json.Marshal's, so
+// the kind is always written this way.)
 func (s *Store) ShellCalls(threadID string, before int64, f func(Event) bool) error {
 	if before <= 0 {
 		before = 1<<63 - 1

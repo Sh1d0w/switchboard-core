@@ -1052,7 +1052,7 @@ Lines are in time order: the `usage` lines are merged into the events by `ts`, a
 
 #### A chat's activity log
 
-Both routes take `?q=` (commands, or hosts, holding this text, any case), `failed=1` (only what didn't end well), `limit=` (100, at most 500) and `tz=` (the time zone the days are counted in, `Europe/Berlin`; the server's without it; 400 for an unknown one). Filters, totals and grouping are the server's. Times are Unix ms. 404 for no such chat.
+Both routes take `?q=` (commands, or hosts, holding this text, any case), `failed=1` (only what didn't end well), `limit=` (100, at most 500) and `tz=` (the time zone the days are counted in, `Europe/Berlin` or `GMT+02:00`; the server's without it; 400 for an unknown one). Filters, totals and grouping are the server's. Times are Unix ms. 404 for no such chat.
 
 `audit/commands` answers `{commands, more, total, first, last, days}`. They are the chat's stored shell `tool_call` events, as its agent's harness reported them from inside the container: a script's own child commands aren't listed, and a hostile container could hide or fake entries.
 
@@ -1063,11 +1063,11 @@ Both routes take `?q=` (commands, or hosts, holding this text, any case), `faile
 
 - `hosts[]`: `host` (`""`: more hosts than the log keeps apart, past 50,000 rows), `port`, `via` (`container`, `browser`, `device`, `docker`), `first`, `last`, `connections`, `failed` (of them, refused or failed), `sent`, `received` (bytes), `open_ms`, `outcome` (`ok`, `refused`, `failed`, or `mixed`: some failed), `reason` (`allowlist`, `off`, `private`; `timeout`, `dns`, `closed`, `error`) with `why` in words, `stretches` (the newest 50) and `stretch_count`.
 - A stretch joins connections to the host less than a minute apart that ended the same way: `first` (the first one's start), `last` (the last one's end), `connections`, `sent`, `received`, `outcome`, `reason`, `why`. `open_ms` adds up the stretches' lengths, so connections open side by side count once; for a host nothing got through to, it is the time waited.
-- `?offset=` pages. `total`, `connections`, `sent`, `received` and `days` (`[{day, hosts, connections}]`, by a host's latest activity) are on every page and cover everything the filters keep.
+- `?offset=` pages. While the chat works a host can move up between two reads, so a client drops repeats, and one that moved past the offset shows on the next read from the start. `total`, `connections`, `sent`, `received` and `days` (`[{day, hosts, connections}]`, by a host's latest activity) are on every page and cover everything the filters keep.
 - A host with 0 connections was answered from the machine's image cache. A project secret in a host name is masked.
 - `logged_with`: the chat is a consult agent, whose connections are logged with the chat it works in (this id and title).
 
-With `format=jsonl` they answer JSON Lines instead: every command, or every stretch with its `host`, `port` and `via`, that the filters keep, newest first; `max_bytes=` stops after the last whole line that fits.
+With `format=jsonl` they answer JSON Lines instead: every command, or every stretch with its `host`, `port` and `via`, that the filters keep, newest first. With `failed=1` the stretches are the failed ones alone, where `hosts[]` has all of a host some of whose connections failed. `max_bytes=` stops after the last whole line that fits, and the last line is then `{"more":true}`.
 
 The log stays when the chat is archived or done, and goes when it's deleted, by hand or by retention.
 
