@@ -10,6 +10,7 @@ import { ctl, ctlPutFile, saveFiles } from "./ctl.ts";
 import { branchList, branchRepos, publishBranches, uncommitted, workspaceChanges } from "./git.ts";
 import { flushRunner } from "./outbox.ts";
 import { STARTS, Starts } from "./starts.ts";
+import { unswallow } from "./toolargs.ts";
 import { ToolSync, toolsSock } from "./toolsync.ts";
 import { GUEST } from "./ctl.ts";
 
@@ -158,6 +159,8 @@ async function handle(msg: any) {
           const { graphic } = await import("./graphic/tool.ts");
           return withImage(id, await graphic(args));
         }
+        const swallowed = unswallow(name, args);
+        if (swallowed.error) return refuse(swallowed.error);
         let fromFile = ""; // (the file an artifact was saved from)
         // a long page or script from a file: its text is the content (a model need not copy it
         // into the call): an artifact's content, a bootstrap script's script
@@ -338,6 +341,7 @@ async function handle(msg: any) {
         if (ok && (name === "skill" || name === "wait_for_messages")) await toolSync.sync();
         // two copies now: agents edited the file (a PLAN.md) and the artifact the user reads went stale
         if (ok && fromFile) text += ` The user sees the artifact, not ${fromFile}: a later change reaches them only through artifact_update on this artifact.`;
+        text += swallowed.note ?? "";
         return reply(id, { content: [{ type: "text", text }], isError: !ok });
       }
       default:

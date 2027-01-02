@@ -754,6 +754,10 @@ Every chat's instructions and `artifact_create`'s description say which kind a d
 
 **Returns** `Created artifact <id> (version 1).` and emits an `artifact` event with action `created`. Empty content is refused (`no content: …`). Saved from `file`, the runner adds `The user sees the artifact, not <file>: a later change reaches them only through artifact_update on this artifact.`
 
+**Parameters run together.** Some models close a parameter with the wrong tag (`title` with `</title>`), and the ones after it arrive inside its value. For `artifact_create` and `artifact_update` the runner puts them back and tells the agent (`Your call was malformed: file arrived inside title and was put back. …`). A call that could be read in two ways (a parameter given twice, one inside swallowed `content`, no `kind`) is refused with `this call is malformed: …`, and nothing is saved. Markup in a `content` that arrived as its own parameter is never touched.
+
+<!-- source: runner/toolargs.ts -->
+
 Two kinds are shaped on the way in:
 
 - **`plan`**: checked against the plan format (the `plan-format` skill) and refused while it misses it, every time: `plan not saved:`, the counts over the budget (`12 sections (4 allowed: …) · 2140 words (300) · 53 file paths (0)`), what is missing, the first lines it can't read, then the format. The limits are in [Plans](../concepts/artifacts.md#plans). A picture's `image:` must be an image shown in this chat with `attach`, or the one the version before has. An answer line (`= …`) the version before doesn't have is refused: only the user's pick writes one. An update with a stale `base_version` is a conflict before any of this. The text is what's stored; the apps show the page the server builds from it.
