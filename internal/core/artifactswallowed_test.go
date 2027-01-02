@@ -173,6 +173,11 @@ func TestMCPArtifactSwallowedParameters(t *testing.T) {
 			t.Errorf("a document that ends in a tag of its own: %s", text)
 		}
 	}
+	// a model stuck repeating itself: only a call's own end goes
+	const stuck = 20000
+	if text, isErr := call("artifact_create", map[string]any{"kind": "markdown", "title": title + `<atem:parameter name="content">x` + strings.Repeat("</invoke>", stuck)}); isErr || saved(text).Content != "x"+strings.Repeat("</invoke>", stuck-3) {
+		t.Errorf("a run of closing tags: %.300s", text)
+	}
 	mention := `How <parameter name="file"> works`
 	if text, isErr := call("artifact_create", map[string]any{"title": mention, "kind": "markdown", "content": "x"}); isErr || saved(text).Title != mention {
 		t.Errorf("a title that mentions a parameter: %s", text)

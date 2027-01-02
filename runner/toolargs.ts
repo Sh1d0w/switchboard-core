@@ -9,7 +9,8 @@ const given = (v: unknown) => v !== undefined && v !== null && !(typeof v === "s
 
 // endTag drops the closing tags a value ends with (the parameter's, then the call's), unless the value opens them itself.
 function endTag(value: string, field: string): string {
-  for (let v = value; ; ) {
+  let v = value;
+  for (let i = 0; i < 3; i++) { // (the parameter's, the call's and its block's)
     const end = v.trimEnd(), at = end.lastIndexOf("</");
     const m = at < 0 ? null : /^<\/((?:[\w-]+:)?([\w-]+))\s*>$/.exec(end.slice(at));
     if (!m) return v;
@@ -20,6 +21,7 @@ function endTag(value: string, field: string): string {
     v = v.slice(0, at);
     if (own) return v;
   }
+  return v;
 }
 
 // unswallow changes args in place. note: what to tell the agent; error: why the call is refused.
