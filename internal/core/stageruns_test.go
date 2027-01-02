@@ -730,11 +730,11 @@ func TestStagesOutliveAQuestion(t *testing.T) {
 	// the turn ends: its runner lists the branch's files (left: some of them not committed)
 	ends := func(t *testing.T, s *stageRig, left ...string) {
 		t.Helper()
-		committed := s.args(map[string]any{})
+		list := s.args(map[string]any{"branch_left": len(left) > 0})
 		for _, f := range left {
-			delete(committed["branch_files"].(map[string]any), f)
+			delete(list["branch_files"].(map[string]any), f)
 		}
-		b, _ := json.Marshal(map[string]any{"committed": committed, "left": len(left) > 0})
+		b, _ := json.Marshal(list)
 		rt := &threadRT{id: s.agent.ID, ch: make(chan struct{})}
 		rt.ctl = s.e.ctlHandler(rt)
 		if code := ctlCall(t, rt, "POST", "/branch", string(b)); code != http.StatusNoContent {
@@ -835,10 +835,12 @@ func TestStagesOutliveAQuestion(t *testing.T) {
 		had := maps.Clone(s.branch)
 		s.edit(s.agent.ID, "app/main.go")
 		s.branch = had
-		if _, err := s.e.stageStates(s.agent, s.args(map[string]any{})); err != nil { // (as push_branch's)
+		if _, err := s.e.stageStates(s.agent, s.args(map[string]any{"branch_left": true})); err != nil { // (as push_branch's)
 			t.Fatal(err)
 		}
+		seen(t, s, passed)
 		s.step(s.agent.ID, map[string]any{"title": "git commit -qam more", "kind": "execute", "exit": 0})
+		seen(t, s, again)
 		s.merged()
 		seen(t, s, again)
 	})
@@ -857,16 +859,19 @@ func TestStagesOutliveAQuestion(t *testing.T) {
 			seen(t, s, again)
 		}
 	})
-	t.Run("a call says it is committed", func(t *testing.T) { // (the arguments are the agent's words)
-		s := asked(t)
-		had := maps.Clone(s.branch)
+	t.Run("it reported with a file left uncommitted on purpose", func(t *testing.T) {
+		s := newStageRig(t, stageTester, stageReviewer)
 		s.edit(s.agent.ID, "app/main.go")
-		raw, _ := json.Marshal(s.args(map[string]any{"left": true, "committed": map[string]any{"branch_files": had, "branch_unread": []any{}}}))
-		var a map[string]any
-		_ = json.Unmarshal(raw, &a)
-		if _, err := s.e.stageStates(s.agent, a); err != nil {
-			t.Fatal(err)
-		}
+		s.edit(s.agent.ID, "app/wip.go")
+		s.bothPass(t)
+		s.reported(t)
+		ends(t, s, "app/wip.go")
+		seen(t, s, passed)
+		s.say("user")
+		ends(t, s, "app/wip.go")
+		seen(t, s, passed)
+		s.edit(s.agent.ID, "app/main.go")
+		ends(t, s, "app/wip.go")
 		seen(t, s, again)
 	})
 }

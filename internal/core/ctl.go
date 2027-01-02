@@ -227,15 +227,12 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
-		var req struct {
-			Committed map[string]any `json:"committed"`
-			Left      bool           `json:"left"` // something isn't
-		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20)).Decode(&req); err != nil {
+		var list map[string]any
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20)).Decode(&list); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if err := e.stagesTold(t, req.Committed, req.Left); err != nil {
+		if err := e.stagesTold(t, list); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}

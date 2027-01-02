@@ -27,7 +27,7 @@ func TestBranchFiles(t *testing.T) {
 		t.Helper()
 		c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e",
 			`import { branchFiles } from "`+gitTS+`"; process.stdout.write(JSON.stringify(await branchFiles(`+uncommitted+`)))`)
-		c.Env = append(os.Environ(), "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"`+base+`"}]`)
+		c.Env = append(os.Environ(), "SB_GUEST=", "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"`+base+`"}]`)
 		b, err := c.CombinedOutput()
 		if err != nil {
 			t.Fatalf("node: %v: %s", err, b)
@@ -108,8 +108,8 @@ func TestTellBranch(t *testing.T) {
 		Unread []string          `json:"branch_unread"`
 	}
 	type body struct {
-		Committed *list
-		Left      bool
+		list
+		Left *bool `json:"branch_left"`
 	}
 	got := make(chan body, 1)
 	calls := 0
@@ -143,11 +143,11 @@ func TestTellBranch(t *testing.T) {
 			return body{}
 		}
 	}
-	if b := tell(); b.Left || b.Committed == nil || b.Committed.Files["app/main.go"] == "" || b.Committed.Unread == nil || len(b.Committed.Unread) != 0 {
+	if b := tell(); b.Left == nil || *b.Left || b.Files["app/main.go"] == "" || b.Unread == nil || len(b.Unread) != 0 {
 		t.Errorf("all committed: %+v", b)
 	}
 	r.sh(`printf 'n\n' > "$WORK/app/try.go"`)
-	if b := tell(); !b.Left || b.Committed == nil || len(b.Committed.Files) != 1 || b.Committed.Files["app/main.go"] == "" {
+	if b := tell(); b.Left == nil || !*b.Left || len(b.Files) != 1 || b.Files["app/main.go"] == "" {
 		t.Errorf("a file not committed: %+v", b)
 	}
 	_ = srv.Close()
@@ -169,7 +169,7 @@ func TestBranchFilesAcrossBaseMerge(t *testing.T) {
 		t.Helper()
 		c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e",
 			`import { branchFiles } from "`+gitTS+`"; const b = await branchFiles(`+uncommitted+`); process.stdout.write(JSON.stringify([Object.entries(b.files).sort(), b.unread]))`)
-		c.Env = append(os.Environ(), "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
+		c.Env = append(os.Environ(), "SB_GUEST=", "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
 		b, err := c.CombinedOutput()
 		if err != nil {
 			t.Fatalf("node: %v: %s", err, b)

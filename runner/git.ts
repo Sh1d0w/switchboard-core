@@ -382,13 +382,17 @@ export async function branchFiles(withUncommitted: boolean): Promise<BranchFiles
   return { files, unread };
 }
 
+// branchList is branchFiles as the server takes it. branch_left: work not committed isn't in it.
+export async function branchList(withUncommitted: boolean) {
+  const { files, unread } = await branchFiles(withUncommitted);
+  return { branch_files: files, branch_unread: unread, branch_left: !withUncommitted && (await uncommitted()).length > 0 };
+}
+
 // Tells the server what the branch holds as a turn ends, for the project's stages: a turn that
 // only answered a question may call none of the tools that carry it. Best effort: the next one does.
 export async function tellBranch(): Promise<void> {
   try {
-    const { files, unread } = await branchFiles(false);
-    const body = { committed: { branch_files: files, branch_unread: unread }, left: (await uncommitted()).length > 0 };
-    await tell("/branch", body, 10_000);
+    await tell("/branch", await branchList(false), 10_000);
   } catch {}
 }
 
@@ -628,8 +632,8 @@ export async function publishBranches(): Promise<string[]> {
 async function tell(path: string, body: unknown, timeoutMs?: number): Promise<void> {
   for (let i = 0; i < 3; i++) {
     // (a machine's control plane away a moment: 502; again shortly)
+    if (i) await new Promise((res) => setTimeout(res, PUBLISHED_RETRY_MS));
     const r = await ctl("POST", path, body, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined).catch(() => null);
     if (r && r.status < 500) return;
-    await new Promise((res) => setTimeout(res, PUBLISHED_RETRY_MS));
   }
 }
