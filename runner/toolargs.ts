@@ -9,10 +9,17 @@ const FIELDS: Record<string, string[]> = {
 
 const given = (v: unknown) => v !== undefined && v !== null && !(typeof v === "string" && !v.trim());
 
-// endTag drops the (wrong) closing tag a value ends with.
+// endTag drops the closing tags a value ends with: its own (the wrong one too), and the call's after it.
 function endTag(value: string, field: string): string {
-  const v = value.trimEnd(), at = v.lastIndexOf("</");
-  return at >= 0 && new RegExp(`^</(?:[\\w-]+:)?(?:${field}|parameter)\\s*>$`).test(v.slice(at)) ? v.slice(0, at) : value;
+  const own = new RegExp(`^</(?:[\\w-]+:)?(?:${field}|parameter)\\s*>$`);
+  for (let v = value; ; ) {
+    const end = v.trimEnd(), at = end.lastIndexOf("</");
+    if (at < 0) return v;
+    const tag = end.slice(at);
+    if (own.test(tag)) return v.slice(0, at);
+    if (!/^<\/(?:[\w-]+:)?(?:invoke|function_calls|tool_call)\s*>$/.test(tag)) return v;
+    v = v.slice(0, at);
+  }
 }
 
 // unswallow changes args in place. note: what to tell the agent; error: why the call is refused.
@@ -21,7 +28,7 @@ export function unswallow(tool: string, args: Record<string, unknown>): { note?:
   if (!fields) return {};
   // (the wrong closing tag right before is the sign: a title may mention a parameter)
   const next = (v: string, field: string) =>
-    new RegExp(`</(?:[\\w-]+:)?(?:${field}|parameter)\\s*>\\s*<(?:[\\w-]+:)?parameter(?:\\s+name\\s*=\\s*|\\s*=\\s*)["']?(${fields.join("|")})["']?\\s*>`).exec(v);
+    new RegExp(`</(?:[\\w-]+:)?(?:${field}|parameter)\\s*>\\s*<(?:[\\w-]+:)?parameter(?:\\s+name\\s*=\\s*|\\s*=\\s*)["']?(${fields.join("|")})["']?(?:\\s[^<>]*)?>`).exec(v);
   const advice = "Nothing was saved. Send the call again with each parameter on its own, closed by its own parameter tag (not by a tag with the parameter's name).";
   const moved: string[] = [];
   let from = "";
@@ -41,6 +48,7 @@ export function unswallow(tool: string, args: Record<string, unknown>): { note?:
     if (name !== field) args[name] = name === "content" ? endTag(rest, name) : endTag(rest, name).trim();
   }
   if (!moved.length) return {};
+  if (given(args.file) && given(args.content)) return { error: `this call is malformed (${moved.join(", ")} arrived inside ${from}) and gives both file and content. ${advice}` };
   if (tool === "artifact_create" && !given(args.kind)) return { error: `this call is malformed (${moved.join(", ")} arrived inside ${from}) and has no kind. ${advice}` };
   if (typeof args.base_version === "string" && /^\d{1,9}$/.test(args.base_version)) args.base_version = Number(args.base_version);
   return { note: ` Your call was malformed: ${moved.join(", ")} arrived inside ${from} and was put back. Close each parameter with its own parameter tag, not with a tag of its name.` };

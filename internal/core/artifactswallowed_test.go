@@ -114,6 +114,9 @@ func TestMCPArtifactSwallowedParameters(t *testing.T) {
 		"file in title, no prefix": {"kind": "html", "title": "Speakers</parameter>\n<parameter name=\"file\">" + file + "</file>"},
 		"content in title":         {"kind": "html", "title": title + `<atem:parameter name="content">` + canvas},
 		"content in title, closed": {"kind": "html", "title": title + `<atem:parameter name="content">` + canvas + "</content>\n"},
+		"content, the call's end":  {"kind": "html", "title": title + `<atem:parameter name="content">` + canvas + "</content>\n</atem:invoke>\n"},
+		"file, the call's end":     {"kind": "html", "title": title + `<atem:parameter name="file">` + file + "</atem:parameter>\n</atem:invoke>\n</atem:function_calls>"},
+		"file, more attributes":    {"kind": "html", "title": title + `<atem:parameter name="file" string="true">` + file},
 		"kind and file in title":   {"title": title + `<atem:parameter name="kind">html</kind>` + "\n" + `<atem:parameter name="file">` + file},
 		"file in kind":             {"title": "Speakers", "kind": "html</kind>\n" + `<atem:parameter name="file">` + file},
 		"title in file":            {"kind": "html", "file": file + "</file>\n" + `<atem:parameter name="title">Speakers`},
@@ -146,6 +149,8 @@ func TestMCPArtifactSwallowedParameters(t *testing.T) {
 		want string
 	}{
 		"content given too":    {map[string]any{"kind": "html", "content": canvas, "title": title + `<atem:parameter name="content">other`}, "content twice"},
+		"file, content given":  {map[string]any{"kind": "html", "content": canvas, "title": title + `<atem:parameter name="file">` + file}, "both file and content"},
+		"file and content":     {map[string]any{"kind": "html", "title": title + `<atem:parameter name="file">` + file + `</file><atem:parameter name="content">` + canvas}, "both file and content"},
 		"kind after content":   {map[string]any{"title": title + `<atem:parameter name="content">` + canvas + `</content><atem:parameter name="kind">html`}, "inside content"},
 		"no kind anywhere":     {map[string]any{"title": title + `<atem:parameter name="file">` + file}, "no kind"},
 		"outside the sandbox":  {map[string]any{"kind": "html", "title": title + `<atem:parameter name="file">/etc/passwd`}, "workspace"},
