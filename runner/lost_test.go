@@ -67,12 +67,18 @@ await run(async ({ p, ask }) => { ask(); p.emit("exit", null, "SIGKILL"); p.emit
 await run(async ({ err, ask, tick, said }) => { await err("a warning\n"); ask(); await tick(EXIT_WAIT_MS - 1); out.push(said()); await tick(1); });
 // it stays, but said why
 await run(async ({ err, ask, tick }) => { await err("a warning\n"); ask(); await err(LINE); await tick(EXIT_WAIT_MS); });
+// killed, with only an older line to show: how it exited tells
+await run(async ({ p, err, ask }) => { await err("a warning\n"); ask(); p.emit("exit", null, "SIGKILL"); p.emit("close"); });
+// a stack trace, in colour: the error, not its last frame
+await run(async ({ p, err, ask }) => { ask(); await err("\x1b[31mError: no space left\x1b[0m\r\n    at foo (a.js:1:1)\n    at bar (a.js:2:2)\n"); p.emit("exit", 1, null); p.emit("close"); });
 // two requests failed at once: both hear
 await run(async ({ p, w, err, ask }) => { ask(); const two = w.reason(); await err(LINE); p.emit("exit", 1, null); p.emit("close"); out.push(await two); });
 console.log(JSON.stringify([...out, String(EXIT_WAIT_MS)]));
 `)
-	line := "opencode acp: server exited unexpectedly (signal SIGKILL)"
-	want := []string{line, line, line, line, "opencode exited (SIGKILL)", "(waiting)", "opencode is still running", "opencode is still running, and wrote: " + line, line, line, "1000"}
+	const wrote = "; its last line: opencode acp: server exited unexpectedly (signal SIGKILL)"
+	const line, running = "opencode exited (1)" + wrote, "opencode is still running"
+	want := []string{line, line, line, line, "opencode exited (SIGKILL)", "(waiting)", running, running + wrote,
+		"opencode exited (SIGKILL); its last line: a warning", "opencode exited (1); its last line: Error: no space left", line, line, "1000"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -188,14 +194,15 @@ func TestRunnerSaysWhyOpenCodeEnded(t *testing.T) {
 		t.Skip("node is not installed")
 	}
 	const lost = "Internal error: OpenCode server is unavailable"
-	const why = lost + ": opencode acp: server exited unexpectedly (signal SIGKILL)"
+	const why = lost + ": opencode exited (1); its last line: opencode acp: server exited unexpectedly (signal SIGKILL)"
 	for _, tc := range []struct {
 		name, fake string
+		wait       string   // ms, in place of the runner's second: no case races the clock
 		want       []string // the events, an error's first line
 	}{
-		{"in the turn", "1 session/prompt", []string{"agent error: " + why, "error", "resumed", "end_turn"}},
-		{"as it resumes", "1 session/prompt,2 session/load", []string{"agent error: " + why, "error", "runner: " + why, "resumed", "end_turn"}},
-		{"it never exits", "1 session/prompt stays", []string{"agent error: " + lost + ": opencode is still running", "error"}},
+		{"in the turn", "1 session/prompt", "60000", []string{"agent error: " + why, "error", "resumed", "end_turn"}},
+		{"as it resumes", "1 session/prompt,2 session/load", "60000", []string{"agent error: " + why, "error", "runner: " + why, "resumed", "end_turn"}},
+		{"it never exits", "1 session/prompt stays", "1", []string{"agent error: " + lost + ": opencode is still running", "error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, err := os.MkdirTemp("", "sbl") // (short: a socket's path is limited)
@@ -253,13 +260,15 @@ import { syncBuiltinESMExports } from "node:module";
 const dir = process.env.HOME;
 const { spawn } = cp;
 const { readFileSync } = fs;
+const { setTimeout } = globalThis;
+globalThis.setTimeout = (f, ms, ...a) => setTimeout(f, ms === 1000 || ms === 200 ? Number(process.env.FAKE_WAIT) : ms, ...a); // (lost.ts's waits)
 cp.spawn = (c, a, o) => spawn(c, a, { ...o, cwd: dir });
 fs.readFileSync = (p, ...a) => (p === "/sb/cfg/mounts.json" ? JSON.stringify([{ src: "../.." + dir, path: dir }]) : readFileSync(p, ...a));
 syncBuiltinESMExports();
 await import("./main.ts");`)
 			cmd.Env = append(os.Environ(), "SB_GUEST=tl1", "SB_SOCK_DIR="+dir, "SB_RUNNER_FLUSH="+filepath.Join(dir, "flush.sock"),
 				"SB_RUNNER_TOOLS="+filepath.Join(dir, "tools.sock"), "SB_REPOS=[]", "HOME="+dir, "TMPDIR="+dir,
-				"PATH="+dir+":"+os.Getenv("PATH"), "FAKE="+tc.fake, "FAKE_N="+filepath.Join(dir, "n"))
+				"PATH="+dir+":"+os.Getenv("PATH"), "FAKE="+tc.fake, "FAKE_WAIT="+tc.wait, "FAKE_N="+filepath.Join(dir, "n"))
 			cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 			out := &strings.Builder{}
 			cmd.Stdout, cmd.Stderr = out, out

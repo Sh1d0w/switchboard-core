@@ -3,9 +3,12 @@
 import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { stripVTControlCharacters } from "node:util";
 
 export const EXIT_WAIT_MS = 1000;
 const DRAIN_MS = 200; // after the exit: a process it left may hold its stderr open for good
+
+const clean = (s: string) => stripVTControlCharacters(s).replace(/[^\P{Cc}\n\t]/gu, "").trim();
 
 function within(p: Promise<void>, ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -41,7 +44,7 @@ export class ExitWatch {
   }
 
   tail(n: number): string {
-    return this.err.slice(-n).trim();
+    return clean(this.err.slice(-n));
   }
 
   // settled: the process has exited and its stderr is read, or ms have passed.
@@ -50,16 +53,15 @@ export class ExitWatch {
     if (this.exit !== null) await within(this.closed, Math.min(DRAIN_MS, ms));
   }
 
-  // reason is the last line it wrote, or that it exited, or hasn't: OpenCode also gives its
-  // server up when that is alive but silent for too long. Of one still running, only a line
-  // written during the wait counts: an older one is about something else.
+  // reason is whether and how it exited, and the last line it wrote (not a stack trace's: those
+  // are indented). OpenCode also gives its server up when that is alive but silent for too long:
+  // of one still running, only a line written during the wait counts.
   async reason(ms = EXIT_WAIT_MS): Promise<string> {
     const before = this.seen;
     await this.settled(ms);
     const text = this.exit !== null ? this.err : this.seen > before ? this.err.slice(before - this.seen) : "";
-    const last = text.trim().split("\n").at(-1)!.trim().slice(0, 500);
-    if (this.exit === null) return "opencode is still running" + (last && `, and wrote: ${last}`);
-    return last || `opencode exited (${this.exit})`;
+    const last = clean(text).split("\n").findLast((l) => /^\S/.test(l))?.slice(0, 500);
+    return (this.exit !== null ? `opencode exited (${this.exit})` : "opencode is still running") + (last ? `; its last line: ${last}` : "");
   }
 }
 

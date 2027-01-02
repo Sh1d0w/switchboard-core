@@ -269,7 +269,7 @@ func (e *Engine) endedSilently(rt *threadRT, t *store.Thread, userTurn bool, fai
 	if failure != "" {
 		e.tellParent(t, fmt.Sprintf("[Switchboard] Your agent %s's turn failed before it reported to you: «%s».%s Its last words: %s. "+
 			"Send it a message to start it again and carry on (switchboard_send_message), or tell the user if it keeps failing.",
-			e.agentLabel(t.ID), stateLine(failure, 300), why, last))
+			e.agentLabel(t.ID), stateLine(failure, 600), why, last))
 		return
 	}
 	e.tellParent(t, fmt.Sprintf("[Switchboard] Your agent %s ended its turn without reporting to you or writing to you.%s Its last words: %s. "+
