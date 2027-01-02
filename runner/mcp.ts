@@ -341,7 +341,7 @@ async function handle(msg: any) {
         if (ok && (name === "skill" || name === "wait_for_messages")) await toolSync.sync();
         // two copies now: agents edited the file (a PLAN.md) and the artifact the user reads went stale
         if (ok && fromFile) text += ` The user sees the artifact, not ${fromFile}: a later change reaches them only through artifact_update on this artifact.`;
-        text += swallowed.note ?? "";
+        if (ok) text += swallowed.note ?? "";
         return reply(id, { content: [{ type: "text", text }], isError: !ok });
       }
       default:

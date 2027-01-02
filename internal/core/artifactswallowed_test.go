@@ -14,9 +14,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// A sub-agent saves a built canvas by file and by content, through the runner's own MCP server:
-// with the call as it should be, and with the parameters after the title run into it (a model
-// that closes title with </title>: 2027-01-01, every save failed with "no content").
+// A sub-agent saves a built canvas by file and by content through the runner's MCP server, also with them run into another parameter.
 func TestMCPArtifactSwallowedParameters(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
@@ -169,6 +167,11 @@ func TestMCPArtifactSwallowedParameters(t *testing.T) {
 	about := "Close it: </title>\n<atem:parameter name=\"file\">/work/x"
 	if text, isErr := call("artifact_create", map[string]any{"title": "Tool calls", "kind": "markdown", "content": about}); isErr || saved(text).Content != about {
 		t.Errorf("content about markup: %s", text)
+	}
+	for _, doc := range []string{"<feed><content>a</content>", "Write <invoke name=\"x\">\n</invoke>"} {
+		if text, isErr := call("artifact_create", map[string]any{"kind": "markdown", "title": title + `<atem:parameter name="content">` + doc}); isErr || saved(text).Content != doc {
+			t.Errorf("a document that ends in a tag of its own: %s", text)
+		}
 	}
 	mention := `How <parameter name="file"> works`
 	if text, isErr := call("artifact_create", map[string]any{"title": mention, "kind": "markdown", "content": "x"}); isErr || saved(text).Title != mention {
