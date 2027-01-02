@@ -86,6 +86,12 @@ var kinds = map[string]providerKind{
 		routes: regexp.MustCompile(`^POST /responses$`),
 		auth:   planHeaders, wire: KindOpenAI,
 	},
+	// The Grok plan: OpenCode's steps, answered by the Grok Build SDK in the container, whose own
+	// calls go through the gateway's relay (grokplan.go). Nothing is sent to baseURL.
+	KindGrokPlan: {
+		npm: "@ai-sdk/openai-compatible", baseURL: "https://api.cursor.com/v1", prefix: "/v1",
+		routes: regexp.MustCompile(`^POST /chat/completions$`), wire: KindCompatible,
+	},
 	// OpenRouter: an OpenAI-style API in front of many vendors' models. OpenCode's own
 	// OpenRouter package (bundled) passes reasoning settings the way OpenRouter reads them
 	// (reasoning: {effort}), sends reasoning back with tool results, and asks for usage.
@@ -167,6 +173,9 @@ func NormalizeProvider(kind, baseURL, key string) (string, string, error) {
 	if kind == KindChatGPTPlan {
 		return "", "", errors.New("a ChatGPT plan is connected by signing in, from Settings → Models in the desktop or Android app")
 	}
+	if kind == KindGrokPlan {
+		return "", "", errors.New("a Grok plan is connected with its own form (POST /api/v1/grok-plan/connect), from Settings → Models in the desktop or Android app")
+	}
 	if baseURL == "" {
 		baseURL = k.baseURL
 	}
@@ -215,10 +224,13 @@ func AtVendor(pv *store.Provider) error {
 
 // ---------- Switchboard's own calls ----------
 
-// listModels lists the provider's models: a ChatGPT plan's with its sign-in.
+// listModels lists the provider's models: a plan's with its sign-in.
 func (e *Engine) listModels(ctx context.Context, pv *store.Provider) ([]string, map[string]store.Caps, error) {
 	if pv.Kind == KindChatGPTPlan {
 		return e.planModels(ctx, pv.ID)
+	}
+	if pv.Kind == KindGrokPlan {
+		return grokModels(ctx, pv.APIKey)
 	}
 	return listModels(ctx, pv)
 }
@@ -394,7 +406,7 @@ func completeWith(ctx context.Context, pv *store.Provider, model, effort, system
 		return short
 	}
 	switch pv.Kind {
-	case KindClaudeSub, KindChatGPTPlan:
+	case KindClaudeSub, KindChatGPTPlan, KindGrokPlan:
 		return "", tokenUsage{}, ownCallsRefused(pv.Kind)
 	case KindAnthropic:
 		c := llm.AnthropicClient(providerOf(pv), clientFor(ctx))

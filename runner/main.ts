@@ -7,7 +7,7 @@ import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import readline from "node:readline";
-import { ctl, GUEST, saveFiles, sleep, SOCK_DIR, type PromptFile } from "./ctl.ts";
+import { ctl, CTL_PREFIX, GUEST, saveFiles, sleep, SOCK_DIR, type PromptFile } from "./ctl.ts";
 import { agentPath, cleanStale, guestCommand } from "./guests.ts";
 import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDirs, tellBranch, type RepoFailure } from "./git.ts";
 import { checkConfigMounts } from "./mounts.ts";
@@ -24,6 +24,7 @@ import { relayCDP } from "./cdprelay.ts";
 import { relayWeb } from "./webrelay.ts";
 import { listenTCP, portsSock, servePorts } from "./listeners.ts";
 import { ensureScratch } from "./scratch.ts";
+import { grokBridge, grokIdle } from "./grokproc.ts";
 
 // (first: this runner's sockets, the work tree's temp dirs and the MCP env below resolve TMPDIR
 // as they're built, and the start hook and the agent write under it)
@@ -93,6 +94,7 @@ class Acp {
       e.name = "ConfigRefused";
       throw e;
     }
+    grokBridge(process.env.OPENCODE_CONFIG_DIR || "/sb/cfg", `http://127.0.0.1:4000${CTL_PREFIX}`);
     // its working directory is the project's (OpenCode 2.x has no --cwd)
     // (PATH: the runner's git first, guests.ts; its git runs Switchboard's hooks, git.ts)
     this.proc = spawn("opencode", ["acp"], { stdio: ["pipe", "pipe", "pipe"], cwd: "/work", env: commitHookEnv({ ...process.env, PATH: agentPath() }) });
@@ -237,6 +239,7 @@ async function sendPrompt(params: any): Promise<any> {
     return await acp.request("session/prompt", params);
   } finally {
     prompting--;
+    grokIdle();
     promptEnded = Date.now();
   }
 }

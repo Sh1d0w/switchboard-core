@@ -14,10 +14,16 @@ const ChatGPTPlanKind = "chatgpt-plan"
 // once the user disconnected and signed in again.
 const ChatGPTPlanID = "pv_c4a7000001"
 
-// ChatGPTPlan is what the apps show of the connected plan.
-type ChatGPTPlan struct {
+// GrokPlanKind and GrokPlanID are the same for the user's Grok plan (core/grokplan.go).
+const (
+	GrokPlanKind = "grok-plan"
+	GrokPlanID   = "pv_960c000001"
+)
+
+// PlanStatus is what the apps show of a connected plan.
+type PlanStatus struct {
 	Account     string `json:"account"`
-	State       string `json:"state"` // ok, limit (OpenAI refused the last request for one) or reconnect
+	State       string `json:"state"` // ok, limit (the vendor refused the last request for one) or reconnect
 	Detail      string `json:"state_detail"`
 	LastLimitAt int64  `json:"last_limit_at"` // ms; 0: none since it was connected
 	Consent     bool   `json:"consent"`       // chats may use it
@@ -76,8 +82,9 @@ func (s *Store) SetPlanTokens(id string, t PlanTokens, signIn bool) error {
 	return s.updateProvider(q, args...)
 }
 
-// dropPlanTokens takes the ChatGPT sign-in out of a copy of the database (a backup's): OpenAI
-// wants its tokens kept on the user's own server, and a restored refresh token could still work.
+// dropPlanTokens takes the ChatGPT sign-in and the Grok plan's key out of a copy of the database
+// (a backup's): OpenAI wants its tokens kept on the user's own server, and a restored refresh
+// token or key could still spend the plan.
 func dropPlanTokens(path string) error {
 	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=secure_delete(on)")
 	if err != nil {
@@ -85,7 +92,7 @@ func dropPlanTokens(path string) error {
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(1)
-	r, err := db.Exec(`UPDATE providers SET api_key='', credential='' WHERE kind=? AND (api_key!='' OR credential!='')`, ChatGPTPlanKind)
+	r, err := db.Exec(`UPDATE providers SET api_key='', credential='' WHERE kind IN (?,?) AND (api_key!='' OR credential!='')`, ChatGPTPlanKind, GrokPlanKind)
 	if err != nil {
 		return err
 	}

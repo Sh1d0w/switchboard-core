@@ -170,7 +170,7 @@ func (e *Engine) fallBack(t *store.Thread) {
 // consult agent: it is the model it was asked of (setModel refuses it), so it gets the
 // rate_limited notice and its provider's retries, as a chat with no fallback does.
 func (e *Engine) canFallBack(t *store.Thread) bool {
-	if isConsult(t) || modelKind(e.st, t.ModelID) == KindChatGPTPlan { // (never off the plan without the user)
+	if isConsult(t) || isPlan(modelKind(e.st, t.ModelID)) { // (never off the plan without the user)
 		return false
 	}
 	p, err := e.st.Project(t.ProjectID)

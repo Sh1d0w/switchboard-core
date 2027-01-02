@@ -67,7 +67,7 @@ own branch, and keeps that branch up to date, without asking. Any other push or 
 a grant on your own message (the **Allow** chips) or your approval of the exact commit. See
 [Grants and approvals](concepts/grants-and-approvals.md).
 
-### Can I use my Claude or ChatGPT subscription?
+### Can I use my Claude, ChatGPT or Grok subscription?
 
 A Claude Pro or Max plan, yes: agents run it through the official Claude Code, and the token
 stays on the server, out of the agents' containers. See
@@ -79,6 +79,10 @@ The risk to your account is yours.
 A ChatGPT plan, yes: you sign in with ChatGPT, through OpenAI's own programme for open-source
 apps. It hasn't been checked with a real account yet. See
 [Use your ChatGPT plan](how-to/chatgpt-plan.md).
+
+A Grok plan, yes: with your personal API key, through xAI's Grok Build SDK. Read its warning about
+xAI's terms first; it hasn't been checked with a real account yet either. See
+[Use your Grok plan](how-to/grok-plan.md).
 
 ### Which models work?
 

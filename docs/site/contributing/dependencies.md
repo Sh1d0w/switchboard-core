@@ -74,8 +74,8 @@ together, with no terminal I/O (`GODEBUG=inittrace=1 swbctl version`).
 The chat image (`images/base/Dockerfile`) is Debian's: what agents need is installed from Debian
 with apt, and every layer says what it's for and what it weighs. Debian's packages are reviewed,
 signed and updated by Debian's security team, and the image pins its starting point by digest.
-Nothing comes from a language's package registry (pip, npm) while the image builds, with one
-exception, below: python-pptx.
+Nothing comes from a language's package registry (pip, npm) while the image builds, with two
+exceptions, below: python-pptx and the Grok Build SDK.
 
 | Layer | Packages | Why | Size |
 |---|---|---|---|
@@ -85,12 +85,19 @@ exception, below: python-pptx.
 | fonts | Inter, Montserrat, Lato, Open Sans, Manrope, Sora, Bebas Neue, League Spartan, Comfortaa, JetBrains Mono, Courier Prime, Noto Color Emoji | what agents design and render | about 85 MB |
 | documents | `libreoffice-writer-nogui`, `libreoffice-impress-nogui`, `poppler-utils`, `qpdf`, `python3-docx`, `python3-pypdf`, `python3-lxml`, `python3-pil`, `python3-xlsxwriter`, `python3-typing-extensions`, `fonts-crosextra-carlito`, `fonts-crosextra-caladea` | PDF, Word and PowerPoint files ([HELP-029](../reference/features.md#help-029--pdf-word-and-powerpoint-files)): LibreOffice lays out and converts Office files, poppler reads and draws PDFs, qpdf merges and splits them, python-docx and pypdf script edits, Pillow, XlsxWriter and typing_extensions are what python-pptx imports, Carlito and Caladea have Calibri's and Cambria's metrics | 396 MB unpacked (measured) |
 | python-pptx | `python-pptx` 1.0.2, from PyPI | scripted changes to a deck beyond `sbdoc`'s (pictures, tables, charts and their data, text boxes, notes) | 3 MB unpacked (measured) |
+| Grok Build SDK | `@cursor/sdk` 1.7.0, `@statsig/js-client` and `@statsig/client-core` 3.31.0, `zod` 4.6.7, from npm, in `/usr/lib/switchboard/grok` | chats on the user's [Grok plan](../how-to/grok-plan.md) | 19 MB unpacked (measured) |
 
 The document layers were approved by the user with the feature (2026-12-09). Smaller choices
 made there: Writer and Impress only (no Calc, Base, Java or UI: `-nogui`), no pandoc (190 MB on
 its own), no Tesseract.
 
-**python-pptx is the one package from outside Debian** (MIT; Debian doesn't package it), approved
+**The Grok Build SDK is xAI's, under its terms of service, not a free licence.** The user chose
+it for the Grok plan (2027-01-02). Each server downloads it from npm when it builds the image, so
+Switchboard passes no copy on. Only its ES modules and the three packages they load are kept
+(none of its CPU-specific ones), unpacked without npm or install scripts, each archive at least
+7 days old and checked against the SHA-256 in the Dockerfile.
+
+**python-pptx is the one Python package from outside Debian** (MIT; Debian doesn't package it), approved
 by the user (2026-12-09). How it's kept as safe as a Debian package:
 
 - **One exact release, at least 7 days old** (1.0.2, of 2024-08-07), as for npm packages and Actions here.

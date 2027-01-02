@@ -37,17 +37,18 @@ type UsageReport struct {
 	// Previous is the same stretch just before, up to the same time of its last day
 	Previous UsagePrevious `json:"previous"`
 	Plans    []Plan        `json:"plans"` // Claude subscriptions
-	// ChatGPTPlan: apart from Plans, whose windows it has none of (nil: not connected)
-	ChatGPTPlan *ChatGPTPlanUsage `json:"chatgpt_plan,omitempty"`
+	// ChatGPTPlan, GrokPlan: apart from Plans, whose windows they have none of (nil: not connected)
+	ChatGPTPlan *PlanUsage `json:"chatgpt_plan,omitempty"`
+	GrokPlan    *PlanUsage `json:"grok_plan,omitempty"`
 }
 
-// ChatGPTPlanUsage is all that is known of a ChatGPT plan's use: OpenAI reports no share used,
-// window or reset time to an app, only that a limit was reached. Requests and Tokens are what
+// PlanUsage is all that is known of a ChatGPT or Grok plan's use: the vendor reports no share
+// used, window or reset time to an app, only that a limit was reached. Requests and Tokens are what
 // this server counted over the report's period.
-type ChatGPTPlanUsage struct {
+type PlanUsage struct {
 	ProviderID string `json:"provider_id"`
 	Name       string `json:"name"`
-	store.ChatGPTPlan
+	store.PlanStatus
 	Requests int64 `json:"requests"`
 	Tokens   int64 `json:"tokens"`
 }
@@ -111,15 +112,19 @@ func (e *Engine) usageReport(q UsageQuery, now time.Time) (*UsageReport, error) 
 	if err != nil {
 		return nil, err
 	}
-	if pv, err := e.planProvider(); err == nil && (len(q.Providers) == 0 || slices.Contains(q.Providers, pv.ID)) {
-		r.ChatGPTPlan = &ChatGPTPlanUsage{ProviderID: pv.ID, Name: pv.Name, ChatGPTPlan: *pv.ChatGPTPlan}
-	} else if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, err
+	for kind, to := range map[string]**PlanUsage{KindChatGPTPlan: &r.ChatGPTPlan, KindGrokPlan: &r.GrokPlan} {
+		if pv, err := e.planProviderOf(kind); err == nil && (len(q.Providers) == 0 || slices.Contains(q.Providers, pv.ID)) {
+			*to = &PlanUsage{ProviderID: pv.ID, Name: pv.Name, PlanStatus: **planStatusOf(pv)}
+		} else if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
 	}
 	for _, u := range rows {
-		if c := r.ChatGPTPlan; c != nil && u.ProviderID == c.ProviderID {
-			c.Requests += u.Requests
-			c.Tokens += u.Tokens
+		for _, c := range []*PlanUsage{r.ChatGPTPlan, r.GrokPlan} {
+			if c != nil && u.ProviderID == c.ProviderID {
+				c.Requests += u.Requests
+				c.Tokens += u.Tokens
+			}
 		}
 		if wanted(u.Usage) {
 			r.Rows = append(r.Rows, u)

@@ -247,6 +247,8 @@ var goldenRouteScopes = map[string]string{
 	"POST /api/v1/chatgpt-plan/auth":                                "owner",
 	"POST /api/v1/chatgpt-plan/connect":                             "owner+confirm",
 	"PUT /api/v1/chatgpt-plan/consent":                              "owner",
+	"POST /api/v1/grok-plan/connect":                                "owner+confirm",
+	"PUT /api/v1/grok-plan/consent":                                 "owner",
 	"POST /api/v1/openrouter/auth":                                  "owner",
 	"POST /api/v1/openrouter/connect":                               "owner+confirm",
 	"POST /api/v1/operator/conversations":                           "owner",

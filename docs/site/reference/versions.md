@@ -54,6 +54,7 @@ Today: `api` 6, `api_min` 1, `protocol` 9, `setup_schema` 1.
 | 4 | 1.20.0 | The agent model's effort: `default_agent_effort` on projects, `POST /projects` and `PATCH /projects/{id}`, a level the project's `default_agent_model` takes (a client shows it from this level on; an older server ignores the field). A `PATCH` of `default_agent_model` alone keeps the effort when the new model takes it, else clears it, so older apps need no change |
 | 5 | 1.23.0 | A plan page's [answer buttons](../concepts/artifacts.md#plans): the page writes `sb-plan {"t":"answer","q":0,"a":1}` to the console and the app sends it with `POST /artifacts/{id}/answer`. The page has buttons only for a client that declares 5 or more; an older app shows the answers as text |
 | 6 | 1.26.0 | The user's [ChatGPT plan](../how-to/chatgpt-plan.md): the provider kind `chatgpt-plan` with its `chatgpt_plan` object, `POST /chatgpt-plan/auth` and `/connect`, `DELETE /chatgpt-plan/auth/{state}`, `PUT /chatgpt-plan/consent`, the error kinds `plan_limit`, `plan_reconnect`, `plan_consent` and `plan_refused`, and `chatgpt_plan` in the usage report. An app from before this level can't connect a plan and shows its errors as plain ones |
+| 7 | 1.32.0 | The user's [Grok plan](../how-to/grok-plan.md): the provider kind `grok-plan` with its `grok_plan` object, `POST /grok-plan/connect`, `PUT /grok-plan/consent`, and `grok_plan` in the usage report; a plan's error events name it in `plan_kind`. An app from before this level can't connect one |
 
 Version 1.0.0 adds `api_min` and the two headers below. They are additive, so they raise nothing.
 
@@ -146,12 +147,12 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
 ## compat.json
 
 ```json
-{"api": 6, "api_min": 1, "protocol": 9, "setup_schema": 1,
- "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}, {"api": 3, "since": "1.19.0", "what": "…"}, {"api": 4, "since": "1.20.0", "what": "…"}, {"api": 5, "since": "1.23.0", "what": "…"}, {"api": 6, "since": "1.26.0", "what": "…"}],
+{"api": 7, "api_min": 1, "protocol": 9, "setup_schema": 1,
+ "levels": [{"api": 1, "since": "0.1.0", "what": "…"}, {"api": 2, "since": "0.1.0.r976", "what": "…"}, {"api": 3, "since": "1.19.0", "what": "…"}, {"api": 4, "since": "1.20.0", "what": "…"}, {"api": 5, "since": "1.23.0", "what": "…"}, {"api": 6, "since": "1.26.0", "what": "…"}, {"api": 7, "since": "1.32.0", "what": "…"}],
  "clients": {"desktop": {"released_api": 5, "range_since": "1.0.0"},
              "android": {"released_api": 5, "range_since": "1.0.0"}},
  "keys": {"health": ["api", "api_min", "mode", "ok", "time", "version"],
-          "whoami": ["api", "api_min", "arch", "archived", "chat_usage", "chatgpt_plan", "export_training", "feed", "log", "network", "operator", "operator_files", "operator_global", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version", "work", "work_all"]}}
+          "whoami": ["api", "api_min", "arch", "archived", "chat_usage", "chatgpt_plan", "export_training", "feed", "grok_plan", "log", "network", "operator", "operator_files", "operator_global", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version", "work", "work_all"]}}
 ```
 
 | Field | Means |

@@ -596,6 +596,9 @@ func CheckProviderKey(ctx context.Context, pv *store.Provider, key string) error
 	if pv.Kind == KindChatGPTPlan {
 		return errors.New("a ChatGPT plan has no key to replace: reconnect it by signing in again")
 	}
+	if pv.Kind == KindGrokPlan {
+		return errors.New("a Grok plan's key is replaced by connecting it again, in Settings → Models")
+	}
 	if err := AtVendor(pv); err != nil {
 		return err
 	}

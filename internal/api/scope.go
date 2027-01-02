@@ -36,6 +36,7 @@ func classifyRoute(pattern string) string {
 		"DELETE /api/v1/mcp/servers/{id}",
 		"PATCH /api/v1/mcp/servers/{id}",
 		"POST /api/v1/chatgpt-plan/connect",
+		"POST /api/v1/grok-plan/connect",
 		"POST /api/v1/openrouter/connect",
 		"DELETE /api/v1/projects/{id}",
 		"DELETE /api/v1/projects/{id}/registry-logins/{host}",
@@ -123,7 +124,7 @@ func ownerRoute(pattern string) bool {
 		}
 	case "PUT":
 		switch p {
-		case "/api/v1/artifacts/{id}", "/api/v1/backup/schedule", "/api/v1/chatgpt-plan/consent",
+		case "/api/v1/artifacts/{id}", "/api/v1/backup/schedule", "/api/v1/chatgpt-plan/consent", "/api/v1/grok-plan/consent",
 			"/api/v1/machines/{id}/resources/android-limit", "/api/v1/machines/{id}/resources/browser-limit",
 			"/api/v1/memory-search", "/api/v1/operator/settings",
 			"/api/v1/projects/{id}/mcp/{server}", "/api/v1/projects/{id}/memory-tidy",

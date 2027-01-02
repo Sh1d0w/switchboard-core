@@ -78,7 +78,7 @@ func (s *Store) PutBackupConfig(c *BackupConfig) error {
 }
 
 // SnapshotTo writes a consistent copy of the database to path (which must not exist),
-// while the server runs on. The ChatGPT plan's tokens aren't in it (dropPlanTokens).
+// while the server runs on. The ChatGPT plan's tokens and the Grok plan's key aren't in it (dropPlanTokens).
 func (s *Store) SnapshotTo(path string) error {
 	if _, err := os.Stat(path); err == nil {
 		return errors.New("snapshot: the file exists")

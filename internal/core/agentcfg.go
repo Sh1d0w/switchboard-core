@@ -244,6 +244,9 @@ func (e *Engine) agentFiles(p *store.Project, t *store.Thread) (map[string]strin
 		"options": sdkOptions(pv, "http://127.0.0.1:4000"+consultBase(t)+k.prefix),
 		"models":  ocModels,
 	}
+	if pv.Kind == KindGrokPlan { // (the runner starts the SDK beside OpenCode when it reads this: runner/grokproc.ts)
+		provider["name"] = "Grok plan"
+	}
 	if k.agent != "" { // one of OpenCode's own (the subscription: Claude Code, claudesub.go), still through the gateway
 		providerID, provider = agentProvider(k, "http://127.0.0.1:4000"+consultBase(t), ocModels)
 	}

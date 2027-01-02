@@ -262,21 +262,45 @@ func NewWithNetwork(e *core.Engine, n *Network, up Updates) http.Handler {
 		writeJSON(w, 201, resp)
 		return nil
 	})
-	h("PUT /api/v1/chatgpt-plan/consent", func(w http.ResponseWriter, r *http.Request) error {
+	// The Grok plan: the user's own API key, pasted once.
+	h("POST /api/v1/grok-plan/connect", func(w http.ResponseWriter, r *http.Request) error {
 		var req struct {
-			Use         *bool `json:"use"`
-			Automations *bool `json:"automations"`
+			APIKey string `json:"api_key"`
 		}
 		if err := decode(r, &req); err != nil {
 			return err
 		}
-		p, err := a.e.SetPlanConsent(req.Use, req.Automations)
+		p, err := a.e.ConnectGrokPlan(r.Context(), req.APIKey)
 		if err != nil {
 			return err
 		}
-		writeJSON(w, 200, p)
+		models, err := a.e.RefreshModels(r.Context(), p.ID)
+		resp := map[string]any{"provider": p, "models": nonNil(models)}
+		if err != nil {
+			resp["warning"] = "connected, but could not list models: " + err.Error()
+		}
+		writeJSON(w, 201, resp)
 		return nil
 	})
+	consent := func(kind string) func(http.ResponseWriter, *http.Request) error {
+		return func(w http.ResponseWriter, r *http.Request) error {
+			var req struct {
+				Use         *bool `json:"use"`
+				Automations *bool `json:"automations"`
+			}
+			if err := decode(r, &req); err != nil {
+				return err
+			}
+			p, err := a.e.SetPlanConsent(kind, req.Use, req.Automations)
+			if err != nil {
+				return err
+			}
+			writeJSON(w, 200, p)
+			return nil
+		}
+	}
+	h("PUT /api/v1/chatgpt-plan/consent", consent(core.KindChatGPTPlan))
+	h("PUT /api/v1/grok-plan/consent", consent(core.KindGrokPlan))
 	// What a model name ("opus 5.5") resolves to, by the rules spawn_agent uses.
 	h("GET /api/v1/models/resolve", func(w http.ResponseWriter, r *http.Request) error {
 		m, err := a.e.ResolveModel(r.URL.Query().Get("q"), r.URL.Query().Get("prefer"))

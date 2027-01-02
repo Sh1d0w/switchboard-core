@@ -350,6 +350,7 @@ ALTER TABLE op_proposals ADD COLUMN chat TEXT NOT NULL DEFAULT ''`, ""},
 	// the ChatGPT plan's sign-in, but for its access token, the provider's key (chatgptplan.go)
 	{`ALTER TABLE providers ADD COLUMN credential TEXT NOT NULL DEFAULT ''`, ""},
 	{`CREATE UNIQUE INDEX providers_one_chatgpt_plan ON providers(kind) WHERE kind='chatgpt-plan'`, ""},
+	{`CREATE UNIQUE INDEX providers_one_grok_plan ON providers(kind) WHERE kind='grok-plan'`, ""},
 }
 
 type Store struct {
@@ -637,8 +638,9 @@ type Provider struct {
 	KeySet int64 `json:"key_set"`
 	// Expires: when the key runs out (ms), for a kind whose keys do (keyLife); absent otherwise
 	Expires int64 `json:"expires,omitempty"`
-	// ChatGPTPlan: the account and state of a ChatGPT plan (the engine fills it; nil otherwise)
-	ChatGPTPlan *ChatGPTPlan `json:"chatgpt_plan,omitempty"`
+	// ChatGPTPlan, GrokPlan: the account and state of that plan (the engine fills it; nil otherwise)
+	ChatGPTPlan *PlanStatus `json:"chatgpt_plan,omitempty"`
+	GrokPlan    *PlanStatus `json:"grok_plan,omitempty"`
 }
 
 // keyLife is how long a kind's keys last (ms): a Claude subscription's `claude setup-token`
@@ -702,6 +704,15 @@ type Caps struct {
 	// default, "" when it doesn't say. A listing that knows sets Efforts non-nil, even empty.
 	Efforts       []string `json:"efforts,omitempty"`
 	DefaultEffort string   `json:"default_effort"`
+	// Params are the vendor's own settings a Grok plan sends with the model, and EffortParam the
+	// one that takes the effort (set together with Efforts).
+	Params      []ModelParam `json:"params,omitempty"`
+	EffortParam string       `json:"effort_param,omitempty"`
+}
+
+type ModelParam struct {
+	ID    string `json:"id"`
+	Value string `json:"value"`
 }
 
 // HasEffort: the model takes that effort level.
@@ -758,8 +769,11 @@ func (s *Store) CreateProvider(name, kind, baseURL, key string) (*Provider, erro
 		return nil, &ErrNameTaken{name}
 	}
 	p := &Provider{ID: NewID("pv_"), Name: name, Kind: kind, BaseURL: strings.TrimRight(baseURL, "/"), APIKey: key, Created: now()}
-	if kind == ChatGPTPlanKind {
+	switch kind {
+	case ChatGPTPlanKind:
 		p.ID = ChatGPTPlanID
+	case GrokPlanKind:
+		p.ID = GrokPlanID
 	}
 	p.KeySet = p.Created
 	_, err := s.db.Exec(`INSERT INTO providers(id,name,kind,base_url,api_key,created,key_set) VALUES(?,?,?,?,?,?,?)`, p.ID, p.Name, p.Kind, p.BaseURL, s.seal("providers.api_key", p.APIKey), p.Created, p.KeySet)
@@ -931,6 +945,7 @@ func (s *Store) syncModels(providerID string, names []string, initial map[string
 		}
 		if in.Efforts != nil { // (the vendor said: even none)
 			c.Efforts, c.DefaultEffort = in.Efforts, in.DefaultEffort
+			c.Params, c.EffortParam = in.Params, in.EffortParam
 		}
 		if in.Priced { // the vendor's catalog prices follow the vendor
 			c.PriceIn, c.PriceOut, c.PriceCached, c.Priced = in.PriceIn, in.PriceOut, in.PriceCached, true

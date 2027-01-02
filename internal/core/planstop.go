@@ -13,17 +13,18 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
 
-// When OpenAI refuses a chat's request for the plan's sake (a limit, an account that may not,
+// When a plan's vendor refuses a chat's request for the plan's sake (a limit, an account that may not,
 // a sign-in that ended), the chat stops: one error row says why (planStop), nothing is sent
-// again in that turn, and no other model takes over. OpenAI gives no time a limit ends at, so
+// again in that turn, and no other model takes over. Neither vendor gives a time a limit ends at, so
 // nothing wakes the chat either: the user's next message tries again.
 
 // planStop is why a chat stopped, and its error event (kind: what the apps show it as).
 type planStop struct {
 	Message  string `json:"message"`
 	Kind     string `json:"kind"`
-	Code     string `json:"code,omitempty"`      // OpenAI's own
+	Code     string `json:"code,omitempty"`      // the vendor's own
 	UsageURL string `json:"usage_url,omitempty"` // a limit's
+	Plan     string `json:"plan_kind"`           // whose: the provider kind
 }
 
 const (
@@ -118,20 +119,21 @@ func planStopOf(status int, e planError) *planStop {
 // planStopped records why a chat stops, for the end of its turn (takePlanStop) and for any
 // request the turn still makes, and what it says of the plan itself.
 func (e *Engine) planStopped(threadID string, s *planStop) {
+	s.Plan = cmp.Or(s.Plan, KindChatGPTPlan)
 	e.planStops.Store(threadID, s)
 	switch s.Kind {
 	case planStopLimit:
 		at := e.now().UnixMilli()
-		_ = e.updatePlanState(func(p *planState) {
+		_ = e.updatePlanStateOf(s.Plan, func(p *planState) {
 			if p.State != planReconnect {
 				p.State, p.Detail = planLimit, ""
 			}
 			p.LastLimitAt = at
 		})
 	case planStopReconnect:
-		_ = e.updatePlanState(func(p *planState) {
+		_ = e.updatePlanStateOf(s.Plan, func(p *planState) {
 			if p.State != planReconnect {
-				p.State, p.Detail = planReconnect, planSignInLost
+				p.State, p.Detail = planReconnect, planKinds[s.Plan].lost
 			}
 		})
 	}
@@ -151,12 +153,12 @@ func (e *Engine) takePlanStop(threadID string) *planStop {
 	return nil
 }
 
-// planAnswered: OpenAI finished an answer on the plan, so no limit holds and the sign-in works.
-func (e *Engine) planAnswered() {
-	if e.planState().State == planOK {
+// planAnswered: the vendor finished an answer on the plan, so no limit holds and the sign-in works.
+func (e *Engine) planAnswered(kind string) {
+	if e.planStateOf(kind).State == planOK {
 		return
 	}
-	_ = e.updatePlanState(func(s *planState) {
+	_ = e.updatePlanStateOf(kind, func(s *planState) {
 		if s.RefusedAt == 0 { // (a renewal refused: the last access token still works, for up to an hour)
 			s.State, s.Detail = planOK, ""
 		}
@@ -167,7 +169,7 @@ func (e *Engine) planAnswered() {
 func (e *Engine) planEvent(threadID string, ev map[string]any) {
 	switch ev["type"] {
 	case "response.completed":
-		e.planAnswered()
+		e.planAnswered(KindChatGPTPlan)
 	case "response.failed", "error":
 		in, ok := ev["response"].(map[string]any)
 		if !ok {
@@ -179,14 +181,14 @@ func (e *Engine) planEvent(threadID string, ev map[string]any) {
 	}
 }
 
-// planGate is why this chat may not use the plan at all (nil: it may).
-func (e *Engine) planGate(t *store.Thread) *planStop {
-	s := e.planState()
+// planGate is why this chat may not use a plan at all (nil: it may).
+func (e *Engine) planGate(t *store.Thread, kind string) *planStop {
+	s := e.planStateOf(kind)
 	switch {
 	case s.ConsentAt == 0:
-		return &planStop{Kind: planStopConsent, Message: "Confirm that Switchboard may use your ChatGPT plan in Settings → Models, then send a message to carry on."}
+		return &planStop{Kind: planStopConsent, Plan: kind, Message: "Confirm that Switchboard may use your " + planKinds[kind].name + " in Settings → Models, then send a message to carry on."}
 	case s.AutomationsAt == 0 && e.automated(t):
-		return &planStop{Kind: planStopConsent, Message: "This chat was started by an automation, and " + planNoAutomations + "."}
+		return &planStop{Kind: planStopConsent, Plan: kind, Message: "This chat was started by an automation, and " + errPlanNoAutomations(kind).Error() + "."}
 	}
 	return nil
 }
