@@ -42,20 +42,25 @@ func (a *Agent) sendNetLog(ctx context.Context) {
 			a.netUnsent[id] = core.NetBatches(a.netlog.Take(id), randomID)
 		}
 	}
-	for id, bs := range a.netUnsent {
-		for len(bs) > 0 {
-			if !a.sendNetBatch(ctx, id, bs[0]) {
-				return // (the control plane doesn't answer: all of them next time)
+	for id := range a.netUnsent {
+		for len(a.netUnsent[id]) > 0 {
+			done, answered := a.sendNetBatch(ctx, id, a.netUnsent[id][0])
+			if !answered {
+				return // (all of them next time)
 			}
-			bs = bs[1:]
-			a.netUnsent[id] = bs
+			if !done {
+				break
+			}
+			a.netUnsent[id] = a.netUnsent[id][1:]
 		}
-		delete(a.netUnsent, id)
+		if len(a.netUnsent[id]) == 0 {
+			delete(a.netUnsent, id)
+		}
 	}
 }
 
-// sendNetBatch tells whether the control plane answered, whatever it said.
-func (a *Agent) sendNetBatch(ctx context.Context, id string, b *core.NetBatch) bool {
+// sendNetBatch tells whether the batch is done with, and whether the control plane answered.
+func (a *Agent) sendNetBatch(ctx context.Context, id string, b *core.NetBatch) (done, answered bool) {
 	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	b.SentAt = time.Now().UnixMilli()
@@ -66,7 +71,7 @@ func (a *Agent) sendNetBatch(ctx context.Context, id string, b *core.NetBatch) b
 		// (an older control plane, or a chat that's gone or moved)
 		log.Printf("chat %s: its net log wasn't taken: %v", id, err)
 	default:
-		return false
+		return false, status != 0
 	}
-	return true
+	return true, true
 }

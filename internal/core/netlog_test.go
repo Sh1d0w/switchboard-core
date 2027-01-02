@@ -244,7 +244,7 @@ func TestNetBatchesFit(t *testing.T) {
 	ids := map[string]bool{}
 	for _, b := range NetBatches(r.Take("t"), func() string { return store.NewID("b") }) {
 		body, err := json.Marshal(b)
-		if err != nil || len(body) > maxNetBody/2 {
+		if err != nil || len(body) > 1_000_000 {
 			t.Fatalf("%v: %d bytes", err, len(body))
 		}
 		ids[b.ID] = true

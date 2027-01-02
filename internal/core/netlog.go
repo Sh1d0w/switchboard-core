@@ -424,10 +424,10 @@ type NetBatch struct {
 	Lines  []store.NetLine `json:"lines"`
 }
 
-// maxNetBatch: lines a batch holds at most, which keeps it well under maxNetBody whatever
-// names a program makes up.
+// maxNetBatch: lines a batch holds at most, which keeps it under 1 MB (what a reverse proxy
+// lets through by default) whatever names a program makes up.
 const (
-	maxNetBatch = 1000
+	maxNetBatch = 125
 	maxNetBody  = 16 << 20
 )
 

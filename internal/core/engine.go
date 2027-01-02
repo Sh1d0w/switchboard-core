@@ -579,7 +579,7 @@ func compareForms(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compar
 
 // secretForms: what to mask for a secret value. The value itself, the lines of a multi-line
 // one (a key file: logs print it a line at a time, behind prefixes), both also as they stand in a
-// JSON string and in JSON inside one (a tool call's input is JSON, and may send some), and its
+// JSON string, and in JSON inside one (a tool call's input is JSON, and may send some), and its
 // base64 and URL encodings (as a tool may print it). Shorter pieces than 6 characters would
 // mask ordinary words, so they're left alone: masking is a safety net, not a guarantee.
 func secretForms(v string) []string {
@@ -587,8 +587,12 @@ func secretForms(v string) []string {
 	add := func(s string) {
 		if len(s) >= 6 {
 			out = append(out, s)
-			if j := inJSONString(s); j != s {
-				out = append(out, j, inJSONString(j))
+			for range 3 {
+				j := inJSONString(s)
+				if j == s {
+					break
+				}
+				out, s = append(out, j), j
 			}
 		}
 	}
