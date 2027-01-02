@@ -182,12 +182,12 @@ These live on your computer, not on the server, so each app keeps its own. They'
 |---|---|---|---|
 | Show every tool call and thought (debug view) | off | Settings → Chat | `chat/showDetails` |
 | Collapsed projects in the sidebar | none collapsed | Sidebar, the arrow next to a project | `sidebar/collapsed` |
-| Notifications: Off, Sound only, Sound and notification | Sound and notification | Settings → Notifications | `notifications/mode` (`off`, `sound`, `both`) |
+| Notifications: Off, Sound only, Notification only, Sound and notification | Sound and notification | Settings → Notifications | `notifications/mode` (`off`, `sound`, `silent`, `both`) |
 | Notify for Needs you (approvals, questions, sign-ins, automations that couldn't start) | on | Settings → Notifications | `notifications/needsYou` |
 | Notify when a chat you started finishes its turn | off | Settings → Notifications | `notifications/finished` |
 | Which server the app talks to | this computer (`http://127.0.0.1:7777`) | Welcome screen, or Settings → Server → Change server | files in `~/.config/switchboard` (see [data directory](./data-directory.md)); plain `http` only to this computer or a mesh address (see [client contract](./client-contract.md#choosing-the-server)) |
 
-Notifications are told only while the app runs, and never about the chat in front of you while the window is focused. Without a notification service on the desktop, **Sound and notification** plays the chime alone. See [Get notified](../how-to/notifications.md). The Android app keeps the same three choices on the phone.
+Notifications are told only while the app runs, and never about the chat in front of you while the window is focused. Without a notification service on the desktop, **Sound and notification** plays the chime alone and **Notification only** shows nothing. See [Get notified](../how-to/notifications.md). The Android app keeps the same four choices on the phone.
 
 The debug view is for debugging agents. When it's off, a chat shows what the agent is doing as one live line per run of steps, then a short summary, and agents it started appear as cards with their progress.
 
