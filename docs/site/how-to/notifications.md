@@ -15,19 +15,21 @@ status: draft
 Agents carry on with other work while a question or an approval waits for you, but the
 waiting step stays blocked until you answer. While the app runs, it can tell you right
 away, even when its window is in the background or you're looking at another chat. It shows
-a desktop notification with a short chime, plays the chime alone, or stays quiet.
+a desktop notification with a short chime, either of them alone, or nothing.
 
 ## Choose how you're told
 
-**Settings → Notifications** (in the **Agents** group) has one choice and two switches:
+**Settings → Notifications** (in the **Agents** group) has one choice and three switches:
 
 | Setting | What it does | Default |
 |---|---|---|
-| **Notifications** | **Off**: nothing. **Sound only**: the chime, no notification. **Sound and notification**: a notification and the chime. | Sound and notification |
+| **Notifications** | **Off**: nothing. **Sound only**: the chime, no notification. **Notification only**: a notification, no sound (on the phone, no vibration either). **Sound and notification**: a notification and the chime. | Sound and notification |
 | **Needs you** | Questions and approvals from your agents, sign-ins to connected tools, and automations that couldn't start: everything in **Needs you**. | On |
 | **Agent finished** | A chat you started finished its turn, and none of its agents is still working. | Off |
+| **Approval requests from your other devices** | Another of your Owner devices asks to confirm a risky change. Shown as a notification even with **Sound only**. | On |
 
-**Test notification** shows one ("Notifications work") and plays the chime, as the mode says.
+**Test notification** does what the mode says: it shows one ("Notifications work"), plays the
+chime, or both.
 The choices are kept on this computer (or this phone), not on the server: each device has
 its own.
 
@@ -53,11 +55,14 @@ The title says who wants what, and the text gives the project and the detail:
 | A finished chat | "Search ideas finished" | the chat's last answer, on one line |
 
 A project's main chat is named after the project, so its text doesn't repeat the name.
-A connected tool call marked destructive is an urgent notification; everything else is
-normal.
+A connected tool call marked destructive is an urgent notification on the desktop;
+everything else is normal.
 
 ## When you're told, and when not
 
+- **Five seconds on screen.** A notification leaves the screen by itself after about
+  5 seconds, an urgent one and an approval request too. Nothing is lost: what waits for you
+  stays in **Needs you**, and on Android the notification stays in the shade.
 - **Once per item.** Each item is told once. A reload or a reconnect (after a sleep, or a
   server restart) doesn't tell it again. Whatever was already waiting when the app started
   isn't told: the "needs you" count in the sidebar shows it.
@@ -95,32 +100,43 @@ Omarchy shell's notifications focus the window that answers a click.
 The desktop app sends notifications to the desktop's notification service over D-Bus
 (`org.freedesktop.Notifications`): the Omarchy shell, mako, GNOME and KDE all speak it. With
 no session bus, or no notification service, **Sound and notification** plays the chime
-alone. Settings then says "No notification service answers on this desktop, so only the
-sound plays." The app notices a service that starts later.
+alone, and **Notification only** shows nothing. Settings then says so. The app notices a service that starts later.
 
 The chime is a short, soft two-note bell that the app makes itself. It plays on your
-current sound output, under the system volume; with no sound output, nothing plays. Needs you notifications on Omarchy stay on
-screen until you've seen them.
+current sound output, under the system volume; with no sound output, nothing plays.
+
+The app closes its notifications itself after 5 seconds, because desktops differ in how long
+they keep one. Some also keep a history of closed notifications.
 
 ## On Android
 
-The Android app has the same settings in **Settings → Notifications**. It posts through two
-notification channels, "Needs you" and "Agent finished", so Android's own settings can
-change each channel's sound or turn it off. The sound is the phone's notification sound.
+The Android app has the same settings in **Settings → Notifications**. It posts through three
+notification channels, "Needs you", "Agent finished" and "Approval requests", so Android's own
+settings can change each channel's sound or turn it off. The sound is the phone's notification sound.
 **Sound only** plays it without a notification, at the notification volume, and not in
 silent mode or Do Not Disturb.
 
+"Needs you" and "Approval requests" pop up at the top of the screen. Android takes the pop-up away
+after about 5 seconds (longer if you've set **Time to take action** in its accessibility
+settings), and the notification stays in the shade.
+
+**Notification only** pops up the same way, without a sound or a vibration. Android fixes a
+channel's sound when it's made, so this mode has channels of its own: "Needs you (no sound)",
+"Agent finished (no sound)" and "Approval requests (no sound)". Each appears in Android's
+settings the first time it's needed. It starts as important as the one with sound is then, so
+what you had turned off stays off; after that, each is set on its own.
+
 On Android 13 or later the app asks for permission to post notifications. It asks when it
-starts in **Sound and notification**, again when you choose that mode, and on **Test
-notification**. While Android blocks them, Settings says only the sound plays and offers
-**Open Android settings**.
+starts in a mode that shows notifications, again when you choose one, and on **Test
+notification**. While Android blocks them, only the sound plays (nothing at all in
+**Notification only**). Settings says so and offers **Open Android settings**.
 
 A few things work differently on Android:
 
 - A top-level chat that stops with an error is told under **Needs you**.
 - "N chats finished" opens the Dashboard.
-- A notification stays until it's answered, opened or swiped away, also after the app
-  comes back to the front.
+- A notification stays in the shade until it's answered, opened or swiped away, also after the
+  app comes back to the front. An approval request goes when it expires.
 - Connecting the app to another server removes the last server's notifications.
 
 If you had turned off Switchboard's notifications category in Android's settings before

@@ -98,8 +98,8 @@ out.gif = gif && { text: gif.text, isError: gif.isError };
 const icon1 = await beforeAttach(d + "/icon.png", true);
 out.icon1 = icon1 && { text: icon1.text, isError: icon1.isError };
 out.icon2 = await beforeAttach(d + "/icon.png", true);
-// nothing left running: no Xvfb
-out.xvfb = execFileSync("sh", ["-c", "pgrep -c Xvfb || true"]).toString().trim();
+// nothing left running: no Xvfb of its own (another program's may run beside the test)
+out.xvfb = execFileSync("sh", ["-c", "pgrep -c -P " + process.pid + " Xvfb || true"]).toString().trim();
 out.noCommand = await record({});
 out.badSize = await record({ command: "true", size: "big" });
 const dir = "` + work + `/.scratch/recordings";
