@@ -138,9 +138,12 @@ func (v View) Width(i int) int { return v.Source(i+1) - v.Source(i) }
 
 // Plain: v reads the same however it's escaped, so looking for it as it is finds it.
 func Plain(v string) bool {
-	return !strings.ContainsFunc(v, func(c rune) bool {
-		return !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.ContainsRune("-_.~", c))
-	})
+	for i := range len(v) {
+		if !isAlnum(v[i]) { // (also ~ and the like: some encoders write %7E)
+			return false
+		}
+	}
+	return true
 }
 
 // asInViews adds what a value that looks escaped itself ("a%41b") is in a view: undone too.
@@ -211,7 +214,7 @@ func NewCuts(vals []string, least int) Cuts {
 	for _, x := range c.vals {
 		c.window = max(c.window, len(x))
 	}
-	c.window = min(64*c.window+256, 16<<10)
+	c.window = min(64*c.window+256, max(16<<10, 2*c.window))
 	return c
 }
 
@@ -293,7 +296,7 @@ func splitEscape(rest, before string) bool {
 	}
 	for _, sign := range []string{";", `\`, "%", "&"} { // (cut in the sign that ends or begins it)
 		for i := 1; i <= min(len(rest), 5); i++ {
-			if endsEscape(rest[:i], sign) && (i == len(rest) || size > 0 && endsEscape(rest[i:], last)) {
+			if endsEscape(rest[:i], sign) && (strings.Trim(rest[i:], `\`) == "" || size > 0 && endsEscape(rest[i:], last)) {
 				return true
 			}
 		}

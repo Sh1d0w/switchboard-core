@@ -118,7 +118,7 @@ func TestEventsMaskEscapedSecrets(t *testing.T) {
 // The runner's cut through an escaped secret, at any of its bytes: no four characters of it in a
 // row are left, and what's around it is.
 func TestMaskEscapedAtCuts(t *testing.T) {
-	for _, secret := range []string{`Kq'w/lf&r"m+żółw9==`, `Kq%41w&amp;lf\nr"m/x+y`, "Kq;jom😀ekV;urf😀82x"} {
+	for _, secret := range []string{`Kq'w/lf&r"m+żółw9==`, `Kq%41w&amp;lf\nr"m/x+y`, "Kq;jom😀ekV;urf😀82x", `DOM\new\table\Vu82`} {
 		t.Run(secret[:4], func(t *testing.T) { testEscapedCuts(t, secret) })
 	}
 	vals := secretForms("Kq'w/lf9x")
@@ -140,7 +140,8 @@ func testEscapedCuts(t *testing.T, secret string) {
 	for name, write := range map[string]func(string) string{"node": node.Replace, "python": python.Replace, "php": php.Replace, "go": goJSON,
 		"html": html.EscapeString, "named": named.Replace, "url": url.QueryEscape, "path": url.PathEscape,
 		"python in go": func(s string) string { return goJSON(python.Replace(s)) }, "url in html": func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "%", "&percnt;") }, "html in url": func(s string) string { return url.QueryEscape(named.Replace(s)) },
-		"html in php": func(s string) string { return php.Replace(named.Replace(s)) }} {
+		"url of json in json": func(s string) string { return url.QueryEscape(node.Replace(node.Replace(s))) },
+		"html in php":         func(s string) string { return php.Replace(named.Replace(s)) }} {
 		text := write(secret)
 		for i := 1; i < len(text); i++ {
 			if !utf8.RuneStart(text[i]) {
@@ -197,5 +198,17 @@ func TestRecordedEventsMaskEscapedSecrets(t *testing.T) {
 	}
 	if got.Input != `{"dsn":"•••","user":"mia"}` || got.Output != `{"body":"{\"dsn\":\"•••\",\"user\":\"mia\"}"} •••` {
 		t.Errorf("stored %q and %q", got.Input, got.Output)
+	}
+}
+
+// Encoders that escape what others leave as it is, and a payload without any other sign of one.
+func TestMaskUnusualEscapes(t *testing.T) {
+	const secret = `ab~c'd&e-wolf_9`
+	vals := sortForms(secretForms(secret))
+	for _, text := range []string{`ab%7Ec%27d%26e-wolf_9`, `ab~c\'d&e-wolf_9`, `ab~c'd\x26e-wolf_9`, `ab&#126;c&#39;d&amp;e&#45;wolf&#95;9`} {
+		raw, _ := json.Marshal(map[string]string{"output": "x " + text + " y"})
+		if got := string(maskPayload(raw, vals)); got != `{"output":"x ••• y"}` {
+			t.Errorf("%s: %s", text, got)
+		}
 	}
 }

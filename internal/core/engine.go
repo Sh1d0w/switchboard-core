@@ -664,7 +664,7 @@ func maskMayMatch(raw []byte, vals []string) bool {
 	if bytes.Contains(raw, []byte(`\u`)) || bytes.Contains(raw, []byte(`\/`)) {
 		return true
 	}
-	other := bytes.ContainsAny(raw, "%&")
+	other := bytes.ContainsAny(raw, "%&") || bytes.Contains(raw, []byte(`\\`))
 	for _, v := range vals {
 		if !plainInJSON(v) || bytes.Contains(raw, []byte(v)) || other && !escaped.Plain(v) {
 			return true

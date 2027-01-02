@@ -54,7 +54,7 @@ func TestMask(t *testing.T) {
 	if got := Replace("abcdef", [][2]int{{3, 5}, {1, 4}}, "*"); got != "a*f" {
 		t.Errorf("overlapping: %s", got)
 	}
-	if !Plain("abc-1.~_") || Plain("a b") || Plain(strings.Repeat("a", 3)+"ż") {
+	if !Plain("abc1") || Plain("a~b") || Plain("a b") || Plain(strings.Repeat("a", 3)+"ż") {
 		t.Error("Plain")
 	}
 }
