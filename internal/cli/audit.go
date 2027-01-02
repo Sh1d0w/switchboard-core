@@ -86,7 +86,7 @@ func auditNetwork(path string, q url.Values) error {
 			if p.LoggedWith != "" {
 				fmt.Fprintf(cmdOut, "a consult agent: its connections are logged with %s, whose container it works in\n", p.LoggedWith)
 			}
-			fmt.Fprintf(cmdOut, "%d hosts, %d connections, %s received, %s sent\n", p.Total, p.Connections, byteSize(p.Received), byteSize(p.Sent))
+			fmt.Fprintf(cmdOut, "%d host%s, %d connection%s, %s received, %s sent\n", p.Total, plural(p.Total), p.Connections, plural(int(p.Connections)), byteSize(p.Received), byteSize(p.Sent))
 		}
 		for _, h := range p.Hosts {
 			name := "(more hosts)"
