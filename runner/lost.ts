@@ -50,14 +50,15 @@ export class ExitWatch {
     if (this.exit !== null) await within(this.closed, Math.min(DRAIN_MS, ms));
   }
 
-  // reason is the last line it wrote, "" for none. Of one still running, only a line written
-  // during the wait counts: an older one is about something else.
+  // reason is the last line it wrote, or that it exited, or hasn't: OpenCode also gives its
+  // server up when that is alive but silent for too long. Of one still running, only a line
+  // written during the wait counts: an older one is about something else.
   async reason(ms = EXIT_WAIT_MS): Promise<string> {
     const before = this.seen;
     await this.settled(ms);
     const text = this.exit !== null ? this.err : this.seen > before ? this.err.slice(before - this.seen) : "";
     const last = text.trim().split("\n").at(-1)!.trim().slice(0, 500);
-    return last || (this.exit !== null ? `opencode exited (${this.exit})` : "");
+    return last || (this.exit !== null ? `opencode exited (${this.exit})` : "opencode is still running");
   }
 }
 
@@ -116,7 +117,7 @@ const count = (n: number, one: string, many = one + "s") => `${n.toLocaleString(
 const of = (now: string, max: string, show: (n: number) => string) => (/^\d+$/.test(max) ? `${show(Number(now))} of ${show(Number(max))}` : show(Number(now)));
 
 // containerNote says how the container stands, in a line or two: enough to tell a full process
-// limit from a kill for memory from neither (something killed it). before: the counters as the
+// limit from a kill for memory, a stall, or none of them (something killed it). before: the counters as the
 // turn began, so that an earlier trouble isn't taken for this one. What can't be read is left
 // out; it never throws.
 export function containerNote(before?: Counters, cg = "/sys/fs/cgroup", proc = "/proc"): string {
@@ -144,6 +145,11 @@ export function containerNote(before?: Counters, cg = "/sys/fs/cgroup", proc = "
       if (swap) more.push(`swap ${of(swap, read(cg, "memory.swap.max"), size)}`);
       parts.push(`memory ${of(mem, read(cg, "memory.max"), size)} (${more.join(", ")})`);
     }
+    const waited = [["disk", "io"], ["memory", "memory"], ["CPU", "cpu"]].flatMap(([what, file]) => {
+      const m = /^some .*avg60=([\d.]+)/m.exec(read(cg, `${file}.pressure`));
+      return m ? [`${what} ${Math.round(Number(m[1]))}%`] : [];
+    });
+    if (waited.length) parts.push(`time some work waited in the last minute: ${waited.join(", ")}`);
 
     let ps: Proc[] = [];
     try {

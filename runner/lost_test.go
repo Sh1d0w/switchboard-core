@@ -72,7 +72,7 @@ await run(async ({ p, w, err, ask }) => { ask(); const two = w.reason(); await e
 console.log(JSON.stringify([...out, String(EXIT_WAIT_MS)]));
 `)
 	line := "opencode acp: server exited unexpectedly (signal SIGKILL)"
-	want := []string{line, line, line, line, "opencode exited (SIGKILL)", "(waiting)", "", line, line, line, "1000"}
+	want := []string{line, line, line, line, "opencode exited (SIGKILL)", "(waiting)", "opencode is still running", line, line, line, "1000"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -105,6 +105,8 @@ func TestContainerNote(t *testing.T) {
 			"memory.events":       "low 0\nhigh 0\nmax 31\noom " + oom + "\noom_kill " + oomKill + "\noom_group_kill 0\n",
 			"memory.stat":         "anon 7000000000\nfile 1288490188\ninactive_file 1000000000\nactive_file 288490188\n",
 			"memory.swap.current": "536870912\n", "memory.swap.max": "2147483648\n",
+			"io.pressure":     "some avg10=82.10 avg60=74.51 avg300=26.52 total=476373421\nfull avg10=0.26 avg60=3.60 avg300=25.75 total=468365927\n",
+			"memory.pressure": "some avg10=0.00 avg60=0.02 avg300=1.85 total=40604846\nfull avg10=0.00 avg60=0.02 avg300=1.82 total=40246799\n",
 		})
 	}
 	proc := write(map[string]string{
@@ -136,7 +138,7 @@ console.log(JSON.stringify([
 ]));
 `, cgroup("70", "2", "1", "1"), cgroup("2048", "16", "1", "1"), cgroup("300", "2", "2", "2"), cgroup("300", "2", "1", "4"),
 		write(map[string]string{"pids.current": "70\n", "pids.max": "max\n"}), write(nil), proc)
-	const mem = "; memory 7.9 GiB of 8.0 GiB (1.2 GiB of it file cache, swap 512 MiB of 2.0 GiB)."
+	const mem = "; memory 7.9 GiB of 8.0 GiB (1.2 GiB of it file cache, swap 512 MiB of 2.0 GiB); time some work waited in the last minute: disk 75%, memory 0%."
 	want := []string{
 		"Container: 2,048 of 2,048 processes and threads (limit hit 14 times this turn); none killed for memory this turn" + mem +
 			"\nBiggest of 6 processes: java 4.5 GiB (210 threads), java 500 MiB (1,602 threads), node 100 MiB (7 threads), a_b__x_ 2 MiB (1 thread), docker-init 1 MiB (1 thread)." +
@@ -193,7 +195,7 @@ func TestRunnerSaysWhyOpenCodeEnded(t *testing.T) {
 	}{
 		{"in the turn", "1 session/prompt", []string{"agent error: " + why, "error", "resumed", "end_turn"}},
 		{"as it resumes", "1 session/prompt,2 session/load", []string{"agent error: " + why, "error", "runner: " + why, "resumed", "end_turn"}},
-		{"it never exits", "1 session/prompt stays", []string{"agent error: " + lost, "error"}},
+		{"it never exits", "1 session/prompt stays", []string{"agent error: " + lost + ": opencode is still running", "error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir, err := os.MkdirTemp("", "sbl") // (short: a socket's path is limited)

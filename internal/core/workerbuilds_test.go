@@ -814,8 +814,8 @@ func TestValidationBuildOutlivesItsMachineAndTheServer(t *testing.T) {
 		t.Fatalf("after a stop mid-build: %+v", q)
 	}
 	e.machineBackOnline(m.ID)
-	waitUntil(t, "built once a machine is online", func() bool { q, _ := e.st.Project(p.ID); return q.BuildStatus == "ready" })
-	if q, _ = e.st.Project(p.ID); q.BuildReason != "" || !e.ImageUpToDate(p.ID) {
+	validationEnded(t, e, p.ID) // (it was under way when machineBackOnline returned; "ready" alone comes before its key)
+	if q, _ = e.st.Project(p.ID); q.BuildStatus != "ready" || q.BuildReason != "" || !e.ImageUpToDate(p.ID) {
 		t.Fatalf("after: %+v", q)
 	}
 }

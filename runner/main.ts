@@ -124,11 +124,6 @@ class Acp {
     return new Error(note ? `${message}\n${note}` : message);
   }
 
-  private async unavailable(message: string): Promise<string> {
-    const reason = await this.watch.reason();
-    return reason ? `${message}: ${reason}` : message;
-  }
-
   private write(msg: unknown) {
     if (!this.dead) this.proc.stdin!.write(JSON.stringify(msg) + "\n");
   }
@@ -160,7 +155,7 @@ class Acp {
       this.pending.delete(m.id);
       if (!m.error) return p.resolve(m.result);
       const message = m.error.message ?? "ACP error";
-      if (m.error.data?.errorName === "ServerUnavailable" && !this.stopping) void this.lost(() => this.unavailable(message)).then(p.reject);
+      if (m.error.data?.errorName === "ServerUnavailable" && !this.stopping) void this.lost(async () => `${message}: ${await this.watch.reason()}`).then(p.reject);
       else p.reject(new Error(message));
       return;
     }
