@@ -127,6 +127,12 @@ func opTools() []opTool {
 		{name: "read_transcript", title: "Read transcript", desc: "Read a chat's transcript, a page (about 12,000 characters) at a time: from the start (from 0), from an event id (the previous page's next), or its last page (last true). Tool output is clipped; reasoning is left out.",
 			params: map[string]any{"chat": str("The chat's id (t…)"), "from": opInt("Events after this id (0: from the start)"), "last": opBool("The last page instead")}, required: []string{"chat"},
 			run: opReadTranscript},
+		{name: "chat_commands", title: "Chat commands", desc: "The shell commands a chat's agent ran, newest first, about 12,000 characters a page: when, how long, how each ended, the command. Reported from inside the chat's container. With before (the last line's #id): older ones.",
+			params: map[string]any{"chat": str("The chat's id (t…)"), "find": str("Only commands holding this text"), "failed": opBool("Only those that failed"), "before": opInt("Only commands before this id")}, required: []string{"chat"},
+			run: opChatCommands},
+		{name: "chat_network", title: "Chat network", desc: "The hosts a chat reached or was refused, latest first: from where (its container, browser, Android device or Docker), when, connections, bytes, outcome. Recorded outside its container; hosts only, never pages. Model requests, connected tools, web search and pushes run on the server and aren't in it.",
+			params: map[string]any{"chat": str("The chat's id (t…)"), "find": str("Only hosts holding this text"), "failed": opBool("Only hosts refused or failed"), "page": opInt("The page, from 1")}, required: []string{"chat"},
+			run: opChatNetwork},
 		{name: "chat_stats", title: "Chat stats", desc: "A chat's context use and speed: tokens in its context, its model's limit, tokens per second, time to first token, compactions.",
 			params: map[string]any{"chat": str("The chat's id (t…)")}, required: []string{"chat"}, run: opChatStats},
 		{name: "chat_build_log", title: "Build log", desc: "The image build of a chat's most recent start, or of a bootstrap script it proposed: how it ended, which step a failed build died at, the steps' times, its exit status, and the build's log (secrets masked), about 12,000 characters a page, oldest kept line first (page 1; a long log keeps only its end). A start that reused the project's image recorded no build.",
@@ -913,6 +919,76 @@ func opReadTranscript(c *opCallCtx, a opArgs) opResult {
 		title += fmt.Sprintf(" · from #%d", from)
 	}
 	return opResult{view: strings.Join(lines, "\n"), title: title, refs: opChatRef(t)}
+}
+
+// ---------- the activity log ----------
+
+func opChatCommands(c *opCallCtx, a opArgs) opResult {
+	t, err := c.chat(a.str("chat"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	x, err := c.e.AuditCommands(t.ID, AuditQuery{Text: a.str("find"), Failed: a.flag("failed"), Before: int64(a.num("before", 0, 0, 1<<62))})
+	if err != nil {
+		return opResult{err: err}
+	}
+	var lines []string
+	size, more := 0, x.More
+	for _, k := range x.Commands {
+		took := ""
+		if k.MS != nil {
+			took = " took " + (time.Duration(*k.MS) * time.Millisecond).String()
+		}
+		res := k.Result
+		if k.ExitCode != nil && *k.ExitCode != 0 {
+			res = fmt.Sprintf("exit %d", *k.ExitCode)
+		}
+		l := fmt.Sprintf("#%d %s%s [%s] %s", k.ID, time.UnixMilli(k.Started).Local().Format("01-02 15:04:05"), took, res, clip(k.Command, 1500))
+		if size+len(l) > opPage && len(lines) > 0 {
+			more = true
+			break
+		}
+		lines = append(lines, l)
+		size += len(l) + 1
+	}
+	if more {
+		lines = append(lines, "(older ones: before = the last #id)")
+	}
+	if len(lines) == 0 {
+		lines = []string{"(no commands here)"}
+	}
+	return opResult{view: strings.Join(lines, "\n"), title: "Chat commands · " + opChatName(t), refs: opChatRef(t)}
+}
+
+func opChatNetwork(c *opCallCtx, a opArgs) opResult {
+	t, err := c.chat(a.str("chat"))
+	if err != nil {
+		return opResult{err: err}
+	}
+	page := a.num("page", 1, 1, 1<<20)
+	x, err := c.e.AuditNetwork(t.ID, AuditQuery{Text: a.str("find"), Failed: a.flag("failed"), Limit: auditPage, Offset: (page - 1) * auditPage})
+	if err != nil {
+		return opResult{err: err}
+	}
+	lines := []string{fmt.Sprintf("%d hosts, %d connections, %d bytes sent, %d received", x.Total, x.Connections, x.Sent, x.Received)}
+	if x.LoggedWith != "" {
+		lines = append(lines, "This is a consult agent: its connections are logged with the chat it works in, "+x.LoggedWith+".")
+	}
+	for _, h := range x.Hosts {
+		name := "(more hosts)"
+		if h.Host != "" {
+			name = fmt.Sprintf("%s:%d", clip(h.Host, 120), h.Port)
+		}
+		l := fmt.Sprintf("%s from %s, %s to %s: %d connections", name, h.Via, opTime(h.First), opTime(h.Last), h.Connections)
+		if h.Failed > 0 {
+			l += fmt.Sprintf(" (%d refused or failed: %s)", h.Failed, h.Why)
+		}
+		lines = append(lines, l+fmt.Sprintf(", %d bytes sent, %d received", h.Sent, h.Received))
+	}
+	if x.More {
+		lines = append(lines, fmt.Sprintf("(more: page %d)", page+1))
+	}
+	return opResult{view: strings.Join(lines, "\n"), title: "Chat network · " + opChatName(t), refs: opChatRef(t)}
 }
 
 // ---------- providers and models ----------

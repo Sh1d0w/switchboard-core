@@ -75,7 +75,7 @@ func (a *Agent) deviceConfig(exe string) chatdev.Config {
 // be made again while the device runs, and a device adopted after an agent restart is
 // served before its chat is.
 func (a *Agent) deviceEgress(thread string) http.Handler {
-	return core.NewEgressProxy(func() (core.NetPolicy, error) {
+	h := core.NewEgressProxy(func() (core.NetPolicy, error) {
 		a.mu.Lock()
 		ch := a.chats[thread]
 		a.mu.Unlock()
@@ -93,6 +93,8 @@ func (a *Agent) deviceEgress(thread string) http.Handler {
 		defer cancel()
 		_, _, _ = a.post(ctx, "/machine/v1/t/"+thread+"/egress", map[string]string{"host": host, "reason": reason, "via": "device"}, nil)
 	})
+	core.LogEgress(h, core.ViaDevice, a.netLogger(thread))
+	return h
 }
 
 // deviceReport adds the devices to a report.

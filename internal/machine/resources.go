@@ -56,7 +56,7 @@ func (a *Agent) vmConfig(exe string) chatvm.Config {
 			a.mu.Lock()
 			defer a.mu.Unlock()
 			if ch := a.chats[t]; ch != nil {
-				return ch.egress
+				return core.EgressVia(ch.egress, core.ViaDocker)
 			}
 			return nil
 		},

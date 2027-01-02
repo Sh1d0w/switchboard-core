@@ -386,6 +386,7 @@ func (a *Agent) serve(s savedChat, starting bool) error {
 		defer cancel()
 		_, _, _ = a.post(ctx, "/machine/v1/t/"+s.ThreadID+"/egress", map[string]string{"via": "download"}, nil)
 	})
+	core.LogEgress(egress, core.ViaContainer, a.netLogger(s.ThreadID))
 	ch.egress = egress
 	for name, h := range map[string]http.Handler{"gw.sock": gw, "ctl.sock": a.ctl(s), "egress.sock": egress} {
 		path := filepath.Join(dir, name)

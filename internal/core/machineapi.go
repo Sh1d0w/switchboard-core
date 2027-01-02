@@ -715,6 +715,8 @@ func (e *Engine) MachineAPI() http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	}))
 
+	mux.HandleFunc("POST /machine/v1/t/{tid}/netlog", auth(e.serveNetBatch))
+
 	// After a turn: the chat's branch, from the machine's copy into this one.
 	mux.HandleFunc("POST /machine/v1/t/{tid}/repos/{repo}/branch", chat(func(w http.ResponseWriter, r *http.Request, m *store.Machine, t *store.Thread, rt *threadRT) {
 		if err := e.importBranch(r.Context(), t, r.PathValue("repo"), r.Header.Get("X-Sb-Tip"), http.MaxBytesReader(w, r.Body, 2<<30)); err != nil {

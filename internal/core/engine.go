@@ -102,6 +102,10 @@ type Engine struct {
 	// verifyAsked: helpers whose report was refused for want of a run after their last change
 	// (thread id → the event id of the change it was asked about): once per change (runledger.go)
 	verifyAsked sync.Map
+	// the net log's (netlog.go): connections to write, and each chat's last machine batch
+	netlog     *NetRecorder
+	netFlush   sync.Mutex
+	netBatches sync.Map
 	// uploadRefused: GitHub repositories ("owner/repo") whose image upload was refused for
 	// good, with when (prtools.go)
 	uploadRefused sync.Map
@@ -307,7 +311,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 		cfg.MaxActive = 4
 	}
 	images := &ImageBuilder{ImagesDir: cfg.ImagesDir, WorkDir: filepath.Join(cfg.DataDir, "build"), SecretDir: filepath.Join(cfg.RunDir, "b")}
-	e := &Engine{cfg: cfg, st: st, hub: NewHub(), op: opState{hub: NewHub(), followed: make(chan struct{}, 1)}, rts: map[string]*threadRT{}, images: images, stats: map[string]ChatStats{}}
+	e := &Engine{cfg: cfg, st: st, hub: NewHub(), op: opState{hub: NewHub(), followed: make(chan struct{}, 1)}, rts: map[string]*threadRT{}, images: images, stats: map[string]ChatStats{}, netlog: &NetRecorder{}}
 	images.Owner = e.hostLabel // (the instance is read below)
 	// The log is cleaned from here on: what the engine logs as it starts (migrations, sweeps)
 	// can hold a project's text too.
@@ -343,6 +347,7 @@ func New(cfg Config, st *store.Store) (*Engine, error) {
 	e.migrateMemoryLayouts()           // (rules out of MEMORY.md, into RULES.md: memlayout.go)
 	e.recheckCanvases()                // (once: canvases taken by their marks, checked as a save is now)
 	e.sweepParts(true)                 // (part files of uploads that went, and of streams a stop cut: chunkupload.go)
+	go e.runNetLog(e.bgCtx)            // (not bgWG: it only ends with bgCtx, and Close writes what is left)
 	e.opBoot()                         // (Operator's turns a stop cut, its proposals settled: operator.go)
 	if on, _ := e.claudeWanted(); on { // (a pin moved by an update, or a restored server: downloaded before chats need it)
 		e.WarmClaude()
@@ -398,6 +403,7 @@ func (e *Engine) Close() {
 	}
 	e.mu.Unlock()
 	e.srvWG.Wait()
+	e.flushNetLog()
 	if e.ownLog {
 		e.log.Close()
 	}

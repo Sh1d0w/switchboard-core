@@ -330,7 +330,7 @@ func (e *Engine) browserEgress(threadID string) http.Handler {
 	if e.webs != nil {
 		report = e.webs.Refusals(threadID)
 	}
-	return NewEgressProxy(func() (NetPolicy, error) {
+	h := NewEgressProxy(func() (NetPolicy, error) {
 		t, err := e.st.Thread(threadID)
 		if err != nil {
 			return NetPolicy{}, err
@@ -341,6 +341,8 @@ func (e *Engine) browserEgress(threadID string) http.Handler {
 		}
 		return e.policyFor(t, p), nil
 	}, report)
+	LogEgress(h, ViaBrowser, e.netLogger(threadID))
+	return h
 }
 
 // browserRefused tells a chat what its browser's network refused, coalesced by the manager

@@ -131,6 +131,8 @@ For [connected tools](../concepts/connected-tools.md) (remote MCP servers), `swi
 | `mcp_tool_policy` | Each project's choice per tool (allow, ask, off), with a hash of the tool's definition the choice was made against. |
 | `mcp_calls` | The call log: time, project, chat, server, tool, how it was let through, outcome, duration, sizes and a hash of the arguments (never the arguments or the result). A chat's rows go when the chat is deleted, by hand or by retention, and a project's with the project. |
 
+The `net_log` table holds the hosts each chat reached or was refused, for its activity log: time, where from, host, port, outcome, connections and bytes (never a path, a header or content), connections less than a minute apart in one row. A chat's rows stay when it's archived and go when it's deleted; a project's go with it.
+
 Automations live in the `schedules` table; its `allow_mcp_ask` column is the **May use 'Ask' tools without asking** switch. Backups include all of these. A restored backup holds sign-ins that may have been renewed (and so used up) since, so after a restore every server signed in through the browser shows **Sign in again** ("Restored from a backup: sign in again").
 
 <!-- source: internal/store/mcp.go; internal/store/store.go (migrations); internal/store/vault.go (sealedColumns); internal/store/backup.go (PrepareRestored, stopRestored) -->

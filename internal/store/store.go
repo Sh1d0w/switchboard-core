@@ -438,6 +438,9 @@ func Open(path string) (*Store, error) {
 	if _, err := db.Exec(netGrantSchema); err != nil { // network requests' chat grants and their audit (netgrant.go)
 		return nil, fmt.Errorf("net grants schema: %w", err)
 	}
+	if _, err := db.Exec(netLogSchema); err != nil { // the hosts chats reached (netlog.go)
+		return nil, fmt.Errorf("net log schema: %w", err)
+	}
 	if _, err := db.Exec(authSchema); err != nil { // device auth: devices, pairing codes, confirmations, audit (auth.go)
 		return nil, fmt.Errorf("auth schema: %w", err)
 	}

@@ -160,6 +160,9 @@ Chats and agents
                                                      asks it as a consult agent; the server adds the @token
   swbctl chats <project-id>                           tree of chats and agents
   swbctl log <chat-id>                                transcript
+  swbctl audit <chat-id> [--network] [--failed] [--find TEXT] [--json]
+                                                     the commands its agent ran; --network: the hosts
+                                                     it reached; --json: JSON Lines
   swbctl mail <chat-id> [<mail-id>] [--limit N] [--offset N]
                                                      stored messages and reports of a chat (ids, kinds,
                                                      sizes; default 50 newest, at most 200); with
@@ -833,6 +836,23 @@ It returns up to 5000 events.
 
 ```sh
 swbctl log "$CHAT" | sed 's/\x1b\[[0-9;]*m//g' | less
+```
+
+### swbctl audit
+
+<!-- source: internal/cli/audit.go, internal/api/audit.go -->
+
+```text
+swbctl audit <chat-id> [--network] [--failed] [--find TEXT] [--json]
+```
+
+This prints a chat's [activity log](rest-api.md#a-chats-activity-log), newest first: the shell
+commands its agent ran (when, how long, how each ended) or, with `--network`, the hosts it
+reached or was refused (where from, connections, bytes). `--failed` keeps what didn't end well,
+`--find` what holds a text, and `--json` prints JSON Lines.
+
+```sh
+swbctl audit "$CHAT" --network --failed
 ```
 
 ### swbctl mail

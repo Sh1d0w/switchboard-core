@@ -448,6 +448,8 @@ func TestOperatorReadsEveryProject(t *testing.T) {
 		}{
 			{"read_transcript", "harbor transcript", map[string]any{"chat": s.chat.ID}, []string{s.p.ID}},
 			{"read_transcript", "atlas transcript", map[string]any{"chat": theirs.ID}, []string{other.ID}},
+			{"chat_commands", "", map[string]any{"chat": theirs.ID}, []string{other.ID}},
+			{"chat_network", "0 hosts", map[string]any{"chat": theirs.ID}, []string{other.ID}},
 			{"chat_info", "Atlas Shop", map[string]any{"chat": theirs.ID}, []string{other.ID}},
 			{"agent_tree", theirs.ID, map[string]any{"chat": theirs.ID}, []string{other.ID}},
 			{"project_memory", "builds with make", map[string]any{"project": s.p.ID, "file": indexFile}, []string{s.p.ID}},

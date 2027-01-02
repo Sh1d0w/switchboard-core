@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"errors"
@@ -131,11 +132,11 @@ func hostAllowed(host string, allow []string) bool {
 }
 
 // policyError is a refusal by the network policy (as opposed to an upstream failure).
-type policyError struct{ msg string }
+type policyError struct{ msg, code string } // code: the net log's reason (netlog.go)
 
 func (p policyError) Error() string { return p.msg }
 
-func denied(format string, a ...any) error { return policyError{fmt.Sprintf(format, a...)} }
+func denied(code, format string, a ...any) error { return policyError{fmt.Sprintf(format, a...), code} }
 
 // NetPolicy is a project's network policy, as the egress proxy applies it.
 type NetPolicy struct {
@@ -174,10 +175,10 @@ func (p NetPolicy) granted(host string) bool {
 func (p NetPolicy) allows(host string) error {
 	switch p.Network {
 	case "none":
-		return denied("network access is disabled for this project")
+		return denied(netOff, "network access is disabled for this project")
 	case "restricted":
 		if !hostAllowed(host, p.Allow) && !p.granted(host) {
-			return denied("%s is not in this project's allowlist", host)
+			return denied(netNotListed, "%s is not in this project's allowlist", host)
 		}
 	}
 	return nil
@@ -197,7 +198,7 @@ func policyDial(ctx context.Context, p NetPolicy, hostport string) (net.Conn, er
 	} else {
 		ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
 		if err != nil {
-			return nil, fmt.Errorf("cannot resolve %s", host)
+			return nil, resolveError{host}
 		}
 		addrs = ips
 	}
@@ -205,7 +206,7 @@ func policyDial(ctx context.Context, p NetPolicy, hostport string) (net.Conn, er
 	var lastErr error = fmt.Errorf("no usable address for %s", host)
 	for _, a := range addrs {
 		if !publicAddr(a) {
-			lastErr = denied("%s resolves to a private or local address; refused", host)
+			lastErr = denied(netPrivate, "%s resolves to a private or local address; refused", host)
 			continue
 		}
 		c, err := d.DialContext(ctx, "tcp", netip.AddrPortFrom(a.Unmap(), mustPort(port)).String())
@@ -243,6 +244,8 @@ type egressProxy struct {
 	// (NoteBrowserDownloads)
 	download func()
 	noted    atomic.Bool
+	via      string              // whose way out it is, for the net log
+	record   func(store.NetLine) // (nil: not logged)
 }
 
 // browserHosts serve only browsers' downloads (Playwright's builds, Chrome for Testing's
@@ -300,6 +303,7 @@ func NewEgressProxy(policy func() (NetPolicy, error), report func(host, reason s
 // egressFor is the egress proxy of a chat running on this machine.
 func (e *Engine) egressFor(threadID string) http.Handler {
 	h := e.chatEgress(threadID)
+	LogEgress(h, ViaContainer, e.netLogger(threadID))
 	NoteBrowserDownloads(h, func() { e.browserDownloadNote(threadID) })
 	return h
 }
@@ -358,14 +362,16 @@ func (x *egressProxy) fail(w http.ResponseWriter, host string, err error) {
 	http.Error(w, "Blocked by Switchboard network policy: "+pe.msg, http.StatusForbidden)
 }
 
-func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) { x.serve(w, r, x.via) }
+
+func (x *egressProxy) serve(w http.ResponseWriter, r *http.Request, via string) {
 	p, err := x.policy()
 	if err != nil {
 		http.Error(w, "unknown chat", http.StatusForbidden)
 		return
 	}
 	if r.Method == http.MethodConnect {
-		x.connect(w, r, p)
+		x.connect(w, r, p, via)
 		return
 	}
 	if r.URL.Host == "" || (r.URL.Scheme != "http" && r.URL.Scheme != "https") {
@@ -387,6 +393,13 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	aw := &movingWriter{ResponseWriter: w}
 	aw.touch()
+	began, sent, failed := time.Now(), requestSize(r), error(nil)
+	if r.Body != nil {
+		r.Body = &countedBody{ReadCloser: r.Body, n: &aw.up}
+	}
+	defer func() { // (deferred: the reverse proxy panics when an answer breaks off)
+		x.log(via, r.URL.Host, r.URL.Scheme, began, 1, sent+aw.up.Load(), aw.down.Load(), failed)
+	}()
 	go func() {
 		select {
 		case <-ctx.Done():
@@ -418,6 +431,7 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		Rewrite:   func(pr *httputil.ProxyRequest) { pr.Out.URL = r.URL; pr.Out.Host = r.URL.Host },
 		Transport: x.tr,
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, err error) {
+			failed = err
 			x.fail(w, host, err)
 		},
 	}
@@ -427,30 +441,46 @@ func (x *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // Allowed tells whether the chat's network policy lets it reach host (the registry cache
 // asks before serving what it keeps: chatvm.UpstreamDialer). A refusal is reported as the
 // proxy's are.
-func (x *egressProxy) Allowed(host string) error {
+func (x *egressProxy) Allowed(host string) error { return x.allowed(host, x.via) }
+
+func (x *egressProxy) allowed(host, via string) error {
 	p, err := x.policy()
 	if err != nil {
-		return denied("unknown chat")
+		return denied("", "unknown chat")
 	}
-	if err = p.allows(host); err != nil {
-		x.refused(host, err)
+	name := host
+	if h, _, serr := net.SplitHostPort(host); serr == nil {
+		name = h
 	}
+	n := 0 // (what the cache answers itself reaches no host: only the dials count)
+	if err = p.allows(name); err != nil {
+		x.refused(name, err)
+		n = 1
+	}
+	x.log(via, host, "https", time.Now(), n, 0, 0, err)
 	return err
 }
 
 // DialUpstream connects out under the chat's policy (the registry cache's fetches).
 func (x *egressProxy) DialUpstream(ctx context.Context, _, addr string) (net.Conn, error) {
+	return x.dialUpstream(ctx, addr, x.via)
+}
+
+func (x *egressProxy) dialUpstream(ctx context.Context, addr, via string) (net.Conn, error) {
 	p, err := x.policy()
 	if err != nil {
-		return nil, denied("unknown chat")
+		return nil, denied("", "unknown chat")
 	}
+	began := time.Now()
 	c, err := policyDial(ctx, p, addr)
+	x.log(via, addr, "https", began, 1, 0, 0, err)
 	if err != nil {
 		if host, _, herr := net.SplitHostPort(addr); herr == nil {
 			x.refused(host, err)
 		}
+		return nil, err
 	}
-	return c, err
+	return x.loggedConn(c, via, addr, began), nil
 }
 
 // refused reports a policy refusal to the chat, once a minute per host.
@@ -480,31 +510,49 @@ type movingWriter struct {
 	http.ResponseWriter
 	last atomic.Int64 // unix nanoseconds
 	gone atomic.Bool  // the client's end was seen: flush each write
+	up   atomic.Int64 // bytes, for the net log
+	down atomic.Int64
 }
 
 func (m *movingWriter) touch()                      { m.last.Store(time.Now().UnixNano()) }
 func (m *movingWriter) idle() time.Duration         { return time.Since(time.Unix(0, m.last.Load())) }
 func (m *movingWriter) Unwrap() http.ResponseWriter { return m.ResponseWriter }
-func (m *movingWriter) WriteHeader(code int)        { m.touch(); m.ResponseWriter.WriteHeader(code) }
+func (m *movingWriter) WriteHeader(code int) {
+	m.touch()
+	m.down.Add(headerSize(m.Header()))
+	m.ResponseWriter.WriteHeader(code)
+}
+
+// Hijack (an upgraded connection: a WebSocket) keeps counting its bytes.
+func (m *movingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
+	c, rw, err := http.NewResponseController(m.ResponseWriter).Hijack()
+	if err != nil {
+		return nil, nil, err
+	}
+	return &countedConn{Conn: c, in: &m.up, out: &m.down}, rw, nil
+}
 func (m *movingWriter) Write(b []byte) (int, error) {
 	m.touch()
 	n, err := m.ResponseWriter.Write(b)
+	m.down.Add(int64(n))
 	if err == nil && m.gone.Load() {
 		err = http.NewResponseController(m.ResponseWriter).Flush()
 	}
 	return n, err
 }
 
-func (x *egressProxy) connect(w http.ResponseWriter, r *http.Request, p NetPolicy) {
+func (x *egressProxy) connect(w http.ResponseWriter, r *http.Request, p NetPolicy, via string) {
 	host, _, err := net.SplitHostPort(r.Host)
 	if err != nil {
 		http.Error(w, "bad CONNECT target", http.StatusBadRequest)
 		return
 	}
 	x.sawHost(host, "")
+	began := time.Now()
 	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 	up, err := policyDial(ctx, p, r.Host)
 	cancel()
+	x.log(via, r.Host, "https", began, 1, 0, 0, err) // (a tunnel can last: in the log from its start, its bytes at its end)
 	if err != nil {
 		x.fail(w, host, err)
 		return
@@ -521,14 +569,17 @@ func (x *egressProxy) connect(w http.ResponseWriter, r *http.Request, p NetPolic
 		return
 	}
 	_, _ = down.Write([]byte("HTTP/1.1 200 Connection Established\r\n\r\n"))
+	early := 0
 	if buf.Reader.Buffered() > 0 {
 		b, _ := buf.Reader.Peek(buf.Reader.Buffered())
-		_, _ = up.Write(b)
+		early, _ = up.Write(b)
 	}
-	go func() { _, _ = io.Copy(up, down); closeWrite(up) }()
-	_, _ = io.Copy(down, up)
+	sent := make(chan int64, 1)
+	go func() { n, _ := io.Copy(up, down); closeWrite(up); sent <- n }()
+	got, _ := io.Copy(down, up)
 	down.Close()
 	up.Close()
+	x.log(via, r.Host, "https", began, 0, int64(early)+<-sent, got, nil)
 }
 
 func closeWrite(c net.Conn) {

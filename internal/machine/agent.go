@@ -82,6 +82,10 @@ type Agent struct {
 	// Boxes, with a Host: how its chats' engines and browsers run, as there is no systemd to run them
 	Boxes *sidecar.Boxes
 
+	netlog    core.NetRecorder // its chats' connections (netlog.go)
+	netMu     sync.Mutex       // guards netUnsent, held while sending
+	netUnsent map[string]*core.NetBatch
+
 	server string       // Up's address
 	tokens atomic.Int64 // how many times the token changed (postResult waits for the next)
 
@@ -254,7 +258,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.startVMs(ctx)      // Docker for agents (resources.go)
 	a.startDevices(ctx)  // Android devices (devices.go)
 	a.startBrowsers(ctx) // agents' browser (browser.go)
-	a.startReports(ctx)  // the resource reports (resources.go), after the managers are set
+	go a.runNetLog(ctx)
+	a.startReports(ctx) // the resource reports (resources.go), after the managers are set
 	// the commands' context: ended (and their workers waited for) before an uninstall, so no
 	// chat starts under it
 	var wcancel context.CancelFunc
@@ -340,6 +345,7 @@ func (a *Agent) bye() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	defer a.sendNetLog(ctx)
 	if status, body, err := a.post(ctx, "/machine/v1/bye", map[string]string{"boot": a.boot}, nil); err != nil || status >= 300 {
 		log.Printf("control plane: couldn't say this machine is stopping (it reads offline after 45 s): %v %s", err, strings.TrimSpace(string(body)))
 		return
