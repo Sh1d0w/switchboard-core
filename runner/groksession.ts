@@ -100,6 +100,8 @@ export function opening(messages: Json[]): string {
 // over every model call in it, which says nothing of how full the context is.
 const estimate = (v: Json) => Math.ceil(Buffer.byteLength(typeof v === "string" ? v : JSON.stringify(v ?? "")) / 4);
 
+const CANCEL_MS = 2000; // (the SDK may wait for its tool calls first)
+
 export class Conversation {
   private sdk: Sdk;
   private options: Json; // Agent.create's, but for the model and the tools
@@ -175,13 +177,16 @@ export class Conversation {
     this.queue = [];
     this.seen = [];
     if (!keepStep) this.step = null;
-    for (const resolve of waiting.values()) resolve("The call was cancelled.");
-    for (const e of queue) if (e.type === "call") e.resolve("The call was cancelled.");
     void (async () => {
-      if (running) await run?.cancel();
+      if (running) await Promise.race([run?.cancel(), new Promise((r) => setTimeout(r, CANCEL_MS).unref())]);
     })()
       .catch(() => {})
-      .finally(() => agent?.close());
+      .finally(() => {
+        // (only now: a result sent to xAI for a run still going would count as the next step's)
+        for (const resolve of waiting.values()) resolve("The call was cancelled.");
+        for (const e of queue) if (e.type === "call") e.resolve("The call was cancelled.");
+        agent?.close();
+      });
   }
 
   private tools(s: Step, live: number): Json {

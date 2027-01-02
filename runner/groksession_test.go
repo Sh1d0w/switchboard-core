@@ -107,6 +107,19 @@ await g.done;
 chat.idle();
 out("idle", [await open, run.cancelled]);
 
+// another history while a tool call is open: the call is answered once its run is cancelled
+run = await nextRun(() => (g = ask(h)));
+const order = [];
+const old = run, cancel = run.cancel;
+old.cancel = async () => { await new Promise(setImmediate); await cancel(); order.push("cancelled"); };
+const left = old.so.local.customTools.read.execute({}).then(() => order.push("answered"));
+await g.done;
+run = await nextRun(() => (g = ask([{ role: "user", content: "summary" }])));
+await left;
+run.end({ status: "finished" });
+await g.done;
+out("let go", [order, g.reason]);
+
 // a limit: before the answer begins, and after
 for (const begun of [false, true]) {
   run = await nextRun(() => (g = ask(h)));
@@ -144,6 +157,7 @@ after tools: ["Done.","stop",null]
 restarted: [true,true,true,true]
 stopped: true
 idle: ["The call was cancelled.",true]
+let go: [["cancelled","answered"],"stop"]
 limit: ["","limit","Usage limit exceeded"]
 limit: ["I","limit","Usage limit exceeded"]
 died: true

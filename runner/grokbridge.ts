@@ -21,17 +21,22 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const log = (m: string) => process.stderr.write(`grok: ${m}\n`);
 
 const answers = new Map<string, () => void>(); // the answers under way: how to drop each
+const held = new Set<string>(); // the steps taken and not answered to the end
 
 // answer is one step's sink: a request to the gateway whose body is the answer, opened by its
 // first chunk.
 function answer(id: string): Sink {
   let req: http.ClientRequest | null = null;
+  const over = () => {
+    answers.delete(id);
+    held.delete(id);
+  };
   const open = (headers: Record<string, string>) => {
     req = http.request(`${GATEWAY}/grok/steps/${id}`, { method: "POST", headers, agent: false }, (res) => {
       res.resume();
-      answers.delete(id);
+      over();
     });
-    req.on("error", () => answers.delete(id));
+    req.on("error", over);
     answers.set(id, () => req!.destroy());
     return req;
   };
@@ -48,9 +53,11 @@ function answer(id: string): Sink {
   };
 }
 
-function next(first: boolean): Promise<(Step & { cancel?: boolean; fail?: { outcome: string; message: string } }) | null> {
+// next waits for what to do. With lost (no poll yet, or the last one failed) it says what it has,
+// so the gateway gives up what never arrived.
+function next(lost: boolean): Promise<(Step & { cancel?: boolean; fail?: { outcome: string; message: string } }) | null> {
   return new Promise((resolve, reject) => {
-    const req = http.get(`${GATEWAY}/grok/next${first ? "?first=1" : ""}`, { agent: false }, (res) => {
+    const req = http.get(`${GATEWAY}/grok/next${lost ? `?have=${[...held].join()}` : ""}`, { agent: false }, (res) => {
       const chunks: Buffer[] = [];
       res.on("data", (c: Buffer) => chunks.push(c));
       res.on("error", reject);
@@ -79,12 +86,13 @@ async function main() {
   // the runner says when OpenCode's turn is over, and ends this process by closing the pipe
   readline.createInterface({ input: process.stdin }).on("line", (line) => line === "idle" && chat.idle()).on("close", () => process.exit(0));
 
-  for (let first = true; ; ) {
+  for (let lost = true; ; ) {
     let step;
     try {
-      step = await next(first);
-      first = false;
+      step = await next(lost);
+      lost = false;
     } catch {
+      lost = true;
       await sleep(1000);
       continue;
     }
@@ -92,6 +100,7 @@ async function main() {
     if (step.cancel) {
       answers.get(step.id)?.();
       answers.delete(step.id);
+      held.delete(step.id);
       chat.cancel(step.id);
       sides.get(step.id)?.cancel(step.id);
       sides.delete(step.id);
@@ -101,6 +110,7 @@ async function main() {
       (sides.get(step.id) ?? chat).fail(step.id, step.fail.outcome, step.fail.message);
       continue;
     }
+    held.add(step.id);
     let to = chat;
     if (step.side) sides.set(step.id, (to = new Conversation(sdk as Sdk, options)));
     const sink = answer(step.id);

@@ -476,9 +476,23 @@ func TestGrokStopEndsTheRun(t *testing.T) {
 	c := &grokStep{ID: "c", answer: make(chan *http.Response, 1)}
 	q.push(c)
 	q.take()
-	q.restarted()
+	q.resume([]string{""})
 	if resp := <-c.answer; resp.StatusCode != 503 || q.busy() {
 		t.Errorf("%d", resp.StatusCode)
+	}
+	// a poll was lost: the step it carried is given up, the one the bridge works on goes on, and
+	// one that ended meanwhile is cancelled
+	d, f := &grokStep{ID: "d", answer: make(chan *http.Response, 1)}, &grokStep{ID: "f", answer: make(chan *http.Response, 1)}
+	for _, s := range []*grokStep{d, f} {
+		q.push(s)
+		q.take()
+	}
+	q.resume([]string{"d", "gone"})
+	if resp := <-f.answer; resp.StatusCode != 503 || !q.running("d") || q.running("f") || len(d.answer) != 0 {
+		t.Errorf("after a lost poll: %d", resp.StatusCode)
+	}
+	if got := q.take(); got == nil || !got.Cancel || got.ID != "gone" {
+		t.Errorf("the bridge hears %+v", got)
 	}
 }
 
