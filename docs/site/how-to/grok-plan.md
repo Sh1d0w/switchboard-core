@@ -66,9 +66,9 @@ doesn't switch to the project's fallback model and doesn't use another key. Send
 carry on.
 
 xAI gives an app no figure for how much of the plan is used. **Settings → Usage** shows whether
-the plan works, when it last hit a limit, and the requests and tokens this server counted. The
+the plan works, when it last hit a limit, and the turns and tokens this server counted. The
 tokens are the SDK's own count, which it gives once a turn, at its end: a turn that was stopped or
-failed isn't in it. How full the context is, is an estimate.
+failed isn't in either. How full the context is, is an estimate.
 
 ## The key
 

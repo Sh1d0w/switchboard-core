@@ -1416,7 +1416,7 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Acceptance:** a key xAI refuses, or one without the SDK's permission, connects nothing and leaves a working key alone; another account's key asks for the consent again; the container has a placeholder only, and a backup no key; a route that isn't on the list, or a run while no model request waits, isn't forwarded; an ended session is renewed once; a tool call ends OpenCode's request and its result goes on with the same run; stopping the chat cancels the run; a limit makes one `plan_limit` row and one request to xAI. Checked against a stand-in, and with the real SDK up to sending its prompt; not with a real account.
 - **API / events / tools:** API level 7: `POST /grok-plan/connect`, `PUT /grok-plan/consent`, `GET /providers` and `GET /usage/report` (`grok_plan`); events: `provider`, `error` (the `plan_…` kinds, with `plan_kind`).
 - **Desktop:** Settings → Models → Add a provider → Grok plan.
-- **Parity:** Desktop ☐ (open) · Android ☐ (open) · swbctl ☐ (connecting needs an app; `provider list` and `provider rm` work)
+- **Parity:** Desktop ☐ (switchboard#253, open) · Android ☐ (switchboard-android#163, open) · swbctl ☐ (connecting needs an app; `provider list` and `provider rm` work)
 
 ---
 

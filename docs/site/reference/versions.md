@@ -34,7 +34,7 @@ Only those two shapes count as development builds: a development machine takes i
 | `protocol` | `core.ProtocolVersion` | inside `core.Version`, which a machine sends on hello | the control plane and its machines stop understanding each other |
 | `setup_schema` | `core.SetupSchema` | the `hello` line of `swbctl setup … --json` | an existing event of that stream changes meaning |
 
-Today: `api` 6, `api_min` 1, `protocol` 9, `setup_schema` 1.
+Today: `api` 7, `api_min` 1, `protocol` 9, `setup_schema` 1.
 
 `swbctl version --json` prints them for a binary:
 
