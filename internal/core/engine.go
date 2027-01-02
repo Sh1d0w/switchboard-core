@@ -579,14 +579,18 @@ func sortForms(vals []string) []string {
 func compareForms(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }
 
 // secretForms: what to mask for a secret value. The value itself, the lines of a multi-line
-// one (a key file: logs print it a line at a time, behind prefixes), and its base64 and URL
-// encodings (as a tool may print it). Shorter pieces than 6 characters would mask ordinary
+// one (a key file: logs print it a line at a time, behind prefixes), both as they stand in a
+// JSON string too (a tool call's input is JSON), and its base64 and URL encodings (as a tool
+// may print it). Shorter pieces than 6 characters would mask ordinary
 // words, so they're left alone: masking is a safety net, not a guarantee.
 func secretForms(v string) []string {
 	var out []string
 	add := func(s string) {
 		if len(s) >= 6 {
 			out = append(out, s)
+			if j := inJSONString(s); j != s {
+				out = append(out, j)
+			}
 		}
 	}
 	add(v)
@@ -605,6 +609,18 @@ func secretForms(v string) []string {
 		}
 	}
 	return out
+}
+
+// inJSONString is s as JavaScript's JSON.stringify writes it, without the quotes around it.
+func inJSONString(s string) string {
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if enc.Encode(s) != nil {
+		return s
+	}
+	j := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSuffix(b.String(), "\n"), `"`), `"`)
+	return strings.NewReplacer(`\u2028`, "\u2028", `\u2029`, "\u2029").Replace(j)
 }
 
 // mask replaces secret values inside the JSON payload's string values (never keys).

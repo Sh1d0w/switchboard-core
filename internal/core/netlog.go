@@ -8,6 +8,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -124,6 +125,10 @@ func netOutcome(err error) (outcome, reason string) {
 	return netFailed, netBroken
 }
 
+// maxNetHost: how much of a name is looked at (a real one has at most 253). Secrets are masked
+// in it before it's cut to what is stored.
+const maxNetHost = 1024
+
 // netHost splits what a request named into the log's host and port.
 func netHost(hostport, scheme string) (string, int) {
 	host, p, err := net.SplitHostPort(hostport)
@@ -146,8 +151,8 @@ func netHost(hostport, scheme string) (string, int) {
 	if strings.Contains(host, ":") {
 		host = "[" + host + "]"
 	}
-	if len(host) > 4096 {
-		host = strings.ToValidUTF8(host[:4096], "")
+	if len(host) > maxNetHost {
+		host = strings.ToValidUTF8(host[:maxNetHost], "")
 	}
 	return host, port
 }
@@ -412,6 +417,21 @@ type NetBatch struct {
 	Lines  []store.NetLine `json:"lines"`
 }
 
+// maxNetBatch: lines a batch holds at most, which keeps it well under maxNetBody whatever
+// names a program makes up.
+const (
+	maxNetBatch = 1000
+	maxNetBody  = 16 << 20
+)
+
+// NetBatches splits a chat's lines into batches to send.
+func NetBatches(lines []store.NetLine, id func() string) (out []*NetBatch) {
+	for ls := range slices.Chunk(lines, maxNetBatch) {
+		out = append(out, &NetBatch{ID: id(), Lines: ls})
+	}
+	return out
+}
+
 // maxNetSkew (ms): a machine's clock further off than this is corrected.
 const maxNetSkew = 2000
 
@@ -462,7 +482,7 @@ func (e *Engine) serveNetBatch(w http.ResponseWriter, r *http.Request, m *store.
 	}
 	var b NetBatch
 	if err == nil {
-		if json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(&b) != nil {
+		if json.NewDecoder(io.LimitReader(r.Body, maxNetBody)).Decode(&b) != nil {
 			http.Error(w, "bad batch", http.StatusBadRequest)
 			return
 		}

@@ -11,7 +11,7 @@ import (
 )
 
 // This machine's chats' net log (core/netlog.go): folded here, sent in batches. While the
-// control plane doesn't answer, one batch a chat waits with its id and the rest keep folding.
+// control plane doesn't answer, a chat's batches wait with their ids and the rest keep folding.
 
 func (a *Agent) netLogger(thread string) func(store.NetLine) {
 	return func(l store.NetLine) { a.netlog.Add(thread, l) }
@@ -37,24 +37,36 @@ func (a *Agent) sendNetLog(ctx context.Context) {
 	for _, id := range a.netlog.Chats() {
 		if a.netUnsent[id] == nil {
 			if a.netUnsent == nil {
-				a.netUnsent = map[string]*core.NetBatch{}
+				a.netUnsent = map[string][]*core.NetBatch{}
 			}
-			a.netUnsent[id] = &core.NetBatch{ID: randomID(), Lines: a.netlog.Take(id)}
+			a.netUnsent[id] = core.NetBatches(a.netlog.Take(id), randomID)
 		}
 	}
-	for id, b := range a.netUnsent {
-		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		b.SentAt = time.Now().UnixMilli()
-		status, _, err := a.post(pctx, "/machine/v1/t/"+id+"/netlog", b, nil)
-		cancel()
-		switch {
-		case err == nil:
-		case status == http.StatusNotFound || status == http.StatusGone || status == http.StatusBadRequest:
-			// (an older control plane, or a chat that's gone or moved)
-			log.Printf("chat %s: its net log wasn't taken: %v", id, err)
-		default:
-			return // (it doesn't answer: all of them next time)
+	for id, bs := range a.netUnsent {
+		for len(bs) > 0 {
+			if !a.sendNetBatch(ctx, id, bs[0]) {
+				return // (the control plane doesn't answer: all of them next time)
+			}
+			bs = bs[1:]
+			a.netUnsent[id] = bs
 		}
 		delete(a.netUnsent, id)
 	}
+}
+
+// sendNetBatch tells whether the control plane answered, whatever it said.
+func (a *Agent) sendNetBatch(ctx context.Context, id string, b *core.NetBatch) bool {
+	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	b.SentAt = time.Now().UnixMilli()
+	status, _, err := a.post(pctx, "/machine/v1/t/"+id+"/netlog", b, nil)
+	switch {
+	case err == nil:
+	case status == http.StatusNotFound || status == http.StatusGone || status == http.StatusBadRequest:
+		// (an older control plane, or a chat that's gone or moved)
+		log.Printf("chat %s: its net log wasn't taken: %v", id, err)
+	default:
+		return false
+	}
+	return true
 }

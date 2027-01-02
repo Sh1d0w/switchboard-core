@@ -84,7 +84,7 @@ type Agent struct {
 
 	netlog    core.NetRecorder // its chats' connections (netlog.go)
 	netMu     sync.Mutex       // guards netUnsent, held while sending
-	netUnsent map[string]*core.NetBatch
+	netUnsent map[string][]*core.NetBatch
 
 	server string       // Up's address
 	tokens atomic.Int64 // how many times the token changed (postResult waits for the next)

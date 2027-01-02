@@ -229,6 +229,27 @@ func TestMachineNetLog(t *testing.T) {
 	}
 }
 
+// However many and long the names a program makes up, every batch is small enough to be taken.
+func TestNetBatchesFit(t *testing.T) {
+	r, n := &NetRecorder{}, 0
+	for i := range maxNetPending {
+		host, port := netHost(fmt.Sprintf("%06d%s:443", i, strings.Repeat("<", 5000)), "https")
+		r.Add("t", store.NetLine{TS: 1, Last: 2, Via: ViaContainer, Host: host, Port: port, Outcome: netRefused, Reason: netNotListed, N: 1})
+	}
+	ids := map[string]bool{}
+	for _, b := range NetBatches(r.Take("t"), func() string { return store.NewID("b") }) {
+		body, err := json.Marshal(b)
+		if err != nil || len(body) > maxNetBody/2 {
+			t.Fatalf("%v: %d bytes", err, len(body))
+		}
+		ids[b.ID] = true
+		n += len(b.Lines)
+	}
+	if n != maxNetPending || len(ids) != maxNetPending/maxNetBatch {
+		t.Errorf("%d lines in %d batches", n, len(ids))
+	}
+}
+
 // A host's row adds up its stretches; the filters and the totals agree with it.
 func TestAuditNetwork(t *testing.T) {
 	c := newChats(t)
@@ -324,5 +345,42 @@ func TestAuditCommands(t *testing.T) {
 	p2, _ := c.e.AuditCommands(th.ID, AuditQuery{Limit: 2, Before: p1.Commands[1].ID})
 	if !p1.More || p1.Total != 3 || p2.More || len(p2.Commands) != 1 || p2.Commands[0].Command != "npm test" {
 		t.Errorf("pages: %+v %+v", p1, p2)
+	}
+}
+
+// A secret that JSON escapes is masked in the log and in the stored event, also where a
+// command holds JSON of its own, and the filter doesn't find it.
+func TestAuditCommandsMaskEscapedSecrets(t *testing.T) {
+	c := newChats(t)
+	th := c.add(nil, "chat", false, 0, "")
+	secrets := []string{`pa"ss\word-99`, "{\n  \"private_key\": \"MIIabcdefgh\\nQQQQ\"\n}"}
+	for i, v := range secrets {
+		if err := c.e.st.PutSecret(c.p.ID, fmt.Sprintf("KEY%d", i), v, "env"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, v := range secrets {
+		inner, _ := json.Marshal(map[string]string{"key": v})
+		for _, cmd := range []string{"login '" + v + "'", "post '" + string(inner) + "'"} {
+			in, _ := json.Marshal(map[string]any{"command": cmd})
+			c.e.Emit(c.p.ID, th.ID, "tool_call", map[string]any{"id": store.NewID("call_"), "kind": "execute", "title": "x", "status": "completed", "input": string(in)}, false)
+		}
+	}
+	x, err := c.e.AuditCommands(th.ID, AuditQuery{})
+	if err != nil || x.Total != 4 {
+		t.Fatalf("%v %+v", err, x)
+	}
+	for _, cmd := range x.Commands {
+		if !strings.Contains(cmd.Command, secretMark) || strings.Contains(cmd.Command, "word-99") || strings.Contains(cmd.Command, "MIIabc") {
+			t.Errorf("%q", cmd.Command)
+		}
+	}
+	for _, q := range []string{"word-99", "miiabc"} {
+		if x, _ := c.e.AuditCommands(th.ID, AuditQuery{Text: q}); x.Total != 0 {
+			t.Errorf("%s: found", q)
+		}
+	}
+	if ev, _ := c.e.st.Events("", th.ID, 0, 100); strings.Contains(string(ev[len(ev)-2].Payload), "MIIabc") || strings.Contains(string(ev[0].Payload), "word-99") {
+		t.Errorf("stored: %s", ev[0].Payload)
 	}
 }

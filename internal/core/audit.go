@@ -126,8 +126,8 @@ func (q *AuditQuery) day(ms int64) string { return time.UnixMilli(ms).In(q.Loc).
 
 // ---------- commands ----------
 
-// shellCall is a stored shell command.
-func shellCall(ev store.Event) (AuditCommand, bool) {
+// shellCall is a stored shell command, with vals masked in what its input decodes to.
+func shellCall(ev store.Event, vals []string) (AuditCommand, bool) {
 	var p struct {
 		Title    string `json:"title"`
 		Kind     string `json:"kind"`
@@ -154,6 +154,7 @@ func shellCall(ev store.Event) (AuditCommand, bool) {
 	if c.Command == "" || c.Cut && len(p.Title) > len(c.Command) { // (the title is the command whole)
 		c.Command, c.Cut = p.Title, false
 	}
+	c.Command, c.Cwd = maskString(c.Command, vals), maskString(c.Cwd, vals)
 	switch {
 	case p.TimedOut:
 		c.Result = "timed_out"
@@ -222,14 +223,16 @@ func (q *AuditQuery) keepsCommand(c *AuditCommand) bool {
 
 // AuditCommands is a page of the commands a chat's agent ran.
 func (e *Engine) AuditCommands(threadID string, q AuditQuery) (*AuditCommands, error) {
-	if _, err := e.st.Thread(threadID); err != nil {
+	t, err := e.st.Thread(threadID)
+	if err != nil {
 		return nil, err
 	}
+	vals := e.secretValues(t.ProjectID)
 	q.norm()
 	out := &AuditCommands{Commands: []AuditCommand{}}
 	days := map[string]int{}
-	err := e.st.ShellCalls(threadID, q.Before, func(ev store.Event) bool {
-		c, ok := shellCall(ev)
+	err = e.st.ShellCalls(threadID, q.Before, func(ev store.Event) bool {
+		c, ok := shellCall(ev, vals)
 		if !ok || !q.keepsCommand(&c) {
 			return true
 		}
@@ -385,7 +388,8 @@ var errAuditFull = errors.New("full")
 // AuditLines writes a chat's commands, or its stretches of connections, as JSON Lines, newest
 // first: all the filters keep, up to about maxBytes (0: no limit), whole lines only.
 func (e *Engine) AuditLines(w io.Writer, threadID string, network bool, q AuditQuery, maxBytes int64) error {
-	if _, err := e.st.Thread(threadID); err != nil {
+	t, err := e.st.Thread(threadID)
+	if err != nil {
 		return err
 	}
 	q.norm()
@@ -401,7 +405,6 @@ func (e *Engine) AuditLines(w io.Writer, threadID string, network bool, q AuditQ
 		_, err = w.Write(append(b, '\n'))
 		return err
 	}
-	err := error(nil)
 	if network {
 		e.flushNetChat(threadID)
 		var lines []store.NetLine
@@ -423,8 +426,9 @@ func (e *Engine) AuditLines(w io.Writer, threadID string, network bool, q AuditQ
 			}
 		}
 	} else {
+		vals := e.secretValues(t.ProjectID)
 		serr := e.st.ShellCalls(threadID, 0, func(ev store.Event) bool {
-			if c, ok := shellCall(ev); ok && q.keepsCommand(&c) {
+			if c, ok := shellCall(ev, vals); ok && q.keepsCommand(&c) {
 				err = write(c)
 			}
 			return err == nil
