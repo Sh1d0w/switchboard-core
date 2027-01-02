@@ -202,8 +202,7 @@ type trainingEvent struct {
 	ChangesRequested bool   `json:"changes_requested"`
 }
 
-// trainingTypes are the events read ("from" of agent_message and handoff are strings; other
-// types have numbers there).
+// trainingTypes are the events read.
 var trainingTypes = setOf("user_message", "agent_message", "handoff", "effort", "thread", "run_started", "run_finished",
 	"assistant_text", "reasoning", "tool_call", "context_compacted", "context_cleared", "context_refreshed", "runner", "error", "rate_limited",
 	"consult", "pull_request", "pr_status")
@@ -224,6 +223,7 @@ type trainingBuilder struct {
 	inRun, compact   bool
 	skip             string // why the turn in progress is skipped
 	runID, runTS     int64
+	promptID         int64 // the turn's first
 	turn             trajectory.Turn
 	msgs             []trajectory.Message
 	texts, reasoning []string
@@ -250,13 +250,9 @@ func trainingRows(evs []store.Event, entry ExportEntry, root string, opts Traini
 	payloads := make([]trainingEvent, len(evs))
 	for i, ev := range evs {
 		st.EventCensus[ev.Type]++
-		if !trainingTypes[ev.Type] {
-			continue
+		if trainingTypes[ev.Type] {
+			_ = json.Unmarshal(ev.Payload, &payloads[i]) // (a field of another type is left out, the rest is read)
 		}
-		if ev.Type == "context_compacted" || ev.Type == "context_refreshed" { // (their "from" is a number)
-			continue
-		}
-		_ = json.Unmarshal(ev.Payload, &payloads[i])
 	}
 	b.startWith(evs, payloads)
 	for i, ev := range evs {
@@ -372,7 +368,7 @@ func (b *trainingBuilder) prompt(ev store.Event, p trainingEvent) {
 	case strings.TrimSpace(p.Text) == "" && pr.skip == "":
 		pr.skip = "empty_prompt"
 	}
-	if b.inRun { // (stored events don't tell whether this turn got it, or the next one)
+	if b.inRun && !b.compact { // (stored events don't tell whether this turn got it, or the next one)
 		b.skip = "message_mid_turn"
 		return
 	}
@@ -414,7 +410,7 @@ func (b *trainingBuilder) start(ev store.Event, p trainingEvent) {
 		b.skip = "input_not_stored"
 	}
 	if len(given) > 0 {
-		b.turn.First = int(given[0].id) // (until the turn is placed in its row)
+		b.promptID = given[0].id
 	}
 }
 
@@ -490,13 +486,13 @@ func (b *trainingBuilder) end(p trainingEvent) {
 		b.turn.StopReason = "unknown"
 	}
 	answer := strings.Join(b.texts, "\n\n")
-	switch last := len(b.msgs) - 1; {
+	switch {
 	case b.skip != "":
-	case b.turn.Completed() && isToolCallJSON(answer): // (textcall.go)
+	case b.turn.Completed() && isToolCallJSON(answer):
 		b.skip = "tool_call_as_text"
 	case answer != "":
 		b.say()
-	case last < 0 || b.msgs[last].Role == "user":
+	case b.msgs[len(b.msgs)-1].Role == "user":
 		b.skip = "no_output"
 	case b.turn.Completed():
 		b.gap(trajectory.FinalAnswerMissing)
@@ -546,7 +542,7 @@ func (b *trainingBuilder) row() *trainingRow {
 		}
 		return r
 	}
-	first, run := strconv.Itoa(b.turn.First), strconv.FormatInt(b.runID, 10)
+	first, run := strconv.FormatInt(b.promptID, 10), strconv.FormatInt(b.runID, 10)
 	r := &trainingRow{links: []string{"chat:" + b.root, "chat:" + b.entry.ID},
 		gaps: []trajectory.Gap{trajectory.SystemPromptMissing, trajectory.ToolSchemasMissing, trajectory.InjectedContextMissing}}
 	if b.context != "chat_start" && b.context != "cleared" {

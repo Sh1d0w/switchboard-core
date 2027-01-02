@@ -282,9 +282,12 @@ func TestTrainingContexts(t *testing.T) {
 	l := &chatLog{}
 	l.turn("First", "One.")
 	l.add("run_started", payload{"compact": true})
+	l.ask("Second")
 	l.say("A summary")
 	l.add("run_finished", payload{"stop_reason": "end_turn", "compact": true})
-	l.turn("Second", "Two.")
+	l.start() // (with the prompt that waited for it)
+	l.say("Two.")
+	l.stop("end_turn")
 	rows, st := buildRows(l, DefaultTrainingOptions())
 	if len(rows) != 2 || st.TurnsSeen != 2 || rows[1].t.Provenance.ContextStart != "compacted" {
 		t.Errorf("compaction: %d rows of %d turns", len(rows), st.TurnsSeen)

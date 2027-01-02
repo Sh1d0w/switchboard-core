@@ -38,3 +38,4 @@ internal/release/release_test.go:private-key:259
 9c8d0f8f20c5c533ace9d99c8b4bea2ec70b3d58:internal/core/training_test.go:private-key:418
 e4016fd620cd70b1b276b47dc5f550a489d499b6:internal/core/training_test.go:generic-api-key:297
 e4016fd620cd70b1b276b47dc5f550a489d499b6:internal/core/training_test.go:generic-api-key:299
+scripts/trajectories/main_test.go:generic-api-key:111
