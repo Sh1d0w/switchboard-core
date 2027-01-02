@@ -379,8 +379,9 @@ func (p *workPiece) latest() (at int64, live bool) {
 }
 
 // newestPieces: as many as there are cards for, the live and the finished counted apart, by the
-// latest change of the work or a check of it; one that asks something or has a request open always has its card. (Cut only
-// here: a check that found something holds its work's request however many agents came after it.)
+// latest change of the work or a check of it; one that asks something or has a request open always has its
+// card. (Cut only here: a check that found something holds its work's request however many agents
+// came after it.)
 func newestPieces(all []*workPiece, asks []store.InboxItem) []*workPiece {
 	asking := map[string]bool{}
 	for _, it := range asks {
