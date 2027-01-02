@@ -410,6 +410,9 @@ func TestGrokRefusalsOfCalls(t *testing.T) {
 		}
 		q.tookCall()
 	}
+	if !fromUser([]byte(`{"messages":[{"role":"tool"},{"role":"user","content":"again"}]}`)) || fromUser([]byte(`{"messages":[{"role":"user"},{"role":"tool"}]}`)) {
+		t.Error("a new message and a tool's result aren't told apart")
+	}
 }
 
 // Stop: OpenCode drops its request, and the SDK's run at xAI ends with it.

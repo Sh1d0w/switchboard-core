@@ -129,8 +129,13 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "/standin":
 		s.mu.Lock()
 		defer s.mu.Unlock()
+		turns := s.o.Turns
+		s.o.Turns = nil // (else the new ones are decoded over the old)
 		if err := json.Unmarshal(body, &s.o); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
+		}
+		if s.o.Turns == nil {
+			s.o.Turns = turns
 		}
 	case "/v1/me":
 		if !keyOK {

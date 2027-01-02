@@ -173,6 +173,7 @@ func (q *grokQueue) fail(ids []string, f grokFailure) {
 	}
 }
 
+// tookCall: xAI takes calls again, or the user tries again.
 func (q *grokQueue) tookCall() {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -316,6 +317,9 @@ func (t *grokTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	s := &grokStep{ID: id, Model: t.model.Name, Params: grokParams(t.model.Caps, t.effort), Side: t.side, Body: body,
 		answer: make(chan *http.Response, 1)}
 	q := t.g.grok
+	if fromUser(body) { // (a new message, not a tool's result tried again)
+		q.tookCall()
+	}
 	q.push(s)
 	late := time.NewTimer(grokBridgeWait)
 	defer late.Stop()
@@ -345,6 +349,15 @@ func (t *grokTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 			return nil, errors.New("the Grok SDK isn't running in this chat's container; if it was started by an older version, stop the chat and send a message")
 		}
 	}
+}
+
+func fromUser(body []byte) bool {
+	var v struct {
+		Messages []struct {
+			Role string `json:"role"`
+		} `json:"messages"`
+	}
+	return json.Unmarshal(body, &v) == nil && len(v.Messages) > 0 && v.Messages[len(v.Messages)-1].Role == "user"
 }
 
 // grokBody tells the bridge when its answer isn't read to the end.
