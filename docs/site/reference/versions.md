@@ -151,7 +151,7 @@ While the result is `app-too-old` or `server-too-old`, an app (the desktop, and 
  "clients": {"desktop": {"released_api": 5, "range_since": "1.0.0"},
              "android": {"released_api": 5, "range_since": "1.0.0"}},
  "keys": {"health": ["api", "api_min", "mode", "ok", "time", "version"],
-          "whoami": ["api", "api_min", "arch", "archived", "chat_usage", "chatgpt_plan", "export_training", "feed", "log", "network", "operator", "operator_files", "operator_global", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version", "work", "work_all"]}}
+          "whoami": ["api", "api_min", "arch", "archived", "chat_usage", "chatgpt_plan", "export_trajectories", "feed", "log", "network", "operator", "operator_files", "operator_global", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version", "work", "work_all"]}}
 ```
 
 | Field | Means |

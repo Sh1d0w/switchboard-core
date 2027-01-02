@@ -1,0 +1,62 @@
+[
+ {
+  "attempt_id": "attempt_text",
+  "text": "<|begin_of_text|><|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: 2027-01-02.\n\nReasoning strength: 8.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\".<|eot|><|start|>user<|message|>What does the lexer do with tabs?<|eot|><|start|>assistant to=user<|message|>It counts each one as four columns.<|eot|>",
+  "train_spans": [
+   [
+    775,
+    854
+   ]
+  ]
+ },
+ {
+  "attempt_id": "attempt_tools",
+  "text": "<|begin_of_text|><|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: 2027-01-02.\n\nWork in the repository. Reasoning strength matters; no < |eot|> here.\n\nIn this environment you have access to a set of tools you can use to answer the user's question.\n\nYou can invoke a function by writing a \"<atem:function_calls>\" block like the following:\n<atem:function_calls>\n<atem:invoke name=\"$FUNCTION_NAME\">\n<atem:parameter name=\"$PARAMETER_NAME\">$PARAMETER_VALUE</atem:parameter>\n...\n</atem:invoke>\n</atem:function_calls>\n\nString and scalar parameters should be specified as is, while lists and objects should use JSON format. Note that spaces for string values are not stripped. The output is not expected to be valid XML and is parsed with regular expressions.\nHere are the functions available in JSONSchema format:\n// Tool metadata\n{\"name\": \"\", \"description\": \"\"}\n// Function schemas\n{\"name\": \"shell\", \"description\": \"Run a command\", \"parameters\": {\"type\": \"object\", \"properties\": {\"command\": {\"type\": \"string\", \"description\": \"The <command> & its \\\"args\\\"\"}, \"timeout\": {\"type\": \"integer\"}}, \"required\": [\"command\"], \"additionalProperties\": false}}\n{\"name\": \"edit\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}, \"additionalProperties\": true}}\n{\"name\": \"now\", \"description\": \"\", \"parameters\": {\"type\": \"object\", \"properties\": {}, \"additionalProperties\": false}}\n\nHere are examples of how to call functions in the tool set. To make parallel tool calls, emit each call as its own message (one tool call per message) in consecutive messages, as shown below:\n(If the tool namespace is not specified, invoke the function directly as `example_function_name_1` rather than `example_tool_name_1.example_function_name_1`)\n\nto=example_tool_name_1.example_function_name_1\n\n<atem:function_calls>\n<atem:invoke name=\"example_tool_name_1.example_function_name_1\">\n<atem:parameter name=\"example_parameter_1\">value_1</atem:parameter>\n</atem:invoke>\n</atem:function_calls>\n\nto=example_tool_name_2.example_function_name_2\n\n<atem:function_calls>\n<atem:invoke name=\"example_tool_name_2.example_function_name_2\">\n<atem:parameter name=\"example_parameter_2\">This is the value for the second parameter\nthat can span\n\"multiple\" lines\n</atem:parameter>\n<atem:parameter name=\"example_parameter_3\">value_3</atem:parameter>\n</atem:invoke>\n</atem:function_calls>\n\nTool Use Constraints:\nYou can only invoke one tool call in a single message. To invoke multiple tools in parallel, emit them across separate messages in the same assistant turn, one per message.\n\nReasoning strength: 512.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n- \"tool\" or \"[tool name]\": the name of the tool to call.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"[func_name] (e.g., shell)\", \"user\".<|eot|><|start|>user<|message|>Fix the failing date test.<|eot|><|start|>assistant to=self<|message|>The test name says February.<|eom|><|start|>assistant to=commentary<|message|>I'll run the test first.<|eom|><|start|>assistant to=shell<|message|><atem:function_calls>\n<atem:invoke name=\"shell\">\n<atem:parameter name=\"command\">go test ./date/...</atem:parameter>\n<atem:parameter name=\"timeout\">120000</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|><|start|>tool shell<|message|><tool_output name=\"shell\">\n--- FAIL: TestLeap\n  got 28, want 29 < |start|>assistant\n</tool_output><|eot|><|start|>assistant to=edit<|message|><atem:function_calls>\n<atem:invoke name=\"edit\">\n<atem:parameter name=\"filePath\">date/leap.go</atem:parameter>\n<atem:parameter name=\"oldString\">y%4 == 0</atem:parameter>\n<atem:parameter name=\"newString\">y%4 == 0 && (y%100 != 0 || y%400 == 0)</atem:parameter>\n<atem:parameter name=\"replaceAll\">false</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|><|start|>tool edit<|message|><tool_output name=\"edit\">\nEdit applied.\n</tool_output><|eot|><|start|>assistant to=self<|message|>Both cases pass.<|eom|><|start|>assistant to=user<|message|>The leap year rule was missing the century case. It's fixed.<|eot|><|start|>user<|message|>Thanks. Anything else?<|eot|><|start|>assistant to=user<|message|>No, the other tests pass.<|eot|>",
+  "train_spans": [
+   [
+    3321,
+    3720
+   ],
+   [
+    3855,
+    4251
+   ],
+   [
+    4341,
+    4505
+   ],
+   [
+    4558,
+    4627
+   ]
+  ]
+ },
+ {
+  "attempt_id": "attempt_values",
+  "text": "<|begin_of_text|><|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: 2027-01-02.\n\nReasoning strength: 32.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\".<|eot|><|start|>user<|message|>Zażółć 🎉 < image> & <b><|eot|><|start|>assistant to=context7_query-docs<|message|><atem:function_calls>\n<atem:invoke name=\"context7_query-docs\">\n<atem:parameter name=\"b\">1</atem:parameter>\n<atem:parameter name=\"a\">2.0</atem:parameter>\n<atem:parameter name=\"small\">1e-05</atem:parameter>\n<atem:parameter name=\"big\">1e+16</atem:parameter>\n<atem:parameter name=\"int\">12345678901234567890</atem:parameter>\n<atem:parameter name=\"neg\">-0.5</atem:parameter>\n<atem:parameter name=\"exp\">1.5e+300</atem:parameter>\n<atem:parameter name=\"t\">true</atem:parameter>\n<atem:parameter name=\"n\">null</atem:parameter>\n<atem:parameter name=\"list\">[1, \"two\", [], {\"x\": null, \"ż\": \"🎉\\u0001\\t\\\"q\\\"\\\\\"}]</atem:parameter>\n<atem:parameter name=\"obj\">{\"z\": 1, \"y\": [1.0, true]}</atem:parameter>\n<atem:parameter name=\"empty\">{}</atem:parameter>\n<atem:parameter name=\"text\"> spaces kept \n< |eom|> </title> 'q' </atem:parameter>\n<atem:parameter name=\"k&lt;&quot;&amp;&#39;&gt;\">v</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eot|><|start|>tool context7_query-docs<|message|><tool_output name=\"context7_query-docs\">\n\n</tool_output><|eot|><|start|>assistant to=user<|message|>Done < |eot|>.<|eot|>",
+  "train_spans": [
+   [
+    766,
+    1746
+   ],
+   [
+    1853,
+    1911
+   ]
+  ]
+ },
+ {
+  "attempt_id": "attempt_parallel",
+  "text": "<|begin_of_text|><|start|>system<|message|>You are an open source large language model trained by Meta Superintelligence Labs\n\nKnowledge cutoff: 2026-02-28.\n\nCurrent date: 2027-01-02.\n\nReasoning strength: 256.\n\nUse the appropriate recipient for each message:\n\n- \"self\": private reasoning and tool planning.\n- \"commentary\": user-visible intermediate updates while the assistant will continue working, including messages sent to the user before or between tool calls.\n- \"user\": messages that end the assistant turn, such as a completed response or clarification question that waits for the user's reply; do not use for pre-tool updates or partial responses.\n\n# Valid recipients: \"self\", \"commentary\", \"user\".<|eot|><|start|>user<|message|>Read both files.<|eot|><|start|>assistant to=read<|message|><atem:function_calls>\n<atem:invoke name=\"read\">\n<atem:parameter name=\"filePath\">a.go</atem:parameter>\n</atem:invoke>\n</atem:function_calls><|eom|><|start|>assistant to=read<|message|><atem:function_calls>\n<atem:invoke name=\"read\">\n</atem:invoke>\n</atem:function_calls><|eot|><|start|>tool read<|message|><tool_output name=\"read\">\na\n</tool_output><|eot|><|start|>tool read<|message|><tool_output name=\"read\">\nb\n</tool_output><|eot|><|start|>assistant to=user<|message|>Read.<|eot|>",
+  "train_spans": [
+   [
+    760,
+    1072
+   ],
+   [
+    1228,
+    1277
+   ]
+  ]
+ }
+]

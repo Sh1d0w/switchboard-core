@@ -32,13 +32,8 @@ func nonEmpty(xs []string) []string {
 	return slices.DeleteFunc(slices.Clone(xs), func(s string) bool { return s == "" })
 }
 
-// trainingOptions reads the export's training-dataset parameters, mirroring
-// --no-training-dataset, --eval-frac, --seed, --include-internal,
-// --include-models/--exclude-models and --min/max-length (there is no CLI for
-// this export: it is a download, so the options are query parameters).
-// Defaults: dataset on, eval 0.1, seed 42, internal off, prompt 20-4000 and
-// response 20-8000 estimated tokens. min_length/max_length set both bounds
-// when the specific ones are absent.
+// trainingOptions reads the training export's parameters: it's on by default, and there's no
+// command for it (it's a download).
 func trainingOptions(r *http.Request) (core.TrainingOptions, error) {
 	q := r.URL.Query()
 	opts := core.DefaultTrainingOptions()
@@ -85,6 +80,11 @@ func trainingOptions(r *http.Request) (core.TrainingOptions, error) {
 	} else {
 		opts.IncludeInternal = v
 	}
+	if v, err := boolParam("include_reasoning", false); err != nil {
+		return opts, err
+	} else {
+		opts.IncludeReasoning = v
+	}
 	if _, ok := q["include_models"]; ok {
 		if ms := nonEmpty(q["include_models"]); len(ms) > 0 {
 			opts.IncludeModels = ms
@@ -95,43 +95,11 @@ func trainingOptions(r *http.Request) (core.TrainingOptions, error) {
 			opts.ExcludeModels = ms
 		}
 	}
-	intParam := func(name string) (int, bool, error) {
-		if v := q.Get(name); v != "" {
-			n, err := strconv.Atoi(v)
-			if err != nil || n < 0 {
-				return 0, true, fmt.Errorf("%s: want a non-negative integer", name)
-			}
-			return n, true, nil
+	// (the old single-turn dataset's bounds: refused, not ignored)
+	for _, old := range []string{"min_length", "max_length", "min_prompt_tokens", "max_prompt_tokens", "min_response_tokens", "max_response_tokens"} {
+		if q.Has(old) {
+			return opts, fmt.Errorf("%s: no longer supported: the training export holds whole trajectories", old)
 		}
-		return 0, false, nil
-	}
-	if n, ok, err := intParam("min_length"); err != nil {
-		return opts, err
-	} else if ok {
-		opts.MinPromptTokens, opts.MinRespTokens = n, n
-	}
-	if n, ok, err := intParam("max_length"); err != nil {
-		return opts, err
-	} else if ok {
-		opts.MaxPromptTokens, opts.MaxRespTokens = n, n
-	}
-	for _, p := range []struct {
-		name string
-		dst  *int
-	}{
-		{"min_prompt_tokens", &opts.MinPromptTokens},
-		{"max_prompt_tokens", &opts.MaxPromptTokens},
-		{"min_response_tokens", &opts.MinRespTokens},
-		{"max_response_tokens", &opts.MaxRespTokens},
-	} {
-		if n, ok, err := intParam(p.name); err != nil {
-			return opts, err
-		} else if ok {
-			*p.dst = n
-		}
-	}
-	if opts.MinPromptTokens > opts.MaxPromptTokens || opts.MinRespTokens > opts.MaxRespTokens {
-		return opts, fmt.Errorf("min length is after max length")
 	}
 	return opts, nil
 }

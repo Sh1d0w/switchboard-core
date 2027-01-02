@@ -17,6 +17,7 @@ import (
 
 	"github.com/Sh1d0w/switchboard-core/internal/core"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/trajectory"
 )
 
 // The export: a zip of events.jsonl files and a manifest, for the chats active in the range, in the
@@ -139,19 +140,13 @@ func TestExport(t *testing.T) {
 	day := time.UnixMilli(local.Created).UTC().Format("2006-01-02")
 	path := "chats/alpha-site/" + day + "-fix-the-parser-lexer-" + local.ID + "/events.jsonl" // (••• slugs to nothing)
 	jl, ok := files[path]
-	if !ok || len(files) != 5 { // events.jsonl, manifest, training/{train,eval}.jsonl, training/stats.json
+	if !ok || len(files) != 5 { // events.jsonl, manifest, training/{trajectories.jsonl,manifest.json,stats.json}
 		t.Fatalf("files: %v", keys(files))
 	}
-	// the training dataset is on by default; this fixture's turns are too short
-	// to survive, so the files are empty but present and the stats say why
-	if _, ok := files["training/train.jsonl"]; !ok {
-		t.Fatalf("training/train.jsonl missing: %v", keys(files))
-	}
-	if _, ok := files["training/eval.jsonl"]; !ok {
-		t.Fatalf("training/eval.jsonl missing: %v", keys(files))
-	}
+	// the training export is on by default; this chat's one turn changed its model midway, so
+	// it's skipped, and the stats say why
 	var tst core.TrainingStats
-	if err := json.Unmarshal([]byte(files["training/stats.json"]), &tst); err != nil || tst.Conversations != 1 || tst.Surviving != 0 {
+	if err := json.Unmarshal([]byte(files["training/stats.json"]), &tst); err != nil || tst.Conversations != 1 || tst.Rows != 0 || fmt.Sprint(tst.TurnsSkipped) != "map[compacted:1]" {
 		t.Fatalf("training stats: %v %s", err, files["training/stats.json"])
 	}
 	// one JSON object per line: the chat, then every event in id order with the request
@@ -225,10 +220,9 @@ func TestExport(t *testing.T) {
 	}
 }
 
-// The export's training dataset: complete turns become single-turn examples
-// in training/{train,eval}.jsonl with a stats funnel, split by conversation;
-// incomplete turns are dropped and counted. training_dataset=0 omits it.
-func TestExportTrainingDataset(t *testing.T) {
+// The training export: whole tool conversations as trajectories, without the project's secrets,
+// an agent's chat in the same family as its coordinator's. training_dataset=0 omits it.
+func TestExportTraining(t *testing.T) {
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "db"))
 	if err != nil {
@@ -241,49 +235,50 @@ func TestExportTrainingDataset(t *testing.T) {
 	}
 	t.Cleanup(e.Close)
 	h := New(e, "https://box.example.ts.net", nil)
-	p := &store.Project{Name: "TrainProj"}
+	p := &store.Project{Name: "Shop"}
 	if err := st.CreateProject(p); err != nil {
 		t.Fatal(err)
 	}
-	th := &store.Thread{ProjectID: p.ID, Kind: "chat", Title: "T", ModelID: "m-good"}
-	if err := st.CreateThread(th); err != nil {
+	const secret = "plain-shop-value-77"
+	if err := st.PutSecret(p.ID, "SHOP", secret, "env"); err != nil {
 		t.Fatal(err)
 	}
-	long := func(tag string) string {
-		var b strings.Builder
-		for i := 0; i < 40; i++ {
-			if i > 0 {
-				b.WriteByte(' ')
-			}
-			fmt.Fprintf(&b, "%s%d", tag, i)
-		}
-		return b.String()
-	}
-	var ts int64 = time.Now().UnixMilli() - 60_000
-	add := func(typ string, payload any) {
-		ts += 10
-		b, _ := json.Marshal(payload)
-		if err := st.AppendEvent(&store.Event{ProjectID: p.ID, ThreadID: th.ID, Type: typ, Payload: b, TS: ts}); err != nil {
+	chat := func(parent, model string) *store.Thread {
+		th := &store.Thread{ProjectID: p.ID, ParentID: parent, Kind: "chat", Title: "T", ModelID: model}
+		if err := st.CreateThread(th); err != nil {
 			t.Fatal(err)
 		}
+		return th
 	}
-	turn := func(prompt, reply string) {
-		add("user_message", map[string]any{"text": prompt})
-		add("run_started", map[string]any{})
-		add("assistant_text", map[string]any{"text": reply})
-		add("run_finished", map[string]any{"stop_reason": "end_turn"})
+	ts := time.Now().UnixMilli() - 60_000
+	turn := func(th *store.Thread, prompt, typ, answer string) {
+		for _, ev := range []struct {
+			typ string
+			p   map[string]any
+		}{
+			{typ, map[string]any{"text": prompt, "to": th.ID}},
+			{"run_started", map[string]any{"mail_ids": []int{1}}},
+			{"tool_call", map[string]any{"id": "c" + answer, "title": "switchboard_list_issues", "kind": "other", "status": "completed",
+				"input": `{"state":"open","limit":5}`, "output": "#4 The cart, seen with " + secret}},
+			{"assistant_text", map[string]any{"text": answer}},
+			{"run_finished", map[string]any{"stop_reason": "end_turn"}},
+		} {
+			ts += 10
+			b, _ := json.Marshal(ev.p)
+			if err := st.AppendEvent(&store.Event{ProjectID: p.ID, ThreadID: th.ID, Type: ev.typ, Payload: b, TS: ts}); err != nil {
+				t.Fatal(err)
+			}
+		}
 	}
-	for i := 0; i < 4; i++ {
-		turn(long(fmt.Sprintf("prompt%d", i)), long(fmt.Sprintf("reply%d", i)))
-	}
-	add("user_message", map[string]any{"text": long("bad")})
-	add("run_started", map[string]any{})
-	add("error", map[string]any{"message": "boom"})
-	add("assistant_text", map[string]any{"text": long("badreply")})
-	add("run_finished", map[string]any{"stop_reason": "error"})
+	main, alone := chat("", "m-one"), chat("", "pv_0123456789/m-two")
+	agent := chat(main.ID, "m-one")
+	turn(main, "Look at the cart", "user_message", "One issue: the cart.")
+	turn(main, "And the basket?", "user_message", "None there.")
+	turn(agent, "Fix the cart's total", "agent_message", "The total is right now.")
+	turn(alone, "Which fonts do we use?", "user_message", "Only Inter.")
 
 	now := time.Now().UnixMilli()
-	download := func(qs string) map[string]string {
+	download := func(qs string) (*zip.Reader, map[string]string) {
 		req := httptest.NewRequest("GET", "/api/v1/export?from="+fmt.Sprint(now-3600_000)+"&to="+fmt.Sprint(now+3600_000)+qs, nil)
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -301,44 +296,86 @@ func TestExportTrainingDataset(t *testing.T) {
 			rc.Close()
 			out[f.Name] = string(b)
 		}
-		return out
+		return zr, out
 	}
-	files := download("")
+	read := func(qs string) ([]*trajectory.Trajectory, *trajectory.Manifest, map[string]string) {
+		zr, files := download(qs)
+		var rows []*trajectory.Trajectory
+		m, err := trajectory.ReadExport(zr, func(x *trajectory.Trajectory) error { rows = append(rows, x); return nil })
+		if err != nil {
+			t.Fatalf("%s: %v", qs, err)
+		}
+		return rows, m, files
+	}
+
+	rows, m, files := read("&include_internal=1")
+	if len(rows) != 3 || m.Split.Error != "" || m.Split.Train.Rows == 0 || m.Split.Validation.Rows == 0 {
+		t.Fatalf("%d rows, split %+v", len(rows), m.Split)
+	}
+	family := map[string]string{}
+	for _, x := range rows {
+		family[x.Provenance.Conversation] = x.FamilyID
+		if x.Messages[1].ToolCalls[0].Name != "switchboard_list_issues" || string(x.Messages[1].ToolCalls[0].Arguments) != `{"state":"open","limit":5}` ||
+			!strings.Contains(x.Messages[2].Content, "#4 The cart") {
+			t.Errorf("messages: %+v", x.Messages)
+		}
+	}
+	id := func(th *store.Thread) string { return trajectory.ID("chat", th.ID) }
+	if family[id(main)] != family[id(agent)] || family[id(main)] == family[id(alone)] {
+		t.Errorf("families: %v", family)
+	}
+	for name, body := range files {
+		if strings.Contains(body, secret) && strings.HasPrefix(name, "training/") {
+			t.Errorf("the secret is in %s", name)
+		}
+	}
 	var tst core.TrainingStats
-	if err := json.Unmarshal([]byte(files["training/stats.json"]), &tst); err != nil {
-		t.Fatal(err)
-	}
-	if tst.Surviving != 4 || tst.Train+tst.Eval != 4 || tst.Dropped["bad_stop_reason"] != 1 || tst.ByModel["m-good"] != 4 {
-		t.Fatalf("stats funnel: %+v", tst)
-	}
-	if err := core.ValidateTrainingDataset([]byte(files["training/train.jsonl"]), []byte(files["training/eval.jsonl"])); err != nil {
-		t.Fatalf("validator: %v", err)
-	}
-	// one conversation: eval must stay empty rather than split it
-	if files["training/eval.jsonl"] != "" {
-		t.Errorf("eval holds a turn of the only conversation")
+	if err := json.Unmarshal([]byte(files["training/stats.json"]), &tst); err != nil || tst.Rows != 3 || tst.Turns != 4 || tst.Families != 2 || tst.ByProject["Shop"] != 3 || tst.ToolCalls.WithBoth != 4 {
+		t.Errorf("stats: %v %s", err, files["training/stats.json"])
 	}
 	var man core.ExportManifest
-	if err := json.Unmarshal([]byte(files["manifest.json"]), &man); err != nil || man.Training == nil ||
-		man.Training.Train != "training/train.jsonl" || man.Training.Eval != "training/eval.jsonl" || man.Training.Stats != "training/stats.json" {
+	if err := json.Unmarshal([]byte(files["manifest.json"]), &man); err != nil || man.Training == nil || man.Training.Trajectories != trajectory.RowsPath {
 		t.Errorf("manifest training: %v %s", err, files["manifest.json"])
 	}
+	if _, _, again := read("&include_internal=1"); again[trajectory.RowsPath] != files[trajectory.RowsPath] {
+		t.Error("the same export twice has other rows")
+	}
+	for _, old := range []string{"training/train.jsonl", "training/eval.jsonl"} {
+		if _, ok := files[old]; ok {
+			t.Errorf("%s is still written", old)
+		}
+	}
+
+	// without agents' messages, and by model: one family, which can't be split and says so
+	if rows, _, _ := read(""); len(rows) != 2 {
+		t.Errorf("without internal messages: %d rows", len(rows))
+	}
+	rows, m, _ = read("&include_models=m-two")
+	if len(rows) != 1 || rows[0].Model != "m-two" || rows[0].Split != trajectory.Unassigned || m.Split.Error == "" {
+		t.Errorf("one model: %d rows, %+v", len(rows), m.Split)
+	}
+	if rows, m, _ = read("&include_models=m-two&eval_frac=0"); rows[0].Split != trajectory.Train || m.Split.Error != "" {
+		t.Errorf("no validation asked for: %+v", m.Split)
+	}
 	for _, qs := range []string{"&training_dataset=0", "&no_training_dataset=1"} {
-		off := download(qs)
+		_, off := download(qs)
 		for name := range off {
 			if strings.HasPrefix(name, "training/") {
 				t.Errorf("%s still wrote %s", qs, name)
 			}
 		}
-		var offMan core.ExportManifest
-		if err := json.Unmarshal([]byte(off["manifest.json"]), &offMan); err != nil || offMan.Training != nil {
+		var man core.ExportManifest
+		if err := json.Unmarshal([]byte(off["manifest.json"]), &man); err != nil || man.Training != nil {
 			t.Errorf("%s manifest training: %v %s", qs, err, off["manifest.json"])
 		}
 	}
-	for _, qs := range []string{"eval_frac=2", "eval_frac=NaN", "eval_frac=Inf"} {
+	for _, qs := range []string{"eval_frac=2", "eval_frac=NaN", "eval_frac=Inf", "include_reasoning=perhaps", "min_length=3", "max_response_tokens=9"} {
 		if code, _ := do(t, h, "GET", "/api/v1/export?from=0&to=999&"+qs, "", ""); code != 400 {
 			t.Errorf("%s: %d, want 400", qs, code)
 		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(dir, "export-*")); len(left) > 0 {
+		t.Errorf("left behind: %v", left)
 	}
 }
 

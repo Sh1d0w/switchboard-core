@@ -38,11 +38,13 @@ type ExportManifest struct {
 	Redacted string             `json:"redacted"`
 }
 
-// TrainingInfo names the training dataset's files in the zip (training.go).
+// TrainingInfo names the training export's files in the zip (training.go).
 type TrainingInfo struct {
-	Train string `json:"train"`
-	Eval  string `json:"eval"`
-	Stats string `json:"stats"`
+	Schema       string `json:"schema"`
+	Version      int    `json:"version"`
+	Trajectories string `json:"trajectories"`
+	Manifest     string `json:"manifest"`
+	Stats        string `json:"stats"`
 }
 
 // ExportEntry is one chat in the manifest: what says what it was, not where it ran.
@@ -90,8 +92,8 @@ type exportChat struct {
 const exportPageSize = 5000
 
 // Export writes the chats the filter picks as a zip to w. Nothing is buffered beyond one
-// chat's page of events (the training dataset reads each chat a second time and holds one
-// chat's events at a time, plus its surviving examples); an error after the first byte
+// chat's page of events (the training export reads each chat a second time, one chat's events
+// at a time, and keeps its rows in a file); an error after the first byte
 // leaves the zip unfinished.
 func (e *Engine) Export(w io.Writer, f store.ExportFilter, opts TrainingOptions) error {
 	chats, err := e.st.ExportChats(f)
@@ -106,7 +108,7 @@ func (e *Engine) Export(w io.Writer, f store.ExportFilter, opts TrainingOptions)
 	}
 	zw := zip.NewWriter(w)
 	m := ExportManifest{Format: ExportFormat, Server: Build, Created: time.Now().UnixMilli(), Filter: f, Chats: []ExportEntry{},
-		Redacted: "Secret values of each project were masked (•••) when the events were recorded; nothing else is removed from the events.jsonl files. The training dataset, when present, is redacted further (secrets, home paths and internal ids in the text)."}
+		Redacted: "Secret values of each project were masked (•••) when the events were recorded; nothing else is removed from the events.jsonl files. The training export, when present, is redacted further (secrets, home paths and internal ids)."}
 	entries := []ExportEntry{}
 	for _, c := range chats {
 		project := names[c.ProjectID]
@@ -223,76 +225,6 @@ func (e *Engine) writeEvents(w io.Writer, c ExportEntry) error {
 			return nil
 		}
 	}
-}
-
-// writeTraining builds the training dataset from the exported chats' stored
-// events (a second read per chat, holding one chat's events at a time) and
-// writes training/train.jsonl, training/eval.jsonl and training/stats.json
-// into the zip. Candidates from every chat are filtered together, so dedup is
-// dataset-wide.
-func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts TrainingOptions, m *ExportManifest) error {
-	st := newStats(opts)
-	dropped := map[string]int{}
-	flt := newExampleFilter(opts, dropped)
-	for _, entry := range entries {
-		st.Conversations++
-		var evs []store.Event
-		var since int64
-		for {
-			page, err := e.st.Events("", entry.ID, since, exportPageSize)
-			if err != nil {
-				return err
-			}
-			evs = append(evs, page...)
-			if len(page) < exportPageSize {
-				break
-			}
-			since = page[len(page)-1].ID
-		}
-		chatCands, chatDropped := trainingCandidates(evs, entry, opts, st)
-		for k, v := range chatDropped {
-			dropped[k] += v
-		}
-		for _, ex := range chatCands {
-			flt.add(ex)
-		}
-	}
-	kept := flt.kept
-	train, eval := splitExamples(kept, opts)
-	st.finish(dropped, kept, train, eval)
-	write := func(name string, xs []trainingExample) error {
-		fw, err := zw.Create(name)
-		if err != nil {
-			return err
-		}
-		for _, ex := range xs {
-			b, err := marshalExample(ex)
-			if err != nil {
-				return err
-			}
-			if _, err := fw.Write(b); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
-	if err := write("training/train.jsonl", train); err != nil {
-		return err
-	}
-	if err := write("training/eval.jsonl", eval); err != nil {
-		return err
-	}
-	fw, err := zw.Create("training/stats.json")
-	if err != nil {
-		return err
-	}
-	enc := json.NewEncoder(fw)
-	enc.SetIndent("", "  ")
-	if err := enc.Encode(st); err != nil {
-		return err
-	}
-	m.Training = &TrainingInfo{Train: "training/train.jsonl", Eval: "training/eval.jsonl", Stats: "training/stats.json"}
-	return nil
 }
 
 var slugBad = lazyRegexp(`[^a-z0-9]+`)

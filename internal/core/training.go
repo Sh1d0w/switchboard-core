@@ -1,768 +1,796 @@
 package core
 
 import (
+	"archive/zip"
 	"encoding/json"
-	"fmt"
-	"hash/fnv"
+	"io"
 	"math"
-	"math/rand"
+	"os"
 	"regexp"
-	"sort"
+	"slices"
+	"strconv"
 	"strings"
-	"unicode"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
+	"github.com/Sh1d0w/switchboard-core/internal/trajectory"
 )
 
-// Training dataset: a clean single-turn chat set (training/{train,eval}.jsonl,
-// training/stats.json) written into the same zip as the raw export, loadable by
-// TRL SFTTrainer as {"messages":[{"role":"user",...},{"role":"assistant",...}],
-// "source":{...}}.
+// The training export: the chats as trajectories (internal/trajectory), one file for every model.
+// Built from the stored events alone, so what they leave out is a gap the row names, never a
+// guess. docs/site/reference/training-export.md has the format and the rules below.
 //
-// Reconstruction (audited against the store, not guessed): events arrive in id
-// order (store.Events). Deltas (assistant_delta/reasoning_delta/tool_progress)
-// are ephemeral and never stored, so stored assistant_text events are whole
-// messages: one per streamed buffer (runner/main.ts closeBuf). A user_message
-// (or, with IncludeInternal, an agent_message) opens a prompt; following
-// assistant_text events accumulate until run_finished. Only a run_finished with
-// stop_reason "end_turn" is a complete turn — the codebase's own clean-completion
-// test everywhere. Turns with tool calls are dropped: their text is narration
-// around tool calls, not a single-turn answer. Everything else (tool_call,
-// reasoning, status, usage, container, handoff, todos, ...) is ignored, never
-// used as text. No event type stores a system prompt, so none is invented.
+// A row is a stretch of turns in one context of the model. A turn is taken only when all its
+// stored input can be placed; any other is skipped and ends the row, and the next row says its
+// history is missing. A turn that didn't complete ends its row too, and stays in it.
 
 type TrainingOptions struct {
-	Enabled         bool     `json:"enabled"`
-	EvalFrac        float64  `json:"eval_frac"`
-	Seed            int64    `json:"seed"`
-	IncludeInternal bool     `json:"include_internal"`
-	IncludeModels   []string `json:"include_models,omitempty"` // nil: all models
-	ExcludeModels   []string `json:"exclude_models,omitempty"`
-	MinPromptTokens int      `json:"min_prompt_tokens"`
-	MaxPromptTokens int      `json:"max_prompt_tokens"`
-	MinRespTokens   int      `json:"min_response_tokens"`
-	MaxRespTokens   int      `json:"max_response_tokens"`
+	Enabled          bool     `json:"enabled"`
+	EvalFrac         float64  `json:"eval_frac"`
+	Seed             int64    `json:"seed"`
+	IncludeInternal  bool     `json:"include_internal"`
+	IncludeReasoning bool     `json:"include_reasoning"`
+	IncludeModels    []string `json:"include_models,omitempty"` // nil: all models
+	ExcludeModels    []string `json:"exclude_models,omitempty"`
 }
 
 func DefaultTrainingOptions() TrainingOptions {
-	return TrainingOptions{Enabled: true, EvalFrac: 0.1, Seed: 42,
-		MinPromptTokens: 20, MaxPromptTokens: 4000, MinRespTokens: 20, MaxRespTokens: 8000}
+	return TrainingOptions{Enabled: true, EvalFrac: 0.1, Seed: 42}
 }
 
-type trainingMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type trainingSource struct {
-	ConversationID string `json:"conversation_id"`
-	Model          string `json:"model"`
-	SourceKind     string `json:"source_kind"` // user_chat | agent_message
-}
-
-type trainingExample struct {
-	Messages []trainingMessage `json:"messages"`
-	Source   trainingSource    `json:"source"`
-	// split keys, not serialized
-	convID    string
-	project   string
-	promptTok int
-	respTok   int
-}
-
+// TrainingStats is training/stats.json: what was read, why it was left out, and what stayed.
 type TrainingStats struct {
+	Schema        string          `json:"schema"`
+	Version       int             `json:"version"`
 	Conversations int             `json:"conversations"`
 	Events        int             `json:"events"`
 	EventCensus   map[string]int  `json:"event_census"`
-	PromptsSeen   int             `json:"prompts_seen"`
-	Dropped       map[string]int  `json:"dropped"` // reason -> count, in funnel order below
-	Surviving     int             `json:"surviving"`
-	Train         int             `json:"train"`
-	Eval          int             `json:"eval"`
+	TurnsSeen     int             `json:"turns_seen"`
+	TurnsSkipped  map[string]int  `json:"turns_skipped"` // reason -> turns
+	RowsBuilt     int             `json:"rows_built"`
+	RowsDropped   map[string]int  `json:"rows_dropped"` // reason -> rows
+	Rows          int             `json:"rows"`
+	Turns         int             `json:"turns"`
+	Completed     int             `json:"completed_rows"`
+	Families      int             `json:"families"`
+	LargestFamily int             `json:"largest_family_rows"`
+	Fidelity      map[string]int  `json:"fidelity"`      // level -> rows
+	TurnFidelity  map[string]int  `json:"turn_fidelity"` // level -> turns, by their own gaps
+	Gaps          map[string]int  `json:"gaps"`          // gap -> rows
+	ToolCalls     TrainingCalls   `json:"tool_calls"`
 	ByModel       map[string]int  `json:"by_model"`
-	BySourceKind  map[string]int  `json:"by_source_kind"`
 	ByProject     map[string]int  `json:"by_project"`
-	PromptHist    map[string]int  `json:"prompt_tokens_hist"`
-	ResponseHist  map[string]int  `json:"response_tokens_hist"`
+	TokensHist    map[string]int  `json:"tokens_hist"`
+	TokenEstimate string          `json:"token_estimate"`
 	Options       TrainingOptions `json:"options"`
-	TokenEstimate string          `json:"token_estimate"` // "ceil(runes/4)"
-	Format        string          `json:"format"`         // "sft_messages_v1"
 }
 
-var dropOrder = []string{
-	"internal_excluded", "not_this_chat", "held_note", "queued_dropped",
-	"superseded_prompt", "compacted_turn", "attachment_turn", "tool_turn", "no_response", "bad_stop_reason",
-	"missing_run_finished", "empty_text", "tool_call_text", "model_excluded",
-	"prompt_too_short", "prompt_too_long", "response_too_short",
-	"response_too_long", "secret_survived", "exact_duplicate", "near_duplicate",
+type TrainingCalls struct {
+	Total         int `json:"total"`
+	WithName      int `json:"with_name"`
+	WithArguments int `json:"with_arguments"`
+	WithBoth      int `json:"with_both"`
 }
 
-func trainingTokens(s string) int { return int(math.Ceil(float64(len([]rune(s))) / 4)) }
+func newTrainingStats(opts TrainingOptions) *TrainingStats {
+	opts.IncludeModels, opts.ExcludeModels = cleanModelIDs(opts.IncludeModels), cleanModelIDs(opts.ExcludeModels)
+	return &TrainingStats{Schema: trajectory.Schema, Version: trajectory.Version,
+		EventCensus: map[string]int{}, TurnsSkipped: map[string]int{}, RowsDropped: map[string]int{},
+		Fidelity: map[string]int{}, TurnFidelity: map[string]int{}, Gaps: map[string]int{}, ByModel: map[string]int{}, ByProject: map[string]int{},
+		TokensHist: map[string]int{}, TokenEstimate: "ceil(runes/4)", Options: opts}
+}
+
+// keep counts a row that stays.
+func (s *TrainingStats) keep(t *trajectory.Trajectory, project string) {
+	s.Rows++
+	s.Turns += len(t.Turns)
+	if t.Outcome.Completed {
+		s.Completed++
+	}
+	s.Fidelity[t.Fidelity.Level]++
+	for _, g := range t.Fidelity.Gaps {
+		s.Gaps[string(g)]++
+	}
+	for _, turn := range t.Turns {
+		level := trajectory.Partial // (every stored row lacks its system prompt)
+		if slices.ContainsFunc(turn.Gaps, trajectory.Gap.Target) {
+			level = trajectory.Degraded
+		}
+		s.TurnFidelity[level]++
+	}
+	runes := 0
+	for _, m := range t.Messages {
+		runes += len([]rune(m.Content)) + len([]rune(m.Reasoning))
+		for _, c := range m.ToolCalls {
+			known := c.Arguments != nil && string(c.Arguments) != "null"
+			s.ToolCalls.Total++
+			if c.Name != "" {
+				s.ToolCalls.WithName++
+			}
+			if known {
+				s.ToolCalls.WithArguments++
+				runes += len([]rune(string(c.Arguments)))
+			}
+			if known && c.Name != "" {
+				s.ToolCalls.WithBoth++
+			}
+		}
+	}
+	s.ByModel[t.Model]++
+	s.ByProject[project]++
+	s.TokensHist[tokenHist(int(math.Ceil(float64(runes)/4)))]++
+}
 
 func tokenHist(t int) string {
-	switch {
-	case t <= 50:
-		return "0-50"
-	case t <= 100:
-		return "51-100"
-	case t <= 200:
-		return "101-200"
-	case t <= 500:
-		return "201-500"
-	case t <= 1000:
-		return "501-1000"
-	case t <= 2000:
-		return "1001-2000"
-	case t <= 4000:
-		return "2001-4000"
-	default:
-		return "4001+"
+	from := 0
+	for _, to := range []int{500, 1000, 2000, 4000, 8000, 16000, 32000, 64000, 128000} {
+		if t <= to {
+			return strconv.Itoa(from) + "-" + strconv.Itoa(to)
+		}
+		from = to + 1
 	}
+	return "128001+"
 }
 
-// ---- redaction ----
+var reProviderModel = regexp.MustCompile(`^pv_[0-9a-f]{10}/`) // Model.ID is provider_id + "/" + name
 
-var (
-	rePrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|.*)`)
-	reBearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._\-+/=]{8,}`)
-	reAuth       = regexp.MustCompile(`(?i)\b(authorization["']?\s*[:=]\s*["']?(?:basic|token|bot|digest)\s+)([^\s"',;]{4,})`)
-	reURLPass    = regexp.MustCompile(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s]+)@`)
-	reFlag       = regexp.MustCompile(`(?i)(--(?:[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[_-]?key)))\s+([^\s"',;]{4,})`)
-	reProse      = regexp.MustCompile(`(?i)\b(password|passwd|passphrase|secret|token|api[_-]?key)\s+is\s+([^\s"',;]{4,})`)
-	reAssignment = regexp.MustCompile(`(?i)\b([a-z0-9_.\-]*(?:password|passwd|passphrase|pwd|secret|token|session|cookie|(?:api|access|private|secret|signing|encryption)[_-]?key))(["']?\s*[:=]\s*)("[^"\n]*"?|'[^'\n]*'?|[^\s"']+)`)
-	reKeyShapes  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36,}|SBO-[0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3}|(?:sbd_|sbm_)[0-9a-f]{64}|(?i:sbvk1-)[A-Z2-7]{5}(?:-[A-Z2-7]{5}){10}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
-	reHomePath   = regexp.MustCompile(`(?i)(?:/home|/Users|/root)/[^\s"'` + "`" + `<>]+|[A-Za-z]:[\\/]Users[\\/][^\s"'` + "`" + `<>]+|\$HOME(?:/[^\s"'` + "`" + `<>]*)?`)
-	reUUID       = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
-	// store.NewID: a prefix plus 10 lowercase hex digits (threads: bare "t").
-	reInternalID    = regexp.MustCompile(`\b(?:ap|ar|ba|cn|fi|ib|mc|ms|ng|op|opp|pj|ps|pv|rc|rr|rv|sc|tm)_[0-9a-f]{10}\b|\b(?:t|cf|dev)[0-9a-f]{10}\b`)
-	reHexHash       = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
-	reProviderModel = regexp.MustCompile(`^pv_[0-9a-f]{10}/`) // Model.ID is provider_id + "/" + name
-)
-
-// redactText replaces secrets, home paths and internal ids/hashes with
-// placeholders. Never log the input: it may hold the values being removed.
-func redactText(s string) string {
-	s = rePrivateKey.ReplaceAllString(s, "<SECRET>")
-	s = reBearer.ReplaceAllString(s, "Bearer <SECRET>")
-	s = reAuth.ReplaceAllString(s, `${1}<SECRET>`)
-	s = reURLPass.ReplaceAllString(s, `${1}<SECRET>@`)
-	s = reFlag.ReplaceAllString(s, `${1} <SECRET>`)
-	s = reProse.ReplaceAllString(s, `${1} is <SECRET>`)
-	s = reAssignment.ReplaceAllString(s, `${1}${2}"<SECRET>"`)
-	s = reKeyShapes.ReplaceAllString(s, "<SECRET>")
-	s = reHomePath.ReplaceAllString(s, "<PATH>")
-	s = reUUID.ReplaceAllString(s, "<ID>")
-	s = reInternalID.ReplaceAllString(s, "<ID>")
-	s = reHexHash.ReplaceAllString(s, "<ID>")
-	return s
-}
-
-func isPlaceholder(v string) bool {
-	return v == "<SECRET>" || v == "<PATH>" || v == "<ID>"
-}
-
-// secretSurvives reports whether a value-bearing secret pattern is still
-// present after redaction (a missed shape, not a placeholder).
-func secretSurvives(s string) bool {
-	if rePrivateKey.MatchString(s) || reKeyShapes.MatchString(s) {
-		return true
-	}
-	for _, m := range reBearer.FindAllStringSubmatch(s, -1) {
-		fields := strings.Fields(m[0])
-		if len(fields) > 1 && !isPlaceholder(fields[len(fields)-1]) {
-			return true
-		}
-	}
-	for _, m := range reAuth.FindAllStringSubmatch(s, -1) {
-		if len(m) > 2 && !isPlaceholder(strings.Trim(m[2], `"'`)) {
-			return true
-		}
-	}
-	for _, m := range reURLPass.FindAllStringSubmatch(s, -1) {
-		if len(m) > 2 && !isPlaceholder(m[2]) {
-			return true
-		}
-	}
-	for _, re := range []*regexp.Regexp{reFlag, reProse} {
-		for _, m := range re.FindAllStringSubmatch(s, -1) {
-			if len(m) > 2 && !isPlaceholder(strings.Trim(m[2], `"'`)) {
-				return true
-			}
-		}
-	}
-	for _, m := range reAssignment.FindAllStringSubmatch(s, -1) {
-		if len(m) > 3 {
-			v := strings.Trim(m[3], `"'`)
-			if !isPlaceholder(v) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// ---- reconstruction ----
-
-type pendingTurn struct {
-	kind          string // user_chat | agent_message
-	model         string
-	sawText       bool
-	sawTool       bool
-	sawAttachment bool
-	parts         []string // assistant_text chunks
-	partTexts     []string // joined prompt parts, parallel with partIDs
-	partIDs       []int64  // event id of each prompt part (run_started.queued filters them)
-}
-
-// cleanModelID drops the internal provider id (pv_<hex>/) from a model id, so
-// source.model and stats carry only the model name.
+// cleanModelID drops the internal provider id (pv_<hex>/) from a model id.
 func cleanModelID(s string) string { return reProviderModel.ReplaceAllString(s, "") }
 
-// reconstructTurns returns candidate single-turn examples (before filtering)
-// and drop counts for turns that never completed. evs must be in id order.
-//
-// Runs are tracked independently of prompts (inRun/runCompact): a run can
-// start with no stored prompt (mail delivered without a user_message), and a
-// prompt can arrive while a run is in progress. Pairing is only trusted when
-// exactly one prompt precedes the run it answers; anything ambiguous is
-// dropped rather than guessed. Turns with tool calls are dropped: their
-// assistant_text segments are narration around tool calls, not a single-turn
-// answer.
-func reconstructTurns(evs []store.Event, entry ExportEntry, opts TrainingOptions, dropped map[string]int) []trainingExample {
-	var out []trainingExample
-	model := cleanModelID(entry.ModelID)
-	// the chat's current model is the final one; seed from the first handoff
-	for _, ev := range evs {
-		if ev.Type == "handoff" {
-			var payload struct{ From string }
-			if json.Unmarshal(ev.Payload, &payload) == nil && payload.From != "" {
-				model = cleanModelID(payload.From)
-			}
-			break
+func cleanModelIDs(xs []string) []string {
+	var out []string
+	for _, x := range xs {
+		out = append(out, cleanModelID(x))
+	}
+	return out
+}
+
+func (o TrainingOptions) takesModel(model string) bool {
+	return (o.IncludeModels == nil || slices.Contains(cleanModelIDs(o.IncludeModels), model)) &&
+		!slices.Contains(cleanModelIDs(o.ExcludeModels), model)
+}
+
+// ---- from events to rows ----
+
+type trainingRow struct {
+	t        trajectory.Trajectory
+	links    []string
+	gaps     []trajectory.Gap // the row's own
+	calls    int
+	pulls    []string
+	consults []string
+}
+
+type trainingPrompt struct {
+	id     int64
+	text   string
+	origin string
+	skip   string // why a turn with it is skipped ("": it isn't)
+}
+
+// trainingEvent is what's read of the events' payloads.
+type trainingEvent struct {
+	Text        string            `json:"text"`
+	To          string            `json:"to"`
+	From        string            `json:"from"`
+	Effort      *string           `json:"effort"`
+	Attachments []json.RawMessage `json:"attachments"`
+	Files       []json.RawMessage `json:"files"`
+	Compact     bool              `json:"compact"`
+	MailIDs     []int64           `json:"mail_ids"`
+	Queued      []int64           `json:"queued"`
+	StopReason  string            `json:"stop_reason"`
+	State       string            `json:"state"`
+	Kind        string            `json:"kind"`
+
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Status   string `json:"status"`
+	Input    string `json:"input"`
+	Output   string `json:"output"`
+	Exit     *int   `json:"exit"`
+	TimedOut bool   `json:"timed_out"`
+
+	Child            string `json:"child"`
+	Stage            string `json:"stage"`
+	Verdict          string `json:"verdict"`
+	Repo             string `json:"repo"`
+	Number           int    `json:"number"`
+	Draft            bool   `json:"draft"`
+	Checks           string `json:"checks"`
+	Conflict         bool   `json:"conflict"`
+	ChangesRequested bool   `json:"changes_requested"`
+}
+
+// trainingTypes are the events read ("from" of agent_message and handoff are strings; other
+// types have numbers there).
+var trainingTypes = setOf("user_message", "agent_message", "handoff", "effort", "thread", "run_started", "run_finished",
+	"assistant_text", "reasoning", "tool_call", "context_compacted", "context_cleared", "context_refreshed", "runner", "error", "rate_limited",
+	"consult", "pull_request", "pr_status")
+
+type trainingBuilder struct {
+	entry ExportEntry
+	root  string // the chat its tree of agents starts from
+	opts  TrainingOptions
+	st    *TrainingStats
+
+	rows          []*trainingRow
+	open          bool // the last row takes more turns
+	model, effort string
+	context       string // how the context the next row starts in began
+	prompts       []trainingPrompt
+	seenCalls     map[string]bool
+
+	inRun, compact   bool
+	skip             string // why the turn in progress is skipped
+	runID, runTS     int64
+	turn             trajectory.Turn
+	msgs             []trajectory.Message
+	texts, reasoning []string
+	apart            bool // text or reasoning stands between the last call and the next one
+	errors           map[string]int
+	toolFailures     int
+	cmdFailures      int
+	cmdTimeouts      int
+	turnPulls        []string
+	turnConsults     []string
+
+	last   *trainingRow // the last turn's (nil: it was skipped)
+	pulls  map[string]trajectory.PullRequest
+	stages map[string]trajectory.Stage
+}
+
+// trainingRows builds one chat's rows from its events, in id order.
+func trainingRows(evs []store.Event, entry ExportEntry, root string, opts TrainingOptions, st *TrainingStats) []*trainingRow {
+	b := &trainingBuilder{entry: entry, root: root, opts: opts, st: st, context: "chat_start",
+		model: cleanModelID(entry.ModelID), effort: entry.Effort, seenCalls: map[string]bool{},
+		pulls: map[string]trajectory.PullRequest{}, stages: map[string]trajectory.Stage{}}
+	st.Conversations++
+	st.Events += len(evs)
+	payloads := make([]trainingEvent, len(evs))
+	for i, ev := range evs {
+		st.EventCensus[ev.Type]++
+		if !trainingTypes[ev.Type] {
+			continue
+		}
+		if ev.Type == "context_compacted" || ev.Type == "context_refreshed" { // (their "from" is a number)
+			continue
+		}
+		_ = json.Unmarshal(ev.Payload, &payloads[i])
+	}
+	b.startWith(evs, payloads)
+	for i, ev := range evs {
+		if trainingTypes[ev.Type] {
+			b.event(ev, payloads[i])
 		}
 	}
-	var p *pendingTurn // a prompt waiting for, or inside, its run
-	inRun, runCompact := false, false
-	flushBad := func(reason string) {
-		if p != nil {
-			dropped[reason]++
-			p = nil
-		}
+	if b.inRun {
+		b.skipTurn("run_unfinished")
 	}
-	for _, ev := range evs {
-		var payload map[string]any
-		switch ev.Type { // only handled types read payload (skips tool_call output blobs)
-		case "user_message", "agent_message", "handoff", "run_started", "run_finished", "assistant_text":
-			var m map[string]any
-			if err := json.Unmarshal(ev.Payload, &m); err == nil {
-				payload = m
-			}
-		}
-		str := func(k string) string { v, _ := payload[k].(string); return v }
+	for _, r := range b.rows {
+		b.finish(r)
+	}
+	return b.rows
+}
+
+// startWith finds the model and effort the chat began with: its record has the last ones.
+func (b *trainingBuilder) startWith(evs []store.Event, payloads []trainingEvent) {
+	model, effort := false, false
+	for i, ev := range evs {
+		p := payloads[i]
 		switch ev.Type {
-		case "user_message", "agent_message":
-			if ev.Type == "agent_message" {
-				// stored on both threads: only the recipient's copy is its prompt
-				if to := str("to"); to != "" && to != entry.ID {
-					dropped["not_this_chat"]++
-					continue
-				}
-				if payload["starts_turn"] == false {
-					dropped["held_note"]++
-					continue
-				}
-				if !opts.IncludeInternal {
-					dropped["internal_excluded"]++
-					continue
-				}
-			}
-			if inRun {
-				// queued into the current run (or into a compaction): stored
-				// events cannot tell interjection from a next-turn prompt, so
-				// it is dropped and the running turn keeps its own prompt
-				dropped["queued_dropped"]++
-				continue
-			}
-			kind := "user_chat"
-			if ev.Type == "agent_message" {
-				kind = "agent_message"
-			}
-			if p != nil && kind != p.kind {
-				flushBad("superseded_prompt")
-			}
-			if p == nil {
-				p = &pendingTurn{kind: kind, model: model}
-			}
-			// several prompts batched into one run: joined as the run receives them
-			p.partTexts = append(p.partTexts, str("text"))
-			p.partIDs = append(p.partIDs, ev.ID)
-			// a text-only example cannot show what the model saw (attachments or handed files)
-			if atts, ok := payload["attachments"].([]any); ok && len(atts) > 0 {
-				p.sawAttachment = true
-			}
-			if files, ok := payload["files"].([]any); ok && len(files) > 0 {
-				p.sawAttachment = true
-			}
 		case "handoff":
-			if to := str("to"); to != "" {
-				model = cleanModelID(to)
-				if p != nil {
-					p.model = model
-				}
+			if !model && p.From != "" {
+				b.model, model = cleanModelID(p.From), true
 			}
-		case "run_started":
-			if inRun {
-				flushBad("missing_run_finished")
+		case "effort":
+			if !effort {
+				b.effort, effort = p.From, true
 			}
-			inRun, runCompact = true, payload["compact"] == true
-			if runCompact {
-				flushBad("compacted_turn")
-			} else if p != nil {
-				// prompts still queued when this run started were not
-				// delivered to it (withQueued, interrupt.go): unjoin them
-				if queued, ok := payload["queued"].([]any); ok && len(queued) > 0 {
-					stillQueued := map[int64]bool{}
-					for _, q := range queued {
-						if id, ok := q.(float64); ok {
-							stillQueued[int64(id)] = true
-						}
-					}
-					var keepTexts []string
-					var keepIDs []int64
-					for i, id := range p.partIDs {
-						if stillQueued[id] {
-							continue
-						}
-						keepTexts = append(keepTexts, p.partTexts[i])
-						keepIDs = append(keepIDs, id)
-					}
-					if removed := len(p.partIDs) - len(keepIDs); removed > 0 {
-						dropped["queued_dropped"] += removed
-					}
-					if len(keepTexts) == 0 {
-						p = nil
-					} else {
-						p.partTexts = keepTexts
-						p.partIDs = keepIDs
-					}
-				}
+		case "thread":
+			if !effort && p.Effort != nil {
+				b.effort, effort = *p.Effort, true
 			}
-		case "tool_call":
-			if p != nil && inRun {
-				p.sawTool = true
-			}
-		case "assistant_text":
-			if p != nil && inRun && !runCompact && str("text") != "" {
-				p.parts = append(p.parts, str("text"))
-				p.sawText = true
-			}
-		// an "error" event alone does not taint a turn: the server emits them
-		// for recoverable tool outcomes too. The runner's stop_reason is the
-		// clean-completion test (ctl.go), so only run_finished decides.
-		case "run_finished":
-			if runCompact {
-				p = nil
-			} else if p == nil {
-				// a run with no stored prompt: nothing to pair
-			} else if !inRun {
-				dropped["missing_run_finished"]++
-			} else if payload["compact"] == true {
-				dropped["compacted_turn"]++
-			} else {
-				reason := str("stop_reason")
-				if reason == "" {
-					reason = str("reason") // operator turns
-				}
-				switch {
-				case p.sawAttachment:
-					dropped["attachment_turn"]++
-				case p.sawTool:
-					dropped["tool_turn"]++
-				case !p.sawText:
-					dropped["no_response"]++
-				case reason != "end_turn":
-					dropped["bad_stop_reason"]++
-				default:
-					out = append(out, trainingExample{
-						Messages: []trainingMessage{
-							{Role: "user", Content: strings.Join(p.partTexts, "\n\n---\n\n")},
-							{Role: "assistant", Content: strings.Join(p.parts, "\n\n")},
-						},
-						Source: trainingSource{ConversationID: entry.ID, Model: p.model, SourceKind: p.kind},
-						convID: entry.ID, project: entry.Project,
-					})
-				}
-			}
-			p = nil
-			inRun, runCompact = false, false
 		}
 	}
-	if p != nil {
-		dropped["missing_run_finished"]++
-	}
-	return out
 }
 
-// ---- filtering ----
-
-func normalizeText(s string) string {
-	var b strings.Builder
-	lastSpace := true
-	for _, r := range strings.ToLower(s) {
-		if unicode.IsSpace(r) {
-			if !lastSpace {
-				b.WriteByte(' ')
-				lastSpace = true
-			}
-		} else {
-			b.WriteRune(r)
-			lastSpace = false
-		}
-	}
-	return strings.TrimSuffix(b.String(), " ")
-}
-
-func wordShingles(s string, n int) map[string]struct{} {
-	words := strings.Fields(normalizeText(s))
-	out := map[string]struct{}{}
-	if len(words) < n {
-		if len(words) > 0 {
-			out[strings.Join(words, " ")] = struct{}{}
-		}
-		return out
-	}
-	for i := 0; i+n <= len(words); i++ {
-		out[strings.Join(words[i:i+n], " ")] = struct{}{}
-	}
-	return out
-}
-
-func jaccard(a, b map[string]struct{}) float64 {
-	if len(a) == 0 || len(b) == 0 {
-		return 0
-	}
-	inter := 0
-	for k := range a {
-		if _, ok := b[k]; ok {
-			inter++
-		}
-	}
-	return float64(inter) / float64(len(a)+len(b)-inter)
-}
-
-// exampleFilter keeps the dataset-wide dedup state, so chats can be filtered as
-// they are read instead of holding every chat's candidates at once. keptByShingle
-// indexes kept prompts by word shingle: a near-duplicate (Jaccard ≥ 0.9) must
-// share a shingle, so only those kept prompts are compared.
-type exampleFilter struct {
-	opts          TrainingOptions
-	dropped       map[string]int
-	seenExact     map[string]struct{}
-	keptShingle   []map[string]struct{}
-	keptByShingle map[string][]int
-	kept          []trainingExample
-}
-
-func newExampleFilter(opts TrainingOptions, dropped map[string]int) *exampleFilter {
-	return &exampleFilter{opts: opts, dropped: dropped, seenExact: map[string]struct{}{}, keptByShingle: map[string][]int{}}
-}
-
-func (f *exampleFilter) add(ex trainingExample) {
-	opts, dropped := f.opts, f.dropped
-	prompt, resp := ex.Messages[0].Content, ex.Messages[1].Content
-	if strings.TrimSpace(prompt) == "" || strings.TrimSpace(resp) == "" {
-		dropped["empty_text"]++
-		return
-	}
-	// a tool call written as text ends end_turn without a tool_call event (textcall.go)
-	if isToolCallJSON(prompt) || isToolCallJSON(resp) {
-		dropped["tool_call_text"]++
-		return
-	}
-	prompt, resp = redactText(prompt), redactText(resp)
-	if secretSurvives(prompt) || secretSurvives(resp) {
-		dropped["secret_survived"]++
-		return
-	}
-	ex.Messages[0].Content, ex.Messages[1].Content = prompt, resp
-	ex.promptTok, ex.respTok = trainingTokens(prompt), trainingTokens(resp)
-	if opts.IncludeModels != nil && !modelInList(opts.IncludeModels, ex.Source.Model) {
-		dropped["model_excluded"]++
-		return
-	}
-	if modelInList(opts.ExcludeModels, ex.Source.Model) {
-		dropped["model_excluded"]++
-		return
-	}
-	switch {
-	case ex.promptTok < opts.MinPromptTokens:
-		dropped["prompt_too_short"]++
-	case ex.promptTok > opts.MaxPromptTokens:
-		dropped["prompt_too_long"]++
-	case ex.respTok < opts.MinRespTokens:
-		dropped["response_too_short"]++
-	case ex.respTok > opts.MaxRespTokens:
-		dropped["response_too_long"]++
-	default:
-		key := normalizeText(prompt) + "\x00" + normalizeText(resp)
-		if _, dup := f.seenExact[key]; dup {
-			dropped["exact_duplicate"]++
+func (b *trainingBuilder) event(ev store.Event, p trainingEvent) {
+	switch ev.Type {
+	case "user_message", "agent_message":
+		b.prompt(ev, p)
+	case "handoff":
+		if p.To == "" {
 			return
 		}
-		sh := wordShingles(prompt, 5)
-		cands := map[int]bool{}
-		for k := range sh {
-			for _, idx := range f.keptByShingle[k] {
-				cands[idx] = true
-			}
+		b.model = cleanModelID(p.To)
+		b.newContext("handoff", "model_changed")
+	case "effort":
+		b.effort = p.To
+	case "thread":
+		if p.Effort != nil {
+			b.effort = *p.Effort
 		}
-		for idx := range cands {
-			prev := f.keptShingle[idx]
-			// Jaccard ≥ 0.9 needs |prev| and |sh| within 10% of each other
-			if len(prev)*10 < len(sh)*9 || len(prev)*9 > len(sh)*10 {
-				continue
-			}
-			if jaccard(sh, prev) >= 0.9 {
-				dropped["near_duplicate"]++
-				return
-			}
+	case "context_compacted":
+		b.newContext("compacted", "compacted")
+	case "context_cleared":
+		b.newContext("cleared", "context_cleared")
+	case "context_refreshed":
+		b.newContext("refreshed", "context_refreshed")
+	case "runner":
+		if p.State == "fresh_session" {
+			b.newContext("fresh_session", "fresh_session")
 		}
-		f.seenExact[key] = struct{}{}
-		idx := len(f.keptShingle)
-		f.keptShingle = append(f.keptShingle, sh)
-		for k := range sh {
-			f.keptByShingle[k] = append(f.keptByShingle[k], idx)
+	case "run_started":
+		b.start(ev, p)
+	case "run_finished":
+		b.end(p)
+	case "pull_request", "pr_status":
+		b.pull(ev, p)
+	case "consult":
+		b.consult(p)
+	}
+	if !b.inRun {
+		return
+	}
+	switch ev.Type {
+	case "assistant_text":
+		if strings.TrimSpace(p.Text) != "" {
+			b.texts, b.apart = append(b.texts, p.Text), true
 		}
-		f.kept = append(f.kept, ex)
+	case "reasoning":
+		if strings.TrimSpace(p.Text) != "" {
+			b.reasoning, b.apart = append(b.reasoning, p.Text), true
+		}
+	case "tool_call":
+		b.call(p)
+	case "error", "rate_limited":
+		kind := p.Kind
+		if ev.Type == "rate_limited" || !errorKind.MatchString(kind) {
+			kind = ev.Type
+		}
+		b.errors[kind]++
 	}
 }
 
-func filterExamples(cands []trainingExample, opts TrainingOptions, dropped map[string]int) []trainingExample {
-	f := newExampleFilter(opts, dropped)
-	for _, ex := range cands {
-		f.add(ex)
+var errorKind = regexp.MustCompile(`^[a-z][a-z_-]{0,40}$`)
+
+func (b *trainingBuilder) prompt(ev store.Event, p trainingEvent) {
+	pr := trainingPrompt{id: ev.ID, text: p.Text, origin: "user"}
+	if ev.Type == "agent_message" {
+		if p.To != "" && p.To != b.entry.ID { // (stored on both chats: this is the sender's copy)
+			return
+		}
+		pr.origin = "agent"
+		if !b.opts.IncludeInternal {
+			pr.skip = "internal_excluded"
+		}
 	}
-	return f.kept
+	switch {
+	case len(p.Attachments) > 0 || len(p.Files) > 0:
+		pr.skip = "attachments"
+	case strings.TrimSpace(p.Text) == "" && pr.skip == "":
+		pr.skip = "empty_prompt"
+	}
+	if b.inRun { // (stored events don't tell whether this turn got it, or the next one)
+		b.skip = "message_mid_turn"
+		return
+	}
+	b.prompts = append(b.prompts, pr)
 }
 
-func modelInList(xs []string, v string) bool {
-	for _, x := range xs {
-		if x == v || cleanModelID(x) == v {
-			return true
-		}
+func (b *trainingBuilder) start(ev store.Event, p trainingEvent) {
+	if b.inRun {
+		b.skipTurn("run_unfinished")
 	}
-	return false
-}
-
-// ---- split ----
-
-// splitExamples assigns whole conversations to train/eval, stratified by
-// (source_kind, project). A conversation's stratum is decided once (a mixed
-// conversation goes by its user_chat examples), so it can never land in both
-// splits. Deterministic: conversations are sorted first and each stratum
-// shuffles with a seed derived from opts.Seed.
-func splitExamples(exs []trainingExample, opts TrainingOptions) (train, eval []trainingExample) {
-	type stratumKey struct{ kind, project string }
-	convStratum := map[string]stratumKey{}
-	for _, ex := range exs {
-		k := stratumKey{ex.Source.SourceKind, ex.project}
-		if cur, ok := convStratum[ex.convID]; !ok || (k.kind == "user_chat" && cur.kind != "user_chat") {
-			convStratum[ex.convID] = k
-		}
+	b.inRun, b.compact, b.skip = true, p.Compact, ""
+	b.runID, b.runTS = ev.ID, ev.TS
+	b.turn, b.msgs, b.texts, b.reasoning, b.apart = trajectory.Turn{}, nil, nil, nil, true
+	b.errors, b.toolFailures, b.cmdFailures, b.cmdTimeouts = map[string]int{}, 0, 0, 0
+	b.turnPulls, b.turnConsults, b.last = nil, nil, nil
+	if b.compact {
+		return
 	}
-	byConv := map[stratumKey]map[string][]trainingExample{}
-	for _, ex := range exs {
-		k := convStratum[ex.convID]
-		if byConv[k] == nil {
-			byConv[k] = map[string][]trainingExample{}
+	b.st.TurnsSeen++
+	given := slices.DeleteFunc(b.prompts, func(x trainingPrompt) bool { return slices.Contains(p.Queued, x.id) })
+	b.prompts = nil
+	var texts []string
+	origin := "agent"
+	for _, x := range given {
+		if x.skip != "" && b.skip == "" {
+			b.skip = x.skip
 		}
-		byConv[k][ex.convID] = append(byConv[k][ex.convID], ex)
+		if x.origin == "user" {
+			origin = "user"
+		}
+		texts = append(texts, x.text)
 	}
-	keys := make([]stratumKey, 0, len(byConv))
-	for k := range byConv {
-		keys = append(keys, k)
+	// (several are handed over as one text, joined like this)
+	b.msgs = []trajectory.Message{{Role: "user", Origin: origin, Content: strings.Join(texts, "\n\n---\n\n")}}
+	switch {
+	case len(given) == 0:
+		b.skip = "no_stored_prompt"
+	case b.skip == "" && p.MailIDs != nil && len(p.MailIDs) != len(given):
+		b.skip = "input_not_stored"
 	}
-	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].kind != keys[j].kind {
-			return keys[i].kind < keys[j].kind
-		}
-		return keys[i].project < keys[j].project
-	})
-	for _, k := range keys {
-		convs := make([]string, 0, len(byConv[k]))
-		for id := range byConv[k] {
-			convs = append(convs, id)
-		}
-		sort.Strings(convs)
-		h := fnv.New64a()
-		fmt.Fprintf(h, "%s\x00%s", k.kind, k.project)
-		rng := rand.New(rand.NewSource(opts.Seed ^ int64(h.Sum64())))
-		rng.Shuffle(len(convs), func(i, j int) { convs[i], convs[j] = convs[j], convs[i] })
-		nEval := int(math.Round(opts.EvalFrac * float64(len(convs))))
-		if opts.EvalFrac > 0 && len(convs) >= 2 && nEval == 0 {
-			nEval = 1
-		}
-		if nEval >= len(convs) {
-			nEval = len(convs) - 1
-		}
-		if nEval < 0 {
-			nEval = 0
-		}
-		evalSet := map[string]bool{}
-		for _, id := range convs[:nEval] {
-			evalSet[id] = true
-		}
-		for _, id := range convs {
-			if evalSet[id] {
-				eval = append(eval, byConv[k][id]...)
-			} else {
-				train = append(train, byConv[k][id]...)
-			}
-		}
-	}
-	// stable order inside each split: conversation id, then prompt text
-	sortExamples := func(xs []trainingExample) {
-		sort.SliceStable(xs, func(i, j int) bool {
-			if xs[i].convID != xs[j].convID {
-				return xs[i].convID < xs[j].convID
-			}
-			return xs[i].Messages[0].Content < xs[j].Messages[0].Content
-		})
-	}
-	sortExamples(train)
-	sortExamples(eval)
-	return train, eval
-}
-
-// ---- building ----
-
-func newStats(opts TrainingOptions) *TrainingStats {
-	return &TrainingStats{
-		EventCensus: map[string]int{}, Dropped: map[string]int{},
-		ByModel: map[string]int{}, BySourceKind: map[string]int{}, ByProject: map[string]int{},
-		PromptHist: map[string]int{}, ResponseHist: map[string]int{},
-		Options: opts, TokenEstimate: "ceil(runes/4)", Format: "sft_messages_v1",
+	if len(given) > 0 {
+		b.turn.First = int(given[0].id) // (until the turn is placed in its row)
 	}
 }
 
-func (s *TrainingStats) finish(dropped map[string]int, kept []trainingExample, train, eval []trainingExample) {
-	s.Dropped = map[string]int{}
-	known := map[string]bool{}
-	for _, k := range dropOrder {
-		known[k] = true
-		if v, ok := dropped[k]; ok && v > 0 {
-			s.Dropped[k] = v
+var diffOnly = regexp.MustCompile(`(?m)^diff \S+$`)
+
+func (b *trainingBuilder) call(p trainingEvent) {
+	if p.ID != "" {
+		if b.seenCalls[p.ID] { // (history sent again)
+			return
 		}
+		b.seenCalls[p.ID] = true
 	}
-	unknown := []string{}
-	for k := range dropped {
-		if !known[k] {
-			unknown = append(unknown, k)
+	c := trajectory.ToolCall{Name: storedToolName(p.Title, p.Kind), Kind: p.Kind}
+	if !toolKinds[c.Kind] {
+		c.Kind = "other"
+	}
+	if c.Name == "" {
+		b.gap(trajectory.ToolNameUnknown)
+	}
+	if _, err := trajectory.ParseObject([]byte(p.Input)); err == nil {
+		c.Arguments = json.RawMessage(p.Input)
+	} else {
+		b.gap(trajectory.ArgumentsUnavailable)
+	}
+	if !b.apart {
+		b.gap(trajectory.CallGroupingUnknown)
+	}
+	if cutMark.MatchString(p.Output) || c.Kind == "edit" && diffOnly.MatchString(p.Output) {
+		b.gap(trajectory.ToolOutputIncomplete)
+	}
+	failed := p.Status == "failed"
+	if failed {
+		b.toolFailures++
+	}
+	switch {
+	case p.TimedOut:
+		b.cmdTimeouts++
+	case p.Exit != nil && *p.Exit != 0:
+		b.cmdFailures++
+	}
+	b.say(c)
+	b.msgs = append(b.msgs, trajectory.Message{Role: "tool", Content: p.Output, IsError: failed})
+	b.apart = false
+}
+
+// say adds the assistant's message: what it wrote since the last one, and its call.
+func (b *trainingBuilder) say(calls ...trajectory.ToolCall) {
+	m := trajectory.Message{Role: "assistant", Content: strings.Join(b.texts, "\n\n"), ToolCalls: calls}
+	if b.opts.IncludeReasoning {
+		m.Reasoning = strings.Join(b.reasoning, "\n\n")
+	} else if len(b.reasoning) > 0 {
+		b.gap(trajectory.ReasoningOmitted)
+	}
+	b.msgs = append(b.msgs, m)
+	b.texts, b.reasoning = nil, nil
+}
+
+func (b *trainingBuilder) gap(g trajectory.Gap) {
+	b.turn.Gaps = trajectory.SortGaps(append(b.turn.Gaps, g))
+}
+
+func (b *trainingBuilder) end(p trainingEvent) {
+	if !b.inRun {
+		return
+	}
+	if b.compact || p.Compact {
+		b.inRun = false
+		b.newContext("compacted", "")
+		return
+	}
+	b.turn.StopReason = p.StopReason
+	if !errorKind.MatchString(p.StopReason) {
+		b.turn.StopReason = "unknown"
+	}
+	answer := strings.Join(b.texts, "\n\n")
+	switch last := len(b.msgs) - 1; {
+	case b.skip != "":
+	case b.turn.Completed() && isToolCallJSON(answer): // (textcall.go)
+		b.skip = "tool_call_as_text"
+	case answer != "":
+		b.say()
+	case last < 0 || b.msgs[last].Role == "user":
+		b.skip = "no_output"
+	case b.turn.Completed():
+		b.gap(trajectory.FinalAnswerMissing)
+	}
+	if b.skip != "" {
+		b.skipTurn(b.skip)
+		return
+	}
+	b.inRun = false
+	r := b.row()
+	b.turn.First = len(r.t.Messages)
+	for _, m := range b.msgs {
+		if len(m.ToolCalls) > 0 {
+			r.calls++
+			m.ToolCalls[0].ID = "call_" + strconv.Itoa(r.calls)
 		}
-	}
-	sort.Strings(unknown)
-	for _, k := range unknown {
-		if dropped[k] > 0 {
-			s.Dropped[k] = dropped[k]
+		if m.Role == "tool" {
+			m.ToolCallID = "call_" + strconv.Itoa(r.calls)
 		}
+		r.t.Messages = append(r.t.Messages, m)
 	}
-	s.Surviving = len(kept)
-	s.Train, s.Eval = len(train), len(eval)
-	for _, ex := range kept {
-		s.ByModel[ex.Source.Model]++
-		s.BySourceKind[ex.Source.SourceKind]++
-		s.ByProject[ex.project]++
-		s.PromptHist[tokenHist(ex.promptTok)]++
-		s.ResponseHist[tokenHist(ex.respTok)]++
+	b.turn.End = len(r.t.Messages)
+	r.t.Turns = append(r.t.Turns, b.turn)
+	o := &r.t.Outcome
+	o.Completed, o.StopReason = b.turn.Completed(), b.turn.StopReason
+	for k, n := range b.errors {
+		if o.Errors == nil {
+			o.Errors = map[string]int{}
+		}
+		o.Errors[k] += n
+	}
+	o.ToolFailures += b.toolFailures
+	o.CommandFailures += b.cmdFailures
+	o.CommandTimeouts += b.cmdTimeouts
+	r.pulls, r.consults, b.last = append(r.pulls, b.turnPulls...), append(r.consults, b.turnConsults...), r
+	if !b.turn.Completed() {
+		b.newContext("after_incomplete_turn", "")
 	}
 }
 
-// trainingCandidates reconstructs one chat's candidate examples (id order).
-// Filtering runs once over all chats' candidates (writeTraining), so dedup is
-// dataset-wide and a duplicate can never land in both splits.
-func trainingCandidates(evs []store.Event, entry ExportEntry, opts TrainingOptions, st *TrainingStats) ([]trainingExample, map[string]int) {
-	dropped := map[string]int{}
-	st.Events += len(evs)
-	for _, ev := range evs {
-		st.EventCensus[ev.Type]++
-		if ev.Type == "user_message" || ev.Type == "agent_message" {
-			st.PromptsSeen++
+// row is the open row, or a new one that starts with the turn in progress.
+func (b *trainingBuilder) row() *trainingRow {
+	if b.open {
+		r := b.rows[len(b.rows)-1]
+		if r.t.Effort != b.effort {
+			r.gaps = append(r.gaps, trajectory.EffortChanged)
 		}
+		return r
 	}
-	return reconstructTurns(evs, entry, opts, dropped), dropped
+	first, run := strconv.Itoa(b.turn.First), strconv.FormatInt(b.runID, 10)
+	r := &trainingRow{links: []string{"chat:" + b.root, "chat:" + b.entry.ID},
+		gaps: []trajectory.Gap{trajectory.SystemPromptMissing, trajectory.ToolSchemasMissing, trajectory.InjectedContextMissing}}
+	if b.context != "chat_start" && b.context != "cleared" {
+		r.gaps = append(r.gaps, trajectory.HistoryMissing)
+	}
+	r.t = trajectory.Trajectory{Schema: trajectory.Schema, Version: trajectory.Version,
+		TaskID: trajectory.ID("task", b.entry.ID, first), AttemptID: trajectory.ID("attempt", b.entry.ID, first, run),
+		Model: b.model, Effort: b.effort,
+		Provenance: trajectory.Provenance{Source: "switchboard_chat", Conversation: trajectory.ID("chat", b.entry.ID),
+			Project: trajectory.ID("project", b.entry.ProjectID), Day: time.UnixMilli(b.runTS).UTC().Format("2006-01-02"), ContextStart: b.context}}
+	if b.entry.ParentID != "" {
+		r.t.Provenance.Parent = trajectory.ID("chat", b.entry.ParentID)
+	}
+	b.rows, b.open = append(b.rows, r), true
+	return r
 }
 
-func marshalExample(ex trainingExample) ([]byte, error) {
-	b, err := json.Marshal(ex)
+// newContext ends the row: the model's context isn't the one before plus what follows. A turn in
+// progress is skipped for the reason given: part of it was in either.
+func (b *trainingBuilder) newContext(context, reason string) {
+	if b.inRun && !b.compact {
+		b.skip = reason
+	}
+	b.open, b.context = false, context
+}
+
+func (b *trainingBuilder) skipTurn(reason string) {
+	b.inRun = false
+	if b.compact {
+		b.newContext("compacted", "")
+		return
+	}
+	b.st.TurnsSkipped[reason]++
+	if b.context == "chat_start" || b.context == "cleared" || b.open {
+		b.newContext("after_skipped_turn", "")
+	}
+}
+
+func (b *trainingBuilder) pull(ev store.Event, p trainingEvent) {
+	if p.Number == 0 {
+		return
+	}
+	key := p.Repo + "#" + strconv.Itoa(p.Number)
+	if ev.Type == "pull_request" {
+		if p.From != "" { // (an agent's request, told to its coordinator)
+			return
+		}
+		if b.inRun {
+			b.turnPulls = append(b.turnPulls, key)
+		} else if b.last != nil {
+			b.last.pulls = append(b.last.pulls, key)
+		}
+		return
+	}
+	word := func(s string, of ...string) string {
+		if slices.Contains(of, s) {
+			return s
+		}
+		return "unknown"
+	}
+	b.pulls[key] = trajectory.PullRequest{State: word(p.State, "open", "merged", "closed"), Checks: word(p.Checks, "passing", "failing", "pending", "none"),
+		Draft: p.Draft, Conflict: p.Conflict, ChangesRequested: p.ChangesRequested}
+}
+
+func (b *trainingBuilder) consult(p trainingEvent) {
+	if p.Child == "" || !isStageRole(p.Stage) {
+		return
+	}
+	s, known := b.stages[p.Child]
+	if !known {
+		s = trajectory.Stage{Stage: p.Stage, Verdict: "none"}
+		if b.inRun {
+			b.turnConsults = append(b.turnConsults, p.Child)
+		} else if b.last != nil {
+			b.last.consults = append(b.last.consults, p.Child)
+		}
+	}
+	if p.Verdict == "pass" || p.Verdict == "fail" {
+		s.Verdict = p.Verdict
+	}
+	b.stages[p.Child] = s
+}
+
+// finish gives a row the last word on its requests and stages, and its gaps.
+func (b *trainingBuilder) finish(r *trainingRow) {
+	slices.Sort(r.pulls)
+	for _, key := range slices.Compact(r.pulls) {
+		_, number, _ := strings.Cut(key, "#")
+		r.links = append(r.links, trajectory.IssueLink(r.t.Provenance.Project, number))
+		pr, ok := b.pulls[key]
+		if !ok {
+			pr = trajectory.PullRequest{State: "unknown", Checks: "unknown"}
+		}
+		pr.ID = trajectory.ID("pull", b.entry.ProjectID, key)
+		r.t.Outcome.PullRequests = append(r.t.Outcome.PullRequests, pr)
+	}
+	for _, child := range r.consults {
+		r.t.Outcome.Stages = append(r.t.Outcome.Stages, b.stages[child])
+	}
+	r.t.SetFidelity(r.gaps...)
+}
+
+// toolKinds are OpenCode's (runner/main.ts).
+var toolKinds = setOf("read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other")
+
+var builtinTools = map[string]map[string]bool{
+	"read": setOf("read", "list"), "edit": setOf("edit", "write", "patch", "apply_patch"), "search": setOf("glob", "grep", "list"),
+	"fetch": setOf("webfetch"), "other": setOf("todowrite", "todoread", "skill", "task"),
+}
+
+var mcpToolName = regexp.MustCompile(`^[a-z][a-z0-9-]*_[a-z0-9_-]+$`)
+
+// storedToolName is the tool's name when the event has it. It stores the title the apps show,
+// which for most of OpenCode's own tools is the command or the file: then it's "".
+func storedToolName(title, kind string) string {
+	if kind != "execute" && mcpToolName.MatchString(title) && (kind == "other" || strings.HasPrefix(title, "switchboard_")) || builtinTools[kind][title] {
+		return title
+	}
+	return ""
+}
+
+// ---- the files ----
+
+// writeTraining writes the exported chats' trajectories and what describes them into the zip. It
+// reads each chat a second time, one chat's events in memory at once; the rows wait in a file.
+func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts TrainingOptions, m *ExportManifest) error {
+	spool, err := os.CreateTemp(e.cfg.DataDir, "export-*.tmp")
 	if err != nil {
-		return nil, err
-	}
-	return append(b, '\n'), nil
-}
-
-// ValidateTrainingDataset checks generated files: valid JSONL, exactly
-// user -> assistant, non-empty content, no tool-call JSON leakage, no secret
-// patterns, no duplicate prompts, train/eval disjoint by prompt and by
-// conversation. It reports the first problem found.
-func ValidateTrainingDataset(train, eval []byte) error {
-	seenPrompt := map[string]struct{}{}
-	var seenShingles []map[string]struct{}
-	validate := func(data []byte, name string) error {
-		for i, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
-			if strings.TrimSpace(line) == "" {
-				continue
-			}
-			var ex trainingExample
-			if err := json.Unmarshal([]byte(line), &ex); err != nil {
-				return fmt.Errorf("%s line %d: invalid JSON: %v", name, i+1, err)
-			}
-			if len(ex.Messages) != 2 || ex.Messages[0].Role != "user" || ex.Messages[1].Role != "assistant" {
-				return fmt.Errorf("%s line %d: messages must be exactly user -> assistant", name, i+1)
-			}
-			for _, m := range ex.Messages {
-				if strings.TrimSpace(m.Content) == "" {
-					return fmt.Errorf("%s line %d: empty %s content", name, i+1, m.Role)
-				}
-				if secretSurvives(m.Content) {
-					return fmt.Errorf("%s line %d: secret pattern present", name, i+1)
-				}
-				if isToolCallJSON(m.Content) {
-					return fmt.Errorf("%s line %d: tool-call JSON leakage", name, i+1)
-				}
-			}
-			key := normalizeText(ex.Messages[0].Content)
-			if _, dup := seenPrompt[key]; dup {
-				return fmt.Errorf("%s line %d: duplicate prompt", name, i+1)
-			}
-			seenPrompt[key] = struct{}{}
-			sh := wordShingles(ex.Messages[0].Content, 5)
-			for _, prev := range seenShingles {
-				if jaccard(sh, prev) >= 0.9 {
-					return fmt.Errorf("%s line %d: near-duplicate prompt", name, i+1)
-				}
-			}
-			seenShingles = append(seenShingles, sh)
-		}
-		return nil
-	}
-	if err := validate(train, "train"); err != nil {
 		return err
 	}
-	trainConvs := map[string]bool{}
-	for _, line := range strings.Split(strings.TrimSuffix(string(train), "\n"), "\n") {
-		var ex trainingExample
-		if json.Unmarshal([]byte(line), &ex) == nil {
-			trainConvs[ex.Source.ConversationID] = true
+	defer spool.Close()
+	if err := os.Remove(spool.Name()); err != nil { // (gone with its last handle, whatever happens)
+		return err
+	}
+	st := newTrainingStats(opts)
+	set := trajectory.NewDataset(spool)
+	projects := map[string]string{}
+	roots := map[string]string{}
+	for _, entry := range entries {
+		evs, err := e.allEvents(entry.ID)
+		if err != nil {
+			return err
+		}
+		red := trajectory.Redactor{Scrub: ScrubSecrets, Known: func(s string) string { return e.maskText(entry.ProjectID, s) }}
+		projects[trajectory.ID("project", entry.ProjectID)] = entry.Project
+		for _, r := range trainingRows(evs, entry, e.rootChat(entry, roots), opts, st) {
+			dropped, err := addTrainingRow(set, r, red, opts)
+			if err != nil {
+				return err
+			}
+			st.RowsBuilt++
+			if dropped != "" {
+				st.RowsDropped[dropped]++
+			}
 		}
 	}
-	for _, line := range strings.Split(strings.TrimSuffix(string(eval), "\n"), "\n") {
-		var ex trainingExample
-		if json.Unmarshal([]byte(line), &ex) == nil && trainConvs[ex.Source.ConversationID] {
-			return fmt.Errorf("eval: conversation %s also in train", ex.Source.ConversationID)
-		}
+	fw, err := zw.Create(trajectory.RowsPath)
+	if err != nil {
+		return err
 	}
-	return validate(eval, "eval")
+	res, err := set.Finish(fw, opts.Seed, opts.EvalFrac, func(t *trajectory.Trajectory) { st.keep(t, projects[t.Provenance.Project]) })
+	if err != nil {
+		return err
+	}
+	if res.NearDuplicates > 0 {
+		st.RowsDropped["near_duplicate"] = res.NearDuplicates
+	}
+	st.Families, st.LargestFamily = res.Families, res.LargestFamily
+	if err := writeIndented(zw, trajectory.StatsPath, st); err != nil {
+		return err
+	}
+	m.Training = &TrainingInfo{Schema: trajectory.Schema, Version: trajectory.Version,
+		Trajectories: trajectory.RowsPath, Manifest: trajectory.ManifestPath, Stats: trajectory.StatsPath}
+	return writeIndented(zw, trajectory.ManifestPath, trajectory.Manifest{Schema: trajectory.Schema, Version: trajectory.Version, Server: Build,
+		Trajectories: trajectory.File{Path: trajectory.RowsPath, Rows: res.Rows, Bytes: res.Bytes, SHA256: res.SHA256}, Split: res.Split, Fidelity: st.Fidelity})
 }
+
+// addTrainingRow redacts a row and gives it to the dataset; the reason when it isn't taken.
+func addTrainingRow(set *trajectory.Dataset, r *trainingRow, red trajectory.Redactor, opts TrainingOptions) (string, error) {
+	if !opts.takesModel(r.t.Model) {
+		return "model_excluded", nil
+	}
+	red.Redact(&r.t)
+	r.t.SetFidelity(r.gaps...)
+	if red.SecretSurvives(&r.t) {
+		return "secret_survived", nil
+	}
+	return set.Add(&r.t, r.links)
+}
+
+func (e *Engine) allEvents(threadID string) ([]store.Event, error) {
+	var evs []store.Event
+	var since int64
+	for {
+		page, err := e.st.Events("", threadID, since, exportPageSize)
+		if err != nil {
+			return nil, err
+		}
+		evs = append(evs, page...)
+		if len(page) < exportPageSize {
+			return evs, nil
+		}
+		since = page[len(page)-1].ID
+	}
+}
+
+// rootChat is the chat at the top of an exported chat's tree, which may not be exported itself.
+func (e *Engine) rootChat(entry ExportEntry, known map[string]string) string {
+	id, parent := entry.ID, entry.ParentID
+	path := []string{id}
+	for parent != "" && !slices.Contains(path, parent) {
+		if r, ok := known[parent]; ok {
+			id = r
+			break
+		}
+		id = parent
+		path = append(path, id)
+		t, err := e.st.Thread(id)
+		if err != nil || t == nil {
+			break
+		}
+		parent = t.ParentID
+	}
+	for _, x := range path {
+		known[x] = id
+	}
+	return id
+}
+
+func writeIndented(zw *zip.Writer, name string, v any) error {
+	fw, err := zw.Create(name)
+	if err != nil {
+		return err
+	}
+	return encodeIndented(fw, v)
+}
+
+func encodeIndented(w io.Writer, v any) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(v)
+}
+
+// ---- a tool call written as text ----
 
 // stripFence unwraps a reply that is only a Markdown code fence (single- or
 // multi-line, with or without a language tag).
