@@ -17,6 +17,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
+	"github.com/Sh1d0w/switchboard-core/internal/escaped"
 	"log"
 	"net/http"
 	"net/url"
@@ -627,40 +628,45 @@ var cutMark = lazyRegexp(`\n…\(\d+ more chars\)(…\n)?`)
 const minCutPart = 4
 
 // maskAtCuts masks the parts of secret values that end just before a cut mark in s, or start
-// just after it.
+// just after it, escaped ones too.
 func maskAtCuts(s string, vals []string) string {
-	locs := cutMark.FindAllStringIndex(s, -1)
-	for i := len(locs) - 1; i >= 0; i-- {
-		before, mark, after := s[:locs[i][0]], s[locs[i][0]:locs[i][1]], s[locs[i][1]:]
-		for _, v := range vals {
-			for k := len(v) - 1; k >= minCutPart; k-- {
-				if strings.HasSuffix(before, v[:k]) {
-					before = before[:len(before)-k] + secretMark
-					break
-				}
-			}
-			for k := len(v) - 1; k >= minCutPart && after != ""; k-- {
-				if strings.HasPrefix(after, v[len(v)-k:]) {
-					after = secretMark + after[k:]
-					break
-				}
+	var b strings.Builder
+	cuts := escaped.NewCuts(vals, minCutPart)
+	at, cut := 0, false
+	part := func(s string, more bool) { // (what stands between two marks)
+		if more {
+			if n := cuts.End(s); n < len(s) {
+				s = s[:n] + secretMark
 			}
 		}
-		s = before + mark + after
+		if cut {
+			if n := cuts.Start(s); n > 0 {
+				s = secretMark + s[n:]
+			}
+		}
+		b.WriteString(s)
 	}
-	return s
+	for _, l := range cutMark.FindAllStringIndex(s, -1) {
+		part(s[at:l[0]], true)
+		b.WriteString(s[l[0]:l[1]])
+		at, cut = l[1], true
+	}
+	part(s[at:], false)
+	return b.String()
 }
 
 // maskMayMatch tells whether a string in the JSON can hold one of the values, without
 // decoding it: false only when sure. With no \u or \/ escape in it, a value without '"',
 // '\', control characters or U+FFFD can appear in a decoded string only where it appears in
-// the JSON as it is (every other escape stands for one of those characters).
+// the JSON as it is (every other escape stands for one of those characters). A value with a
+// character that HTML or a URL escapes may also be there that way.
 func maskMayMatch(raw []byte, vals []string) bool {
 	if bytes.Contains(raw, []byte(`\u`)) || bytes.Contains(raw, []byte(`\/`)) {
 		return true
 	}
+	other := bytes.ContainsAny(raw, "%&") || bytes.Contains(raw, []byte(`\\`))
 	for _, v := range vals {
-		if !plainInJSON(v) || bytes.Contains(raw, []byte(v)) {
+		if !plainInJSON(v) || bytes.Contains(raw, []byte(v)) || other && !escaped.Plain(v) {
 			return true
 		}
 	}
@@ -684,13 +690,10 @@ func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
 	return MapJSONStrings(raw, func(s string) string { return maskString(s, vals) })
 }
 
-// maskString replaces the values in s, and their parts at a cut mark.
+// maskString replaces the values in s, also escaped ones (JSON kept as a string, HTML, a URL), and
+// their parts at a cut mark.
 func maskString(s string, vals []string) string {
-	for _, v := range vals {
-		if strings.Contains(s, v) {
-			s = strings.ReplaceAll(s, v, secretMark)
-		}
-	}
+	s = escaped.Mask(s, vals, secretMark)
 	if strings.Contains(s, " more chars)") {
 		s = maskAtCuts(s, vals)
 	}
