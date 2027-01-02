@@ -357,14 +357,15 @@ func TestAskMode(t *testing.T) {
 		return out
 	}
 	pending := func() store.InboxItem {
-		for i := 0; i < 200; i++ {
+		for {
 			if items, _ := e.st.Inbox(true); len(items) == 1 {
+				if _, ok := e.permissions.Load(items[0].ID); !ok {
+					t.Fatal("the approval shows before anything waits for its answer")
+				}
 				return items[0]
 			}
-			time.Sleep(5 * time.Millisecond)
+			time.Sleep(time.Millisecond)
 		}
-		t.Fatal("no approval waiting")
-		return store.InboxItem{}
 	}
 
 	got := ask()
