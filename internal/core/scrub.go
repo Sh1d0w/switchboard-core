@@ -2,6 +2,8 @@ package core
 
 import (
 	"strings"
+
+	"github.com/Sh1d0w/switchboard-core/internal/escaped"
 )
 
 // ---------- the pattern scrubber: secrets nobody registered ----------
@@ -78,7 +80,8 @@ var scrubRules = []scrubRule{
 	// "token_type:" don't end so
 	{lazyRegexp(`(?i)(\b[a-z0-9_.\-]*(?:password|passwd|passphrase|secret|token|(?:api|access|private|secret|signing|encryption)[_\-]?key)["']?\s*[=:]\s*["']?)([^\s"'&;,<>]{4,})`),
 		nil, func(s string) bool {
-			return notMark(s) && strings.Trim(s, "0123456789.") != "" && !scrubStateWords[strings.ToLower(strings.TrimRight(s, ".:)]}"))] &&
+			return notMark(s) && strings.Trim(s, "0123456789.)]}") != "" && !scrubStateWords[strings.ToLower(strings.TrimRight(s, ".:)]}"))] &&
+				!(s[0] == '|' && strings.Trim(s, `|-+\n`) == "") && // (YAML's sign for a value on the next lines, escaped)
 				!(strings.Contains(s, "_") && strings.Trim(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == "")
 		}, nil},
 }
@@ -103,13 +106,34 @@ func ScrubSecrets(s string) string {
 		}
 		s = r.apply(s)
 	}
-	return scrubRandom(s)
+	return scrubRandom(scrubEscaped(s))
+}
+
+// scrubEscaped finds what the rules do in the JSON, HTML or URLs s holds escaped.
+func scrubEscaped(s string) string {
+	var found [][2]int
+	escaped.Views(s, func(v escaped.View) {
+		if v.S == s { // (ScrubSecrets did)
+			return
+		}
+		for _, r := range scrubRules {
+			if len(r.hints) > 0 && !containsAny(v.S, r.hints) || r.pre != nil && !r.pre(v.S) {
+				continue
+			}
+			r.find(v.S, func(from, to int) { found = append(found, [2]int{v.Source(from), v.Source(to)}) })
+		}
+	})
+	return escaped.Replace(s, found, secretMark)
 }
 
 func (r scrubRule) apply(s string) string {
-	var b strings.Builder
-	last := 0
-	matched := false
+	var found [][2]int
+	r.find(s, func(from, to int) { found = append(found, [2]int{from, to}) })
+	return escaped.Replace(s, found, secretMark)
+}
+
+// find calls found with the secrets the rule finds in s, in order.
+func (r scrubRule) find(s string, found func(from, to int)) {
 	for off := 0; off <= len(s); {
 		l := r.re.FindStringSubmatchIndex(s[off:])
 		if l == nil {
@@ -120,14 +144,18 @@ func (r scrubRule) apply(s string) string {
 			continue
 		}
 		from, to := off+l[4], off+l[5]
+		if from < to && s[from] == '\\' {
+			if _, n := escaped.At(s[from:]); n > 1 { // (an escaped quote or space before the value: scrubEscaped has it)
+				off += l[1]
+				continue
+			}
+		}
+		to = from + len(strings.TrimRight(s[from:to], `\`)) // (an escaped quote after it)
 		if from == to || (r.ok != nil && !r.ok(s[from:to])) {
 			off += l[1]
 			continue
 		}
-		b.WriteString(s[last:from])
-		b.WriteString(secretMark)
-		last = to
-		matched = true
+		found(from, to)
 		// A rule with a third group ends in a boundary that mustn't be eaten ("AAAA-BBBB
 		// CCCC-DDDD": the space is the first code's boundary and the second's start). The
 		// text after the secret is written back with the rest, and the scan resumes there
@@ -138,11 +166,6 @@ func (r scrubRule) apply(s string) string {
 			off += l[1]
 		}
 	}
-	if !matched {
-		return s
-	}
-	b.WriteString(s[last:])
-	return b.String()
 }
 
 func containsAny(s string, subs []string) bool {

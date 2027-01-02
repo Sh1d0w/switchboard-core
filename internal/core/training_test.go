@@ -504,6 +504,33 @@ func TestTrainingRedactsSecretForms(t *testing.T) {
 		{`:password => "V7x",`, `:password => "<SECRET>",`},
 		{`const token: Str = "V7x";`, `const token: Str = "<SECRET>";`},
 		{`token: V7x=`, `token: <SECRET>`},
+		{`SECRET_KEY = b'V7x'`, `SECRET_KEY = b'<SECRET>'`},
+		{`jwtSecret := []byte("V7x")`, `jwtSecret := []byte("<SECRET>")`},
+		{`const apiKey string = "V7x"`, `const apiKey string = "<SECRET>"`},
+		{`const API_KEY: &str = "V7x";`, `const API_KEY: &str = "<SECRET>";`},
+		{`Cookie: theme=dark; sid=V7x`, `Cookie: <SECRET>`},
+		{`{"name":"API_TOKEN","type":"env","value":"V7x"}`, `{"name":"API_TOKEN","type":"env","value":"<SECRET>"}`},
+		{"db:\n  password: |\n    V7x\n    V7x-2\n  user: mia", "db:\n  password: |\n    <SECRET>\n  user: mia"},
+		{"args:\n  - --token\n  - V7x\n  - --quiet", "args:\n  - --token\n  - <SECRET>\n  - --quiet"},
+		{`**Password:** V7x`, `**Password:** <SECRET>`},
+		{`<string name="api_key">V7x</string>`, `<string name="api_key"><SECRET></string>`},
+		{`os.Setenv("API_TOKEN", "V7x")`, `os.Setenv("API_TOKEN", "<SECRET>")`},
+		{`define('DB_PASSWORD', 'V7x');`, `define('DB_PASSWORD', '<SECRET>');`},
+		{"FROM x\nENV DB_PASSWORD V7x\n", "FROM x\nENV DB_PASSWORD <SECRET>\n"},
+		{`%7B%22password%22%3A+%22V7x%22%7D`, `%7B%22password%22%3A+%22<SECRET>%22%7D`},
+		{`<token>V7x</token>`, `<token><SECRET></token>`},
+		{"secret := \"V7x\"\nx := secret + \"</a>\"", "secret := \"<SECRET>\"\nx := secret + \"</a>\""},
+		{`run --token --verbose`, ""},
+		{`don't use password='V7x'`, `don't use password='<SECRET>'`},
+		{"x = 1 \"\npassword=\"V7x\"", "x = 1 \"\npassword=\"<SECRET>\""},
+		{`postgres://app:V7x@db:5432/shop`, `postgres://app:<SECRET>@db:5432/shop`},
+		{`żółw/a&#34;b&#x5c;c&#60;d`, `<SECRET>`},
+		{"Set `token:` to it.\n\nRun `make deploy` and", ""},
+		{"body := `{\"password\":` + quote(pw) + `,\"user\":1}`", ""},
+		{`body := "{\"token\":" + quote(t) + ",\"n\":1}"`, ""},
+		{`const body = '{"token":"' + next() + '"}'`, ""},
+		{`{"url":"http://localhost:3000/","email":"ann@example.com"}`, ""},
+		{`http://localhost:5173/@vite/client`, ""},
 		{`"password":"'"V7x"'"`, `"password":"<SECRET>"'"`},
 		{`say ` + known + ` twice`, `say <SECRET> twice`},
 		{`{&quot;password&quot;:&quot;V7x&quot;}`, `{&quot;password&quot;:&quot;<SECRET>&quot;}`},
@@ -524,9 +551,6 @@ func TestTrainingRedactsSecretForms(t *testing.T) {
 			want = in
 		}
 		for name, write := range map[string]func(string) string{"go": goJSON, "python": python, "php": php} {
-			if name == "go" && strings.Contains(in, "=>") { // (ScrubSecrets takes =\u003e for a value: too much goes, never too little)
-				continue
-			}
 			text, expected := in, want
 			for depth := range 4 {
 				got := red.Text(text)

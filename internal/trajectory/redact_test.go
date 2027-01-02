@@ -2,6 +2,10 @@ package trajectory
 
 import (
 	"encoding/json"
+	"html"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -275,5 +279,66 @@ func TestRedactEscaped(t *testing.T) {
 	in := quote(`{"password":"Probe-1","path":"/home/mia/a","n":1}`)
 	if got, want := (Redactor{}).Text(in), quote(`{"password":"<PW>","path":"<P>","n":1}`); got != strings.NewReplacer(`\u003cPW\u003e`, "<SECRET>", `\u003cP\u003e`, "<PATH>").Replace(want) {
 		t.Errorf("the text around it changed: %s", got)
+	}
+}
+
+// The gate has a way of its own to find the server's secrets: what the redaction missed is dropped.
+func TestKnownSecretsInAnyEscaping(t *testing.T) {
+	secret := `Kq+wolf/r'a&m\n "x`
+	r := Redactor{Secrets: []string{secret}}
+	js := func(s string) string { b, _ := json.Marshal(s); return string(b[1 : len(b)-1]) }
+	writers := map[string]func(string) string{"json": js, "html": html.EscapeString, "url": url.QueryEscape, "path": url.PathEscape,
+		"numeric": func(s string) string {
+			return strings.NewReplacer("+", "&#43;", "'", "&#x27;", "&", "&#x26;").Replace(s)
+		}}
+	for a, first := range writers {
+		for b, second := range writers {
+			for c, third := range writers {
+				if text := third(second(first(secret))); !r.knows("x " + text + " y") {
+					t.Errorf("%s in %s in %s: %s", a, b, c, text)
+				}
+			}
+		}
+	}
+	if r.knows("Kq wolf and 100% + &more; \\n") {
+		t.Error("found in ordinary text")
+	}
+}
+
+// Nothing ordinary goes with a secret: in this repository's own files no long part is replaced.
+func TestRedactionStaysShort(t *testing.T) {
+	files := 0
+	for _, glob := range []string{"../trajectory/*.go", "../api/route*_test.go", "../api/attach*_test.go", "../core/longmail_test.go", "../core/uploads_test.go", "../release/*.go", "../core/operator*_test.go", "../../docs/site/reference/*.md"} {
+		names, err := filepath.Glob(glob)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range names {
+			b, err := os.ReadFile(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			files++
+			s := string(b)
+			for range 2 { // (and again in what the first pass leaves)
+				spans := append(Redactor{}.secretSpans(s), otherSpans(s)...)
+				for _, x := range spans {
+					if part := s[x.from:x.to]; len(part) > 300 {
+						t.Errorf("%s: %d bytes would go: %.200s", name, len(part), part)
+					}
+				}
+				s = replace(s, spans)
+			}
+		}
+	}
+	if files < 20 {
+		t.Errorf("only %d files", files)
+	}
+}
+
+func TestRedactionKeepsLongBackslashRuns(t *testing.T) {
+	in := strings.Repeat(`\`, 7000) + " end"
+	if got := (Redactor{Scrub: func(s string) string { return s }}).Text(in); got != in {
+		t.Errorf("%d bytes became %d", len(in), len(got))
 	}
 }

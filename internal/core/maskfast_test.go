@@ -3,7 +3,9 @@ package core
 import (
 	"bytes"
 	"encoding/json"
+	"html"
 	"math/rand"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -81,5 +83,74 @@ func TestMaskAtCuts(t *testing.T) {
 		if got["output"] != c.want {
 			t.Errorf("%q: got %q, want %q", c.in, got["output"], c.want)
 		}
+	}
+}
+
+// A project's secret is masked in an event however what the tool printed escapes it, and what's
+// around it stays as it was.
+func TestEventsMaskEscapedSecrets(t *testing.T) {
+	secret := `pa"ss\wörd/1+2`
+	vals := sortForms(secretForms(secret))
+	js := func(s string) string { b, _ := json.Marshal(s); return string(b[1 : len(b)-1]) }
+	php := func(s string) string {
+		return strings.ReplaceAll(strings.ReplaceAll(js(s), "/", `\/`), "ö", `\u00f6`)
+	}
+	same := func(s string) string { return s }
+	for name, write := range map[string]func(string) string{"plain": same, "json": js, "php": php, "twice": func(s string) string { return js(php(s)) },
+		"html": html.EscapeString, "url": url.QueryEscape, "path": url.PathEscape} {
+		text := func(x string) string { return "żółw 🐢 100% <b>C:\\new</b> \"" + x + "\" & more\n" }
+		raw, _ := json.Marshal(map[string]any{"output": text(write(secret)), "n": 1})
+		var got struct{ Output string }
+		if err := json.Unmarshal(maskPayload(raw, vals), &got); err != nil || got.Output != text(secretMark) {
+			t.Errorf("%s: %q, want %q (%v)", name, got.Output, text(secretMark), err)
+		}
+	}
+	// the runner's cut through an escaped one
+	cut := js(secret)[:9]
+	if got := maskString("x "+cut+"\n…(90 more chars)", vals); strings.Contains(got, cut[:6]) {
+		t.Errorf("a cut one: %q", got)
+	}
+	// nothing else changes, and the payload is the same bytes
+	raw := json.RawMessage(`{"output":"{\"path\":\"C:\\\\new\",\"q\":\"a%20b &amp; \\u017c\"}", "n":1}`)
+	if got := maskPayload(raw, vals); string(got) != string(raw) {
+		t.Errorf("%s became %s", raw, got)
+	}
+}
+
+func TestScrubEscaped(t *testing.T) {
+	token := "ghp_" + strings.Repeat("a1", 18)
+	for in, want := range map[string]string{
+		`{\"password\":\"hunter22\",\"n\":1}`:       `{\"password\":\"•••\",\"n\":1}`,
+		`{\\\"api_key\\\": \\\"hunter22\\\"}`:       `{\\\"api_key\\\": \\\"•••\\\"}`,
+		`A=1\n` + token + `\n`:                      `A=1\nghp_•••\n`,
+		`:password =\u003e \"x\"`:                   `:password =\u003e \"x\"`,
+		`{\"password\":\"expired\",\"token\":5000}`: `{\"password\":\"expired\",\"token\":5000}`,
+	} {
+		if got := ScrubSecrets(in); got != want {
+			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
+
+// The same through the event log: what a chat's tool printed is stored without the secret.
+func TestRecordedEventsMaskEscapedSecrets(t *testing.T) {
+	a := newAdvisorSetup(t)
+	const secret = `Kq+wolf/r"am\1`
+	if err := a.e.st.PutSecret(a.p.ID, "DB_PASSWORD", secret, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	inner, _ := json.Marshal(map[string]string{"dsn": secret, "user": "mia"})
+	outer, _ := json.Marshal(map[string]string{"body": string(inner)})
+	a.e.Emit(a.p.ID, a.own.ID, "tool_call", map[string]any{"id": "1", "input": string(inner), "output": string(outer) + " " + html.EscapeString(secret)}, false)
+	evs, err := a.e.st.Events(a.p.ID, a.own.ID, 0, 0)
+	if err != nil || len(evs) == 0 {
+		t.Fatal(len(evs), err)
+	}
+	var got struct{ Input, Output string }
+	if err := json.Unmarshal(evs[len(evs)-1].Payload, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Input != `{"dsn":"•••","user":"mia"}` || got.Output != `{"body":"{\"dsn\":\"•••\",\"user\":\"mia\"}"} •••` {
+		t.Errorf("stored %q and %q", got.Input, got.Output)
 	}
 }

@@ -4,27 +4,31 @@ import (
 	"cmp"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-	"unicode/utf16"
-	"unicode/utf8"
+
+	"github.com/Sh1d0w/switchboard-core/internal/escaped"
 )
 
-// What is redacted is found in each text as it is and as what it holds once unescaped, up to
-// maxDepth times: a secret in JSON that is a string in other JSON is found like one in plain
-// JSON, whoever wrote it. secrets.go has the names and the values after them.
-const maxDepth = 5
+// What is redacted is found in each text as it is and as what it holds once unescaped (package
+// escaped). secrets.go has the names and the values after them.
 
 const secretWord = `(?:password|passwd|passphrase|pwd|secret|token|session|cookie|(?:api|access|private|secret|signing|encryption)[_-]?key)`
 
+const keyText = `[A-Za-z0-9+/=\s\\:,.\-"'|<>()…]`
+
 var (
-	rePrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|.*)`)
+	// up to its END line or, without one, as far as it reads like a key (also one cut for the record)
+	rePrivateKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:` + keyText + `*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|` + keyText + `*)`)
 	reBearer     = regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._\-+/=]{8,})`)
 	reAuth       = regexp.MustCompile(`(?i)\bauthorization["']?\s*[:=]\s*["']?(?:basic|token|bot|digest)\s+([^\s"'\\,;<]{4,})`)
-	reURLPass    = regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:([^\s]+)@`)
+	reURLPass    = regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/?#:@"'<>]*:([^\s/?#"'<>]+)@`)
 	reProse      = regexp.MustCompile(`(?i)\b(?:password|passwd|passphrase|secret|token|api[_-]?key)\s+is\s+([^\s"'\\,;<]{4,})`)
 	reTag        = regexp.MustCompile(`(?i)<[a-z0-9_.:\-]*` + secretWord + `(?:\s[^<>]*)?>([^<>]+)</`)
-	reKeyShapes  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36,}|SBO-[0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3}|(?:sbd_|sbm_)[0-9a-f]{64}|(?i:sbvk1-)[A-Z2-7]{5}(?:-[A-Z2-7]{5}){10}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
+	reTagName    = regexp.MustCompile(`(?i)<[a-z][^<>]*\sname=["'][\w.\-]*` + secretWord + `["'][^<>]*>([^<>]+)</`)
+	// Setenv("API_TOKEN", "…"), define('DB_PASSWORD', '…'), and ENV, #define and fish's set lines
+	reCall      = regexp.MustCompile(`(?i)(?:set\w*|getenv|putenv|define|add)\(\s*["'][\w.\-]*` + secretWord + `["']\s*,\s*["']([^"'\n]+)["']`)
+	reDirective = regexp.MustCompile(`(?im)^[ \t]*(?:env|#[ \t]*define|set -[a-z]+)[ \t]+\w*` + secretWord + `[ \t]+["']?([^\s"']+)`)
+	reKeyShapes = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36,}|SBO-[0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3}|(?:sbd_|sbm_)[0-9a-f]{64}|(?i:sbvk1-)[A-Z2-7]{5}(?:-[A-Z2-7]{5}){10}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
 	// more shapes, which aren't redacted: a row that has one is dropped
 	reGateOnly = regexp.MustCompile(`\b(?:SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|ya29\.[A-Za-z0-9_\-]{20,}|dop_v1_[0-9a-f]{32,}|pypi-[A-Za-z0-9_\-]{32,}|AGE-SECRET-KEY-1[A-Z0-9]{20,})|hooks\.slack\.com/services/[A-Za-z0-9/]{16,}|(?i:AccountKey)=[A-Za-z0-9+/]{32,}`)
 
@@ -51,136 +55,55 @@ type span struct {
 	by       string
 }
 
-// view is a text unescaped some number of times. at is where each of its bytes, and its end,
-// starts in the text itself (nil: it is the text).
-type view struct {
-	s  string
-	at []int
-}
+// nameHints: no text without one of them has a secret's name (secretWord, authorization).
+var nameHints = []string{"passw", "passphrase", "pwd", "secret", "token", "session", "cookie", "key", "authorization"}
 
-func (v view) source(i int) int {
-	if v.at == nil {
-		return i
-	}
-	return v.at[i]
-}
-
-// unescape undoes one level of a string's escapes; false when there's none.
-func (v view) unescape() (view, bool) {
-	if !strings.ContainsAny(v.s, `\%&`) {
-		return v, false
-	}
-	var b strings.Builder
-	at := make([]int, 0, len(v.s)+1)
-	changed := false
-	for i := 0; i < len(v.s); {
-		out, n := unescapeAt(v.s[i:])
-		changed = changed || n > 1
-		for range len(out) {
-			at = append(at, v.source(i))
-		}
-		b.WriteString(out)
-		i += n
-	}
-	return view{b.String(), append(at, v.source(len(v.s)))}, changed
-}
-
-var entities = []struct{ entity, char string }{{"&quot;", `"`}, {"&#34;", `"`}, {"&#39;", "'"}, {"&apos;", "'"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&amp;", "&"}}
-
-// unescapeAt is what s begins with, and how many bytes it takes there: a string's escapes, HTML's
-// and a URL's.
-func unescapeAt(s string) (string, int) {
-	if s[0] == '%' && len(s) > 2 {
-		if n, err := strconv.ParseUint(s[1:3], 16, 8); err == nil {
-			return string([]byte{byte(n)}), 3
-		}
-	}
-	if s[0] == '&' {
-		for _, e := range entities {
-			if strings.HasPrefix(s, e.entity) {
-				return e.char, len(e.entity)
-			}
-		}
-	}
-	if len(s) < 2 || s[0] != '\\' {
-		return s[:1], 1
-	}
-	switch s[1] {
-	case 'n':
-		return "\n", 2
-	case 'r':
-		return "\r", 2
-	case 't':
-		return "\t", 2
-	case '"', '\'', '`', '/', '\\':
-		return s[1:2], 2
-	case 'u':
-		r, ok := hex4(s)
-		if !ok {
-			break
-		}
-		if utf16.IsSurrogate(r) {
-			if low, ok := hex4(s[6:]); ok {
-				if r = utf16.DecodeRune(r, low); r != utf8.RuneError {
-					return string(r), 12
-				}
-			}
-			break
-		}
-		return string(r), 6
-	}
-	return s[:1], 1
-}
-
-// hex4 reads \uXXXX.
-func hex4(s string) (rune, bool) {
-	if len(s) < 6 || s[0] != '\\' || s[1] != 'u' {
-		return 0, false
-	}
-	n, err := strconv.ParseUint(s[2:6], 16, 16)
-	return rune(n), err == nil
-}
-
-// views calls f with s and what it is unescaped.
-func views(s string, f func(view)) {
-	v, more := view{s: s}, true
-	for depth := 0; more && depth <= maxDepth; depth++ {
-		f(v)
-		v, more = v.unescape()
-	}
+// secretShapes are looked for where one of the hints is, in lower case: most text has none.
+var secretShapes = []struct {
+	re    *regexp.Regexp
+	hints []string
+}{
+	{rePrivateKey, []string{"private key"}},
+	{reBearer, []string{"bearer"}},
+	{reAuth, []string{"authorization"}},
+	{reURLPass, []string{"://"}},
+	{reProse, nameHints},
+	{reTag, []string{"</"}},
+	{reTagName, []string{"</"}},
+	{reCall, nameHints},
+	{reDirective, nameHints},
+	{reKeyShapes, []string{"sk-", "sk_", "rk_", "gh", "glpat-", "akia", "asia", "xox", "aiza", "hf_", "npm_", "sbo-", "sbd_", "sbm_", "sbvk1-", "eyj"}},
 }
 
 // secretSpans finds the secrets in s, in all its views.
 func (r Redactor) secretSpans(s string) []span {
 	var out []span
-	known := slices.Clone(r.Secrets)
-	for _, x := range r.Secrets { // (one that looks escaped itself: a view of an HTML page has it undone)
-		if v, ok := (view{s: x}).unescape(); ok {
-			known = append(known, v.s)
-		}
+	for _, x := range escaped.Find(s, r.Secrets) {
+		out = append(out, span{x[0], x[1], secretHere})
 	}
-	views(s, func(v view) {
+	escaped.Views(s, func(v escaped.View) {
 		add := func(from, to int) {
-			if from < to && !isPlaceholder(v.s[from:to]) {
-				out = append(out, span{v.source(from), v.source(to), secretHere})
+			if from < to && !isPlaceholder(v.S[from:to]) {
+				out = append(out, span{v.Source(from), v.Source(to), secretHere})
 			}
 		}
-		for _, re := range []*regexp.Regexp{rePrivateKey, reBearer, reAuth, reURLPass, reProse, reTag, reKeyShapes} {
-			for _, m := range re.FindAllStringSubmatchIndex(v.s, -1) {
-				add(m[len(m)-2], m[len(m)-1]) // (its last group, or the whole)
-			}
+		lower := strings.ToLower(v.S)
+		has := func(words []string) bool {
+			return slices.ContainsFunc(words, func(w string) bool { return strings.Contains(lower, w) })
 		}
-		for _, x := range known {
-			for i := 0; x != ""; {
-				at := strings.Index(v.s[i:], x)
-				if at < 0 {
-					break
+		for _, x := range secretShapes {
+			if !has(x.hints) {
+				continue
+			}
+			for _, m := range x.re.FindAllStringSubmatchIndex(v.S, -1) {
+				if !strings.HasPrefix(v.S[m[0]:], secretHere) { // (our own placeholder is no XML tag)
+					add(m[len(m)-2], m[len(m)-1]) // (its last group, or the whole)
 				}
-				add(i+at, i+at+len(x))
-				i += at + len(x)
 			}
 		}
-		namedSecrets(v.s, add)
+		if has(nameHints) {
+			namedSecrets(v, add)
+		}
 	})
 	return out
 }
@@ -188,17 +111,17 @@ func (r Redactor) secretSpans(s string) []span {
 // otherSpans finds the home paths and internal ids.
 func otherSpans(s string) []span {
 	var out []span
-	views(s, func(v view) {
+	escaped.Views(s, func(v escaped.View) {
 		for _, x := range []struct {
 			re *regexp.Regexp
 			by string
 		}{{reHomePath, pathHere}, {reUUID, idHere}, {reInternalID, idHere}, {reHexHash, idHere}, {reNoteKey, idHere}} {
-			for _, m := range x.re.FindAllStringSubmatchIndex(v.s, -1) {
+			for _, m := range x.re.FindAllStringSubmatchIndex(v.S, -1) {
 				from, to := m[len(m)-2], m[len(m)-1]
 				if x.by == pathHere { // (an escaped quote after it keeps its backslash)
-					to = from + len(strings.TrimRight(v.s[from:to], `\`))
+					to = from + len(strings.TrimRight(v.S[from:to], `\`))
 				}
-				out = append(out, span{v.source(from), v.source(to), x.by})
+				out = append(out, span{v.Source(from), v.Source(to), x.by})
 			}
 		}
 	})
@@ -238,7 +161,7 @@ type Redactor struct {
 func (r Redactor) Text(s string) string {
 	s = r.secrets(strings.ReplaceAll(s, recordMark, secretHere))
 	if r.Scrub != nil {
-		s = r.secrets(strings.ReplaceAll(scrubEscaped(r.Scrub, s), recordMark, secretHere))
+		s = r.secrets(strings.ReplaceAll(r.Scrub(s), recordMark, secretHere))
 	}
 	return replace(s, otherSpans(s))
 }
@@ -252,27 +175,6 @@ func (r Redactor) secrets(s string) string {
 		s = replace(s, spans)
 	}
 	return s
-}
-
-var reSlashes = regexp.MustCompile(`\\{2,}`)
-
-// scrubEscaped runs f with each run of backslashes as one character: f takes a long one for a value.
-func scrubEscaped(f func(string) string, s string) string {
-	const first, last = 0xE000, 0xF8FF // (a private use area: no text has them)
-	private := func(c rune) bool { return c >= first && c <= last }
-	if !strings.Contains(s, `\\`) || strings.ContainsFunc(s, private) {
-		return f(s)
-	}
-	s = f(reSlashes.ReplaceAllStringFunc(s, func(m string) string { return string(rune(min(first+len(m), last))) }))
-	var b strings.Builder
-	for _, c := range s {
-		if private(c) {
-			b.WriteString(strings.Repeat(`\`, int(c)-first))
-		} else {
-			b.WriteRune(c)
-		}
-	}
-	return b.String()
 }
 
 func (r Redactor) value(v Value) Value {
@@ -367,8 +269,8 @@ func (r Redactor) Redact(t *Trajectory) {
 func (r Redactor) SecretSurvives(t *Trajectory) bool {
 	found := false
 	check := func(s string) {
-		found = found || len(r.secretSpans(s)) > 0
-		views(s, func(v view) { found = found || reGateOnly.MatchString(v.s) || reNoteKey.MatchString(v.s) })
+		found = found || len(r.secretSpans(s)) > 0 || r.knows(s)
+		escaped.Views(s, func(v escaped.View) { found = found || reGateOnly.MatchString(v.S) || reNoteKey.MatchString(v.S) })
 	}
 	check(t.Model)
 	check(t.Effort)
@@ -392,6 +294,19 @@ func (r Redactor) SecretSurvives(t *Trajectory) bool {
 		}
 	}
 	return found
+}
+
+// knows looks for the server's secrets in s on its own, without the redaction's way of finding
+// them: both are unescaped until nothing is left to, so whatever wrote the secret doesn't matter.
+func (r Redactor) knows(s string) bool {
+	if len(r.Secrets) == 0 {
+		return false
+	}
+	bare := escaped.All(s)
+	return slices.ContainsFunc(r.Secrets, func(x string) bool {
+		y := escaped.All(x)
+		return x != "" && strings.Contains(s, x) || len(y) >= 6 && strings.Contains(bare, y)
+	})
 }
 
 // secretUnderName: an argument named like a secret still has a value.

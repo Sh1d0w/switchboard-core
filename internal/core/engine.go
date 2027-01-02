@@ -17,6 +17,7 @@ import (
 	"github.com/Sh1d0w/switchboard-core/internal/chatvm"
 	"github.com/Sh1d0w/switchboard-core/internal/chatweb"
 	"github.com/Sh1d0w/switchboard-core/internal/claudecode"
+	"github.com/Sh1d0w/switchboard-core/internal/escaped"
 	"log"
 	"net/http"
 	"net/url"
@@ -654,13 +655,15 @@ func maskAtCuts(s string, vals []string) string {
 // maskMayMatch tells whether a string in the JSON can hold one of the values, without
 // decoding it: false only when sure. With no \u or \/ escape in it, a value without '"',
 // '\', control characters or U+FFFD can appear in a decoded string only where it appears in
-// the JSON as it is (every other escape stands for one of those characters).
+// the JSON as it is (every other escape stands for one of those characters). A value with a
+// character that HTML or a URL escapes may also be there that way.
 func maskMayMatch(raw []byte, vals []string) bool {
 	if bytes.Contains(raw, []byte(`\u`)) || bytes.Contains(raw, []byte(`\/`)) {
 		return true
 	}
+	other := bytes.ContainsAny(raw, "%&")
 	for _, v := range vals {
-		if !plainInJSON(v) || bytes.Contains(raw, []byte(v)) {
+		if !plainInJSON(v) || bytes.Contains(raw, []byte(v)) || other && !escaped.Plain(v) {
 			return true
 		}
 	}
@@ -684,15 +687,28 @@ func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
 	return MapJSONStrings(raw, func(s string) string { return maskString(s, vals) })
 }
 
-// maskString replaces the values in s, and their parts at a cut mark.
-func maskString(s string, vals []string) string {
+// withJSONForms adds the values as JSON in a string, and in two, has them (a part can't be unescaped).
+func withJSONForms(vals []string) []string {
+	out := slices.Clone(vals)
 	for _, v := range vals {
-		if strings.Contains(s, v) {
-			s = strings.ReplaceAll(s, v, secretMark)
+		for range 2 {
+			b, err := json.Marshal(v)
+			if err != nil || string(b[1:len(b)-1]) == v {
+				break
+			}
+			v = string(b[1 : len(b)-1])
+			out = append(out, v)
 		}
 	}
+	return sortForms(out)
+}
+
+// maskString replaces the values in s, also escaped ones (JSON kept as a string, HTML, a URL), and
+// their parts at a cut mark.
+func maskString(s string, vals []string) string {
+	s = escaped.Mask(s, vals, secretMark)
 	if strings.Contains(s, " more chars)") {
-		s = maskAtCuts(s, vals)
+		s = maskAtCuts(s, withJSONForms(vals))
 	}
 	return s
 }
