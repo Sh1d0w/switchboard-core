@@ -431,6 +431,56 @@ func (e *Engine) recheckCanvases() {
 	log.Printf("canvas: rechecked %d canvas versions, %d no longer hosted (%s)", n, demoted, time.Since(start).Round(time.Millisecond))
 }
 
+// canvasLostParts names what a canvas's version before had and its new source hasn't, in the order
+// it had them: regions (A3), and a whole artboard once (artboard B) in place of its regions.
+func canvasLostParts(prev, src string) []string {
+	parts := func(s string) (ids []string, have map[string]bool) {
+		have = map[string]bool{}
+		for _, b := range canvasBoards(compactCanvas(s)) {
+			ids = append(ids, b.id)
+			have[b.id] = true
+			for _, m := range canvasTagRe.FindAllStringSubmatch(maskComments(b.html), -1) {
+				if id, ok := tagAttr(m[2], "data-region"); ok && id != "" {
+					ids = append(ids, id)
+					have[id] = true
+				}
+			}
+		}
+		return ids, have
+	}
+	before, _ := parts(prev)
+	_, now := parts(src)
+	var lost []string
+	for _, id := range before {
+		switch {
+		case now[id]:
+		case canvasBoardRe.MatchString(id):
+			lost = append(lost, "artboard "+id)
+		case now[id[:1]]:
+			lost = append(lost, id)
+		}
+	}
+	return lost
+}
+
+// canvasLostNote is what artifact_update adds about them: a note, since removing a part can be right.
+func canvasLostNote(prev, src string, from, to int) string {
+	lost := canvasLostParts(prev, src)
+	if len(lost) == 0 {
+		return ""
+	}
+	const why = "the user's comments and pins name parts by id."
+	n := len(lost)
+	if n == 1 {
+		return fmt.Sprintf(" %s was in v%d and isn't in v%d. If it only moved, give it its id back: %s", lost[0], from, to, why)
+	}
+	list := strings.Join(lost[:n-1], ", ") + " and " + lost[n-1]
+	if n > 12 {
+		list = fmt.Sprintf("%s and %d more", strings.Join(lost[:12], ", "), n-12)
+	}
+	return fmt.Sprintf(" %s were in v%d and aren't in v%d. If they only moved, give them their ids back: %s", list, from, to, why)
+}
+
 func checkCanvas(src string) string {
 	var probs []string
 	boards := canvasBoards(src)

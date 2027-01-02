@@ -43,8 +43,8 @@ logo, icons, markup and copy, and `switchboard_design_kit` puts them in for you.
    then build again.
 5. **Save:** `switchboard_artifact_create` with kind `html` and `file` set to the built copy.
    Switchboard checks it and answers with what to fix (regions, ids, anything unbuilt). Link it
-   for the user as `[Title](artifact:<id>)` with one line: pick the comment tool (C), click a
-   part of the design and write the comment right there; each one is sent as you go.
+   for the user as `[Title](artifact:<id>)` with one line: pick the comment tool (C), click the
+   parts of the design to comment on, then **Review and send** them together.
 
 In a chat without a workspace (a coordinator: no shell, no design_kit), don't draw it yourself:
 hand the canvas to an agent with `spawn_agent`, naming the repository, the screens and this skill.
@@ -115,7 +115,8 @@ also the `<head>` lines).
   change to an existing screen, show **Current next to Proposed**.
 - **Regions** are what the user reviews: `data-region="A1"` (the artboard's letter and a number)
   with a short `data-label`. Mark the header, the hero, each card, the form, a key button: five
-  to twelve per desktop artboard. Ids stay stable across revisions: never renumber.
+  to twelve per desktop artboard. Ids stay stable across revisions: never renumber
+  (the save names those gone).
 - **Responsive CSS works**: the app's breakpoints (`sm:`, `lg:`, `@media (min-width…)`) follow
   the artboard's width, not the window, so a 390 px artboard shows the phone layout of the same
   markup. `vh`, `vw`, `vmin` and `vmax` are the artboard's, and `:root`, `html`, `body` and
@@ -133,13 +134,14 @@ also the `<head>` lines).
 
 ## 3. The review loop
 
-1. Feedback arrives one comment per message, as the user writes them:
-   `Feedback on [Title](artifact:<id>) v3, A3 "Hero buttons":`, a blank line, then the comment.
-   `artboard B "Product"` is a comment on the whole artboard (a click outside its regions). Several
-   may come in a row: take them all before you revise. "The header in A is too tall" in plain chat
-   is feedback too. A comment can reach you on a canvas another chat made (its chat is gone,
-   and the comment came to the chat that was open): it's yours; revise that artifact from
-   `switchboard_artifact_read` (no folder) as below, or do the work it asks for.
+1. Feedback is a message: `Feedback on [Title](artifact:<id>) v3, A3 "Hero buttons":`, a blank
+   line, then the comment. Several come as one: `Feedback on [Title](artifact:<id>), 3 comments to
+   apply together:`, then for each a line `- v3, A3 "Hero buttons":` and its text, indented.
+   `artboard B "Product"` is the whole artboard. **Apply a batch in one `artifact_update`**, never a
+   version per comment. Comments on an older version than the newest: read that too
+   (`version`), it's what the user saw. Answer each in a line. Plain chat is
+   feedback too. A canvas another chat made is yours too, from
+   `switchboard_artifact_read` (no folder).
 2. Revise the artboard's file in your source folder: keep the ids stable, apply the notes region
    by region, run `switchboard_design_kit` again on the folder (it rebuilds the CSS for the
    classes you use now), then `switchboard_artifact_update` with `file` set to the built copy and

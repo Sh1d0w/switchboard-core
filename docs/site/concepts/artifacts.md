@@ -102,7 +102,7 @@ many the project has) opens over the window in two columns: the project's artifa
 left (newest first, with a title filter once there are more than six, and the search button
 for the browser), the one you pick on the right, in a column wide enough to read tables and
 code. A link or card in the chat opens the same view on that artifact. Picking another row
-(or another artifact in the browser) waits while an edit is unsaved or a canvas comment unsent; the
+(or another artifact in the browser) waits while an edit is unsaved; the
 full-window button hides the list.
 
 - Edit it with the pencil, and save with Ctrl+S.
@@ -282,7 +282,7 @@ a screenshot of it, and a proposal like the product rather than a wireframe.
 
 ## Comments on a design canvas
 
-![A design canvas with the comment tool on: a comment pop-up right above the hero buttons, and a numbered pin on a part commented on before](../assets/canvas-feedback.png)
+![A design canvas with the comment tool on: a waiting comment opened on the Product artboard to be changed, numbered pins on the three parts commented on, and the bar at the bottom with "3 comments, not sent yet", Discard and Review and send](../assets/canvas-feedback.png)
 
 A design canvas has two tools at the start of its bar:
 
@@ -294,41 +294,46 @@ The keys work as soon as the canvas opens, without a click on it first.
 
 In comment mode, **click a part** of the design and a pop-up opens right above it (below it when
 there's no room), pointing at it and following it as you pan and zoom. It shows the part's number
-and name and which agent's chat it goes to. Type your comment: **Enter** sends it, **Shift+Enter**
-adds a line, **Esc** puts the pop-up away and keeps what you wrote for that part. A click inside an
-artboard but outside its numbered parts comments on the whole artboard; a click outside the
-artboards puts the pop-up away. With **Move**, a click anywhere but the pop-up (or a pin) puts it
-away. Keys typed into a field drawn in the design (a search box) stay that field's: H, V and C
-switch tools only outside it.
+and name. Type your comment: **Enter** (or **Add**) puts it with the ones that wait, **Shift+Enter**
+adds a line. Nothing is sent yet. A click inside an
+artboard but outside its numbered parts comments on the whole artboard. Another part, **Esc**, the
+close button or closing the canvas keeps what you typed: it waits with the rest. Keys typed into a
+field drawn in the design (a search box) stay that field's: H, V and C switch tools only outside it.
 
-Each comment is sent at once, as its own message, to the chat that made the canvas (or, if that
-chat is gone, the chat that's open); a busy agent gets it when its turn ends, like any message:
+Each part with a comment gets a numbered pin. Click the part (or its pin, with either tool) to
+change its waiting comment and **Save** it; **+** writes another on the same part, and with several
+they're listed above the field. Empty a comment and it's removed, with **Undo**. What you sent on a
+part shows there too, for a follow-up: the last two, with **N earlier** for the rest.
+
+While comments wait, a bar under the canvas says how many ("3 comments · Not sent yet"):
+
+- **Review and send** lists them in the order you wrote them, each with its part and version, to
+  edit or remove (with Undo), and says which chat they go to. One button sends them all.
+- **Discard** asks once more before it drops them all.
+
+They go as **one message** to the chat that made the canvas (or, if that chat is gone, the chat
+that's open), so the agent applies them together, in one new version. A busy agent gets it when its
+turn ends, like any message:
 
 ```text
-Feedback on [Fernwood: autumn storefront](artifact:…) v3, A3 "Hero buttons":
+Feedback on [Fernwood: autumn storefront](artifact:…), 2 comments to apply together:
 
-One button, in terracotta
+- v3, A3 "Hero buttons":
+  One button, in terracotta
+
+- v3, artboard B "Product":
+  Too busy. Drop the badges.
 ```
 
-The pop-up says **Sent** for a moment and goes (unless you've clicked another part meanwhile:
-that one stays open), and the part gets a numbered pin. Click a pin (with either tool) to see what
-you sent on that part and add a follow-up; a part with many comments shows the last two, with
-**N earlier** to show the rest, and the list scrolls so the field and Send always fit. If a comment
-can't be sent, the pop-up says why and offers **Retry**, with your text still in it; if you had put
-the pop-up away meanwhile, it comes back on its part to say so. If you had left the canvas (closed
-the view, opened another artifact, left the screen), a notice says "Comment on A3 not sent: …"
-and the comment waits on its part for when you come back. On the desktop, coming back does not
-bring the pop-up back on its own: whenever a comment that wasn't sent has its pop-up closed (you
-left the canvas, or pressed Esc after it failed), a quiet cue at the bottom of the view ("A comment
-on A3 wasn't sent — click to open it", or "2 comments weren't sent — click to open them") points at
-it. Clicking the cue — or the part — opens the pop-up again with your text, the why and **Retry**,
-still on the version you picked the part on (if the agent has saved a version without that part
-since, the pop-up says so); with several waiting, each click opens the next one. On Android the
-pop-up still comes back on its part by itself when you return to the canvas; it will follow the
-desktop. While a comment is on its way the view's close button waits for it. A Retry is never
-posted twice, even when the first try reached the server and only its answer was lost. Esc again leaves comment mode, and
-once more closes the view. The agent revises the canvas and keeps the numbers, so the pins stay on
-the same parts in the next version.
+One comment alone is `Feedback on [Fernwood: autumn storefront](artifact:…) v3, A3 "Hero buttons":`,
+a blank line and the comment.
+
+Comments wait on the device you wrote them on until you send or remove them (at 50 on a canvas,
+**Add** asks you to send first): closing the canvas, quitting the app or restarting the computer or
+phone loses none. They go when the artifact is deleted. If a send fails, the list says why and keeps
+them all, with **Try again**; a retry is never posted twice, even when the first try reached the
+server and only its answer was lost. If you had left the canvas, a notice says so. The agent revises
+the canvas and keeps the numbers, so the pins stay on the same parts in the next version.
 
 **Bring in a model with @.** Type `@` in the comment and pick a model, just as in a chat's
 composer ([Mention a model with @](../how-to/agent-model.md#pick-the-exact-model-with-)): the same
@@ -337,24 +342,22 @@ comment still goes to the canvas's chat, and that chat does what it does with a 
 agent's chat (or a plain chat) asks that model as a [consult agent](consult-agents.md), which
 works alongside it in the same workspace and reports back; in the coordinator's chat it starts an
 agent on that model. *"@Gemini 3 Pro the spacing here feels off, have a look"* on a part asks
-Gemini while the canvas's agent keeps its own model. One model per comment outside the
-coordinator. If a model you mentioned has been removed since, its name is underlined in red and
-the pop-up asks you to replace it before sending. Without an `@`, a comment goes exactly as
-before.
+Gemini while the canvas's agent keeps its own model. Outside the coordinator one send may name
+one model: with two, the list says which comments name them and waits for you to edit one. At most
+10 models a send. If a model you mentioned has been removed since, its name is underlined in red
+and the comments wait until you replace it.
 
-A comment is about the version you picked its part on: if a new version arrives (or you step to
-another one) while the pop-up is open, the comment still says that version (and the part's name
-then): the pop-up says "On v3, where it was picked.", and if the new version hasn't that part any
-more, "A3 isn't in v4: the comment is on v3, where it was picked." Your text stays.
+A comment is about the version you picked its part on, and the message says that version. While
+comments wait or the pop-up is open, the canvas stays on the version you're reading: when the agent
+saves another, a bar says "v4 is ready. You're still on v3." with **Show**. In the list, comments
+written on an older version say so. If you step to a version without the part, the pop-up says
+"A3 isn't in v4: the comment is on v3, where it was picked."
 
 On Android it's the same: tap **Comment**, tap a part, and the pop-up sits above the keyboard (the
 canvas keeps the part in sight, and the part shows through its highlight); **Back** puts it away,
-then leaves comment mode. Pinch and pan work with either tool. On a touch screen the tools are
-48 by 48 dp, a pin answers a tap within 48 px, and the pop-up's
-Send and Close are 48 dp. A send still under way when you leave the canvas finishes and gets its
-pin, and your unsent comments survive the app being stopped in the background.
+then leaves comment mode, then the canvas ("3 comments kept, not sent"). Pinch and pan work with
+either tool. On a touch screen the tools are 48 by 48 dp, and a pin answers a tap within 48 px.
 
-While a comment is unsent, a click outside doesn't close the view (on Android, leaving asks first).
 The page can't send anything itself: it only tells the app which part was clicked and where it is,
 and everything sent is what you typed in the app. The part's name in the message is its region's
 `data-label` (never the text drawn in it) or the artboard's title, checked by the app. Only a
@@ -370,7 +373,7 @@ A canvas made before this (the skill's old template, or any canvas an older serv
 opened somewhere without the app, keeps its own Feedback panel: notes per region, and a block of
 text to copy into the chat.
 
-<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml (bridge, partLabel, pageGone, page, target, openComposer, sendComment); Sh1d0w/switchboard:src/CanvasComposer.qml (payload, goneMention); Sh1d0w/switchboard:src/MentionPicker.qml; internal/core/pages/canvas.js, canvas-bar.html, canvas.css; internal/core/skills/design-canvas.md; internal/core/prompts/common.md ("Canvas comments"); switchboard-android feature/artifacts/CanvasBridge.kt, CanvasComposer.kt, ArtifactViewer.kt, core/ui/MentionPicker.kt -->
+<!-- source: Sh1d0w/switchboard:src/ArtifactPanel.qml (bridge, partLabel, pageGone, page, target, openComposer); Sh1d0w/switchboard:src/CanvasQueue.qml, CanvasQueueBar.qml, CanvasQueueList.qml; Sh1d0w/switchboard:src/CanvasComposer.qml (composeAll, goneMention); Sh1d0w/switchboard:src/MentionPicker.qml; internal/core/pages/canvas.js, canvas-bar.html, canvas.css; internal/core/skills/design-canvas.md; internal/core/prompts/common.md ("Canvas comments"); switchboard-android feature/artifacts/CanvasBridge.kt, CanvasQueue.kt, CanvasComposer.kt, ArtifactViewer.kt, core/store/CanvasDrafts.kt, core/ui/MentionPicker.kt -->
 
 ## The Artifacts browser
 
