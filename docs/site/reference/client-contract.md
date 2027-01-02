@@ -864,7 +864,7 @@ The download cache is `<cache dir>/attachments` (owner-only permissions). Files 
 | Waiting | No byte for 5 s | "Waiting for the connection", "trying again by itself", in the warning colour. A dropped connection is retried as a playing video's is (below) |
 | Stopped | The user's Stop | "35.5 of 84.6 MB kept", **Resume**: the rest only (`Range`). Kept across a restart of the app, as long as the cache has the partial copy |
 | Failed | An HTTP error, or no try got further | Why, in words, with **Resume** (**Try again** when nothing came). A 404 says "No longer on the server" and offers neither |
-| Done | All of it is here (and saved) | A check and the file's own button: **Open** for an inert file, else **Show in folder** (Android: **Show in Downloads**), Android also **Share**. Later: "on this computer"/"on this phone", or "in Downloads" |
+| Done | All of it is here (and saved) | A check and the file's own button: **Open** for an inert file that isn't saved in Downloads, else **Show in folder** (Android: **Show in Downloads**), Android also **Share**. Later: "on this computer"/"on this phone", or "in Downloads" |
 
 - A tap while it runs does nothing. A tap on a file that is here opens it or shows its folder: it never downloads or saves a second copy, unless the saved one is gone.
 - It opens by itself only when it is inert, took under 3 s and its row is still on screen. One that ends with its row elsewhere is a toast: "Downloaded NAME" with **Open**, "Saved NAME to Downloads" with **Show in folder** (Android: "Downloaded NAME" with **Show**), or why it failed with **Resume**. With the user in another app nothing opens, and the toast waits for them.
