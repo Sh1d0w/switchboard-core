@@ -240,7 +240,7 @@ func TestWorkSummaryOtherRows(t *testing.T) {
 	b.pull(b.coord, 9, nil)
 	blocked := b.agent("implementer", "Draft", "x")
 	b.pull(blocked, 10, func(pr *store.PullRequest) { pr.Checks = "failing" })
-	b.see(blocked.ID) // (its news would take the last of the three rows)
+	b.see(blocked.ID) // (seen, it's in the project's list and leaves the three rows to the others)
 
 	p := b.summary("", nil).Projects[0]
 	got := map[string]SummaryRow{}
@@ -270,7 +270,7 @@ func TestWorkSummaryOldRequest(t *testing.T) {
 	b.pull(old, 12, nil)
 	c.age(old.ID, 40)
 	p := b.summary("", nil).Projects[0]
-	if len(b.view().Cards) != 0 || len(p.Rows) != 1 || p.Rows[0].Kind != "pull" || p.Rows[0].ID != "storefront#12" || p.Counts.Ready != 1 {
+	if len(b.view().Cards) != 1 || len(p.Rows) != 1 || p.Rows[0].ID != old.ID || p.Rows[0].Group != workReady || p.Counts.Ready != 1 {
 		t.Errorf("%+v", p)
 	}
 }
@@ -280,15 +280,11 @@ func TestWorkSummaryFailedReviewWithoutCard(t *testing.T) {
 	c := newChats(t)
 	b := &workBench{t, c.e, c.p, nil}
 	b.coord = b.thread("", "orchestrator", "", "Storefront")
-	a := b.agent("implementer", "API", "x")
+	a := b.thread("", "chat", "", "API")
 	pr := b.pull(a, 214, nil)
+	check(t, b.e.st.SetArchived(a.ID, true))
 	rev := b.agent("reviewer", "Review", "Review "+pr.URL)
 	b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
-	c.age(a.ID, 0) // (a minute older than the others)
-	c.age(rev.ID, 0)
-	for range workLive + 5 {
-		b.agent("implementer", "Later", "y")
-	}
 	if slices.ContainsFunc(b.view().Cards, func(c WorkCard) bool { return c.ID == a.ID }) {
 		t.Fatal("test setup: the request still has its card")
 	}

@@ -786,7 +786,9 @@ another project).
 
 `counts` is `{needs, ready, new, working}`: `ready` counts requests, the others cards. The cards come
 in the order the apps show them: by `group` (`needs`, `ready`, `new`, `working`, `earlier`), the
-latest news first.
+latest news first. A card with an open request (a draft too) is never in `earlier`: when nothing else
+puts it in another group it is in `new`, with `new` false once it was seen, until the request is merged
+or closed.
 
 | Field | What it is |
 | --- | --- |
@@ -812,10 +814,10 @@ has the last word.
 A mark only moves forward, and `through` is what the client had before it, so news that came after it
 read the list stays new. Marks are the server's, shared by every device. Work done before a server
 first had Work cards isn't new. An archived agent's card stays 30 days, and longer while a check of it
-is unarchived or was archived in the last 30 days. One in Earlier goes 7 days after it was archived (and
+is unarchived or was archived in the last 30 days, or while a request of it is open. One in Earlier goes 7 days after it was archived (and
 only the latest 20 stay), unless an unarchived check of it hasn't come good. There are at most 60
 cards of work that is unarchived or has an unarchived check, and 60 of the rest, by the latest change of
-the work or a check of it, and one more for each further one that asks something.
+the work or a check of it, and one more for each further one that asks something or has an open request.
 
 A change to any card goes out as one ephemeral `work` event per project and burst (see
 [Events](events.md#work-the-agents-produce)): read the list again. Work cards are additive: no API
@@ -834,7 +836,7 @@ level was raised, and `/whoami` says `"work": true`.
 ```
 
 - `projects`: sorted by whether they need the user (`counts.needs`), then whether they are being worked on (`counts.working`), then the latest `updated`, then `project_id`. `chat` is the coordinator (`""` when there is none). One that couldn't be read has `error` and no rows.
-- `rows`: at most 3, never Earlier: `needs`, then `working`, then `ready` and `new` together; the latest `updated` first in each, then by `kind` and `id`. A `working` row's `updated` is its chats' last activity, if that is later than its news; a project's is the last activity of any of its open chats, or its rows' latest. Activity is a message, an answer, an approval that is decided or expires, or a turn that starts or ends; a new name or model, or a container that starts or stops, is none. `more` is how many are left out. A row has `kind`, `id`, `group`, `title`, `role`, `status`, `outcome` and `error` (300 characters at most), `new`, `new_kind`, `updated`, `steps`, `asks` (the first 2, whole inbox items), `asks_total` and `pulls` (2 at most, what can be merged first).
+- `rows`: at most 3, never Earlier, nor a seen card that is listed only for its open request: `needs`, then `working`, then `ready` and `new` together; the latest `updated` first in each, then by `kind` and `id`. A `working` row's `updated` is its chats' last activity, if that is later than its news; a project's is the last activity of any of its open chats, or its rows' latest. Activity is a message, an answer, an approval that is decided or expires, or a turn that starts or ends; a new name or model, or a container that starts or stops, is none. `more` is how many are left out. A row has `kind`, `id`, `group`, `title`, `role`, `status`, `outcome` and `error` (300 characters at most), `new`, `new_kind`, `updated`, `steps`, `asks` (the first 2, whole inbox items), `asks_total` and `pulls` (2 at most, what can be merged first).
 - `counts` are the cards' counts plus the rows that are no card.
 - `server.items`: open inbox items that are no project's (`resource`), and tools that need a new sign-in (`mcp_auth`, one a tool however many projects use it).
 - `server.approvals`: what other devices wait for an Owner to approve: `{id, device_id, device_name, purpose, method, path, expires_at, created}`, the soonest to expire first. Empty unless an Owner's device asks, and never its own.

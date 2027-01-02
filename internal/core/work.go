@@ -42,7 +42,7 @@ const (
 const (
 	workNeeds   = "needs"
 	workReady   = "ready"
-	workNew     = "new"
+	workNew     = "new" // ... or seen, with a request still open
 	workWorking = "working"
 	workEarlier = "earlier"
 )
@@ -145,6 +145,7 @@ type workPiece struct {
 	root    store.Thread
 	members map[string]*store.Thread // the root's tree, with the chats folded into it
 	folded  []*store.Thread          // agents the coordinator started to check this one
+	open    bool                     // a request of it is open: it's listed until that is merged or closed
 	evs     []store.Event
 }
 
@@ -352,10 +353,19 @@ func (e *Engine) workPieces(chat *store.Thread, threads []store.Thread, pulls []
 			p.folded = append(p.folded, t)
 		}
 	}
-	// (finished work goes with time, but not while a check of it is newer or still open)
+	opened := map[string]bool{}
+	for i := range pulls {
+		opened[pulls[i].ThreadID] = opened[pulls[i].ThreadID] || pulls[i].State == "open"
+	}
+	for _, p := range out {
+		for id := range p.members {
+			p.open = p.open || opened[id]
+		}
+	}
+	// (finished work goes with time, but not while a check of it is newer or still open, or a request of it is)
 	return slices.DeleteFunc(out, func(p *workPiece) bool {
 		at, live := p.latest()
-		return !live && at < old
+		return !live && at < old && !p.open
 	}), nil
 }
 
@@ -369,7 +379,7 @@ func (p *workPiece) latest() (at int64, live bool) {
 }
 
 // newestPieces: as many as there are cards for, the live and the finished counted apart, by the
-// latest change of the work or a check of it; one that asks something always has its card. (Cut only
+// latest change of the work or a check of it; one that asks something or has a request open always has its card. (Cut only
 // here: a check that found something holds its work's request however many agents came after it.)
 func newestPieces(all []*workPiece, asks []store.InboxItem) []*workPiece {
 	asking := map[string]bool{}
@@ -379,6 +389,7 @@ func newestPieces(all []*workPiece, asks []store.InboxItem) []*workPiece {
 	latest, live, needed := map[*workPiece]int64{}, map[*workPiece]bool{}, map[*workPiece]bool{}
 	for _, p := range all {
 		latest[p], live[p] = p.latest()
+		needed[p] = p.open
 		for id := range p.members {
 			needed[p] = needed[p] || asking[id]
 		}
@@ -556,8 +567,8 @@ func groupOf(c *WorkCard, busy bool) string {
 		return workReady
 	case busy:
 		return workWorking
-	case c.New:
-		return workNew
+	case c.New || slices.ContainsFunc(c.Pulls, func(p WorkPull) bool { return p.State == "open" }):
+		return workNew // (an open request waits for someone: only merged or closed is it past)
 	}
 	return workEarlier
 }

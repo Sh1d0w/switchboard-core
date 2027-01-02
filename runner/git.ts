@@ -382,6 +382,20 @@ export async function branchFiles(withUncommitted: boolean): Promise<BranchFiles
   return { files, unread };
 }
 
+// Tells the server what the branch holds as a turn ends, for the project's stages: a turn that
+// only answered a question may call none of the tools that carry it. Best effort: the next one does.
+export async function tellBranch(): Promise<void> {
+  try {
+    const listed = async (withUncommitted: boolean) => {
+      const { files, unread } = await branchFiles(withUncommitted);
+      return { branch_files: files, branch_unread: unread };
+    };
+    const dirty = (await uncommitted()).length > 0;
+    const body = { now: await listed(dirty), ...(dirty ? { committed: await listed(false) } : {}) };
+    await ctl("POST", "/branch", body, AbortSignal.timeout(10_000));
+  } catch {}
+}
+
 // The commit publishBranches would leave the chat's branch at: its own branch, or a detached
 // HEAD with commits past it. Not sure: it has no branch, or HEAD went another way.
 async function ownTip(dir: string): Promise<{ tip: string; sure: boolean }> {

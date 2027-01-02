@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -683,6 +684,115 @@ func TestStageStates(t *testing.T) {
 			s.check(t, c.want)
 		})
 	}
+}
+
+// The passes of work handed over hold through a later question: until the code it handed over
+// changes in a commit, whatever the steps that answered it did to the work tree.
+func TestStagesOutliveAQuestion(t *testing.T) {
+	seen := func(t *testing.T, s *stageRig, want string) { // (as its card and its request's preview read it)
+		t.Helper()
+		states, err := s.e.stageStates(s.agent, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, st := range states {
+			got = append(got, st.Stage+" "+st.State)
+		}
+		if g := strings.Join(got, ", "); g != want {
+			t.Errorf("stages: %q, want %q", g, want)
+		}
+	}
+	const passed, again = "tester passed, reviewer passed", "tester missing, reviewer waiting"
+	asked := func(t *testing.T) *stageRig {
+		s := newStageRig(t, stageTester, stageReviewer)
+		s.edit(s.agent.ID, "app/main.go")
+		s.bothPass(t)
+		s.reported(t)
+		s.looks(t, "app", "passing")
+		s.say("user")
+		seen(t, s, passed)
+		return s
+	}
+	t.Run("the answer merges the base in", func(t *testing.T) {
+		s := asked(t)
+		s.merged()
+		seen(t, s, passed)
+	})
+	// the turn ends: its runner lists the branch's files (left: some of them not committed)
+	ends := func(t *testing.T, s *stageRig, left ...string) {
+		t.Helper()
+		now := s.args(map[string]any{})
+		body := map[string]any{"now": now}
+		if len(left) > 0 {
+			committed := maps.Clone(s.branch)
+			for _, f := range left {
+				delete(committed, f)
+			}
+			body["committed"] = map[string]any{"branch_files": committed, "branch_unread": []any{}}
+		}
+		b, _ := json.Marshal(body)
+		rt := &threadRT{id: s.agent.ID, ch: make(chan struct{})}
+		rt.ctl = s.e.ctlHandler(rt)
+		if code := ctlCall(t, rt, "POST", "/branch", string(b)); code != http.StatusNoContent {
+			t.Fatalf("the turn's list: %d", code)
+		}
+	}
+	t.Run("it leaves a file uncommitted, then commits it", func(t *testing.T) {
+		s := asked(t)
+		s.edit(s.agent.ID, "app/try.go")
+		ends(t, s, "app/try.go")
+		seen(t, s, passed)
+		s.looks(t, "app", "failing") // (its own work from before the check failed is no fix for it)
+		s.looks(t, "app", "failing")
+		ends(t, s)
+		seen(t, s, again)
+		s.bothPass(t)
+		seen(t, s, passed)
+	})
+	t.Run("it commits a change", func(t *testing.T) {
+		s := asked(t)
+		s.edit(s.agent.ID, "app/main.go")
+		seen(t, s, passed)
+		s.looks(t, "app", "conflict") // (read while it isn't known: that hands nothing over)
+		ends(t, s)
+		seen(t, s, again)
+	})
+	t.Run("it starts a tester", func(t *testing.T) {
+		s := asked(t)
+		s.edit(s.agent.ID, "app/main.go")
+		s.mustAsk(t, stageTester)
+		seen(t, s, "tester running, reviewer waiting")
+	})
+	t.Run("asked after more work it didn't report", func(t *testing.T) {
+		s := asked(t)
+		s.edit(s.agent.ID, "app/more.go")
+		ends(t, s)
+		s.bothPass(t)
+		s.say("user")
+		s.merged()
+		ends(t, s)
+		seen(t, s, passed)
+	})
+	t.Run("git couldn't tell", func(t *testing.T) {
+		s := asked(t)
+		s.merged()
+		s.branch = nil
+		ends(t, s)
+		seen(t, s, passed)
+	})
+	t.Run("a call says it is committed", func(t *testing.T) { // (the arguments are the agent's words)
+		s := asked(t)
+		had := maps.Clone(s.branch)
+		s.edit(s.agent.ID, "app/main.go")
+		raw, _ := json.Marshal(s.args(map[string]any{"committed": map[string]any{"branch_files": had, "branch_unread": []any{}}}))
+		var a map[string]any
+		_ = json.Unmarshal(raw, &a)
+		if _, err := s.e.stageStates(s.agent, a); err != nil {
+			t.Fatal(err)
+		}
+		seen(t, s, again)
+	})
 }
 
 // A crash between a stage's chat and its run in the asker's record: the restart puts it there.

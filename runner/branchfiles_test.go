@@ -2,6 +2,8 @@ package runner
 
 import (
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,6 +85,68 @@ func TestBranchFiles(t *testing.T) {
 	in("git checkout -q --orphan sb/t1 && git commit -q -m alone")
 	if got := list(up, "false"); len(got.Unread) != 1 || got.Unread[0] != "app" {
 		t.Errorf("no common history: %+v", got)
+	}
+}
+
+// At a turn's end the runner tells the server what the branch holds: with what isn't committed, and
+// without it when something isn't.
+func TestTellBranch(t *testing.T) {
+	r := newWorkspaceRig(t)
+	r.sh(`git init -q -b main "$WORK/app" && cd "$WORK/app" && printf 'a\n' > main.go && git add -A && git commit -q -m one &&
+		git update-ref refs/remotes/upstream/main HEAD && git checkout -q -b sb/t1 && printf 'b\n' > main.go && git commit -q -a -m two`)
+	dir, err := os.MkdirTemp("", "sbb") // (short: a socket's path is limited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	l, err := net.Listen("unix", filepath.Join(dir, "ctl.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type list struct {
+		Files  map[string]string `json:"branch_files"`
+		Unread []string          `json:"branch_unread"`
+	}
+	type body struct{ Now, Committed *list }
+	got := make(chan body, 1)
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b body
+		if r.Method != "POST" || r.URL.Path != "/branch" || json.NewDecoder(r.Body).Decode(&b) != nil {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		got <- b
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	gitTS, _ := filepath.Abs("git.ts")
+	tell := func() body {
+		t.Helper()
+		c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `import { tellBranch } from "`+gitTS+`"; await tellBranch()`)
+		c.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+dir, "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("node: %v: %s", err, out)
+		}
+		select {
+		case b := <-got:
+			return b
+		default:
+			t.Fatal("it told nothing")
+			return body{}
+		}
+	}
+	if b := tell(); b.Committed != nil || b.Now == nil || b.Now.Files["app/main.go"] == "" || b.Now.Unread == nil || len(b.Now.Unread) != 0 {
+		t.Errorf("all committed: %+v", b)
+	}
+	r.sh(`printf 'n\n' > "$WORK/app/try.go"`)
+	if b := tell(); b.Now == nil || len(b.Now.Files) != 2 || b.Committed == nil || len(b.Committed.Files) != 1 || b.Committed.Files["app/main.go"] != b.Now.Files["app/main.go"] {
+		t.Errorf("a file not committed: %+v", b)
+	}
+	_ = srv.Close()
+	c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `import { tellBranch } from "`+gitTS+`"; await tellBranch()`)
+	c.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+dir, "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[]`)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Errorf("no server to tell: %v: %s", err, out)
 	}
 }
 

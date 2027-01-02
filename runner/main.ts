@@ -9,7 +9,7 @@ import path from "node:path";
 import readline from "node:readline";
 import { ctl, GUEST, saveFiles, sleep, SOCK_DIR, type PromptFile } from "./ctl.ts";
 import { agentPath, cleanStale, guestCommand } from "./guests.ts";
-import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDirs, type RepoFailure } from "./git.ts";
+import { commitHookEnv, fetchUpstream, prepareWorkspace, publishBranches, repoDirs, tellBranch, type RepoFailure } from "./git.ts";
 import { checkConfigMounts } from "./mounts.ts";
 import { holdAfterTurn } from "./held.ts";
 import { recordOutput, shellResult } from "./toolcall.ts";
@@ -466,6 +466,10 @@ async function runPrompt(text: string, mailIds: number[], files: PromptFile[] = 
   closeBuf();
   const unpublished = GUEST ? [] : await publishBranches(); // (a consult agent never commits or pushes)
   if (unpublished.length) emit("error", { message: `branch not published: ${unpublished.join("; ")}` });
+  if (!GUEST) {
+    await flush(); // (the turn's steps first: the list is of after them)
+    await tellBranch();
+  }
   emit("run_finished", { stop_reason: stopReason, usage });
   await flush();
   await watch.apply();
