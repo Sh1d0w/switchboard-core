@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"strings"
 	"testing"
 
@@ -161,7 +162,7 @@ func (s *stageRig) reported(t *testing.T) {
 	if _, err := s.e.stageStates(s.agent, s.args(map[string]any{})); err != nil { // (as its report's gate)
 		t.Fatal(err)
 	}
-	if err := s.e.stagesReported(s.agent); err != nil {
+	if err := s.e.stagesReported(s.agent, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -683,6 +684,218 @@ func TestStageStates(t *testing.T) {
 			s.check(t, c.want)
 		})
 	}
+}
+
+// The passes of work handed over hold through a later question: until the code it handed over
+// changes in a commit, whatever the steps that answered it did to the work tree.
+func TestStagesOutliveAQuestion(t *testing.T) {
+	seen := func(t *testing.T, s *stageRig, want string) { // (as its card and its request's preview read it)
+		t.Helper()
+		states, err := s.e.stageStates(s.agent, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, st := range states {
+			got = append(got, st.Stage+" "+st.State)
+		}
+		if g := strings.Join(got, ", "); g != want {
+			t.Errorf("stages: %q, want %q", g, want)
+		}
+	}
+	const passed, again = "tester passed, reviewer passed", "tester missing, reviewer waiting"
+	asked := func(t *testing.T) *stageRig {
+		s := newStageRig(t, stageTester, stageReviewer)
+		p, err := s.e.st.Project(s.agent.ProjectID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Repos = []store.Repo{{Name: "app", URL: "https://github.com/acme/app.git"}}
+		if err := s.e.st.UpdateProject(p); err != nil {
+			t.Fatal(err)
+		}
+		s.edit(s.agent.ID, "app/main.go")
+		s.bothPass(t)
+		s.reported(t)
+		s.looks(t, "app", "passing")
+		s.say("user")
+		seen(t, s, passed)
+		return s
+	}
+	t.Run("the answer merges the base in", func(t *testing.T) {
+		s := asked(t)
+		s.merged()
+		seen(t, s, passed)
+	})
+	// the turn ends: its runner lists the branch's files (left: some of them not committed)
+	ends := func(t *testing.T, s *stageRig, left ...string) {
+		t.Helper()
+		list := s.args(map[string]any{"branch_left": len(left) > 0})
+		for _, f := range left {
+			delete(list["branch_files"].(map[string]any), f)
+		}
+		b, _ := json.Marshal(list)
+		rt := &threadRT{id: s.agent.ID, ch: make(chan struct{})}
+		rt.ctl = s.e.ctlHandler(rt)
+		if code := ctlCall(t, rt, "POST", "/branch", string(b)); code != http.StatusNoContent {
+			t.Fatalf("the turn's list: %d", code)
+		}
+	}
+	t.Run("it leaves a file uncommitted, then commits it", func(t *testing.T) {
+		s := asked(t)
+		s.edit(s.agent.ID, "app/try.go")
+		ends(t, s, "app/try.go")
+		seen(t, s, passed)
+		s.looks(t, "app", "failing") // (its own work from before the check failed is no fix for it)
+		s.looks(t, "app", "failing")
+		ends(t, s)
+		seen(t, s, again)
+		s.bothPass(t)
+		seen(t, s, passed)
+	})
+	t.Run("it commits a change", func(t *testing.T) {
+		s := asked(t)
+		s.merged()
+		s.edit(s.agent.ID, "app/main.go")
+		seen(t, s, again)             // (not told yet: it may be committed)
+		s.looks(t, "app", "conflict") // (that hands nothing over)
+		ends(t, s)
+		seen(t, s, again)
+	})
+	t.Run("it starts a tester", func(t *testing.T) {
+		s := asked(t)
+		s.edit(s.agent.ID, "app/main.go")
+		s.mustAsk(t, stageTester)
+		seen(t, s, "tester running, reviewer waiting")
+	})
+	t.Run("asked after more work it didn't report", func(t *testing.T) {
+		s := asked(t)
+		s.edit(s.agent.ID, "app/more.go")
+		ends(t, s)
+		s.bothPass(t)
+		s.say("user")
+		s.merged()
+		ends(t, s)
+		seen(t, s, passed)
+	})
+	t.Run("git couldn't tell", func(t *testing.T) {
+		s := asked(t)
+		s.merged()
+		s.branch = nil
+		ends(t, s)
+		seen(t, s, passed)
+		s.edit(s.agent.ID, "app/main.go")
+		s.branch = nil
+		ends(t, s)
+		seen(t, s, again)
+		s.branch = map[string]any{"app/main.go": "1"} // (it took the edit back)
+		ends(t, s)
+		seen(t, s, passed)
+	})
+	t.Run("it commits what it had left, and no list comes", func(t *testing.T) {
+		s := asked(t)
+		s.edit(s.agent.ID, "app/try.go")
+		ends(t, s, "app/try.go")
+		s.step(s.agent.ID, map[string]any{"title": "ls", "kind": "execute", "exit": 0})
+		seen(t, s, passed)
+		s.step(s.agent.ID, map[string]any{"title": "git commit -qam try", "kind": "execute", "exit": 0})
+		seen(t, s, again)
+	})
+	t.Run("what it merges", func(t *testing.T) {
+		for cmd, want := range map[string]string{
+			"cd /work/app && git fetch upstream && git merge --no-edit upstream/main 2>&1": passed,
+			"git merge upstream/main | tail -3":                                            again, // (a conflict exits 0 there)
+			"git merge origin/sb/t2":                                                       again,
+			"git merge feature upstream/main":                                              again,
+			"git merge upstream/feature-x":                                                 again,
+			"git merge upstream/main || git commit -qam x":                                 again,
+			"git merge -X theirs upstream/main":                                            again,
+			"git commit -qam 'git merge upstream/main'":                                    again,
+			"git merge upstream/main && git merge sb/other":                                again,
+		} {
+			s := asked(t)
+			s.step(s.agent.ID, map[string]any{"title": "ls", "kind": "execute", "exit": 0, "tree": "a", "head": "h1"})
+			s.step(s.agent.ID, map[string]any{"title": cmd, "kind": "execute", "exit": 0, "tree": "b", "head": "h2", "tree_changed": []string{"app/x.go"}})
+			t.Log(cmd)
+			seen(t, s, want)
+		}
+	})
+	t.Run("it merges another repository's base", func(t *testing.T) {
+		s := asked(t)
+		p, _ := s.e.st.Project(s.agent.ProjectID)
+		p.Repos = []store.Repo{{Name: "app", URL: "https://github.com/acme/app.git", Branch: "develop"}, {Name: "web", URL: "https://github.com/acme/web.git"}}
+		if err := s.e.st.UpdateProject(p); err != nil {
+			t.Fatal(err)
+		}
+		s.merged()
+		seen(t, s, again)
+	})
+	t.Run("it pushes with an edit left, commits that and merges the base", func(t *testing.T) {
+		s := asked(t)
+		had := maps.Clone(s.branch)
+		s.edit(s.agent.ID, "app/main.go")
+		s.branch = had
+		if _, err := s.e.stageStates(s.agent, s.args(map[string]any{"branch_left": true})); err != nil { // (as push_branch's)
+			t.Fatal(err)
+		}
+		seen(t, s, passed)
+		s.step(s.agent.ID, map[string]any{"title": "git commit -qam more", "kind": "execute", "exit": 0})
+		seen(t, s, again)
+		s.merged()
+		seen(t, s, again)
+	})
+	// (the work tree is as it was handed over, the branch isn't)
+	t.Run("it commits a change and undoes it uncommitted", func(t *testing.T) {
+		for _, pushed := range []bool{false, true} {
+			s := asked(t)
+			s.edit(s.agent.ID, "app/main.go")
+			if pushed {
+				if _, err := s.e.stageStates(s.agent, s.args(map[string]any{})); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.step(s.agent.ID, map[string]any{"title": "app/main.go", "kind": "edit", "input": `{"filePath":"/work/app/main.go"}`})
+			ends(t, s, "app/undone.go")
+			seen(t, s, again)
+		}
+	})
+	t.Run("it reported with a file left uncommitted on purpose", func(t *testing.T) {
+		left := func(t *testing.T, undone bool) *stageRig {
+			s := newStageRig(t, stageTester, stageReviewer)
+			s.edit(s.agent.ID, "app/main.go")
+			s.edit(s.agent.ID, "app/wip.go")
+			s.bothPass(t)
+			committed := maps.Clone(s.branch)
+			delete(committed, "app/wip.go")
+			committed["app/README.md"] = "committed" // (and edited again since)
+			if undone {
+				committed["app/main.go"] = "untested"
+			}
+			a := s.args(map[string]any{"branch_committed": committed})
+			if _, err := s.e.stageStates(s.agent, a); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.e.stagesReported(s.agent, a); err != nil {
+				t.Fatal(err)
+			}
+			if undone {
+				s.branch["app/main.go"] = "untested"
+			}
+			ends(t, s, "app/wip.go")
+			return s
+		}
+		s := left(t, false)
+		seen(t, s, passed)
+		s.say("user")
+		s.merged()
+		s.step(s.agent.ID, map[string]any{"title": "git commit -qm docs README.md", "kind": "execute", "exit": 0, "head": "h3"})
+		ends(t, s, "app/wip.go")
+		seen(t, s, passed)
+		s.changed("app/main.go") // (committed by what no step shows)
+		ends(t, s, "app/wip.go")
+		seen(t, s, again)
+		seen(t, left(t, true), again) // (the commit isn't what the stages looked at)
+	})
 }
 
 // A crash between a stage's chat and its run in the asker's record: the restart puts it there.

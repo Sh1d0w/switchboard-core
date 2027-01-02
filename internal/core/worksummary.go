@@ -162,7 +162,7 @@ func (e *Engine) projectSummary(projectID string) (*ProjectSummary, error) {
 			c := &w.Cards[i]
 			shown[c.ID] = true
 			p.Updated = max(p.Updated, c.Updated)
-			if c.Group == workEarlier {
+			if c.Group == workEarlier || c.Group == workNew && !c.New { // (seen: its open request waits in the project's list)
 				continue
 			}
 			r := cardRow(c)

@@ -753,7 +753,7 @@ func (e *Engine) callTool(ctx context.Context, rt *threadRT, t *store.Thread, na
 			}
 		} else {
 			e.pinReport(t) // (what accept takes: the runner published just before)
-			if err := e.stagesReported(t); err != nil {
+			if err := e.stagesReported(t, a); err != nil {
 				return "", fmt.Errorf("not sent: Switchboard couldn't keep how this chat's stages stand (%v): report again", err)
 			}
 		}

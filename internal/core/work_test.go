@@ -279,6 +279,58 @@ func TestWorkReadyWaitsForStages(t *testing.T) {
 	}
 }
 
+// Work with an open request isn't put away in Earlier, seen or not, archived or not, whatever
+// keeps the request from being merged: it goes there once the request is merged or closed.
+func TestWorkOpenRequestStaysListed(t *testing.T) {
+	for name, set := range map[string]func(*store.PullRequest){
+		"failing": func(p *store.PullRequest) { p.Checks = "failing" },
+		"draft":   func(p *store.PullRequest) { p.Draft = true },
+	} {
+		for _, end := range []string{"merged", "closed"} {
+			b := newWorkBench(t)
+			a := b.agent("implementer", "API", "x")
+			helper := b.thread(a.ID, "sub", "implementer", "Client")
+			b.report(a, "It is fast.", "")
+			pr := b.pull(helper, 7, set)
+			is := func(when, want string) {
+				t.Helper()
+				b.see(a.ID)
+				if c := b.card(a.ID); c.Group != want || c.New {
+					t.Errorf("%s, %s: %s, new %v; want %s, seen", name, when, c.Group, c.New, want)
+				}
+			}
+			is("seen", workNew)
+			if n := b.view().Counts.New; n != 0 {
+				t.Errorf("%s: %d counted new once seen", name, n)
+			}
+			_ = b.e.st.SetThreadStatus(a.ID, "running")
+			is("at work", workWorking)
+			_ = b.e.st.SetThreadStatus(a.ID, "done")
+			if err := b.e.st.SetArchived(a.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			(&doneTree{e: b.e}).age(t, a.ID)
+			for range workLive + 2 {
+				b.agent("implementer", "Later", "y")
+			}
+			is("archived long ago, with many after it", workNew)
+			b.move(helper, pr, func(p *store.PullRequest) { p.State = end })
+			for _, c := range b.view().Cards {
+				if c.ID == a.ID {
+					t.Errorf("%s: still listed (%s) once its request was %s", name, c.Group, end)
+				}
+			}
+			if err := b.e.st.SetArchived(a.ID, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.e.st.SetThreadStatus(a.ID, "idle"); err != nil {
+				t.Fatal(err)
+			}
+			is("unarchived after it was "+end, workEarlier)
+		}
+	}
+}
+
 // The agent's own testers and agents are part of its card, and so is a reviewer the coordinator
 // started for exactly this work; any other has a card of its own.
 func TestWorkFolding(t *testing.T) {
@@ -452,8 +504,8 @@ func TestWorkFailedCheckOutlastsTheCards(t *testing.T) {
 	for range workLive + 5 {
 		b.agent("implementer", "Later", "y")
 	}
-	if n := len(b.view().Cards); n != workLive {
-		t.Errorf("%d cards, want %d", n, workLive)
+	if n := len(b.view().Cards); n != workLive+1 { // (its request is open)
+		t.Errorf("%d cards, want %d", n, workLive+1)
 	}
 	if pv := b.preview(pr); pv.Mergeable {
 		t.Error("the preview forgot the failed review")
@@ -533,7 +585,8 @@ func TestWorkNewsOnOldWorkKeepsItsCard(t *testing.T) {
 	}
 }
 
-// Work archived long ago has no card, until a new check of it: that one holds its request too.
+// Work archived long ago has a card only while its request is open or a check of it is new, and
+// that check holds the request.
 func TestWorkCheckedAgainLongAfter(t *testing.T) {
 	b := newWorkBench(t)
 	a := b.agent("implementer", "API", "x")
@@ -546,8 +599,8 @@ func TestWorkCheckedAgainLongAfter(t *testing.T) {
 		(&doneTree{e: b.e}).age(t, th.ID)
 	}
 	age(a)
-	if n := len(b.view().Cards); n != 0 {
-		t.Errorf("%d cards of work archived long ago", n)
+	if c := b.card(a.ID); c.Group != workReady {
+		t.Errorf("its open request: %s", c.Group)
 	}
 	rev := b.agent("reviewer", "Review", "Review "+pr.URL)
 	b.e.Emit(b.p.ID, rev.ID, "agent_message", map[string]string{"from": rev.ID, "to": b.coord.ID, "kind": "report", "text": "It breaks.", "verdict": verdictFail}, false)
@@ -566,8 +619,17 @@ func TestWorkCheckedAgainLongAfter(t *testing.T) {
 	age(both)
 	age(next)
 	age(rev)
-	if n := len(b.view().Cards); n != 0 || !b.preview(pr).Mergeable {
-		t.Errorf("%d cards, or a hold, for a check archived long ago", n)
+	if !b.preview(pr).Mergeable || len(b.card(a.ID).CheckedBy) != 0 {
+		t.Error("a check archived long ago still holds it")
+	}
+	for _, r := range []struct {
+		th *store.Thread
+		pr *store.PullRequest
+	}{{a, pr}, {next, later}} {
+		b.move(r.th, r.pr, func(p *store.PullRequest) { p.State = "merged" })
+	}
+	if n := len(b.view().Cards); n != 0 {
+		t.Errorf("%d cards of work archived long ago and merged", n)
 	}
 }
 

@@ -382,6 +382,23 @@ export async function branchFiles(withUncommitted: boolean): Promise<BranchFiles
   return { files, unread };
 }
 
+// branchList is branchFiles as the server takes it. branch_left: work not committed isn't in it;
+// branch_committed: it is, and this is the list without it.
+export async function branchList(withUncommitted: boolean) {
+  const { files, unread } = await branchFiles(withUncommitted);
+  const left = (await uncommitted()).length > 0;
+  const committed = withUncommitted && left ? await branchFiles(false) : null;
+  return { branch_files: files, branch_unread: unread, branch_left: !withUncommitted && left, branch_committed: committed && !committed.unread.length ? committed.files : undefined };
+}
+
+// Tells the server what the branch holds as a turn ends, for the project's stages: a turn that
+// only answered a question may call none of the tools that carry it. Best effort: the next one does.
+export async function tellBranch(): Promise<void> {
+  try {
+    await tell("/branch", await branchList(false), 10_000);
+  } catch {}
+}
+
 // The commit publishBranches would leave the chat's branch at: its own branch, or a detached
 // HEAD with commits past it. Not sure: it has no branch, or HEAD went another way.
 async function ownTip(dir: string): Promise<{ tip: string; sure: boolean }> {
@@ -610,12 +627,16 @@ export async function publishBranches(): Promise<string[]> {
   }
   if (Object.keys(tips).length) {
     // Switchboard keeps what was published, and puts it back if another chat rewrites it
-    for (let i = 0; i < 3; i++) {
-      // (a machine's control plane away a moment: 502; again shortly)
-      const r = await ctl("POST", "/published", { tips }).catch(() => null);
-      if (r && r.status < 500) break;
-      await new Promise((res) => setTimeout(res, PUBLISHED_RETRY_MS));
-    }
+    await tell("/published", { tips });
   }
   return problems;
+}
+
+async function tell(path: string, body: unknown, timeoutMs?: number): Promise<void> {
+  for (let i = 0; i < 3; i++) {
+    // (a machine's control plane away a moment: 502; again shortly)
+    if (i) await new Promise((res) => setTimeout(res, PUBLISHED_RETRY_MS));
+    const r = await ctl("POST", path, body, timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined).catch(() => null);
+    if (r && r.status < 500) return;
+  }
 }

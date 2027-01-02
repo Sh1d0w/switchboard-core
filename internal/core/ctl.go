@@ -220,6 +220,25 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 		w.WriteHeader(http.StatusNoContent)
 	})
 
+	// POST /branch: what the chat's branch holds as its turn ends (stages.go).
+	mux.HandleFunc("POST /branch", func(w http.ResponseWriter, r *http.Request) {
+		t, err := thread()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusNotFound)
+			return
+		}
+		var list map[string]any
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20)).Decode(&list); err != nil {
+			http.Error(w, "bad request", http.StatusBadRequest)
+			return
+		}
+		if err := e.stagesTold(t, list); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+
 	mux.HandleFunc("POST /events", func(w http.ResponseWriter, r *http.Request) {
 		t, err := thread()
 		if err != nil {

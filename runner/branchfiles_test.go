@@ -2,6 +2,8 @@ package runner
 
 import (
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +27,7 @@ func TestBranchFiles(t *testing.T) {
 		t.Helper()
 		c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e",
 			`import { branchFiles } from "`+gitTS+`"; process.stdout.write(JSON.stringify(await branchFiles(`+uncommitted+`)))`)
-		c.Env = append(os.Environ(), "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"`+base+`"}]`)
+		c.Env = append(os.Environ(), "SB_GUEST=", "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"`+base+`"}]`)
 		b, err := c.CombinedOutput()
 		if err != nil {
 			t.Fatalf("node: %v: %s", err, b)
@@ -86,6 +88,84 @@ func TestBranchFiles(t *testing.T) {
 	}
 }
 
+// At a turn's end the runner tells the server what the branch's commits hold, and whether
+// something isn't committed.
+func TestTellBranch(t *testing.T) {
+	r := newWorkspaceRig(t)
+	r.sh(`git init -q -b main "$WORK/app" && cd "$WORK/app" && printf 'a\n' > main.go && git add -A && git commit -q -m one &&
+		git update-ref refs/remotes/upstream/main HEAD && git checkout -q -b sb/t1 && printf 'b\n' > main.go && git commit -q -a -m two`)
+	dir, err := os.MkdirTemp("", "sbb") // (short: a socket's path is limited)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	l, err := net.Listen("unix", filepath.Join(dir, "ctl.sock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type list struct {
+		Files  map[string]string `json:"branch_files"`
+		Unread []string          `json:"branch_unread"`
+	}
+	type body struct {
+		list
+		Left *bool `json:"branch_left"`
+	}
+	got := make(chan body, 1)
+	calls := 0
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b body
+		if r.Method != "POST" || r.URL.Path != "/branch" || json.NewDecoder(r.Body).Decode(&b) != nil {
+			t.Errorf("%s %s", r.Method, r.URL.Path)
+		}
+		if calls++; calls == 1 { // (the server away a moment: told again)
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		got <- b
+		w.WriteHeader(http.StatusNoContent)
+	})}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { _ = srv.Close() })
+	gitTS, _ := filepath.Abs("git.ts")
+	tell := func() body {
+		t.Helper()
+		c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `import { tellBranch } from "`+gitTS+`"; await tellBranch()`)
+		c.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+dir, "SB_BRANCH=sb/t1", "SB_PUBLISHED_RETRY_MS=1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("node: %v: %s", err, out)
+		}
+		select {
+		case b := <-got:
+			return b
+		default:
+			t.Fatal("it told nothing")
+			return body{}
+		}
+	}
+	if b := tell(); b.Left == nil || *b.Left || b.Files["app/main.go"] == "" || b.Unread == nil || len(b.Unread) != 0 {
+		t.Errorf("all committed: %+v", b)
+	}
+	r.sh(`printf 'n\n' > "$WORK/app/try.go"`)
+	if b := tell(); b.Left == nil || !*b.Left || len(b.Files) != 1 || b.Files["app/main.go"] == "" {
+		t.Errorf("a file not committed: %+v", b)
+	}
+	// (a report's list: all of it, and beside it what is committed, with the same ids)
+	c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e",
+		`import { branchList } from "`+gitTS+`"; const b = await branchList(true); const c = Object.entries(b.branch_committed); `+
+			`process.stdout.write([Object.keys(b.branch_files).length, c.length, b.branch_left, c.every(([f, id]) => b.branch_files[f] === id)].join())`)
+	c.Env = append(os.Environ(), "SB_GUEST=", "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
+	if out, err := c.CombinedOutput(); err != nil || string(out) != "2,1,false,true" {
+		t.Errorf("a report's list: %v: %s", err, out)
+	}
+	_ = srv.Close()
+	c = exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e", `import { tellBranch } from "`+gitTS+`"; await tellBranch()`)
+	c.Env = append(os.Environ(), "SB_GUEST=", "SB_SOCK_DIR="+dir, "SB_BRANCH=sb/t1", "SB_PUBLISHED_RETRY_MS=1", "SB_WORK_DIR="+r.work, `SB_REPOS=[]`)
+	if out, err := c.CombinedOutput(); err != nil {
+		t.Errorf("no server to tell: %v: %s", err, out)
+	}
+}
+
 // Merging the base in leaves the branch's files their ids, unless it changed the same lines'
 // surroundings; a change of the chat's own, however small, doesn't.
 func TestBranchFilesAcrossBaseMerge(t *testing.T) {
@@ -97,7 +177,7 @@ func TestBranchFilesAcrossBaseMerge(t *testing.T) {
 		t.Helper()
 		c := exec.Command(r.node, "--experimental-strip-types", "--no-warnings", "--input-type=module", "-e",
 			`import { branchFiles } from "`+gitTS+`"; const b = await branchFiles(`+uncommitted+`); process.stdout.write(JSON.stringify([Object.entries(b.files).sort(), b.unread]))`)
-		c.Env = append(os.Environ(), "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
+		c.Env = append(os.Environ(), "SB_GUEST=", "SB_BRANCH=sb/t1", "SB_WORK_DIR="+r.work, `SB_REPOS=[{"name":"app","base":"upstream/main"}]`)
 		b, err := c.CombinedOutput()
 		if err != nil {
 			t.Fatalf("node: %v: %s", err, b)
