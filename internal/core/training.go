@@ -176,6 +176,8 @@ type trainingEvent struct {
 	Effort      *string           `json:"effort"`
 	Attachments []json.RawMessage `json:"attachments"`
 	Files       []json.RawMessage `json:"files"`
+	Review      json.RawMessage   `json:"review"`
+	ReplyTo     json.RawMessage   `json:"reply_to"`
 	Compact     bool              `json:"compact"`
 	MailIDs     []int64           `json:"mail_ids"`
 	Queued      []int64           `json:"queued"`
@@ -218,6 +220,7 @@ type trainingBuilder struct {
 	model, effort string
 	context       string // how the context the next row starts in began
 	prompts       []trainingPrompt
+	unplaced      bool // a message waited during a turn: nothing stored says whether that turn got it or the next
 	seenCalls     map[string]bool
 
 	inRun, compact   bool
@@ -365,11 +368,13 @@ func (b *trainingBuilder) prompt(ev store.Event, p trainingEvent) {
 	switch {
 	case len(p.Attachments) > 0 || len(p.Files) > 0:
 		pr.skip = "attachments"
+	case len(p.Review) > 0 || len(p.ReplyTo) > 0: // (the comments came to the model in a text of their own)
+		pr.skip = "review_comments"
 	case strings.TrimSpace(p.Text) == "" && pr.skip == "":
 		pr.skip = "empty_prompt"
 	}
-	if b.inRun && !b.compact { // (stored events don't tell whether this turn got it, or the next one)
-		b.skip = "message_mid_turn"
+	if b.inRun && !b.compact {
+		b.skip, b.unplaced = "message_mid_turn", true
 		return
 	}
 	b.prompts = append(b.prompts, pr)
@@ -390,6 +395,11 @@ func (b *trainingBuilder) start(ev store.Event, p trainingEvent) {
 	b.st.TurnsSeen++
 	given := slices.DeleteFunc(b.prompts, func(x trainingPrompt) bool { return slices.Contains(p.Queued, x.id) })
 	b.prompts = nil
+	maybeMore := b.unplaced
+	b.unplaced = len(p.Queued) > 0
+	if b.unplaced {
+		b.skip = "message_mid_turn"
+	}
 	var texts []string
 	origin := "agent"
 	for _, x := range given {
@@ -404,9 +414,12 @@ func (b *trainingBuilder) start(ev store.Event, p trainingEvent) {
 	// (several are handed over as one text, joined like this)
 	b.msgs = []trajectory.Message{{Role: "user", Origin: origin, Content: strings.Join(texts, "\n\n---\n\n")}}
 	switch {
+	case b.skip != "":
+	case maybeMore && len(p.MailIDs) != len(given):
+		b.skip = "prompt_unplaced"
 	case len(given) == 0:
 		b.skip = "no_stored_prompt"
-	case b.skip == "" && p.MailIDs != nil && len(p.MailIDs) != len(given):
+	case p.MailIDs != nil && len(p.MailIDs) != len(given):
 		b.skip = "input_not_stored"
 	}
 	if len(given) > 0 {
@@ -686,8 +699,9 @@ func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts Train
 		if err != nil {
 			return err
 		}
-		red := trajectory.Redactor{Scrub: ScrubSecrets, Known: func(s string) string { return e.maskText(entry.ProjectID, s) }}
-		projects[trajectory.ID("project", entry.ProjectID)] = entry.Project
+		known := escapedForms(e.secretValues(entry.ProjectID))
+		red := trajectory.Redactor{Scrub: ScrubSecrets, Known: func(s string) string { return maskString(s, known) }}
+		projects[trajectory.ID("project", entry.ProjectID)] = red.Text(entry.Project)
 		for _, r := range trainingRows(evs, entry, e.rootChat(entry, roots), opts, st) {
 			dropped, err := addTrainingRow(set, r, red, opts)
 			if err != nil {
@@ -718,6 +732,29 @@ func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts Train
 		Trajectories: trajectory.RowsPath, Manifest: trajectory.ManifestPath, Stats: trajectory.StatsPath}
 	return writeIndented(zw, trajectory.ManifestPath, trajectory.Manifest{Schema: trajectory.Schema, Version: trajectory.Version, Server: Build,
 		Trajectories: trajectory.File{Path: trajectory.RowsPath, Rows: res.Rows, Bytes: res.Bytes, SHA256: res.SHA256}, Split: res.Split, Fidelity: st.Fidelity})
+}
+
+// escapedForms adds what the values look like in JSON kept as a string, up to three strings deep
+// (each may write <, > and & as they are or as \u003c, \u003e and \u0026).
+func escapedForms(vals []string) []string {
+	out, last := slices.Clone(vals), vals
+	for range 3 {
+		var next []string
+		for _, v := range last {
+			for _, html := range []bool{false, true} {
+				var b strings.Builder
+				enc := json.NewEncoder(&b)
+				enc.SetEscapeHTML(html)
+				_ = enc.Encode(v) // (a string and a strings.Builder: it can't fail)
+				if s := b.String(); s[1:len(s)-2] != v {
+					next = append(next, s[1:len(s)-2])
+				}
+			}
+		}
+		last = sortForms(next)
+		out = append(out, last...)
+	}
+	return sortForms(out)
 }
 
 // addTrainingRow redacts a row and gives it to the dataset; the reason when it isn't taken.

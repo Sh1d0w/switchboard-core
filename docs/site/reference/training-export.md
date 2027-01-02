@@ -41,7 +41,7 @@ A [chat export](rest-api.md#export) holds, beside every chat's raw events, the s
 
 A row is a stretch of turns in one context of the model. It ends where the context does (another model, a compaction, a refreshed or new session), at a turn that didn't complete (that turn is in the row) and at a turn that was skipped. The next row then has the gap `history_missing`; the first row of a chat, and one after a cleared context, doesn't.
 
-A turn is skipped when its stored input can't be placed: a message arrived while it ran (`message_mid_turn`), a prompt isn't stored or is empty (`input_not_stored`, `no_stored_prompt`, `empty_prompt`), it had files (`attachments`), another agent wrote it and `include_internal` is off (`internal_excluded`), the context changed inside it (`compacted`, `model_changed`, …), it has no output (`no_output`) or no end (`run_unfinished`), or its answer is a tool call written as text (`tool_call_as_text`).
+A turn is skipped when its stored input can't be placed: a message waited or arrived while it ran (`message_mid_turn`: whether it reached that turn isn't stored), such a message may have started it (`prompt_unplaced`), a prompt isn't stored or is empty (`input_not_stored`, `no_stored_prompt`, `empty_prompt`), it had files (`attachments`) or code review comments (`review_comments`), another agent wrote it and `include_internal` is off (`internal_excluded`), the context changed inside it (`compacted`, `model_changed`, …), it has no output (`no_output`) or no end (`run_unfinished`), or its answer is a tool call written as text (`tool_call_as_text`).
 
 ## Fidelity
 
@@ -70,7 +70,7 @@ Most calls of built-in tools (commands, file reads and edits) have `tool_name_un
 
 ## Redaction
 
-Each row is redacted before it is compared or written: the project's secrets, known shapes of secrets, values under names like `password` or after flags like `--token`, home paths and internal ids become `<SECRET>`, `<PATH>` and `<ID>`, in text, tool results and arguments alike. Then every string of the row is checked again, and a row that still holds a secret is left out (`secret_survived`). The raw `events.jsonl` files don't have this second redaction.
+Each row is redacted before it is compared or written: the project's secrets, known shapes of secrets, values under names like `password` or after flags like `--token`, home paths and internal ids become `<SECRET>`, `<PATH>` and `<ID>`, in text, tool results and arguments alike, also in JSON that is itself kept in a string. Then every string of the row is checked again, and a row that still holds a secret is left out (`secret_survived`). The raw `events.jsonl` files don't have this second redaction.
 
 ## Families and the split
 

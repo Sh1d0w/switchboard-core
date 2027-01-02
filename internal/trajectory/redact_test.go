@@ -235,3 +235,43 @@ func TestSecretGate(t *testing.T) {
 		}
 	}
 }
+
+// A secret stays one in JSON that is itself in a string, however often.
+func TestRedactEscaped(t *testing.T) {
+	quote := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	home := `C:\Users\mia\key.txt`
+	for name, text := range map[string]string{
+		"json":            `{"user":"mia","password":"Probe-1 and \"more\" of it","n":1}`,
+		"a header":        `{"Authorization":"Basic UHJvYmUtMQ=="}`,
+		"after a break":   "export A=1\nghp_Probe1Probe1Probe1Probe1Probe1Probe1\nBearer Probe-1-abcdefgh",
+		"a flag":          `login --token "Probe-1 x" --user mia`,
+		"prose":           `the password is 'Probe-1 x'`,
+		"no quotes":       `{"token":Probe-1}`,
+		"a note's key":    `<switchboard-note key="Probe-1">`,
+		"a windows home":  home,
+		"unclosed":        `{"api_key":"Probe-1 x`,
+		"an assignment":   `API_KEY='Probe-1 x' run`,
+		"two, one hidden": `{"token":"<SECRET>","secret":"Probe-1"}`,
+	} {
+		for depth := range 4 {
+			got := Redactor{}.Text(text)
+			if strings.Contains(got, "Probe") || strings.Contains(got, "Users") || strings.Contains(got, "more") {
+				t.Errorf("%s, in %d strings: %s", name, depth, got)
+			}
+			if again := (Redactor{}).Text(got); again != got || secretSurvives(got) {
+				t.Errorf("%s, in %d strings: not done after once: %s then %s", name, depth, got, again)
+			}
+			if name != "a windows home" && name != "a note's key" && !secretSurvives(text) {
+				t.Errorf("%s, in %d strings: the gate takes %s", name, depth, text)
+			}
+			text = quote(text)
+		}
+	}
+	in := quote(`{"password":"Probe-1","path":"/home/mia/a","n":1}`)
+	if got, want := (Redactor{}).Text(in), quote(`{"password":"<PW>","path":"<P>","n":1}`); got != strings.NewReplacer(`\u003cPW\u003e`, "<SECRET>", `\u003cP\u003e`, "<PATH>").Replace(want) {
+		t.Errorf("the text around it changed: %s", got)
+	}
+}

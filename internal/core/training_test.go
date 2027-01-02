@@ -175,6 +175,12 @@ func TestTrainingSkippedTurns(t *testing.T) {
 			l.say("A cat.")
 			l.stop("end_turn")
 		},
+		"review_comments": func(l *chatLog) {
+			l.add("user_message", payload{"text": "See my comments", "review": payload{"id": "rv", "comments": []any{payload{"body": "No"}}}})
+			l.start()
+			l.say("Fixed.")
+			l.stop("end_turn")
+		},
 		"internal_excluded": func(l *chatLog) {
 			l.add("agent_message", payload{"from": "t00000000c2", "to": trainingEntry.ID, "text": "A report", "kind": "report"})
 			l.start()
@@ -317,13 +323,12 @@ func TestTrainingStoppedTurn(t *testing.T) {
 func TestTrainingPrompts(t *testing.T) {
 	l := &chatLog{}
 	l.ask("one")
-	second := l.add("user_message", payload{"text": "two"})
-	third := l.add("user_message", payload{"text": "three"})
-	l.add("run_started", payload{"mail_ids": []int{1, 2}, "queued": []int64{third}})
+	l.ask("two")
+	l.add("run_started", payload{"mail_ids": []int{1, 2}, "queued": []int64{}})
 	l.say("Done.")
 	l.stop("end_turn")
 	rows, st := buildRows(l, DefaultTrainingOptions())
-	if len(rows) != 1 || rows[0].t.Messages[0].Content != "one\n\n---\n\ntwo" || second == third {
+	if len(rows) != 1 || rows[0].t.Messages[0].Content != "one\n\n---\n\ntwo" {
 		t.Fatalf("%+v, skipped %v", rows, st.TurnsSkipped)
 	}
 	// internal messages: only the copy of the chat they're for, and only when asked for
@@ -338,6 +343,64 @@ func TestTrainingPrompts(t *testing.T) {
 	rows, _ = buildRows(l, opts)
 	if len(rows) != 1 || rows[0].t.Messages[0].Origin != "agent" || len(rows[0].t.Messages) != 2 {
 		t.Errorf("an agent's task: %+v", rows)
+	}
+}
+
+// A message that waited while a turn ran may have reached it, or started the next one: neither is
+// stored, so neither turn is taken, until one that surely has all its own.
+func TestTrainingWaitingMessage(t *testing.T) {
+	for name, next := range map[string]func(*chatLog){
+		"it started the next turn":      func(l *chatLog) { l.start() },
+		"with another":                  func(l *chatLog) { l.ask("And this"); l.add("run_started", payload{"mail_ids": []int{2, 3}}) },
+		"something else did, unstored":  func(l *chatLog) { l.add("run_started", payload{"mail_ids": []int{9}}) },
+		"something unstored came along": func(l *chatLog) { l.ask("And this"); l.add("run_started", payload{"mail_ids": []int{3, 9}}) },
+	} {
+		for _, early := range []bool{true, false} {
+			l := &chatLog{}
+			l.ask("Paint the fence")
+			if early {
+				id := l.add("user_message", payload{"text": "Blue please"})
+				l.add("run_started", payload{"mail_ids": []int{1}, "queued": []int64{id}})
+			} else {
+				l.start()
+				l.ask("Blue please")
+			}
+			l.say("It's blue.")
+			l.stop("end_turn")
+			next(l)
+			l.say("Done.")
+			l.stop("end_turn")
+			l.turn("And the gate", "Blue too.")
+			rows, st := buildRows(l, DefaultTrainingOptions())
+			if len(rows) != 1 || rows[0].t.Messages[0].Content != "And the gate" || !hasGap(rows[0].t, trajectory.HistoryMissing) ||
+				fmt.Sprint(st.TurnsSkipped) != "map[message_mid_turn:1 prompt_unplaced:1]" {
+				t.Errorf("%s (early %v): %d rows, skipped %v", name, early, len(rows), st.TurnsSkipped)
+			}
+		}
+	}
+	// a turn that had only its own stored message is taken: the one that waited reached the turn before
+	l := &chatLog{}
+	l.ask("Paint the fence")
+	l.start()
+	l.ask("Blue please")
+	l.say("It's blue.")
+	l.stop("end_turn")
+	l.turn("And the gate", "Blue too.")
+	if rows, _ := buildRows(l, DefaultTrainingOptions()); len(rows) != 1 || rows[0].t.Messages[0].Content != "And the gate" {
+		t.Errorf("%d rows", len(rows))
+	}
+}
+
+func TestEscapedForms(t *testing.T) {
+	secret := `a"b\c<d`
+	vals := escapedForms([]string{secret, "plain-value"})
+	s := secret
+	for range 4 {
+		if got := maskString("x "+s+" y", vals); got != "x "+secretMark+" y" {
+			t.Errorf("%s: %s", s, got)
+		}
+		b, _ := json.Marshal(s)
+		s = string(b[1 : len(b)-1])
 	}
 }
 
