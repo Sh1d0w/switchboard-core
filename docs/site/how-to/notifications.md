@@ -75,9 +75,10 @@ everything else is normal.
 - **Not about what you're looking at.** Nothing is told about the chat open in front of
   you while the window is focused: its card is right there. Opening a chat takes back what
   was told about it. The Dashboard doesn't count as looking at a chat.
-- **Only while the app runs.** Nothing is told while the app is closed. On Android, the app
-  keeps listening for 15 minutes after it goes to the background. Push from the server
-  isn't built yet (NOTIF-004).
+- **Only while the app runs.** Nothing is told while the app is closed. On Android, the phone
+  pauses the app soon after you leave it, often within a minute or two, and nothing is told
+  from then on; what you missed shows when you come back. Push from the server isn't built
+  yet (NOTIF-004).
 
 ## Click to go there
 
