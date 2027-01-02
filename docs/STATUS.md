@@ -256,6 +256,10 @@ User docs: `docs/site/concepts/memory-hygiene.md` (MEM-004).
 - A ChatGPT plan (`chatgpt-plan`, MODEL-012) is connected with OpenAI's Sign in with ChatGPT.
   The server holds and renews the tokens; the gateway signs and reshapes the chats' requests.
   Checked against a stand-in only (`internal/chatgptstandin`), never a real account.
+- A Grok plan (`grok-plan`, MODEL-013) is connected with the user's personal API key. The Grok
+  Build SDK (in the base image, from npm) runs in the chat's container (`runner/grokbridge.ts`);
+  the gateway hands it OpenCode's requests and signs its calls. Checked against a stand-in only
+  (`internal/grokstandin`); the real SDK as far as sending its prompt.
 
 ## Model fallback
 
@@ -572,6 +576,8 @@ Worth knowing:
 - Android.
 - A ChatGPT plan's sign-in, renewal, limits and requests over 1 MiB haven't been run with a real
   account (MODEL-012).
+- A Grok plan's replies, tool calls, limits and charging haven't been run with a real account
+  (MODEL-013).
 - Old project and base images are removed after a newer build; chat history (events) is kept.
 - Provider keys, project secrets and Git connection secrets are encrypted in SQLite with a
   key in `vault.key` beside it (a copy of the database alone reveals none of them). Backups

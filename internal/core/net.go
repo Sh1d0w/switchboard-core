@@ -544,6 +544,7 @@ type gateway struct {
 	threadID string
 	slots    chan struct{}     // model requests a chat may have buffered at once
 	base     http.RoundTripper // the transport to the vendor (nil: http.DefaultTransport; tests set it)
+	grok     *grokQueue        // the steps its Grok bridge answers (grokrelay.go)
 }
 
 // maxModelRequest caps a model request's body (the conversation sent each step).
@@ -626,7 +627,7 @@ func (t heldRelease) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func newGateway(e *Engine, threadID string) *gateway {
-	return &gateway{e: e, threadID: threadID, slots: make(chan struct{}, 4)}
+	return &gateway{e: e, threadID: threadID, slots: make(chan struct{}, 4), grok: newGrokQueue()}
 }
 
 func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -637,8 +638,12 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	m, err := g.e.st.Model(t.ModelID)
 	if err != nil {
-		if strings.HasPrefix(t.ModelID, store.ChatGPTPlanID+"/") {
+		switch id, _, _ := strings.Cut(t.ModelID, "/"); id {
+		case store.ChatGPTPlanID:
 			g.e.refusePlan(w, t.ID, planStopSignIn(planDisconnected, ""))
+			return
+		case store.GrokPlanID:
+			g.e.refusePlan(w, t.ID, grokStopSignIn(planKinds[KindGrokPlan].disconnected))
 			return
 		}
 		http.Error(w, "chat has no model selected", http.StatusBadGateway)
@@ -647,6 +652,10 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	pv, err := g.e.st.Provider(m.ProviderID)
 	if err != nil {
 		http.Error(w, "provider removed", http.StatusBadGateway)
+		return
+	}
+	if rest, ok := strings.CutPrefix(path.Clean(r.URL.Path), "/grok/"); ok {
+		g.serveGrok(w, r, t, pv, "/"+rest)
 		return
 	}
 	if pv.Kind == KindClaudeSub { // (its one-year token goes to Anthropic only, whatever the database says: a restore, a hand edit)
@@ -680,15 +689,17 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	in := r.URL.Query()
 	query := url.Values{}
-	if pv.Kind == KindChatGPTPlan {
-		stop := g.e.planStopOfChat(t.ID) // (refused already this turn: OpenAI isn't asked again)
+	if isPlan(pv.Kind) {
+		stop := g.e.planStopOfChat(t.ID) // (refused already this turn: the vendor isn't asked again)
 		if stop == nil {
-			stop = g.e.planGate(t)
+			stop = g.e.planGate(t, pv.Kind)
 		}
 		if stop != nil {
 			g.e.refusePlan(w, t.ID, stop)
 			return
 		}
+	}
+	if pv.Kind == KindChatGPTPlan {
 		token, err := g.e.planToken(r.Context(), pv.ID, "")
 		if over := (errPlanSignIn{}); errors.As(err, &over) {
 			g.e.refusePlan(w, t.ID, planStopSignIn(over.why, ""))
@@ -794,6 +805,9 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			transport = &planTransport{e: g.e, base: base, chat: t.ID, provider: pv.ID, token: pv.APIKey, side: !main}
 		}
+		if pv.Kind == KindGrokPlan {
+			transport = &grokTransport{g: g, chat: t.ID, model: m, effort: effortFor(t, m, p), side: !agentStep}
+		}
 		held := &heldBody{b: body}
 		r.Body, _ = held.open()
 		r.GetBody = held.open // (the proxy's clone keeps it)
@@ -871,6 +885,10 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					mt.sse = true // (this route may leave the content type out)
 					mt.onEvent = func(ev map[string]any) { g.e.planEvent(t.ID, ev) }
 				}
+				var grokUsed tokenUsage // (its own count, for the turn; the usage in the stream is an estimate)
+				if pv.Kind == KindGrokPlan {
+					mt.onEvent = func(ev map[string]any) { g.e.grokEvent(t.ID, ev, &grokUsed) }
+				}
 				mt.done = func(u tokenUsage, tm timing) {
 					switch mt.errCode { // a limit that arrived inside the stream counts like a 429
 					case http.StatusTooManyRequests, 529:
@@ -879,7 +897,11 @@ func (g *gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 						outOfCredits()
 					}
 					u = u.Normalise(wire) // (the subscription's usage reads as Anthropic's)
-					g.e.recordUsage(t, m, u)
+					if pv.Kind == KindGrokPlan {
+						g.e.recordUsage(t, m, grokUsed)
+					} else {
+						g.e.recordUsage(t, m, u)
+					}
 					if compaction {
 						g.e.compacted(t, mt.text.String())
 					} else {

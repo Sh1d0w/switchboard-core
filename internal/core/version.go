@@ -36,7 +36,9 @@ func SameBuild(other string) bool {
 // 4: the agent model's effort (a project's default_agent_effort).
 // 5: a plan page's answer buttons (POST /artifacts/{id}/answer).
 // 6: the ChatGPT plan (the kind chatgpt-plan, /chatgpt-plan/…, the usage report's chatgpt_plan).
-const APIVersion = 6
+// 7: the Grok plan (the kind grok-plan, /grok-plan/…, the usage report's grok_plan, plan_kind in a
+// plan's error events).
+const APIVersion = 7
 
 // APIMin is the oldest client level this server still serves, in /health and /whoami as
 // "api_min": a client that declares a lower level (Switchboard-Client-Api) gets 426. It is

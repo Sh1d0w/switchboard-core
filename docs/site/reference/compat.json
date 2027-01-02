@@ -1,5 +1,5 @@
 {
-  "api": 6,
+  "api": 7,
   "api_min": 1,
   "protocol": 9,
   "setup_schema": 1,
@@ -9,7 +9,8 @@
     {"api": 3, "since": "1.19.0", "what": "a project's stage agents: stages (planner, advisor, tester, reviewer, each model and effort) on projects and PATCH /projects/{id}; advisor stays as an alias of the advisor slot's model (\"off\": none, and \"\" now sets none). The server's default advisor is gone: GET /settings/advisor answers none and PUT refuses a model. Stage agents at work: a consult's role is its stage, consult events have stage and verdict, a request's preview has tester and reviewer gates (with state) and agent.stages; its advisor gate always holds"},
     {"api": 4, "since": "1.20.0", "what": "the agent model's effort: default_agent_effort on projects, POST /projects and PATCH /projects/{id}, a level default_agent_model takes; a PATCH of default_agent_model alone keeps it when the new model takes it, else clears it. Additive"},
     {"api": 5, "since": "1.23.0", "what": "a plan page's answer buttons: a click writes the console line sb-plan {\"t\":\"answer\",\"q\":0,\"a\":1}, which the app sends with POST /artifacts/{id}/answer. A client below 5 gets the page without buttons. Additive"},
-    {"api": 6, "since": "1.26.0", "what": "the user's ChatGPT plan: the provider kind chatgpt-plan with its chatgpt_plan object, POST /chatgpt-plan/auth and /connect, DELETE /chatgpt-plan/auth/{state}, PUT /chatgpt-plan/consent, the error kinds plan_limit, plan_reconnect, plan_consent and plan_refused, and chatgpt_plan in the usage report. A client below 6 can't connect one and shows its errors as plain ones. Additive"}
+    {"api": 6, "since": "1.26.0", "what": "the user's ChatGPT plan: the provider kind chatgpt-plan with its chatgpt_plan object, POST /chatgpt-plan/auth and /connect, DELETE /chatgpt-plan/auth/{state}, PUT /chatgpt-plan/consent, the error kinds plan_limit, plan_reconnect, plan_consent and plan_refused, and chatgpt_plan in the usage report. A client below 6 can't connect one and shows its errors as plain ones. Additive"},
+    {"api": 7, "since": "1.32.0", "what": "the user's Grok plan: the provider kind grok-plan with its grok_plan object, POST /grok-plan/connect, PUT /grok-plan/consent, and grok_plan in the usage report; a plan's error events name the plan in plan_kind (left out by older servers: the ChatGPT plan). A client below 7 can't connect one. Additive"}
   ],
   "clients": {
     "desktop": {"released_api": 5, "range_since": "1.0.0"},
@@ -17,6 +18,6 @@
   },
   "keys": {
     "health": ["api", "api_min", "mode", "ok", "time", "version"],
-    "whoami": ["api", "api_min", "arch", "archived", "chat_usage", "chatgpt_plan", "export_training", "feed", "log", "network", "operator", "operator_files", "operator_global", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version", "work", "work_all"]
+    "whoami": ["api", "api_min", "arch", "archived", "chat_usage", "chatgpt_plan", "export_training", "feed", "grok_plan", "log", "network", "operator", "operator_files", "operator_global", "pull_preview", "pull_review", "restartable", "security", "updatable", "update_one_confirm", "url", "usage_report", "version", "work", "work_all"]
   }
 }

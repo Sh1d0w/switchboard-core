@@ -106,7 +106,8 @@ func (e *Engine) ProviderModels(providerID string) []store.Model {
 }
 
 // DeleteProvider removes a provider and its models; every app hears of it. A ChatGPT plan is
-// signed out at OpenAI first: warning says when OpenAI didn't confirm that.
+// signed out at OpenAI first: warning says when OpenAI didn't confirm that (and that a Grok
+// plan's key lives on at xAI).
 func (e *Engine) DeleteProvider(id string) (warning string, err error) {
 	if kind, _ := e.st.ProviderKind(id); kind == KindChatGPTPlan {
 		confirmed, err := e.disconnectPlan(id)
@@ -116,6 +117,11 @@ func (e *Engine) DeleteProvider(id string) (warning string, err error) {
 		if !confirmed {
 			warning = "Removed from this server, but OpenAI didn't confirm that the sign-in ended. Disconnect Switchboard in ChatGPT's settings to be sure."
 		}
+	} else if kind == KindGrokPlan {
+		if err := e.disconnectGrokPlan(id); err != nil {
+			return "", err
+		}
+		warning = "Removed from this server. The API key still works at xAI until you delete it: " + GrokKeysURL
 	} else if err := e.st.DeleteProvider(id); err != nil {
 		return "", err
 	}

@@ -126,7 +126,7 @@ A few routes use other codes; they're listed with the route. A path that doesn't
 `GET /api/v1/whoami` answers:
 
 ```json
-{"version": "<build>", "api": 6, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "work": true, "log": true, "operator": true, "operator_global": true, "operator_files": true, "url": "http://127.0.0.1:7777",
+{"version": "<build>", "api": 7, "api_min": 1, "arch": "amd64", "updatable": true, "restartable": true, "feed": true, "work": true, "log": true, "operator": true, "operator_global": true, "operator_files": true, "url": "http://127.0.0.1:7777",
  "security": {"mode": "enforced", "claimed": true, "grace_until": 0, "grace_expired": false, "claim_available": false},
  "network": {"kind": "local", "primary": "http://127.0.0.1:7777", "urls": ["http://127.0.0.1:7777"], "machines": false, "machine_os": ["linux", "darwin"],
              "listeners": [{"kind": "loopback", "addresses": ["127.0.0.1:7777"], "up": true}]}}
@@ -145,7 +145,7 @@ and little else until it pairs.
 
 `updatable` is true when the server can restart itself and may write the folder its binary is in. A server installed by a package can't replace its own binary, so it reports `false`. `restartable` is true when it can restart itself at all.
 
-`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "api": 6, "api_min": 1, "time": "<RFC 3339 time, UTC>"}`.
+`GET /api/v1/health` answers `{"ok": true, "mode": "local", "version": "...", "api": 7, "api_min": 1, "time": "<RFC 3339 time, UTC>"}`.
 
 `api` is the client API level this server speaks, `api_min` the oldest it still serves (the same two numbers as the `Switchboard-Api` header).
 
@@ -191,6 +191,8 @@ curl -s "$SB/api/v1/log?lines=100&grep=image"
 | `DELETE` | `/api/v1/chatgpt-plan/auth/{state}` | Forget a sign-in the user gave up on; `?declined=true` when OpenAI's page answered `access_denied` |
 | `POST` | `/api/v1/chatgpt-plan/connect` | Finish it (+ confirm) |
 | `PUT` | `/api/v1/chatgpt-plan/consent` | What the plan may be used for |
+| `POST` | `/api/v1/grok-plan/connect` | Connect a Grok plan, or replace its key (+ confirm) |
+| `PUT` | `/api/v1/grok-plan/consent` | What the plan may be used for |
 | `GET` | `/api/v1/models/resolve` | What a model name resolves to (`?q=`, optional `prefer=` provider id) |
 | `GET` | `/api/v1/models` | All known models (`?fresh=1` also asks the vendors for new ones) |
 | `PATCH` | `/api/v1/models/{id...}` | Set a model's prices, context size and display name |
@@ -233,6 +235,8 @@ Connecting an account (OAuth with PKCE): the client listens on `http://localhost
 **ChatGPT plan** (`/whoami` says `"chatgpt_plan": true`). The client listens on `http://127.0.0.1:<port>/callback` (not `localhost`; port 1024 or above) and calls `POST /api/v1/chatgpt-plan/auth` with `{"callback", "other_account"?}` (`other_account`: sign in with another account than the last). It answers `{"url", "state"}`: open `url` only on `auth.openai.com` (or on loopback, a development stand-in) and match the browser's return by its `state` parameter, within 10 minutes. Pass every parameter it brought to `POST /api/v1/chatgpt-plan/connect`: `{"state", "code", "client_id", "iss", "error"}`, or `{"state", "redirect"}` with the whole address (for `error=access_denied`, `DELETE /api/v1/chatgpt-plan/auth/{state}?declined=true` does without a confirmation; the next sign-in then shows OpenAI's consent page again). It answers `201 {"provider", "models", "warning"?}`; the server exchanges the code and never sends a token. A `202 {"url", "state"}` means OpenAI refused the code: send the browser to that `url` (OpenAI's page then says what is wrong) and wait for it again, at the same callback, with the new `state`. This happens once at most, so say "connected" only on the `201`. Signing in again reconnects the same provider, also after disconnecting: its id stays the same.
 
 The provider has `chatgpt_plan`: `{account, state, state_detail, last_limit_at, consent, automations, usage_url}`; `state` is `ok`, `limit` (OpenAI refused the last request for one) or `reconnect` (sign in again; `state_detail` says why). `PUT /api/v1/chatgpt-plan/consent` takes `{"use": true}`, before which no chat may use the plan, and `{"automations": true|false}`, and answers the provider. `use` can't be taken back but by disconnecting: `DELETE /providers/{id}`, which ends the sign-in at OpenAI and answers a `warning` when OpenAI didn't confirm it. `POST /providers` and a new `api_key` are refused for this kind.
+
+**Grok plan** (`/whoami` says `"grok_plan": true`). `POST /api/v1/grok-plan/connect` with `{"api_key"}` checks the key with xAI, saves it, and answers `201 {"provider", "models", "warning"?}`, or `400` with the reason; again, it replaces the key. The provider has `grok_plan`, the same object as `chatgpt_plan`, and `PUT /api/v1/grok-plan/consent` takes the same body; another account's key, or one xAI gives no email address for, resets the consent. `DELETE /providers/{id}` always answers a `warning`: the key still works at xAI until it is deleted there. `POST /providers` and a new `api_key` are refused for this kind.
 
 `GET /api/v1/models/resolve?q=opus%205.5` answers the model a name resolves to by the rules of `spawn_agent` (see [Choose a model for an agent](../how-to/agent-model.md)), or `400` with the candidates.
 
@@ -945,6 +949,7 @@ An item that was already answered gets `409`.
 - `previous` is the same stretch just before, up to the same time of its last day. When `complete` is false the server has no usage from its start: don't compare with it. For a year it never is, as totals are kept for one.
 - `plans` has every Claude subscription (of the `provider`s asked for; `model` doesn't matter, as a plan's limits count them all). `windows` are what Anthropic's last reply to one of its chats reported, at `read_at`; a window it didn't name isn't there (some plans have no 5-hour one). `limited` is true on the window that made it refuse the last request. A refusal may name only the window that is used up: the other keeps its figures, and `read_at` is then the older reading's. `read_at` 0: nothing reported yet, or not since the token was replaced. `tokens_5h` and `tokens_7d` are what Switchboard counted, never a share of the limit. The percentages are Anthropic's: nothing here is an estimate.
 - `chatgpt_plan` (left out when none is connected, or `provider` names others) is `{provider_id, name, account, state, state_detail, last_limit_at, consent, automations, usage_url, requests, tokens}`. OpenAI reports no share used, window or reset time to an app, so there is none. `requests` and `tokens` are what this server counted over the report's days; `model` doesn't narrow them.
+- `grok_plan` is the same for the Grok plan. Its `tokens` are what the SDK reported, once a turn, and its `requests` are those turns: one that was stopped isn't in them.
 
 **What is kept.** Requests are kept one by one for 30 days, then as one total per day, project and model for a year; older totals are deleted. So past 30 days there are no hours, and a chat's requests (`GET /threads/{id}/usage`, an export) are gone; what it used of each model, summed, is kept with the chat until it's deleted. A sweep does this in the background.
 

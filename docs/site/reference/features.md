@@ -1410,6 +1410,14 @@ Proof taken before the last change to such a file doesn't count ("What you showe
 - **Desktop:** Settings → Models → Add a provider → OpenAI → ChatGPT plan.
 - **Parity:** Desktop ☐ (switchboard#221, open) · Android ☐ (switchboard-android#138, open: the same place) · swbctl ☐ (signing in needs an app; `provider list` and `provider rm` work)
 
+### MODEL-013 · Grok plan
+
+- **Behaviour:** a provider kind (`grok-plan`) connected with the user's personal API key; one account per server, with the models its account lists. The Grok Build SDK runs beside OpenCode in the chat's container (a runner child, started only for a chat on the plan) and is given OpenCode's tools as its custom tools; the gateway queues OpenCode's model requests for it and relays its calls to xAI, signed with a session the key is exchanged for. No chat uses it before the user's consent, and no automation before a second one. A limit, a refusal or a key xAI no longer takes stops the chat with one row: no retry, fallback or other key. Switchboard's own calls never use it. See [Use your Grok plan](../how-to/grok-plan.md).
+- **Acceptance:** a key xAI refuses, or one without the SDK's permission, connects nothing and leaves a working key alone; another account's key asks for the consent again; the container has a placeholder only, and a backup no key; a route that isn't on the list, or a run while no model request waits, isn't forwarded; an ended session is renewed once; a tool call ends OpenCode's request and its result goes on with the same run; stopping the chat cancels the run; a limit makes one `plan_limit` row and one request to xAI. Checked against a stand-in, and with the real SDK up to sending its prompt; not with a real account.
+- **API / events / tools:** API level 7: `POST /grok-plan/connect`, `PUT /grok-plan/consent`, `GET /providers` and `GET /usage/report` (`grok_plan`); events: `provider`, `error` (the `plan_…` kinds, with `plan_kind`).
+- **Desktop:** Settings → Models → Add a provider → Grok plan.
+- **Parity:** Desktop ☐ (switchboard#253, open) · Android ☐ (switchboard-android#163, open) · swbctl ☐ (connecting needs an app; `provider list` and `provider rm` work)
+
 ---
 
 ## GIT: Git hosts, pushes and PRs

@@ -624,10 +624,10 @@ func TestIdleConsultEnds(t *testing.T) {
 	if rec := e.consultRec(c.ID); rec.Outcome != outcomeFailed || !strings.Contains(rec.Why, "idle") {
 		t.Errorf("%+v", rec)
 	}
-	ms, _ := e.st.TakeMail(agent.ID, 10, false)
-	if len(ms) == 0 || !strings.Contains(ms[len(ms)-1].Body, "sat idle") {
-		t.Errorf("the asker wasn't told: %+v", ms)
-	}
+	waitUntil(t, "the asker being told", func() bool { // (after the outcome is saved)
+		ms, _ := e.st.TakeMail(agent.ID, 10, false)
+		return slices.ContainsFunc(ms, func(m store.Mail) bool { return strings.Contains(m.Body, "sat idle") })
+	})
 }
 
 // The asker's duties: a turn ended without acknowledging a report it was handed is reminded

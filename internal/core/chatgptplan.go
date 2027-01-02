@@ -44,7 +44,7 @@ const (
 	planUseScope  = "chatgpt.tokens.use.direct"
 	planNewClient = "dynamic_agent_client" // the first sign-in's client id; OpenAI answers with one of the account's own
 	planSetting   = "chatgpt_plan"         // planState
-	planLock      = "chatgpt-plan"         // one sign-in, renewal or disconnect at a time
+	planLock      = KindChatGPTPlan        // one sign-in, renewal or disconnect at a time
 
 	planAuthTTL     = 10 * time.Minute
 	maxPlanAuths    = 16
@@ -79,12 +79,9 @@ func init() {
 // UseChatGPTPlanStandIn points the ChatGPT plan's sign-in and API at a stand-in, for
 // development: https anywhere, plain http only on this computer.
 func UseChatGPTPlanStandIn(raw string) error {
-	u, err := url.Parse(strings.TrimRight(raw, "/"))
-	if err != nil || u.Host == "" || u.Path != "" || u.RawQuery != "" {
-		return errors.New("an http(s) address without a path is required")
-	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
-		return errors.New("plain http only for a stand-in on this computer (127.0.0.1, ::1, localhost)")
+	u, err := standInAddress(raw)
+	if err != nil {
+		return err
 	}
 	planAPI = planEndpointsAt(u.String(), u.String()+"/v1")
 	k := kinds[KindChatGPTPlan]
@@ -121,109 +118,6 @@ const (
 	planLimit     = "limit"
 	planReconnect = "reconnect"
 )
-
-func (e *Engine) planState() planState {
-	var s planState
-	_ = json.Unmarshal([]byte(e.st.Setting(planSetting)), &s)
-	s.State = cmp.Or(s.State, planOK)
-	return s
-}
-
-// updatePlanState changes the state; every app hears of it when it changed.
-func (e *Engine) updatePlanState(change func(*planState)) error {
-	e.planStateMu.Lock()
-	was := e.planState()
-	s := was
-	change(&s)
-	if s == was {
-		e.planStateMu.Unlock()
-		return nil
-	}
-	err := e.st.SetSetting(planSetting, jsonString(s))
-	e.planStateMu.Unlock()
-	if err == nil {
-		e.emitPlan()
-	}
-	return err
-}
-
-func (e *Engine) emitPlan() {
-	if p, err := e.planProvider(); err == nil {
-		e.Emit("", "", "provider", p, true)
-	}
-}
-
-// planProvider is the server's ChatGPT plan (store.ErrNotFound: none), as the apps see it.
-func (e *Engine) planProvider() (*store.Provider, error) {
-	ps, err := e.st.Providers()
-	if err != nil {
-		return nil, err
-	}
-	for i := range ps {
-		if ps[i].Kind == KindChatGPTPlan {
-			e.fillPlan(&ps[i])
-			return &ps[i], nil
-		}
-	}
-	return nil, store.ErrNotFound
-}
-
-// Providers are the providers, the ChatGPT plan's with its account and state.
-func (e *Engine) Providers() ([]store.Provider, error) {
-	ps, err := e.st.Providers()
-	for i := range ps {
-		e.fillPlan(&ps[i])
-	}
-	return ps, err
-}
-
-func (e *Engine) fillPlan(p *store.Provider) {
-	if p.Kind != KindChatGPTPlan {
-		return
-	}
-	s := e.planState()
-	if !p.HasKey { // (a restore: a backup holds no sign-in)
-		s.State, s.Detail = planReconnect, "This server has no ChatGPT sign-in. Sign in again."
-	}
-	p.ChatGPTPlan = &store.ChatGPTPlan{Account: s.Account, State: s.State, Detail: s.Detail, LastLimitAt: s.LastLimitAt,
-		Consent: s.ConsentAt > 0, Automations: s.AutomationsAt > 0, UsageURL: PlanUsageURL}
-}
-
-// SetPlanConsent records what the user allows the plan to be used for: use (their chats) can
-// only be taken back by disconnecting, automations at any time.
-func (e *Engine) SetPlanConsent(use, automations *bool) (*store.Provider, error) {
-	l := e.lock(planLock) // (a disconnect resets it)
-	l.Lock()
-	defer l.Unlock()
-	if _, err := e.planProvider(); err != nil {
-		return nil, err
-	}
-	if use == nil && automations == nil {
-		return nil, errors.New("nothing to change: send use or automations")
-	}
-	if use != nil && !*use {
-		return nil, errors.New("disconnect the ChatGPT plan to stop using it")
-	}
-	if automations != nil && *automations && use == nil && e.planState().ConsentAt == 0 {
-		return nil, errors.New("confirm using your ChatGPT plan first")
-	}
-	at := e.now().UnixMilli()
-	if err := e.updatePlanState(func(s *planState) {
-		if use != nil && s.ConsentAt == 0 {
-			s.ConsentAt = at
-		}
-		switch {
-		case automations == nil:
-		case !*automations:
-			s.AutomationsAt = 0
-		case s.AutomationsAt == 0:
-			s.AutomationsAt = at
-		}
-	}); err != nil {
-		return nil, err
-	}
-	return e.planProvider()
-}
 
 // ---------- signing in ----------
 
@@ -833,6 +727,8 @@ func ownCallsRefused(kind string) error {
 		return errClaudeSubOwnCalls
 	case KindChatGPTPlan:
 		return errPlanOwnCalls
+	case KindGrokPlan:
+		return errGrokOwnCalls
 	}
 	return nil
 }
@@ -844,6 +740,8 @@ func operatorRefused(kind string) error {
 		return errClaudeSubOperator
 	case KindChatGPTPlan:
 		return errors.New("a ChatGPT plan's model can't run Operator: it answers agents only; choose a model of an API key or a self-hosted one in Settings → Operator")
+	case KindGrokPlan:
+		return errors.New("a Grok plan's model can't run Operator: it answers agents only; choose a model of an API key or a self-hosted one in Settings → Operator")
 	}
 	return nil
 }
@@ -856,33 +754,4 @@ func modelKind(st *store.Store, modelID string) string {
 	}
 	kind, _ := st.ProviderKind(m.ProviderID)
 	return kind
-}
-
-const planNoAutomations = "automations may not use your ChatGPT plan yet: allow it in Settings → Models, or pick another model"
-
-// planAutomationRefused: an automation (or a tidy nobody asked for) would run on the ChatGPT
-// plan without the user's separate consent.
-func (e *Engine) planAutomationRefused(modelID string) bool {
-	return modelKind(e.st, modelID) == KindChatGPTPlan && e.planState().AutomationsAt == 0
-}
-
-// automated: the chat, or one that started it, is an automation's run or a tidy nobody asked for.
-func (e *Engine) automated(t *store.Thread) bool {
-	for range 32 { // (a chat's tree is shallow; never a loop)
-		if t.Automation != "" {
-			return true
-		}
-		if r := e.tidyRunOf(t.ID); r != nil && r.Trigger != "manual" {
-			return true
-		}
-		if t.ParentID == "" {
-			return false
-		}
-		p, err := e.st.Thread(t.ParentID)
-		if err != nil {
-			return false
-		}
-		t = p
-	}
-	return false
 }

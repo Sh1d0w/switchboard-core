@@ -292,7 +292,7 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 				// the runner's "agent error" for a model that couldn't be reached: held back, as
 				// the chat's wait says it once (modelwait.go); shown after all should it not wait.
 				// Its other errors ("branch not published") show as they come. The same for a
-				// request the ChatGPT plan refused, whose own row comes at the turn's end (planstop.go).
+				// request a plan refused, whose own row comes at the turn's end (planstop.go).
 				rt.mu.Lock()
 				held := rt.heldError == nil
 				if held {

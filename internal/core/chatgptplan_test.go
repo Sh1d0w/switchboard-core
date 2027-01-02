@@ -83,7 +83,7 @@ func planChat(t *testing.T, e *Engine, p *store.Provider) *store.Thread {
 func consentToPlan(t *testing.T, e *Engine) {
 	t.Helper()
 	yes := true
-	if _, err := e.SetPlanConsent(&yes, nil); err != nil {
+	if _, err := e.SetPlanConsent(KindChatGPTPlan, &yes, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -493,7 +493,7 @@ func TestPlanAutomationsNeedTheirOwnConsent(t *testing.T) {
 	p := planConnected(t, e, s)
 	th := planChat(t, e, p)
 	yes, no := true, false
-	if _, err := e.SetPlanConsent(nil, &yes); err == nil {
+	if _, err := e.SetPlanConsent(KindChatGPTPlan, nil, &yes); err == nil {
 		t.Error("automations allowed before chats")
 	}
 	consentToPlan(t, e)
@@ -513,19 +513,19 @@ func TestPlanAutomationsNeedTheirOwnConsent(t *testing.T) {
 		}
 		e.planStops.Delete(id)
 	}
-	if !e.planAutomationRefused(th.ModelID) {
+	if e.planAutomationRefused(th.ModelID) == nil {
 		t.Error("an automation would start")
 	}
-	if v, err := e.SetPlanConsent(nil, &yes); err != nil || !v.ChatGPTPlan.Automations {
+	if v, err := e.SetPlanConsent(KindChatGPTPlan, nil, &yes); err != nil || !v.ChatGPTPlan.Automations {
 		t.Fatalf("%+v, %v", v, err)
 	}
-	if rec := planSend(e, helper.ID, planStep); rec.Code != 200 || e.planAutomationRefused(th.ModelID) {
+	if rec := planSend(e, helper.ID, planStep); rec.Code != 200 || e.planAutomationRefused(th.ModelID) != nil {
 		t.Errorf("with it: %d", rec.Code)
 	}
-	if v, err := e.SetPlanConsent(nil, &no); err != nil || v.ChatGPTPlan.Automations || !v.ChatGPTPlan.Consent {
+	if v, err := e.SetPlanConsent(KindChatGPTPlan, nil, &no); err != nil || v.ChatGPTPlan.Automations || !v.ChatGPTPlan.Consent {
 		t.Errorf("taken back: %+v, %v", v, err)
 	}
-	if _, err := e.SetPlanConsent(&no, nil); err == nil {
+	if _, err := e.SetPlanConsent(KindChatGPTPlan, &no, nil); err == nil {
 		t.Error("the plan's use taken back without disconnecting")
 	}
 }

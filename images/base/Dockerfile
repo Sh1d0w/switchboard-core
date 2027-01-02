@@ -95,6 +95,28 @@ RUN case "$(uname -m)" in \
  && rm -rf /tmp/gh.tgz /tmp/gh \
  && /out/gh --version
 
+# The Grok Build SDK (runner/grokbridge.ts: chats on the user's Grok plan), from npm, in a stage of
+# its own: its ES modules and the three packages they need (its CPU-specific ones are for tools no
+# chat uses). xAI's terms cover it, not a free licence: each server downloads it for itself. Each
+# archive is checked against its SHA-256. To move on, take a release at least 7 days old and change
+# its version and sum together (npm view @cursor/sdk@<version> dependencies peerDependencies).
+FROM ${NODE} AS sbbase-grok
+SHELL ["/usr/bin/env", "SBBASE_IMAGE=1", "/bin/sh", "-c"]
+RUN printf '%s\n' \
+      "@cursor/sdk 1.7.0 b40a25c18372e3e4564797aa428b177285df61779ce28ee4938ce34aa6817bb6" \
+      "@statsig/js-client 3.31.0 21d69db8b144ea65fd283aaac108398046a32885e10b65358e66aac290e42ec7" \
+      "@statsig/client-core 3.31.0 7b598abbc7b16ab5f519da5b2747fa503e888b83c2d04a4eb2ae3efae7adba76" \
+      "zod 4.6.7 84efd155bed93270286e793fc951be270b536cbd5b0eeb111f0fa3967201d698" \
+ | while read -r name version sum; do \
+      NODE_USE_ENV_PROXY=1 node -e 'fetch(process.argv[1]).then(r => { if (!r.ok) throw new Error("HTTP " + r.status); return r.arrayBuffer() }).then(b => require("fs").writeFileSync("/tmp/p.tgz", Buffer.from(b)))' \
+        "https://registry.npmjs.org/$name/-/${name##*/}-$version.tgz" \
+      && echo "$sum  /tmp/p.tgz" | sha256sum -c - \
+      && mkdir -p "/out/node_modules/$name" \
+      && tar -xzf /tmp/p.tgz -C "/out/node_modules/$name" --strip-components=1 --no-same-owner || exit 1; \
+    done
+RUN rm -rf /out/node_modules/@cursor/sdk/dist/cjs /out/node_modules/@cursor/sdk/dist/bundled \
+ && chmod -R a+rX /out && node -e 'import("/out/node_modules/@cursor/sdk/dist/esm/index.js").then(m => { if (!m.Agent || !m.JsonlLocalAgentStore) throw new Error("not the SDK this image expects") })'
+
 # Switchboard's renderer (runner/render.ts: switchboard_graphic, switchboard_motion, sbdoc's HTML
 # to PDF): Chrome for Testing's chrome-headless-shell, the version of agents' browser (one pin:
 # switchboard-core: internal/chatweb/browser.lock, whose sums these are; a test keeps them equal), in a
@@ -227,6 +249,7 @@ COPY --from=sbbase-gh /out/gh /usr/local/bin/gh
 # The renderer (the render stage), off PATH; the last line fails the build if a library it needs
 # is missing or it doesn't start.
 COPY --from=sbbase-render /out/render /usr/lib/switchboard/render
+COPY --from=sbbase-grok /out /usr/lib/switchboard/grok
 RUN ! ldd /usr/lib/switchboard/render/chrome-headless-shell | grep 'not found' \
  && /usr/lib/switchboard/render/chrome-headless-shell --version
 

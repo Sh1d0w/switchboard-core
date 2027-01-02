@@ -23,6 +23,7 @@ containers reach models only through the gateway, which adds the key.
 | **Google** (Gemini) | `google` | `https://generativelanguage.googleapis.com/v1beta` | required |
 | **Claude subscription** (Pro or Max, through Claude Code) | `claude-subscription` | `https://api.anthropic.com/v1` (fixed) | the token `claude setup-token` prints |
 | **ChatGPT plan** | `chatgpt-plan` | `https://api.openai.com/v1` (fixed) | none: [you sign in](chatgpt-plan.md), in the desktop or Android app |
+| **Grok plan** (an xAI subscription, through the Grok Build SDK) | `grok-plan` | fixed | [your personal API key](grok-plan.md) |
 
 For a vendor, the base URL is filled in for you; a custom one must end in the same path
 (`/v1` or `/v1beta`). OpenAI's list is filtered to models an agent can work with (no
@@ -216,3 +217,4 @@ A **Claude** subscription (Pro or Max) can run your agents, through the official
 see [Use your Claude subscription](claude-subscription.md), and read its warning first:
 Anthropic's terms may not allow a plan's token to be stored and used this way, and the risk
 to your account is yours. A **ChatGPT** plan can too, by signing in with ChatGPT: see [Use your ChatGPT plan](chatgpt-plan.md).
+So can a **Grok** plan, with your personal API key: see [Use your Grok plan](grok-plan.md).
