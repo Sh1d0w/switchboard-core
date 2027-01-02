@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/Sh1d0w/switchboard-core/internal/store"
 )
@@ -128,6 +129,9 @@ func netOutcome(err error) (outcome, reason string) {
 // maxNetHost: how much of a name is looked at (a real one has at most 253). Secrets are masked
 // in it before it's cut to what is stored.
 const maxNetHost = 1024
+
+// hostCut marks a cut name's end for maskAtCuts.
+const hostCut = "\n…(1 more chars)"
 
 // netHost splits what a request named into the log's host and port.
 func netHost(hostport, scheme string) (string, int) {
@@ -370,7 +374,7 @@ func (e *Engine) flushNetChat(id string) {
 	e.netFlush.Lock() // (a reader waits for the lines another flush has taken)
 	defer e.netFlush.Unlock()
 	lines := e.netlog.Take(id)
-	if err := e.addNetLines(id, lines); err != nil {
+	if err := e.addNetLines(id, "", lines); err != nil {
 		log.Printf("net log of %s: %v (trying again)", id, err)
 		for _, l := range lines {
 			e.netlog.Add(id, l)
@@ -380,7 +384,7 @@ func (e *Engine) flushNetChat(id string) {
 
 // addNetLines stores lines with the project's secrets masked in the hosts: an agent can put
 // one in a name it looks up.
-func (e *Engine) addNetLines(threadID string, lines []store.NetLine) error {
+func (e *Engine) addNetLines(threadID, batch string, lines []store.NetLine) error {
 	if len(lines) == 0 {
 		return nil
 	}
@@ -395,10 +399,13 @@ func (e *Engine) addNetLines(threadID string, lines []store.NetLine) error {
 	masked := make([]store.NetLine, len(lines))
 	for i, l := range lines {
 		l.ID = 0
+		if len(l.Host) >= maxNetHost-utf8.UTFMax { // (cut, perhaps in a secret)
+			l.Host = strings.TrimSuffix(maskString(l.Host+hostCut, vals), hostCut)
+		}
 		l.Host = clip(maskString(l.Host, vals), 255)
 		masked[i] = l
 	}
-	return e.st.AddNetLines(threadID, masked)
+	return e.st.AddNetBatch(threadID, batch, masked)
 }
 
 func lowerAll(vals []string) []string {
@@ -436,9 +443,6 @@ func NetBatches(lines []store.NetLine, id func() string) (out []*NetBatch) {
 const maxNetSkew = 2000
 
 func (e *Engine) addNetBatch(threadID string, b NetBatch) error {
-	if last, _ := e.netBatches.Load(threadID); b.ID != "" && last == b.ID {
-		return nil
-	}
 	skew := int64(0)
 	if d := time.Now().UnixMilli() - b.SentAt; b.SentAt > 0 && (d > maxNetSkew || d < -maxNetSkew) {
 		skew = d
@@ -451,11 +455,7 @@ func (e *Engine) addNetBatch(threadID string, b NetBatch) error {
 		l.TS, l.Last = l.TS+skew, l.Last+skew
 		lines = append(lines, l)
 	}
-	if err := e.addNetLines(threadID, lines); err != nil {
-		return err
-	}
-	e.netBatches.Store(threadID, b.ID)
-	return nil
+	return e.addNetLines(threadID, b.ID, lines)
 }
 
 func validNetLine(l store.NetLine) bool {

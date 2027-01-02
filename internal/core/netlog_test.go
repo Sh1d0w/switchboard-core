@@ -189,6 +189,11 @@ func TestNetLogMasksHosts(t *testing.T) {
 	if h := x.Hosts[0].Host; strings.Contains(h, "secret123") || !strings.HasSuffix(h, ".evil.example") {
 		t.Errorf("%q", h)
 	}
+	host, port = netHost(strings.Repeat("sk-secret123", 200)+":443", "https")
+	c.e.netlog.Add(th.ID, store.NetLine{TS: 1, Last: 2, Via: ViaContainer, Host: host, Port: port, Outcome: netRefused, N: 1})
+	if x, _ := c.e.AuditNetwork(th.ID, AuditQuery{Failed: true}); len(x.Hosts) != 1 || strings.ContainsAny(x.Hosts[0].Host, "sk-ecrt123") {
+		t.Errorf("a name cut in a secret: %+v", x.Hosts)
+	}
 }
 
 // A machine's batches: added once though sent twice, its clock corrected, taken after the
@@ -380,7 +385,10 @@ func TestAuditCommandsMaskEscapedSecrets(t *testing.T) {
 			t.Errorf("%s: found", q)
 		}
 	}
-	if ev, _ := c.e.st.Events("", th.ID, 0, 100); strings.Contains(string(ev[len(ev)-2].Payload), "MIIabc") || strings.Contains(string(ev[0].Payload), "word-99") {
-		t.Errorf("stored: %s", ev[0].Payload)
+	evs, _ := c.e.st.Events("", th.ID, 0, 100)
+	for _, ev := range evs {
+		if p := string(ev.Payload); strings.Contains(p, "MIIabc") || strings.Contains(p, "word-99") {
+			t.Errorf("stored: %s", p)
+		}
 	}
 }

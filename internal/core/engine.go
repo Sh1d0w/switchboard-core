@@ -102,10 +102,9 @@ type Engine struct {
 	// verifyAsked: helpers whose report was refused for want of a run after their last change
 	// (thread id → the event id of the change it was asked about): once per change (runledger.go)
 	verifyAsked sync.Map
-	// the net log's (netlog.go): connections to write, and each chat's last machine batch
-	netlog     *NetRecorder
-	netFlush   sync.Mutex
-	netBatches sync.Map
+	// the net log's (netlog.go): connections to write
+	netlog   *NetRecorder
+	netFlush sync.Mutex
 	// uploadRefused: GitHub repositories ("owner/repo") whose image upload was refused for
 	// good, with when (prtools.go)
 	uploadRefused sync.Map
@@ -579,17 +578,17 @@ func sortForms(vals []string) []string {
 func compareForms(a, b string) int { return cmp.Or(len(b)-len(a), strings.Compare(a, b)) }
 
 // secretForms: what to mask for a secret value. The value itself, the lines of a multi-line
-// one (a key file: logs print it a line at a time, behind prefixes), both as they stand in a
-// JSON string too (a tool call's input is JSON), and its base64 and URL encodings (as a tool
-// may print it). Shorter pieces than 6 characters would mask ordinary
-// words, so they're left alone: masking is a safety net, not a guarantee.
+// one (a key file: logs print it a line at a time, behind prefixes), both also as they stand in a
+// JSON string and in JSON inside one (a tool call's input is JSON, and may send some), and its
+// base64 and URL encodings (as a tool may print it). Shorter pieces than 6 characters would
+// mask ordinary words, so they're left alone: masking is a safety net, not a guarantee.
 func secretForms(v string) []string {
 	var out []string
 	add := func(s string) {
 		if len(s) >= 6 {
 			out = append(out, s)
 			if j := inJSONString(s); j != s {
-				out = append(out, j)
+				out = append(out, j, inJSONString(j))
 			}
 		}
 	}

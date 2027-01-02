@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS net_log(
   n INTEGER NOT NULL, up INTEGER NOT NULL, down INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS net_log_thread ON net_log(thread_id, host, port);
 CREATE INDEX IF NOT EXISTS net_log_project ON net_log(project_id);
+CREATE TABLE IF NOT EXISTS net_batch(thread_id TEXT PRIMARY KEY, project_id TEXT NOT NULL, batch TEXT NOT NULL);
 `
 
 // NetGap (ms): connections to a host closer than this are one stretch.
@@ -71,6 +72,12 @@ func scanNetLine(sc interface{ Scan(...any) error }) (l NetLine, err error) {
 // AddNetLines adds lines to a chat's log, in any order, joining them to the stretches there.
 // Lines of a chat that's gone are dropped.
 func (s *Store) AddNetLines(threadID string, lines []NetLine) error {
+	return s.AddNetBatch(threadID, "", lines)
+}
+
+// AddNetBatch is AddNetLines for a machine's batch ("": none): the chat's last one, sent
+// again, adds nothing.
+func (s *Store) AddNetBatch(threadID, batch string, lines []NetLine) error {
 	if len(lines) == 0 {
 		return nil
 	}
@@ -87,6 +94,16 @@ func (s *Store) AddNetLines(threadID string, lines []NetLine) error {
 			return nil
 		}
 		return err
+	}
+	if batch != "" {
+		r, err := tx.Exec(`INSERT INTO net_batch(thread_id,project_id,batch) VALUES(?,?,?)
+			ON CONFLICT(thread_id) DO UPDATE SET batch=excluded.batch WHERE batch<>excluded.batch`, threadID, project, batch)
+		if err != nil {
+			return err
+		}
+		if n, err := r.RowsAffected(); err != nil || n == 0 {
+			return err
+		}
 	}
 	var rows int
 	if err := tx.QueryRow(`SELECT COUNT(*) FROM net_log WHERE thread_id=?`, threadID).Scan(&rows); err != nil {

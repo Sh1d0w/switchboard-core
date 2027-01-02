@@ -43,7 +43,8 @@ func (s *Store) DeleteThreads(ids []string) (orphanBlobs []string, err error) {
 		`DELETE FROM usage_models WHERE thread_id IN ` + in, // (FoldUsage; what was spent stays)
 		`DELETE FROM net_grants WHERE thread_id IN ` + in,   // the chat's network leave ends with it (netgrant.go)
 		`DELETE FROM inbox WHERE thread_id IN ` + in,
-		`DELETE FROM net_log WHERE thread_id IN ` + in,                // (netlog.go)
+		`DELETE FROM net_log WHERE thread_id IN ` + in, // (netlog.go)
+		`DELETE FROM net_batch WHERE thread_id IN ` + in,
 		`DELETE FROM mcp_calls WHERE thread_id IN ` + in,              // (the call log follows its chat)
 		`DELETE FROM pull_requests WHERE thread_id IN ` + in,          // (pulls.go: the request itself stays on its host)
 		`DELETE FROM pending_spawns WHERE thread_id IN ` + in,         // (pending.go)
@@ -121,6 +122,7 @@ func (s *Store) DeleteProject(id string) (blobs []string, err error) {
 		`DELETE FROM secrets WHERE project_id=?`,
 		`DELETE FROM mcp_calls WHERE project_id=?`, // connected tools (mcp.go), with its own servers
 		`DELETE FROM net_log WHERE project_id=?`,   // (netlog.go)
+		`DELETE FROM net_batch WHERE project_id=?`,
 		`DELETE FROM pull_requests WHERE project_id=?`,
 		`DELETE FROM pending_spawns WHERE project_id=?`,
 		`DELETE FROM feed_items WHERE project_id=?`,

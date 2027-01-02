@@ -151,3 +151,23 @@ func TestDeleteLeavesNoNetLog(t *testing.T) {
 		t.Errorf("%d rows of a deleted project", n)
 	}
 }
+
+// A machine's batch sent again adds nothing.
+func TestNetBatchOnce(t *testing.T) {
+	s, a, b := netStore(t)
+	add := func(id, batch string) {
+		t.Helper()
+		if err := s.AddNetBatch(id, batch, []NetLine{netLine("a.example", 1, 2, 1)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(a.ID, "b1")
+	add(a.ID, "b1")
+	add(b.ID, "b1")
+	add(a.ID, "b2")
+	for id, want := range map[string]int64{a.ID: 2, b.ID: 1} {
+		if ls, err := s.NetLog(id); err != nil || len(ls) != 1 || ls[0].N != want {
+			t.Errorf("%v %+v, want %d", err, ls, want)
+		}
+	}
+}
