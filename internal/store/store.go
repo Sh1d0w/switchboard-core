@@ -3753,7 +3753,9 @@ func (s *Store) PutInbox(it *InboxItem) error {
 
 // putInbox is PutInbox's core, for callers already holding the lock (PutNetworkQuestion).
 func (s *Store) putInbox(it *InboxItem) error {
-	it.ID = NewID("ib_")
+	if it.ID == "" {
+		it.ID = NewID("ib_")
+	}
 	it.Created = now()
 	tokens := blobTokens(it.Body)
 	if len(tokens) == 0 {

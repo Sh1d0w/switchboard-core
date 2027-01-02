@@ -35,19 +35,22 @@ func (e *Engine) askPermission(ctx context.Context, t *store.Thread, req map[str
 		kind = map[string]string{"command": "execute", "filePath": "edit", "path": "edit"}[field]
 	}
 	body, _ := json.Marshal(map[string]string{"action": "tool", "title": clip(title, 200), "kind": kind, "detail": detail})
-	it := &store.InboxItem{ProjectID: t.ProjectID, ThreadID: t.ID, Kind: "approval", Body: string(body)}
-	if err := e.st.PutInbox(it); err != nil {
-		return false
-	}
+	it := &store.InboxItem{ID: store.NewID("ib_"), ProjectID: t.ProjectID, ThreadID: t.ID, Kind: "approval", Body: string(body)}
+	// (waiting before it can be seen: an answer or a Stop right after would be lost)
 	pp := &pendingPermission{thread: t.ID, answer: make(chan bool, 1)}
 	e.permissions.Store(it.ID, pp)
 	defer e.permissions.Delete(it.ID)
+	if err := e.st.PutInbox(it); err != nil {
+		return false
+	}
 	e.Emit(t.ProjectID, t.ID, "approval", map[string]string{"id": it.ID, "action": "tool", "title": title, "kind": kind, "detail": detail}, false)
 	timer := time.NewTimer(permissionWait)
 	defer timer.Stop()
 	select {
 	case ok := <-pp.answer:
-		return ok
+		if ok {
+			return true
+		}
 	case <-ctx.Done(): // the runner went away (stopped, restarted)
 	case <-timer.C:
 	}
