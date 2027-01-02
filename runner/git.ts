@@ -386,12 +386,8 @@ export async function branchFiles(withUncommitted: boolean): Promise<BranchFiles
 // only answered a question may call none of the tools that carry it. Best effort: the next one does.
 export async function tellBranch(): Promise<void> {
   try {
-    const listed = async (withUncommitted: boolean) => {
-      const { files, unread } = await branchFiles(withUncommitted);
-      return { branch_files: files, branch_unread: unread };
-    };
-    const dirty = (await uncommitted()).length > 0;
-    const body = { now: await listed(dirty), ...(dirty ? { committed: await listed(false) } : {}) };
+    const { files, unread } = await branchFiles(false);
+    const body = { committed: { branch_files: files, branch_unread: unread }, left: (await uncommitted()).length > 0 };
     await tell("/branch", body, 10_000);
   } catch {}
 }

@@ -333,10 +333,7 @@ type stageMsg struct {
 // work handed over a merge of the base alone isn't.
 func (e *Engine) stagesOf(t *store.Thread, a map[string]any) (*stageView, error) {
 	code, files := branchCodeFiles(a)
-	committed, committedFiles := "", []string(nil) // (told only where it isn't all of it)
-	if c, ok := a["committed"].(committedOnly); ok {
-		committed, committedFiles = branchCodeFiles(c)
-	}
+	_, left := a["left"].(uncommitted)
 	p, err := e.st.Project(t.ProjectID)
 	if err != nil {
 		return nil, err
@@ -373,10 +370,6 @@ func (e *Engine) stagesOf(t *store.Thread, a map[string]any) (*stageView, error)
 		}
 	}
 	turn := func(r *stageRecord) {
-		code, files, left := code, files, false
-		if r.Reported > 0 && r.Delivered != "" && committed != "" && committed != noCode && v.same(committed, r.Delivered, max(r.Reported, r.DeliveredAt)) {
-			code, files, left = committed, committedFiles, true // (what isn't committed is no part of its request yet)
-		}
 		if n := len(v.led.changes); n > 0 {
 			r.Changed = max(r.Changed, v.led.changes[n-1].id)
 		}
@@ -392,7 +385,7 @@ func (e *Engine) stagesOf(t *store.Thread, a map[string]any) (*stageView, error)
 		if r.Left { // (what wasn't committed then may be now)
 			r.Changed = max(r.Changed, v.led.headID)
 		}
-		if a == nil && r.Delivered != "" && !r.codeKnown() && !r.Left && v.led.baseMerged(max(since, r.CodeAt)) {
+		if a == nil && r.Delivered != "" && !r.codeKnown() && !r.Left && v.led.baseMerged(max(since, r.CodeAt), p.Repos) {
 			r.Code, r.CodeAt, v.held = r.Delivered, r.Changed, true
 			return
 		}
@@ -474,30 +467,38 @@ func (v *stageView) same(code, was string, since int64) bool {
 	return true
 }
 
-// committedOnly is a list of the branch's files without what isn't committed (a type of its own:
-// no tool call's arguments hold one).
-type committedOnly map[string]any
+// uncommitted marks a list of the branch's files that is without what isn't committed (a type of
+// its own: no tool call's arguments hold one).
+type uncommitted struct{}
 
-// stagesTold takes the branch's files as the chat's runner lists them at a turn's end, so that what
-// the turn's steps did is known and not guessed: now with what isn't committed, committed without
-// (nil: everything is).
-func (e *Engine) stagesTold(t *store.Thread, now, committed map[string]any) error {
-	if code := branchCode(now); code == "" || !e.stageGated(t) { // (git couldn't tell: the next call that can does)
+// stagesTold takes the branch's committed files as the chat's runner lists them at a turn's end, so
+// that what the turn's steps did is known and not guessed. left: some of its work isn't committed.
+func (e *Engine) stagesTold(t *store.Thread, files map[string]any, left bool) error {
+	if branchCode(files) == "" || !e.stageGated(t) { // (git couldn't tell: the next call that can does)
 		return nil
 	}
-	if committed != nil {
-		now["committed"] = committedOnly(committed)
+	if left {
+		rec, _, err := e.stageRec(t.ID)
+		if err != nil || rec.Reported == 0 { // (work under way: its stages look at all of it, the gates' calls list it)
+			return err
+		}
+		files["left"] = uncommitted{}
 	}
-	_, err := e.stagesOf(t, now)
+	_, err := e.stagesOf(t, files)
 	return err
 }
 
 // baseMerged: all that changed after the event since is merges of the base.
-func (led *runLedger) baseMerged(since int64) bool {
+func (led *runLedger) baseMerged(since int64, repos []store.Repo) bool {
+	isBase := func(branch string) bool {
+		return branch != "" && slices.ContainsFunc(repos, func(r store.Repo) bool {
+			return branch == r.Branch || r.Branch == "" && (branch == "main" || branch == "master" || branch == "HEAD")
+		})
+	}
 	merged := false
 	for _, c := range led.changes {
 		if c.id > since {
-			if !c.base {
+			if !isBase(c.base) {
 				return false
 			}
 			merged = true

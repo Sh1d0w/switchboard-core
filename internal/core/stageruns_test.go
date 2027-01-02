@@ -706,6 +706,14 @@ func TestStagesOutliveAQuestion(t *testing.T) {
 	const passed, again = "tester passed, reviewer passed", "tester missing, reviewer waiting"
 	asked := func(t *testing.T) *stageRig {
 		s := newStageRig(t, stageTester, stageReviewer)
+		p, err := s.e.st.Project(s.agent.ProjectID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p.Repos = []store.Repo{{Name: "app", URL: "https://github.com/acme/app.git"}}
+		if err := s.e.st.UpdateProject(p); err != nil {
+			t.Fatal(err)
+		}
 		s.edit(s.agent.ID, "app/main.go")
 		s.bothPass(t)
 		s.reported(t)
@@ -722,16 +730,11 @@ func TestStagesOutliveAQuestion(t *testing.T) {
 	// the turn ends: its runner lists the branch's files (left: some of them not committed)
 	ends := func(t *testing.T, s *stageRig, left ...string) {
 		t.Helper()
-		now := s.args(map[string]any{})
-		body := map[string]any{"now": now}
-		if len(left) > 0 {
-			committed := maps.Clone(s.branch)
-			for _, f := range left {
-				delete(committed, f)
-			}
-			body["committed"] = map[string]any{"branch_files": committed, "branch_unread": []any{}}
+		committed := s.args(map[string]any{})
+		for _, f := range left {
+			delete(committed["branch_files"].(map[string]any), f)
 		}
-		b, _ := json.Marshal(body)
+		b, _ := json.Marshal(map[string]any{"committed": committed, "left": len(left) > 0})
 		rt := &threadRT{id: s.agent.ID, ch: make(chan struct{})}
 		rt.ctl = s.e.ctlHandler(rt)
 		if code := ctlCall(t, rt, "POST", "/branch", string(b)); code != http.StatusNoContent {
@@ -793,20 +796,49 @@ func TestStagesOutliveAQuestion(t *testing.T) {
 		s := asked(t)
 		s.edit(s.agent.ID, "app/try.go")
 		ends(t, s, "app/try.go")
+		s.step(s.agent.ID, map[string]any{"title": "ls", "kind": "execute", "exit": 0})
+		seen(t, s, passed)
 		s.step(s.agent.ID, map[string]any{"title": "git commit -qam try", "kind": "execute", "exit": 0})
 		seen(t, s, again)
 	})
-	t.Run("it merges another agent's branch", func(t *testing.T) {
-		s := asked(t)
-		s.step(s.agent.ID, map[string]any{"title": "ls", "kind": "execute", "exit": 0, "tree": "a", "head": "h1"})
-		s.step(s.agent.ID, map[string]any{"title": "git merge origin/sb/t2", "kind": "execute", "exit": 0, "tree": "b", "head": "h2", "tree_changed": []string{"app/x.go"}})
-		seen(t, s, again)
+	t.Run("what it merges", func(t *testing.T) {
+		for cmd, want := range map[string]string{
+			"cd /work/app && git fetch upstream && git merge --no-edit upstream/main 2>&1 | tail -3": passed,
+			"git merge origin/sb/t2":                        again,
+			"git merge feature upstream/main":               again,
+			"git merge upstream/feature-x":                  again,
+			"git merge upstream/main || git commit -qam x":  again,
+			"git merge -X theirs upstream/main":             again,
+			"git commit -qam 'git merge upstream/main'":     again,
+			"git merge upstream/main && git merge sb/other": again,
+		} {
+			s := asked(t)
+			s.step(s.agent.ID, map[string]any{"title": "ls", "kind": "execute", "exit": 0, "tree": "a", "head": "h1"})
+			s.step(s.agent.ID, map[string]any{"title": cmd, "kind": "execute", "exit": 0, "tree": "b", "head": "h2", "tree_changed": []string{"app/x.go"}})
+			t.Log(cmd)
+			seen(t, s, want)
+		}
+	})
+	// (the work tree is as it was handed over, the branch isn't)
+	t.Run("it commits a change and undoes it uncommitted", func(t *testing.T) {
+		for _, pushed := range []bool{false, true} {
+			s := asked(t)
+			s.edit(s.agent.ID, "app/main.go")
+			if pushed {
+				if _, err := s.e.stageStates(s.agent, s.args(map[string]any{})); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.step(s.agent.ID, map[string]any{"title": "app/main.go", "kind": "edit", "input": `{"filePath":"/work/app/main.go"}`})
+			ends(t, s, "app/undone.go")
+			seen(t, s, again)
+		}
 	})
 	t.Run("a call says it is committed", func(t *testing.T) { // (the arguments are the agent's words)
 		s := asked(t)
 		had := maps.Clone(s.branch)
 		s.edit(s.agent.ID, "app/main.go")
-		raw, _ := json.Marshal(s.args(map[string]any{"committed": map[string]any{"branch_files": had, "branch_unread": []any{}}}))
+		raw, _ := json.Marshal(s.args(map[string]any{"left": true, "committed": map[string]any{"branch_files": had, "branch_unread": []any{}}}))
 		var a map[string]any
 		_ = json.Unmarshal(raw, &a)
 		if _, err := s.e.stageStates(s.agent, a); err != nil {

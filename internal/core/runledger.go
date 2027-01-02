@@ -341,7 +341,7 @@ type ledgerChange struct {
 	idle  bool
 	files []string // the code files it is known to have changed (none: not known, or not all)
 	merge bool     // git merged another branch in, and nothing else
-	base  bool     // ... from the repository's own remote: the base, not another agent's branch
+	base  string   // ... from the repository's own remote, as its base is: that branch of it
 }
 
 // codeFilesOf: the code files a step changed, as repo/path (nil: they aren't all known).
@@ -361,9 +361,8 @@ func codeFilesOf(s toolStep, c workChange) []string {
 
 var (
 	mergeCmd = regexp.MustCompile(`\bgit\b[^;&|]*\b(merge|pull)\b`)
-	// (chats share their branches through origin, as sb/…)
-	baseMerge  = regexp.MustCompile(`\bmerge\b[^;&|]*\bupstream/`)
-	otherMerge = regexp.MustCompile(`\bpull\b|\borigin/|\bsb/|\bFETCH_HEAD\b|\bmerge\b.*\bmerge\b`)
+	// (the whole line: nothing else on it may bring or commit anything)
+	baseMerge  = regexp.MustCompile(`^\s*(?:cd [\w./-]+\s*(?:&&|;)\s*)?(?:git fetch(?: [\w./-]+)*\s*(?:&&|;)\s*)?git (?:-C [\w./-]+ )?merge(?: --no-edit| --no-ff| --ff| -q| --quiet)* upstream/([\w./-]+)(?: --no-edit)?(?:\s*2>&1)?(?:\s*\|\s*tail(?: -n)?(?: -?\d+)?)?\s*$`)
 	notMerging = regexp.MustCompile(`\b(revert|reset|checkout|restore|rm|mv|switch|stash|rebase|am|apply|cherry-pick)\b`)
 )
 
@@ -479,8 +478,11 @@ func (led *runLedger) add(s toolStep, id int64) {
 	}
 	if c.changed {
 		idle := !c.edit && (c.sh == nil || !c.sh.writes && !c.sh.runs && !c.sh.moves && !c.sh.headOther)
-		led.changes = append(led.changes, ledgerChange{id: id, idle: idle, files: codeFilesOf(s, c), merge: c.sh != nil && mergeOnly(s.Title),
-			base: c.sh != nil && mergeOnly(s.Title) && baseMerge.MatchString(s.Title) && !otherMerge.MatchString(s.Title)})
+		ch := ledgerChange{id: id, idle: idle, files: codeFilesOf(s, c), merge: c.sh != nil && mergeOnly(s.Title)}
+		if m := baseMerge.FindStringSubmatch(s.Title); m != nil && ch.merge && (s.Exit == nil || *s.Exit == 0) {
+			ch.base = m[1]
+		}
+		led.changes = append(led.changes, ch)
 		led.took(s, c)
 	}
 	if s.Status == "completed" && (s.Title == "switchboard_record" || c.sh != nil && c.sh.runs && !buildOnly(s.Title)) {

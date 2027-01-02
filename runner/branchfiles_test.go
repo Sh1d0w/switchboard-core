@@ -88,8 +88,8 @@ func TestBranchFiles(t *testing.T) {
 	}
 }
 
-// At a turn's end the runner tells the server what the branch holds: with what isn't committed, and
-// without it when something isn't.
+// At a turn's end the runner tells the server what the branch's commits hold, and whether
+// something isn't committed.
 func TestTellBranch(t *testing.T) {
 	r := newWorkspaceRig(t)
 	r.sh(`git init -q -b main "$WORK/app" && cd "$WORK/app" && printf 'a\n' > main.go && git add -A && git commit -q -m one &&
@@ -107,7 +107,10 @@ func TestTellBranch(t *testing.T) {
 		Files  map[string]string `json:"branch_files"`
 		Unread []string          `json:"branch_unread"`
 	}
-	type body struct{ Now, Committed *list }
+	type body struct {
+		Committed *list
+		Left      bool
+	}
 	got := make(chan body, 1)
 	calls := 0
 	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -140,11 +143,11 @@ func TestTellBranch(t *testing.T) {
 			return body{}
 		}
 	}
-	if b := tell(); b.Committed != nil || b.Now == nil || b.Now.Files["app/main.go"] == "" || b.Now.Unread == nil || len(b.Now.Unread) != 0 {
+	if b := tell(); b.Left || b.Committed == nil || b.Committed.Files["app/main.go"] == "" || b.Committed.Unread == nil || len(b.Committed.Unread) != 0 {
 		t.Errorf("all committed: %+v", b)
 	}
 	r.sh(`printf 'n\n' > "$WORK/app/try.go"`)
-	if b := tell(); b.Now == nil || len(b.Now.Files) != 2 || b.Committed == nil || len(b.Committed.Files) != 1 || b.Committed.Files["app/main.go"] != b.Now.Files["app/main.go"] {
+	if b := tell(); !b.Left || b.Committed == nil || len(b.Committed.Files) != 1 || b.Committed.Files["app/main.go"] == "" {
 		t.Errorf("a file not committed: %+v", b)
 	}
 	_ = srv.Close()

@@ -228,14 +228,14 @@ func (e *Engine) ctlHandler(rt *threadRT) http.Handler {
 			return
 		}
 		var req struct {
-			Now       map[string]any `json:"now"`
 			Committed map[string]any `json:"committed"`
+			Left      bool           `json:"left"` // something isn't
 		}
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<20)).Decode(&req); err != nil {
 			http.Error(w, "bad request", http.StatusBadRequest)
 			return
 		}
-		if err := e.stagesTold(t, req.Now, req.Committed); err != nil {
+		if err := e.stagesTold(t, req.Committed, req.Left); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
