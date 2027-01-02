@@ -914,7 +914,7 @@ func keptCode(a map[string]any) string {
 		return ""
 	}
 	for f, id := range committed {
-		if files[f] != id {
+		if changesCode(f) && files[f] != id {
 			return ""
 		}
 	}

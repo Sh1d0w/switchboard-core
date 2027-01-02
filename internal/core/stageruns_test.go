@@ -867,6 +867,7 @@ func TestStagesOutliveAQuestion(t *testing.T) {
 			s.bothPass(t)
 			committed := maps.Clone(s.branch)
 			delete(committed, "app/wip.go")
+			committed["app/README.md"] = "committed" // (and edited again since)
 			if undone {
 				committed["app/main.go"] = "untested"
 			}

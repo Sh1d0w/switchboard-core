@@ -93,9 +93,9 @@ same check:
   merge conflict on the request isn't, as long as the request still fails or conflicts and nothing else was
   asked since the agent last stood idle. Nor is merging the base branch in without conflicts, unless the
   base changed lines right beside the agent's, or renamed a file it changed.
-- **The passes outlive the report.** A question the agent answers, a merge of the base or a file it
-  leaves uncommitted doesn't undo them. They go when the branch's committed code changes, or when it starts a
-  stage on new changes. Switchboard learns what is committed when the agent's turn ends, and when it
+- **The passes outlive the report.** A question the agent answers, a merge of the base or work
+  it leaves uncommitted doesn't undo them, unless it reported with uncommitted edits to code files it had
+  committed. They go when the branch's committed code changes, or when it starts a stage on new changes. Switchboard learns what is committed when the agent's turn ends, and when it
   pushes or hands over: an edit counts as a change until then.
 - **Plain chats** get the instructions and the reminder, never a refusal. **The coordinator** has no
   stages: it delegates. An agent too deep to start another (three levels) isn't held to them: the
