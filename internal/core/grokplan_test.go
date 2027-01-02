@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/Sh1d0w/switchboard-core/internal/grokstandin"
 	"github.com/Sh1d0w/switchboard-core/internal/store"
@@ -394,15 +395,15 @@ func TestGrokRefusalsOfCalls(t *testing.T) {
 		}
 		outcome = s.Fail.Outcome
 	}
-	if outcome != "error" { // (the late one counted too)
-		t.Errorf("ten in a row: %q", outcome)
+	if outcome != "unavailable" { // (the late one ended nothing, so it doesn't count)
+		t.Errorf("nine in a row: %q", outcome)
 	}
 	q.fail(now, out)
-	if s := q.take(); s.Fail.Outcome != "unavailable" {
-		t.Errorf("then: %+v", s.Fail)
+	if s := q.take(); s.Fail.Outcome != "stuck" {
+		t.Errorf("ten in a row: %+v", s.Fail)
 	}
 	for range 3 {
-		for range grokOuts - 2 {
+		for range grokOuts - 1 {
 			q.fail(now, out)
 			if s := q.take(); s.Fail.Outcome != "unavailable" {
 				t.Fatal("ended though xAI had taken a call")
@@ -412,6 +413,45 @@ func TestGrokRefusalsOfCalls(t *testing.T) {
 	}
 	if !fromUser([]byte(`{"messages":[{"role":"tool"},{"role":"user","content":"again"}]}`)) || fromUser([]byte(`{"messages":[{"role":"user"},{"role":"tool"}]}`)) {
 		t.Error("a new message and a tool's result aren't told apart")
+	}
+}
+
+// A poll that is gone takes no step; one that breaks while it is handed a step gives it up whole.
+func TestGrokPollThatBreaks(t *testing.T) {
+	e, _ := grokEngine(t, grokstandin.Options{Key: grokKey})
+	g := newGateway(e, grokChat(t, e, grokConnected(t, e), true).ID)
+	s := &grokStep{ID: "a", answer: make(chan *http.Response, 1)}
+	g.grok.push(s)
+	gone, cancel := context.WithCancel(context.Background())
+	cancel()
+	g.grokNext(httptest.NewRecorder(), httptest.NewRequest("GET", "/grok/next", nil).WithContext(gone))
+	if g.grok.busy() {
+		t.Fatal("a poll that is gone took the step")
+	}
+	g.grokNext(brokenWriter{httptest.NewRecorder()}, httptest.NewRequest("GET", "/grok/next", nil))
+	if resp := <-s.answer; resp.StatusCode != http.StatusServiceUnavailable || g.grok.busy() {
+		t.Errorf("answered %d, still taken: %v", resp.StatusCode, g.grok.busy())
+	}
+}
+
+type brokenWriter struct{ *httptest.ResponseRecorder }
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
+
+// No bridge in the container: the chat stops with the reason, and doesn't wait for xAI.
+func TestGrokWithoutABridge(t *testing.T) {
+	e, _ := grokEngine(t, grokstandin.Options{Key: grokKey})
+	grokBridgeWait.setFor(t, 10*time.Millisecond)
+	th := grokChat(t, e, grokConnected(t, e), true)
+	srv := httptest.NewServer(newGateway(e, th.ID))
+	defer srv.Close()
+	code, body := grokAsk(t, srv.URL, `{"role":"user","content":"hi"}`)
+	stop := e.planStopOfChat(th.ID)
+	if code != 400 || !strings.Contains(body, "isn't running in this chat's container") || stop == nil || stop.Kind != planStopRefused {
+		t.Errorf("%d %s %+v", code, body, stop)
+	}
+	if e.planStateOf(KindGrokPlan).State != planOK {
+		t.Error("the plan's state changed")
 	}
 }
 

@@ -85,6 +85,9 @@ failed isn't in either. How full the context is, is an estimate.
 - Which models and parameters a real account lists, and whether their limits and errors look as
   the documents say.
 - A reply and a tool call from a real model. The real SDK was run as far as sending its prompt.
+- That `api2.cursor.sh` takes the SDK's runs: xAI's
+  [network page](https://docs.grok.com/build/agents-window/enterprise/network-configuration) names `api5.cursor.sh`
+  for agent requests. If the first message fails though the key connected, look here first.
 - That requests are charged to the plan's included use.
 - Whether the SDK does without the settings service the gateway leaves out.
 

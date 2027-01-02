@@ -96,6 +96,10 @@ it for the Grok plan (2027-01-02). Each server downloads it from npm when it bui
 Switchboard passes no copy on. Only its ES modules and the three packages they load are kept
 (none of its CPU-specific ones), unpacked without npm or install scripts, each archive at least
 7 days old and checked against the SHA-256 in the Dockerfile.
+The gateway's two hosts are in xAI's documents: `api.cursor.com` is its REST API, and its
+[network page](https://docs.grok.com/build/agents-window/enterprise/network-configuration) lists `api2.cursor.sh` for
+"most API requests". That page names `api5.cursor.sh` for agent requests; whether `api2` takes the
+SDK's runs over HTTP/1.1, as the relay sends them, isn't checked with an account yet.
 
 **python-pptx is the one Python package from outside Debian** (MIT; Debian doesn't package it), approved
 by the user (2026-12-09). How it's kept as safe as a Debian package:

@@ -28,10 +28,11 @@ import (
 // believed about that chat only, and the key is never given to it.
 
 const (
-	grokPoll       = 25 * time.Second
-	grokBridgeWait = 90 * time.Second // (a container starting)
-	grokOuts       = 10
+	grokPoll = 25 * time.Second
+	grokOuts = 10
 )
+
+var grokBridgeWait = newTunable(90 * time.Second) // (a container starting)
 
 // grokRoutes are the SDK's calls that reach xAI. Its telemetry, its settings service and every
 // cloud agent route are left out (the SDK runs on without them).
@@ -155,16 +156,16 @@ func (q *grokQueue) underway() (ids []string) {
 // new run, which costs the plan: after grokOuts in a row the turn ends instead.
 func (q *grokQueue) fail(ids []string, f grokFailure) {
 	q.mu.Lock()
-	if f.Outcome == "unavailable" {
-		if q.outs++; q.outs >= grokOuts {
-			q.outs = 0
-			f = grokFailure{"error", "xAI keeps failing to take the results of this chat's tools. Send a message to carry on."}
-		}
-	}
 	var over []*grokStep
 	for _, id := range ids {
 		if q.taken[id] != nil {
 			over = append(over, &grokStep{ID: id, Fail: &f})
+		}
+	}
+	if len(over) > 0 && f.Outcome == "unavailable" {
+		if q.outs++; q.outs >= grokOuts {
+			q.outs = 0
+			f = grokFailure{"stuck", "xAI keeps failing to take the results of this chat's tools. Send a message to carry on."}
 		}
 	}
 	q.mu.Unlock()
@@ -235,6 +236,9 @@ func (g *gateway) grokNext(w http.ResponseWriter, r *http.Request) {
 	end := time.NewTimer(grokPoll)
 	defer end.Stop()
 	for {
+		if r.Context().Err() != nil { // (gone already: it takes no step with it)
+			return
+		}
 		if s := g.grok.take(); s != nil {
 			writeBody := func() error {
 				w.Header().Set("Content-Type", "application/json")
@@ -245,6 +249,7 @@ func (g *gateway) grokNext(w http.ResponseWriter, r *http.Request) {
 			}
 			if err := writeBody(); err != nil && !s.Cancel && s.Fail == nil {
 				g.grok.answer(s.ID, grokAnswer(http.StatusServiceUnavailable, "the Grok SDK went away"))
+				g.grok.finished(s.ID)
 			}
 			return
 		}
@@ -321,7 +326,7 @@ func (t *grokTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		q.tookCall()
 	}
 	q.push(s)
-	late := time.NewTimer(grokBridgeWait)
+	late := time.NewTimer(grokBridgeWait.get())
 	defer late.Stop()
 	for {
 		select {
@@ -346,7 +351,7 @@ func (t *grokTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 				continue
 			}
 			q.drop(id)
-			return nil, errors.New("the Grok SDK isn't running in this chat's container; if it was started by an older version, stop the chat and send a message")
+			return t.refused(grokAnswer(http.StatusBadRequest, "The Grok SDK isn't running in this chat's container. If an older version started it, stop the chat, then send a message."), "stuck"), nil
 		}
 	}
 }
@@ -430,6 +435,8 @@ func grokStopOf(why, detail string) *planStop {
 			Message: "Usage limit reached: your Grok plan has no more room for now. xAI doesn't tell Switchboard when that changes. Look at " + GrokUsageURL + ", then send a message to carry on."}
 	case "auth":
 		return grokStopSignIn(planKinds[KindGrokPlan].lost)
+	case "stuck": // (the message says it all)
+		return &planStop{Kind: planStopRefused, Plan: KindGrokPlan, Message: cleanLabel(detail, 500)}
 	case "refused":
 		msg := "xAI refused this request"
 		if detail = cleanLabel(detail, 200); detail != "" {
