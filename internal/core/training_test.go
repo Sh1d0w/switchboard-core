@@ -391,19 +391,6 @@ func TestTrainingWaitingMessage(t *testing.T) {
 	}
 }
 
-func TestEscapedForms(t *testing.T) {
-	secret := `a"b\c<d`
-	vals := escapedForms([]string{secret, "plain-value"})
-	s := secret
-	for range 4 {
-		if got := maskString("x "+s+" y", vals); got != "x "+secretMark+" y" {
-			t.Errorf("%s: %s", s, got)
-		}
-		b, _ := json.Marshal(s)
-		s = string(b[1 : len(b)-1])
-	}
-}
-
 // What came of a row is beside it, in fixed words: the last state of its requests and stages.
 func TestTrainingOutcomeLabels(t *testing.T) {
 	l := &chatLog{}
@@ -476,10 +463,87 @@ func dataset(t *testing.T) (*trajectory.Dataset, *os.File) {
 	return trajectory.NewDataset(f), f
 }
 
+// Secrets in the forms tools and code write them, each as it is and in JSON kept as a string, and
+// what's near them left as it was.
+func TestTrainingRedactsSecretForms(t *testing.T) {
+	const known = `żółw/a"b\c<d`
+	red := trajectory.Redactor{Scrub: ScrubSecrets, Secrets: []string{known}}
+	python := func(s string) string { // (as Python's json.dumps writes it)
+		var b strings.Builder
+		for _, r := range strings.ReplaceAll(strings.ReplaceAll(s, `\`, `\\`), `"`, `\"`) {
+			switch {
+			case r == '\n':
+				b.WriteString(`\n`)
+			case r > 126:
+				fmt.Fprintf(&b, `\u%04x`, r)
+			default:
+				b.WriteRune(r)
+			}
+		}
+		return b.String()
+	}
+	goJSON := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b[1 : len(b)-1])
+	}
+	php := func(s string) string { return strings.ReplaceAll(python(s), "/", `\/`) }
+	for _, c := range [][2]string{ // (V7x is the secret's)
+		{`{"Authorization":"V7x-9"}`, `{"Authorization":"<SECRET>"}`},
+		{`{"Authorization": "Custom V7x-9"}`, `{"Authorization": "Custom <SECRET>"}`},
+		{"{\"password\":\n  \"V7x\"}", "{\"password\":\n  \"<SECRET>\"}"},
+		{"secret:\n  V7x\nnext: 1", "secret:\n  <SECRET>\nnext: 1"},
+		{`DB_PASSWORD="V7x tail" run`, `DB_PASSWORD="<SECRET>" run`},
+		{`{"token":["V7x","V7xb"],"n":1}`, `{"token":["<SECRET>","<SECRET>"],"n":1}`},
+		{`{"password":{"current":"V7x","at":null}}`, `{"password":{"current":"<SECRET>","at":null}}`},
+		{`["deploy","--token","V7x","ok"]`, `["deploy","--token","<SECRET>","ok"]`},
+		{`{"name":"API_TOKEN","value":"V7x"}`, `{"name":"API_TOKEN","value":"<SECRET>"}`},
+		{`{"value":"V7x","name":"API_TOKEN"}`, `{"value":"<SECRET>","name":"API_TOKEN"}`},
+		{"- name: API_TOKEN\n  value: V7x\n", "- name: API_TOKEN\n  value: <SECRET>\n"},
+		{`password := "V7x"`, `password := "<SECRET>"`},
+		{`if password == "V7x" {`, `if password == "<SECRET>" {`},
+		{`:password => "V7x",`, `:password => "<SECRET>",`},
+		{`const token: Str = "V7x";`, `const token: Str = "<SECRET>";`},
+		{`token: V7x=`, `token: <SECRET>`},
+		{`"password":"'"V7x"'"`, `"password":"<SECRET>"'"`},
+		{`say ` + known + ` twice`, `say <SECRET> twice`},
+		{`{&quot;password&quot;:&quot;V7x&quot;}`, `{&quot;password&quot;:&quot;<SECRET>&quot;}`},
+		{`%7B%22password%22%3A%22V7x%22%7D`, `%7B%22password%22%3A%22<SECRET>%22%7D`},
+		{`<db><password>V7x</password></db>`, `<db><password><SECRET></password></db>`},
+		{`q=%C5%BC%C3%B3%C5%82w%2Fa%22b%5Cc%3Cd&n=1`, `q=<SECRET>&n=1`},
+		{`żółw/a&quot;b\c&lt;d`, `<SECRET>`},
+		{`{"password":null,"user":"mia"}`, ""},
+		{`100%25 of it &amp; more`, ""},
+		{`{"password":"","user":"mia"}`, ""},
+		{`if password == "" {`, ""},
+		{`token := next()`, ""},
+		{`{"max_tokens":5,"name":"mia","value":"blue"}`, ""},
+		{`a path C:\temp\new and a \"quote\"`, ""},
+	} {
+		in, want := c[0], c[1]
+		if want == "" {
+			want = in
+		}
+		for name, write := range map[string]func(string) string{"go": goJSON, "python": python, "php": php} {
+			if name == "go" && strings.Contains(in, "=>") { // (ScrubSecrets takes =\u003e for a value: too much goes, never too little)
+				continue
+			}
+			text, expected := in, want
+			for depth := range 4 {
+				got := red.Text(text)
+				if got != expected && got != strings.NewReplacer(`\u003cSECRET\u003e`, "<SECRET>", `\\u003cSECRET\\u003e`, "<SECRET>", `\\\\u003cSECRET\\\\u003e`, "<SECRET>").Replace(expected) {
+					t.Errorf("%s, %d strings deep in %s: %s\n got %s\nwant %s", in, depth, name, text, got, expected)
+					break
+				}
+				text, expected = write(text), write(expected)
+			}
+		}
+	}
+}
+
 // A secret is redacted where it can be; a row that still has one is left out whole.
 func TestTrainingSecretsNeverGetOut(t *testing.T) {
 	canary, shape := "canary"+"-7731", "dop_v1_"+strings.Repeat("b", 40)
-	red := trajectory.Redactor{Scrub: ScrubSecrets, Known: func(s string) string { return strings.ReplaceAll(s, canary, secretMark) }}
+	red := trajectory.Redactor{Scrub: ScrubSecrets, Secrets: []string{canary}}
 	set, _ := dataset(t)
 	l := &chatLog{}
 	l.ask("Use " + canary + " and password=" + canary)

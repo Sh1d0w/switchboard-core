@@ -70,7 +70,7 @@ Most calls of built-in tools (commands, file reads and edits) have `tool_name_un
 
 ## Redaction
 
-Each row is redacted before it is compared or written: the project's secrets, known shapes of secrets, values under names like `password` or after flags like `--token`, home paths and internal ids become `<SECRET>`, `<PATH>` and `<ID>`, in text, tool results and arguments alike, also in JSON that is itself kept in a string. Then every string of the row is checked again, and a row that still holds a secret is left out (`secret_survived`). The raw `events.jsonl` files don't have this second redaction.
+Each row is redacted before it is compared or written: the project's secrets, known shapes of secrets, values under names like `password` or after flags like `--token`, home paths and internal ids become `<SECRET>`, `<PATH>` and `<ID>`, in text, tool results and arguments alike, also when they are escaped: in JSON kept as a string, HTML or a URL, up to five times. It knows names and shapes, not meanings: a secret in plain words, or under a name that says nothing, stays. Look before you share an export. Then every string of the row is checked again, and a row that still holds a secret is left out (`secret_survived`). The raw `events.jsonl` files don't have this second redaction.
 
 ## Families and the split
 

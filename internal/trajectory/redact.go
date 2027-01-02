@@ -1,171 +1,278 @@
 package trajectory
 
 import (
+	"cmp"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf16"
+	"unicode/utf8"
 )
 
-// wordStart is \b, also after an escaped line break or tab: in JSON kept as a string ("\nghp_…")
-// the letter before the secret would hide it.
-const wordStart = `(\b|\\[nrtbf])`
+// What is redacted is found in each text as it is and as what it holds once unescaped, up to
+// maxDepth times: a secret in JSON that is a string in other JSON is found like one in plain
+// JSON, whoever wrote it. secrets.go has the names and the values after them.
+const maxDepth = 5
 
-// bare is a value's character outside quotes: a backslash only when it isn't a quote's.
-const bare = `(?:[^\s"',;\\]|\\[^\s"'\\])`
+const secretWord = `(?:password|passwd|passphrase|pwd|secret|token|session|cookie|(?:api|access|private|secret|signing|encryption)[_-]?key)`
 
 var (
 	rePrivateKey = regexp.MustCompile(`(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|.*)`)
-	reBearer     = regexp.MustCompile(`(?i)` + wordStart + `Bearer\s+[A-Za-z0-9._\-+/=]{8,}`)
-	reAuth       = regexp.MustCompile(`(?i)` + wordStart + `(authorization(?:\\*["'])?\s*[:=]\s*(?:\\*["'])?(?:basic|token|bot|digest)\s+)(` + bare + `{4,})`)
-	reURLPass    = regexp.MustCompile(`(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:)([^\s]+)@`)
-	reFlag       = regexp.MustCompile(`(?i)(--(?:[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[_-]?key)))\s+(` + bare + `{4,})`)
-	reProse      = regexp.MustCompile(`(?i)` + wordStart + `(password|passwd|passphrase|secret|token|api[_-]?key)\s+is\s+(` + bare + `{4,})`)
-	reAssignment = regexp.MustCompile(`(?i)\b([a-z0-9_.\-]*(?:password|passwd|passphrase|pwd|secret|token|session|cookie|(?:api|access|private|secret|signing|encryption)[_-]?key))((?:\\*["'])?\s*[:=]\s*)("[^"\n]*"?|'[^'\n]*'?|\\*[^\s"'\\][^\s"']*)`)
-	// the same three before a quote, escaped or not (quotedSecrets)
-	reBeforeQuote = regexp.MustCompile(`(?i)(?:(?:password|passwd|passphrase|pwd|secret|token|session|cookie|(?:api|access|private|secret|signing|encryption)[_-]?key)(?:\\*["'])?\s*[:=]\s*|--[a-z0-9_-]*(?:password|passwd|passphrase|secret|token|api[_-]?key)\s+|(?:password|passwd|passphrase|secret|token|api[_-]?key)\s+is\s+)(\\*)(["'])`)
-	reKeyShapes  = regexp.MustCompile(wordStart + `(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36,}|SBO-[0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3}|(?:sbd_|sbm_)[0-9a-f]{64}|(?i:sbvk1-)[A-Z2-7]{5}(?:-[A-Z2-7]{5}){10}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
-	reHomePath   = regexp.MustCompile(`(?i)(?:/home|/Users|/root)/[^\s"'` + "`" + `<>]+|[A-Za-z]:(?:\\+|/)Users(?:\\+|/)[^\s"'` + "`" + `<>]+|\$HOME(?:/[^\s"'` + "`" + `<>]*)?`)
-	reUUID       = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
+	reBearer     = regexp.MustCompile(`(?i)\bBearer\s+([A-Za-z0-9._\-+/=]{8,})`)
+	reAuth       = regexp.MustCompile(`(?i)\bauthorization["']?\s*[:=]\s*["']?(?:basic|token|bot|digest)\s+([^\s"'\\,;<]{4,})`)
+	reURLPass    = regexp.MustCompile(`\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/:@]*:([^\s]+)@`)
+	reProse      = regexp.MustCompile(`(?i)\b(?:password|passwd|passphrase|secret|token|api[_-]?key)\s+is\s+([^\s"'\\,;<]{4,})`)
+	reTag        = regexp.MustCompile(`(?i)<[a-z0-9_.:\-]*` + secretWord + `(?:\s[^<>]*)?>([^<>]+)</`)
+	reKeyShapes  = regexp.MustCompile(`\b(sk-ant-[A-Za-z0-9_\-]{8,}|sk-[A-Za-z0-9_\-]{8,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_\-]{8,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_\-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36,}|SBO-[0-9A-HJ-KM-NP-TV-Z]{4}(?:-[0-9A-HJ-KM-NP-TV-Z]{4}){3}|(?:sbd_|sbm_)[0-9a-f]{64}|(?i:sbvk1-)[A-Z2-7]{5}(?:-[A-Z2-7]{5}){10}|eyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]{8,})\b`)
+	// more shapes, which aren't redacted: a row that has one is dropped
+	reGateOnly = regexp.MustCompile(`\b(?:SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|ya29\.[A-Za-z0-9_\-]{20,}|dop_v1_[0-9a-f]{32,}|pypi-[A-Za-z0-9_\-]{32,}|AGE-SECRET-KEY-1[A-Z0-9]{20,})|hooks\.slack\.com/services/[A-Za-z0-9/]{16,}|(?i:AccountKey)=[A-Za-z0-9+/]{32,}`)
+
+	reHomePath = regexp.MustCompile(`(?i)(?:/home|/Users|/root)/[^\s"'` + "`" + `<>\\]+|[A-Za-z]:(?:\\+|/)Users(?:\\+|/)[^\s"'` + "`" + `<>]+|\$HOME(?:/[^\s"'` + "`" + `<>\\]*)?`)
+	reUUID     = regexp.MustCompile(`\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b`)
 	// store.NewID: a prefix plus 10 lowercase hex digits (threads: bare "t").
 	reInternalID = regexp.MustCompile(`\b(?:ap|ar|ba|cn|fi|ib|mc|ms|ng|op|opp|pj|ps|pv|rc|rr|rv|sc|tm)_[0-9a-f]{10}\b|\b(?:t|cf|dev)[0-9a-f]{10}\b`)
 	reHexHash    = regexp.MustCompile(`\b[0-9a-fA-F]{32,}\b`)
+	// the key that marks Switchboard's notes in a tool's result as its own
+	reNoteKey = regexp.MustCompile(`switchboard-note key="([^"<>]+)`)
 )
 
-// redactText replaces secrets, home paths and internal ids/hashes with
-// placeholders. Never log the input: it may hold the values being removed.
-func redactText(s string) string {
-	s = rePrivateKey.ReplaceAllString(s, "<SECRET>")
-	s = reBearer.ReplaceAllString(s, `${1}Bearer <SECRET>`)
-	s = reAuth.ReplaceAllString(s, `${1}${2}<SECRET>`)
-	s = reURLPass.ReplaceAllString(s, `${1}<SECRET>@`)
-	s, _ = quotedSecrets(s)
-	s = reFlag.ReplaceAllString(s, `${1} <SECRET>`)
-	s = reProse.ReplaceAllString(s, `${1}${2} is <SECRET>`)
-	s = reAssignment.ReplaceAllString(s, `${1}${2}"<SECRET>"`)
-	s = reKeyShapes.ReplaceAllString(s, `${1}<SECRET>`)
-	s = reHomePath.ReplaceAllStringFunc(s, func(p string) string {
-		return "<PATH>" + p[len(strings.TrimRight(p, `\`)):] // (an escaped quote after it keeps its backslash)
-	})
-	s = reUUID.ReplaceAllString(s, "<ID>")
-	s = reInternalID.ReplaceAllString(s, "<ID>")
-	s = reHexHash.ReplaceAllString(s, "<ID>")
-	return s
+const (
+	secretHere = "<SECRET>"
+	pathHere   = "<PATH>"
+	idHere     = "<ID>"
+)
+
+func isPlaceholder(v string) bool { return v == secretHere || v == pathHere || v == idHere }
+
+// span is a part of a text, and the placeholder for it.
+type span struct {
+	from, to int
+	by       string
 }
 
-// quotedSecrets replaces the quoted values after a secret's name, however deep the quotes are
-// escaped (JSON inside a string inside JSON), and says whether there was one.
-func quotedSecrets(s string) (string, bool) {
+// view is a text unescaped some number of times. at is where each of its bytes, and its end,
+// starts in the text itself (nil: it is the text).
+type view struct {
+	s  string
+	at []int
+}
+
+func (v view) source(i int) int {
+	if v.at == nil {
+		return i
+	}
+	return v.at[i]
+}
+
+// unescape undoes one level of a string's escapes; false when there's none.
+func (v view) unescape() (view, bool) {
+	if !strings.ContainsAny(v.s, `\%&`) {
+		return v, false
+	}
 	var b strings.Builder
-	found := false
-	for {
-		m := reBeforeQuote.FindStringSubmatchIndex(s)
-		if m == nil {
-			b.WriteString(s)
-			return b.String(), found
+	at := make([]int, 0, len(v.s)+1)
+	changed := false
+	for i := 0; i < len(v.s); {
+		out, n := unescapeAt(v.s[i:])
+		changed = changed || n > 1
+		for range len(out) {
+			at = append(at, v.source(i))
 		}
-		from, depth, quote := m[1], m[3]-m[2], s[m[4]]
-		to := from
-		for slashes := 0; to < len(s) && s[to] != '\n'; to++ {
-			if s[to] == quote && slashes <= depth { // (fewer: the string around it ended)
-				to -= slashes
-				break
+		b.WriteString(out)
+		i += n
+	}
+	return view{b.String(), append(at, v.source(len(v.s)))}, changed
+}
+
+var entities = []struct{ entity, char string }{{"&quot;", `"`}, {"&#34;", `"`}, {"&#39;", "'"}, {"&apos;", "'"}, {"&lt;", "<"}, {"&gt;", ">"}, {"&amp;", "&"}}
+
+// unescapeAt is what s begins with, and how many bytes it takes there: a string's escapes, HTML's
+// and a URL's.
+func unescapeAt(s string) (string, int) {
+	if s[0] == '%' && len(s) > 2 {
+		if n, err := strconv.ParseUint(s[1:3], 16, 8); err == nil {
+			return string([]byte{byte(n)}), 3
+		}
+	}
+	if s[0] == '&' {
+		for _, e := range entities {
+			if strings.HasPrefix(s, e.entity) {
+				return e.char, len(e.entity)
 			}
-			if s[to] == '\\' {
-				slashes++
-			} else {
-				slashes = 0
+		}
+	}
+	if len(s) < 2 || s[0] != '\\' {
+		return s[:1], 1
+	}
+	switch s[1] {
+	case 'n':
+		return "\n", 2
+	case 'r':
+		return "\r", 2
+	case 't':
+		return "\t", 2
+	case '"', '\'', '`', '/', '\\':
+		return s[1:2], 2
+	case 'u':
+		r, ok := hex4(s)
+		if !ok {
+			break
+		}
+		if utf16.IsSurrogate(r) {
+			if low, ok := hex4(s[6:]); ok {
+				if r = utf16.DecodeRune(r, low); r != utf8.RuneError {
+					return string(r), 12
+				}
 			}
+			break
 		}
-		b.WriteString(s[:from])
-		if v := s[from:to]; v != "" && !isPlaceholder(v) {
-			b.WriteString("<SECRET>")
-			found = true
-		} else {
-			b.WriteString(v)
-		}
-		s = s[to:]
+		return string(r), 6
+	}
+	return s[:1], 1
+}
+
+// hex4 reads \uXXXX.
+func hex4(s string) (rune, bool) {
+	if len(s) < 6 || s[0] != '\\' || s[1] != 'u' {
+		return 0, false
+	}
+	n, err := strconv.ParseUint(s[2:6], 16, 16)
+	return rune(n), err == nil
+}
+
+// views calls f with s and what it is unescaped.
+func views(s string, f func(view)) {
+	v, more := view{s: s}, true
+	for depth := 0; more && depth <= maxDepth; depth++ {
+		f(v)
+		v, more = v.unescape()
 	}
 }
 
-func isPlaceholder(v string) bool {
-	return v == "<SECRET>" || v == "<PATH>" || v == "<ID>"
-}
-
-// secretSurvives reports whether a value-bearing secret pattern is still
-// present after redaction (a missed shape, not a placeholder).
-func secretSurvives(s string) bool {
-	if _, quoted := quotedSecrets(s); quoted || rePrivateKey.MatchString(s) || reKeyShapes.MatchString(s) {
-		return true
-	}
-	for _, m := range reBearer.FindAllStringSubmatch(s, -1) {
-		fields := strings.Fields(m[0])
-		if len(fields) > 1 && !isPlaceholder(fields[len(fields)-1]) {
-			return true
+// secretSpans finds the secrets in s, in all its views.
+func (r Redactor) secretSpans(s string) []span {
+	var out []span
+	known := slices.Clone(r.Secrets)
+	for _, x := range r.Secrets { // (one that looks escaped itself: a view of an HTML page has it undone)
+		if v, ok := (view{s: x}).unescape(); ok {
+			known = append(known, v.s)
 		}
 	}
-	for _, m := range reAuth.FindAllStringSubmatch(s, -1) {
-		if !isPlaceholder(m[3]) {
-			return true
-		}
-	}
-	for _, m := range reURLPass.FindAllStringSubmatch(s, -1) {
-		if len(m) > 2 && !isPlaceholder(m[2]) {
-			return true
-		}
-	}
-	for _, re := range []*regexp.Regexp{reFlag, reProse} {
-		for _, m := range re.FindAllStringSubmatch(s, -1) {
-			if !isPlaceholder(m[len(m)-1]) {
-				return true
+	views(s, func(v view) {
+		add := func(from, to int) {
+			if from < to && !isPlaceholder(v.s[from:to]) {
+				out = append(out, span{v.source(from), v.source(to), secretHere})
 			}
 		}
-	}
-	for _, m := range reAssignment.FindAllStringSubmatch(s, -1) {
-		if len(m) > 3 {
-			v := strings.Trim(m[3], `"'`)
-			if !isPlaceholder(v) {
-				return true
+		for _, re := range []*regexp.Regexp{rePrivateKey, reBearer, reAuth, reURLPass, reProse, reTag, reKeyShapes} {
+			for _, m := range re.FindAllStringSubmatchIndex(v.s, -1) {
+				add(m[len(m)-2], m[len(m)-1]) // (its last group, or the whole)
 			}
 		}
-	}
-	return false
+		for _, x := range known {
+			for i := 0; x != ""; {
+				at := strings.Index(v.s[i:], x)
+				if at < 0 {
+					break
+				}
+				add(i+at, i+at+len(x))
+				i += at + len(x)
+			}
+		}
+		namedSecrets(v.s, add)
+	})
+	return out
 }
 
-// reNoteKey: the key that marks Switchboard's notes in a tool's result as its own.
-var reNoteKey = regexp.MustCompile(`(switchboard-note key=\\*")[^"<>\\]+`)
+// otherSpans finds the home paths and internal ids.
+func otherSpans(s string) []span {
+	var out []span
+	views(s, func(v view) {
+		for _, x := range []struct {
+			re *regexp.Regexp
+			by string
+		}{{reHomePath, pathHere}, {reUUID, idHere}, {reInternalID, idHere}, {reHexHash, idHere}, {reNoteKey, idHere}} {
+			for _, m := range x.re.FindAllStringSubmatchIndex(v.s, -1) {
+				from, to := m[len(m)-2], m[len(m)-1]
+				if x.by == pathHere { // (an escaped quote after it keeps its backslash)
+					to = from + len(strings.TrimRight(v.s[from:to], `\`))
+				}
+				out = append(out, span{v.source(from), v.source(to), x.by})
+			}
+		}
+	})
+	return out
+}
 
-// reSecretName: an argument with such a name holds a secret, whatever it looks like (reAssignment's names).
-var reSecretName = regexp.MustCompile(`(?i)^-{0,2}(?:[a-z0-9_.\-]*(?:password|passwd|passphrase|pwd|secret|token|session|cookie|(?:api|access|private|secret|signing|encryption)[_-]?key)|authorization)$`)
-
-// reGateOnly: more secret shapes, which aren't redacted: a row that has one is dropped.
-var reGateOnly = regexp.MustCompile(wordStart + `(?:SG\.[A-Za-z0-9_\-]{16,}\.[A-Za-z0-9_\-]{16,}|ya29\.[A-Za-z0-9_\-]{20,}|dop_v1_[0-9a-f]{32,}|pypi-[A-Za-z0-9_\-]{32,}|AGE-SECRET-KEY-1[A-Z0-9]{20,})|hooks\.slack\.com/services/[A-Za-z0-9/]{16,}|(?i:AccountKey)=[A-Za-z0-9+/]{32,}`)
+// replace puts the placeholders in; where spans overlap, one for all: a secret's before the others'.
+func replace(s string, spans []span) string {
+	slices.SortStableFunc(spans, func(a, b span) int { return cmp.Compare(a.from, b.from) })
+	var b strings.Builder
+	at := 0
+	for i := 0; i < len(spans); {
+		x := spans[i]
+		for i++; i < len(spans) && spans[i].from < x.to; i++ {
+			x.to = max(x.to, spans[i].to)
+			if spans[i].by == secretHere {
+				x.by = secretHere
+			}
+		}
+		b.WriteString(s[at:x.from])
+		b.WriteString(x.by)
+		at = x.to
+	}
+	return b.String() + s[at:]
+}
 
 // recordMark is what stands for a project's secret in a stored event.
 const recordMark = "•••"
 
 // Redactor removes secrets, home paths and internal ids from a row.
 type Redactor struct {
-	Scrub func(string) string // finds more secrets by their shape, and puts recordMark there (nil: none)
-	Known func(string) string // masks the secrets the server knows (nil: none)
+	Scrub   func(string) string // finds more secrets by their shape, and puts recordMark there (nil: none)
+	Secrets []string            // the ones the server knows
 }
 
-// Text redacts one text.
+// Text redacts one text. Never log what it's given: it may hold the values being removed.
 func (r Redactor) Text(s string) string {
-	if s == "" {
-		return s
-	}
-	if r.Known != nil {
-		s = r.Known(s)
-	}
+	s = r.secrets(strings.ReplaceAll(s, recordMark, secretHere))
 	if r.Scrub != nil {
-		s = r.Scrub(s)
+		s = r.secrets(strings.ReplaceAll(scrubEscaped(r.Scrub, s), recordMark, secretHere))
 	}
-	s = strings.ReplaceAll(s, recordMark, "<SECRET>")
-	s = reNoteKey.ReplaceAllString(s, `${1}<ID>`)
-	s = redactText(s)
-	if secretSurvives(s) { // (a replacement can bring two pieces together)
-		s = redactText(s)
+	return replace(s, otherSpans(s))
+}
+
+func (r Redactor) secrets(s string) string {
+	for range 4 { // (a replacement can bring two pieces together; what's left after this, the gate finds)
+		spans := r.secretSpans(s)
+		if len(spans) == 0 {
+			break
+		}
+		s = replace(s, spans)
 	}
 	return s
+}
+
+var reSlashes = regexp.MustCompile(`\\{2,}`)
+
+// scrubEscaped runs f with each run of backslashes as one character: f takes a long one for a value.
+func scrubEscaped(f func(string) string, s string) string {
+	const first, last = 0xE000, 0xF8FF // (a private use area: no text has them)
+	private := func(c rune) bool { return c >= first && c <= last }
+	if !strings.Contains(s, `\\`) || strings.ContainsFunc(s, private) {
+		return f(s)
+	}
+	s = f(reSlashes.ReplaceAllStringFunc(s, func(m string) string { return string(rune(min(first+len(m), last))) }))
+	var b strings.Builder
+	for _, c := range s {
+		if private(c) {
+			b.WriteString(strings.Repeat(`\`, int(c)-first))
+		} else {
+			b.WriteRune(c)
+		}
+	}
+	return b.String()
 }
 
 func (r Redactor) value(v Value) Value {
@@ -212,7 +319,7 @@ func secretNamed(v Value) bool {
 func hide(v Value) Value {
 	switch {
 	case v.Kind == Number, v.Kind == String && v.Text != "":
-		return Value{Kind: String, Text: "<SECRET>"}
+		return Value{Kind: String, Text: secretHere}
 	case v.Kind == Array || v.Kind == Object:
 		out := make([]Value, len(v.Values))
 		for i, x := range v.Values {
@@ -260,8 +367,8 @@ func (r Redactor) Redact(t *Trajectory) {
 func (r Redactor) SecretSurvives(t *Trajectory) bool {
 	found := false
 	check := func(s string) {
-		found = found || secretSurvives(s) || reGateOnly.MatchString(s) || reNoteKey.MatchString(s) ||
-			r.Known != nil && r.Known(s) != s
+		found = found || len(r.secretSpans(s)) > 0
+		views(s, func(v view) { found = found || reGateOnly.MatchString(v.s) || reNoteKey.MatchString(v.s) })
 	}
 	check(t.Model)
 	check(t.Effort)

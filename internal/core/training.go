@@ -699,8 +699,8 @@ func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts Train
 		if err != nil {
 			return err
 		}
-		known := escapedForms(e.secretValues(entry.ProjectID))
-		red := trajectory.Redactor{Scrub: ScrubSecrets, Known: func(s string) string { return maskString(s, known) }}
+		secrets := e.secretValues(entry.ProjectID)
+		red := trajectory.Redactor{Secrets: secrets, Scrub: func(s string) string { return ScrubSecrets(maskString(s, secrets)) }} // (maskString: also a secret's part at a cut)
 		projects[trajectory.ID("project", entry.ProjectID)] = red.Text(entry.Project)
 		for _, r := range trainingRows(evs, entry, e.rootChat(entry, roots), opts, st) {
 			dropped, err := addTrainingRow(set, r, red, opts)
@@ -732,29 +732,6 @@ func (e *Engine) writeTraining(zw *zip.Writer, entries []ExportEntry, opts Train
 		Trajectories: trajectory.RowsPath, Manifest: trajectory.ManifestPath, Stats: trajectory.StatsPath}
 	return writeIndented(zw, trajectory.ManifestPath, trajectory.Manifest{Schema: trajectory.Schema, Version: trajectory.Version, Server: Build,
 		Trajectories: trajectory.File{Path: trajectory.RowsPath, Rows: res.Rows, Bytes: res.Bytes, SHA256: res.SHA256}, Split: res.Split, Fidelity: st.Fidelity})
-}
-
-// escapedForms adds what the values look like in JSON kept as a string, up to three strings deep
-// (each may write <, > and & as they are or as \u003c, \u003e and \u0026).
-func escapedForms(vals []string) []string {
-	out, last := slices.Clone(vals), vals
-	for range 3 {
-		var next []string
-		for _, v := range last {
-			for _, html := range []bool{false, true} {
-				var b strings.Builder
-				enc := json.NewEncoder(&b)
-				enc.SetEscapeHTML(html)
-				_ = enc.Encode(v) // (a string and a strings.Builder: it can't fail)
-				if s := b.String(); s[1:len(s)-2] != v {
-					next = append(next, s[1:len(s)-2])
-				}
-			}
-		}
-		last = sortForms(next)
-		out = append(out, last...)
-	}
-	return sortForms(out)
 }
 
 // addTrainingRow redacts a row and gives it to the dataset; the reason when it isn't taken.

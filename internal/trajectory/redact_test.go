@@ -6,6 +6,8 @@ import (
 	"testing"
 )
 
+func survives(s string) bool { return len(Redactor{}.secretSpans(s)) > 0 }
+
 func TestJSONSecretAssignment(t *testing.T) {
 	pw, ak, tk := "hunter2"+"secretpw", "abcdef"+"123456", "tokval"+"123456"
 	blob, err := json.Marshal(map[string]string{"password": pw, "api_key": ak, "token": tk})
@@ -13,16 +15,16 @@ func TestJSONSecretAssignment(t *testing.T) {
 		t.Fatal(err)
 	}
 	in := string(blob) + "\nextra token = '" + tk + "'"
-	out := redactText(in)
+	out := (Redactor{}).Text(in)
 	for _, leak := range []string{pw, ak, tk} {
 		if strings.Contains(out, leak) {
 			t.Errorf("JSON assignment leaked %q in %q", leak, out)
 		}
 	}
-	if !secretSurvives(in) {
+	if !survives(in) {
 		t.Errorf("raw JSON assignment did not trip secretSurvives: %q", in)
 	}
-	if secretSurvives(out) {
+	if survives(out) {
 		t.Errorf("secretSurvives after redaction: %q", out)
 	}
 }
@@ -36,7 +38,7 @@ func TestRedaction(t *testing.T) {
 		"file at /home/sb/work/secret.txt and /Users/alice/x and ids t387d1c4b6d " +
 		"pv_0123abcd45 pj_89abcdef01 " +
 		"hash 0123456789abcdef0123456789abcdef uuid 123e4567-e89b-12d3-a456-426614174000"
-	out := redactText(in)
+	out := (Redactor{}).Text(in)
 	for _, want := range []string{"<SECRET>", "<PATH>", "<ID>"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("redacted text lacks %s: %q", want, out)
@@ -47,10 +49,10 @@ func TestRedaction(t *testing.T) {
 			t.Errorf("redaction leaked %q in %q", leak, out)
 		}
 	}
-	if secretSurvives(out) {
+	if survives(out) {
 		t.Errorf("secretSurvives after redaction")
 	}
-	if !secretSurvives("api_key = hunter2value") {
+	if !survives("api_key = hunter2value") {
 		t.Errorf("secretSurvives missed a raw assignment")
 	}
 }
@@ -70,21 +72,21 @@ func TestRedactionShapesAndAssignments(t *testing.T) {
 		"https://user:" + val + "@example.com/path",
 	}
 	for _, in := range cases {
-		if !secretSurvives(in) {
+		if !survives(in) {
 			t.Errorf("secretSurvives missed %q", in)
 		}
-		out := redactText(in)
+		out := (Redactor{}).Text(in)
 		if !strings.Contains(out, "<SECRET>") {
 			t.Errorf("no placeholder for %q: %q", in, out)
 		}
-		if secretSurvives(out) {
+		if survives(out) {
 			t.Errorf("secretSurvives after redaction of %q: %q", in, out)
 		}
 		if strings.Contains(out, val) || strings.Contains(out, "MIIfake") || strings.Contains(out, "password=abc") {
 			t.Errorf("redaction leaked %q: %q", in, out)
 		}
 	}
-	if out := redactText("max_tokens = 5000"); out != "max_tokens = 5000" {
+	if out := (Redactor{}).Text("max_tokens = 5000"); out != "max_tokens = 5000" {
 		t.Errorf("over-redacted a non-secret: %q", out)
 	}
 }
@@ -101,18 +103,18 @@ func TestRedactionUnclosedQuotesAndKeyPrefixes(t *testing.T) {
 		`npm_` + strings.Repeat("d", 36),
 	}
 	for _, in := range cases {
-		if !secretSurvives(in) {
+		if !survives(in) {
 			t.Errorf("secretSurvives missed %q", in)
 		}
-		out := redactText(in)
+		out := (Redactor{}).Text(in)
 		if strings.Contains(out, val) || strings.Contains(out, "aaaa") || strings.Contains(out, "cccc") || strings.Contains(out, "dddd") {
 			t.Errorf("redaction leaked %q: %q", in, out)
 		}
-		if !strings.Contains(out, "<SECRET>") || secretSurvives(out) {
-			t.Errorf("bad redaction for %q: %q (surv=%v)", in, out, secretSurvives(out))
+		if !strings.Contains(out, "<SECRET>") || survives(out) {
+			t.Errorf("bad redaction for %q: %q (surv=%v)", in, out, survives(out))
 		}
 	}
-	if out := redactText(`password="two words" next`); out != `password="<SECRET>" next` {
+	if out := (Redactor{}).Text(`password="two words" next`); out != `password="<SECRET>" next` {
 		t.Errorf("closed multi-word quote over-consumed: %q", out)
 	}
 }
@@ -128,15 +130,15 @@ func TestRedactionMoreShapes(t *testing.T) {
 		`D:\Users\alice\secret.txt`,
 	}
 	for _, in := range cases {
-		if !strings.HasSuffix(in, `secret.txt`) && !secretSurvives(in) {
+		if !strings.HasSuffix(in, `secret.txt`) && !survives(in) {
 			t.Errorf("secretSurvives missed %q", in)
 		}
-		out := redactText(in)
-		if secretSurvives(out) || strings.Contains(out, val) || strings.Contains(out, "p@ss") {
+		out := (Redactor{}).Text(in)
+		if survives(out) || strings.Contains(out, val) || strings.Contains(out, "p@ss") {
 			t.Errorf("redaction leaked %q: %q", in, out)
 		}
 	}
-	if out := redactText(`D:\Users\alice\secret.txt`); out != "<PATH>" {
+	if out := (Redactor{}).Text(`D:\Users\alice\secret.txt`); out != "<PATH>" {
 		t.Errorf("windows path: %q", out)
 	}
 }
@@ -145,7 +147,7 @@ func TestRedactionMoreShapes(t *testing.T) {
 const canary = "plain-canary-value"
 
 func testRedactor() Redactor {
-	return Redactor{Known: func(s string) string { return strings.ReplaceAll(s, canary, recordMark) }}
+	return Redactor{Secrets: []string{canary}}
 }
 
 func toolRow(args, output string) *Trajectory {
@@ -261,10 +263,10 @@ func TestRedactEscaped(t *testing.T) {
 			if strings.Contains(got, "Probe") || strings.Contains(got, "Users") || strings.Contains(got, "more") {
 				t.Errorf("%s, in %d strings: %s", name, depth, got)
 			}
-			if again := (Redactor{}).Text(got); again != got || secretSurvives(got) {
+			if again := (Redactor{}).Text(got); again != got || survives(got) {
 				t.Errorf("%s, in %d strings: not done after once: %s then %s", name, depth, got, again)
 			}
-			if name != "a windows home" && name != "a note's key" && !secretSurvives(text) {
+			if name != "a windows home" && name != "a note's key" && !survives(text) {
 				t.Errorf("%s, in %d strings: the gate takes %s", name, depth, text)
 			}
 			text = quote(text)
