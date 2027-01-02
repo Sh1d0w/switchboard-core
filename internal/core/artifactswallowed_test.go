@@ -165,4 +165,8 @@ func TestMCPArtifactSwallowedParameters(t *testing.T) {
 	if text, isErr := call("artifact_create", map[string]any{"title": "Tool calls", "kind": "markdown", "content": about}); isErr || saved(text).Content != about {
 		t.Errorf("content about markup: %s", text)
 	}
+	mention := `How <parameter name="file"> works`
+	if text, isErr := call("artifact_create", map[string]any{"title": mention, "kind": "markdown", "content": "x"}); isErr || saved(text).Title != mention {
+		t.Errorf("a title that mentions a parameter: %s", text)
+	}
 }

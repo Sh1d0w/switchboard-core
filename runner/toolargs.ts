@@ -19,7 +19,9 @@ function endTag(value: string, field: string): string {
 export function unswallow(tool: string, args: Record<string, unknown>): { note?: string; error?: string } {
   const fields = FIELDS[tool];
   if (!fields) return {};
-  const opening = new RegExp(`<(?:[\\w-]+:)?parameter(?:\\s+name\\s*=\\s*|\\s*=\\s*)["']?(${fields.join("|")})["']?\\s*>`);
+  // (the wrong closing tag right before is the sign: a title may mention a parameter)
+  const next = (v: string, field: string) =>
+    new RegExp(`</(?:[\\w-]+:)?(?:${field}|parameter)\\s*>\\s*<(?:[\\w-]+:)?parameter(?:\\s+name\\s*=\\s*|\\s*=\\s*)["']?(${fields.join("|")})["']?\\s*>`).exec(v);
   const advice = "Nothing was saved. Send the call again with each parameter on its own, closed by its own parameter tag (not by a tag with the parameter's name).";
   const moved: string[] = [];
   let from = "";
@@ -27,10 +29,10 @@ export function unswallow(tool: string, args: Record<string, unknown>): { note?:
     // (content is the agent's text: markup in it stays)
     if (field === "content" || typeof args[field] !== "string") continue;
     let name = field, rest = args[field] as string;
-    for (let m = opening.exec(rest); m; m = opening.exec(rest)) {
+    for (let m = next(rest, name); m; m = next(rest, name)) {
       if (name === "content") return { error: `this call is malformed: there is a ${m[1]} parameter inside content, itself inside ${field}. ${advice}` };
       from ||= field;
-      args[name] = endTag(rest.slice(0, m.index), name).trim();
+      args[name] = rest.slice(0, m.index).trim();
       name = m[1];
       if (given(args[name])) return { error: `this call is malformed: it gives ${name} twice, once inside ${field}. ${advice}` };
       rest = rest.slice(m.index + m[0].length);
