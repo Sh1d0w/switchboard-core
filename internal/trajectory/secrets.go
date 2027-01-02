@@ -21,7 +21,7 @@ var (
 	reNamedFlag = regexp.MustCompile(`(?i)--[a-z0-9_-]*` + secretWord + `(?:["']\s*,\s*|["']?\s*\n\s*-\s+|\s+)`)
 	reBlockMark = regexp.MustCompile(`^[|>][-+0-9]*\\+n`)
 	// a YAML value on the lines after its name
-	reBlock   = regexp.MustCompile(`(?i)` + secretWord + `["']?:[ \t]+[|>][-+0-9]*[ \t]*\n`)
+	reBlock   = regexp.MustCompile(`(?i)` + secretWord + `["']?:[ \t]+[|>][-+0-9]*[ \t]*(?:#[^\n]*)?\r?\n`)
 	reNamedIs = regexp.MustCompile(`(?i)\b` + secretWord + `\s+is\s+`)
 	// {"name": "API_KEY", "value": …}, as environment variables and headers are given
 	reNameAs = regexp.MustCompile(`(?i)\b(?:name|key)["']?\s*[:=]\s*["']?[\w.\-]*(?:` + secretWord + `|authorization)(?:["'\s,}]|$)`)
@@ -145,7 +145,7 @@ func block(s string, key, i int) (from, to int) {
 			if from < 0 {
 				from = i + n
 			}
-			to = i + len(line)
+			to = i + len(strings.TrimRight(line, "\r"))
 		}
 		i += len(line) + 1
 	}

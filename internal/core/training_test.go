@@ -511,6 +511,7 @@ func TestTrainingRedactsSecretForms(t *testing.T) {
 		{`Cookie: theme=dark; sid=V7x`, `Cookie: <SECRET>`},
 		{`{"name":"API_TOKEN","type":"env","value":"V7x"}`, `{"name":"API_TOKEN","type":"env","value":"<SECRET>"}`},
 		{"db:\n  password: |\n    V7x\n    V7x-2\n  user: mia", "db:\n  password: |\n    <SECRET>\n  user: mia"},
+		{"password: | # note\r\n  V7x\r\nuser: mia", "password: | # note\r\n  <SECRET>\r\nuser: mia"},
 		{"args:\n  - --token\n  - V7x\n  - --quiet", "args:\n  - --token\n  - <SECRET>\n  - --quiet"},
 		{`**Password:** V7x`, `**Password:** <SECRET>`},
 		{`<string name="api_key">V7x</string>`, `<string name="api_key"><SECRET></string>`},

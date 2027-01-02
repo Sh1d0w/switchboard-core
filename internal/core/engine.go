@@ -628,24 +628,16 @@ var cutMark = lazyRegexp(`\n…\(\d+ more chars\)(…\n)?`)
 const minCutPart = 4
 
 // maskAtCuts masks the parts of secret values that end just before a cut mark in s, or start
-// just after it.
+// just after it, escaped ones too.
 func maskAtCuts(s string, vals []string) string {
 	locs := cutMark.FindAllStringIndex(s, -1)
 	for i := len(locs) - 1; i >= 0; i-- {
 		before, mark, after := s[:locs[i][0]], s[locs[i][0]:locs[i][1]], s[locs[i][1]:]
-		for _, v := range vals {
-			for k := len(v) - 1; k >= minCutPart; k-- {
-				if strings.HasSuffix(before, v[:k]) {
-					before = before[:len(before)-k] + secretMark
-					break
-				}
-			}
-			for k := len(v) - 1; k >= minCutPart && after != ""; k-- {
-				if strings.HasPrefix(after, v[len(v)-k:]) {
-					after = secretMark + after[k:]
-					break
-				}
-			}
+		if n := escaped.CutEnd(before, vals, minCutPart); n < len(before) {
+			before = before[:n] + secretMark
+		}
+		if n := escaped.CutStart(after, vals, minCutPart); n > 0 {
+			after = secretMark + after[n:]
 		}
 		s = before + mark + after
 	}
@@ -687,28 +679,12 @@ func maskJSON(raw json.RawMessage, vals []string) json.RawMessage {
 	return MapJSONStrings(raw, func(s string) string { return maskString(s, vals) })
 }
 
-// withJSONForms adds the values as JSON in a string, and in two, has them (a part can't be unescaped).
-func withJSONForms(vals []string) []string {
-	out := slices.Clone(vals)
-	for _, v := range vals {
-		for range 2 {
-			b, err := json.Marshal(v)
-			if err != nil || string(b[1:len(b)-1]) == v {
-				break
-			}
-			v = string(b[1 : len(b)-1])
-			out = append(out, v)
-		}
-	}
-	return sortForms(out)
-}
-
 // maskString replaces the values in s, also escaped ones (JSON kept as a string, HTML, a URL), and
 // their parts at a cut mark.
 func maskString(s string, vals []string) string {
 	s = escaped.Mask(s, vals, secretMark)
 	if strings.Contains(s, " more chars)") {
-		s = maskAtCuts(s, withJSONForms(vals))
+		s = maskAtCuts(s, vals)
 	}
 	return s
 }

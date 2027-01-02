@@ -42,6 +42,8 @@ func TestMask(t *testing.T) {
 		`1 p\/a\"s 2`:           `1 * 2`,
 		`1 p%2Fa%22s p/a&#34;s`: `1 * *`,
 		`1 p/a\\\"s 2\n`:        `1 * 2\n`,
+		`1 p&sol;a&QUOT;s 2`:    `1 * 2`,
+		`&notit; ?a=1&lt=2`:     `&notit; ?a=1&lt=2`,
 		`nothing \"here\" %41`:  `nothing \"here\" %41`,
 	} {
 		if got := Mask(in, []string{x, ""}, "*"); got != want {

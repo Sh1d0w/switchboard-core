@@ -80,7 +80,7 @@ var scrubRules = []scrubRule{
 	// "token_type:" don't end so
 	{lazyRegexp(`(?i)(\b[a-z0-9_.\-]*(?:password|passwd|passphrase|secret|token|(?:api|access|private|secret|signing|encryption)[_\-]?key)["']?\s*[=:]\s*["']?)([^\s"'&;,<>]{4,})`),
 		nil, func(s string) bool {
-			return notMark(s) && strings.Trim(s, "0123456789.)]}") != "" && !scrubStateWords[strings.ToLower(strings.TrimRight(s, ".:)]}"))] &&
+			return notMark(s) && strings.Trim(strings.TrimRight(s, ".)]}"), "0123456789.") != "" && !scrubStateWords[strings.ToLower(strings.TrimRight(s, ".:)]}"))] &&
 				!(s[0] == '|' && strings.Trim(s, `|-+\n`) == "") && // (YAML's sign for a value on the next lines, escaped)
 				!(strings.Contains(s, "_") && strings.Trim(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_") == "")
 		}, nil},
@@ -97,43 +97,65 @@ var scrubStateWords = map[string]bool{
 // ScrubSecrets replaces what looks like a secret in s with secretMark. Pure, and idempotent: the
 // mark matches no rule.
 func ScrubSecrets(s string) string {
+	later := false
 	for _, r := range scrubRules {
-		if len(r.hints) > 0 && !containsAny(s, r.hints) {
+		if !r.mayMatch(s) {
 			continue
 		}
-		if r.pre != nil && !r.pre(s) {
-			continue
-		}
-		s = r.apply(s)
+		var found [][2]int
+		r.find(s, func(from, to int) { found = append(found, [2]int{from, to}) }, func(_, _ int) { later = true })
+		s = escaped.Replace(s, found, secretMark)
 	}
-	return scrubRandom(scrubEscaped(s))
+	return scrubRandom(scrubEscaped(s, later))
 }
 
-// scrubEscaped finds what the rules do in the JSON, HTML or URLs s holds escaped.
-func scrubEscaped(s string) string {
+// scrubEscaped finds what the rules do in the JSON, HTML or URLs s holds escaped; later: a rule
+// left a value that begins with an escape to it.
+func scrubEscaped(s string, later bool) string {
 	var found [][2]int
 	escaped.Views(s, func(v escaped.View) {
 		if v.S == s { // (ScrubSecrets did)
 			return
 		}
 		for _, r := range scrubRules {
-			if len(r.hints) > 0 && !containsAny(v.S, r.hints) || r.pre != nil && !r.pre(v.S) {
-				continue
+			if r.mayMatch(v.S) {
+				r.find(v.S, func(from, to int) { found = append(found, [2]int{v.Source(from), v.Source(to)}) }, func(_, _ int) {})
 			}
-			r.find(v.S, func(from, to int) { found = append(found, [2]int{v.Source(from), v.Source(to)}) })
 		}
 	})
+	if later {
+		for _, r := range scrubRules {
+			if !r.mayMatch(s) {
+				continue
+			}
+			r.find(s, func(_, _ int) {}, func(from, to int) {
+				if r.afterEscapes(s[from:to]) {
+					found = append(found, [2]int{from, to})
+				}
+			})
+		}
+	}
 	return escaped.Replace(s, found, secretMark)
 }
 
-func (r scrubRule) apply(s string) string {
-	var found [][2]int
-	r.find(s, func(from, to int) { found = append(found, [2]int{from, to}) })
-	return escaped.Replace(s, found, secretMark)
+func (r scrubRule) mayMatch(s string) bool {
+	return (len(r.hints) == 0 || containsAny(s, r.hints)) && (r.pre == nil || r.pre(s))
 }
 
-// find calls found with the secrets the rule finds in s, in order.
-func (r scrubRule) find(s string, found func(from, to int)) {
+// afterEscapes: a secret follows the escapes secret begins with ("\nhunter22"), not only the
+// escaped quote or sign before one ("=\u003e").
+func (r scrubRule) afterEscapes(secret string) bool {
+	escaped.Views(secret, func(v escaped.View) { secret = v.S })
+	secret = strings.TrimLeft(secret, " \t\r\n\"'`=<>&,;\\")
+	if i := strings.IndexAny(secret, "\"'"); i >= 0 {
+		secret = secret[:i]
+	}
+	return len(secret) >= 4 && (r.ok == nil || r.ok(secret))
+}
+
+// find calls found with the secrets the rule finds in s, in order, and later with the values that
+// begin with an escape: it may be the quote or the space before the secret.
+func (r scrubRule) find(s string, found, later func(from, to int)) {
 	for off := 0; off <= len(s); {
 		l := r.re.FindStringSubmatchIndex(s[off:])
 		if l == nil {
@@ -145,7 +167,8 @@ func (r scrubRule) find(s string, found func(from, to int)) {
 		}
 		from, to := off+l[4], off+l[5]
 		if from < to && s[from] == '\\' {
-			if _, n := escaped.At(s[from:]); n > 1 { // (an escaped quote or space before the value: scrubEscaped has it)
+			if _, n := escaped.At(s[from:]); n > 1 {
+				later(from, to)
 				off += l[1]
 				continue
 			}

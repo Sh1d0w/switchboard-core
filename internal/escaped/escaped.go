@@ -51,7 +51,7 @@ func (v View) unescape() (View, bool) {
 	return View{b.String(), append(at, v.Source(len(v.S)))}, changed
 }
 
-var reEntity = regexp.MustCompile(`^&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|quot|apos|lt|gt|amp);`)
+var reEntity = regexp.MustCompile(`^&(?:#[0-9]{1,10};?|#[xX][0-9a-fA-F]{1,8};?|[A-Za-z][A-Za-z0-9]{1,31};)`)
 
 // At is what s begins with, and how many bytes it takes there: a string's escapes, HTML's
 // and a URL's.
@@ -62,8 +62,10 @@ func At(s string) (string, int) {
 		}
 	}
 	if s[0] == '&' {
-		if e := reEntity.FindString(s[:min(len(s), 12)]); e != "" {
-			return html.UnescapeString(e), len(e)
+		if e := reEntity.FindString(s[:min(len(s), 34)]); e != "" && (strings.HasSuffix(e, ";") || len(e) < len(s)) { // (a number at the end may be cut)
+			if out := html.UnescapeString(e); out != e && (e == "&semi;" || !strings.HasSuffix(out, ";")) { // ("&notit;" is "¬it;")
+				return out, len(e)
+			}
 		}
 	}
 	if len(s) < 2 || s[0] != '\\' {
@@ -131,6 +133,17 @@ func Plain(v string) bool {
 	})
 }
 
+// asInViews adds what a value that looks escaped itself ("a%41b") is in a view: undone too.
+func asInViews(vals []string) []string {
+	out := slices.Clone(vals)
+	for _, x := range vals {
+		if v, ok := (View{S: x}).unescape(); ok {
+			out = append(out, v.S)
+		}
+	}
+	return out
+}
+
 // Find is where the values are in s, as they are or escaped, as [from, to) in s.
 func Find(s string, vals []string) [][2]int {
 	var out [][2]int
@@ -150,16 +163,7 @@ func Find(s string, vals []string) [][2]int {
 	if !strings.ContainsAny(s, `\%&`) {
 		return out
 	}
-	var special []string
-	for _, x := range vals {
-		if Plain(x) {
-			continue
-		}
-		special = append(special, x)
-		if v, ok := (View{S: x}).unescape(); ok { // (one that looks escaped itself: a view of an HTML page has it undone)
-			special = append(special, v.S)
-		}
-	}
+	special := asInViews(slices.DeleteFunc(slices.Clone(vals), Plain))
 	if len(special) == 0 {
 		return out
 	}
@@ -176,6 +180,58 @@ func Find(s string, vals []string) [][2]int {
 
 // Mask puts mark where Find finds the values.
 func Mask(s string, vals []string, mark string) string { return Replace(s, Find(s, vals), mark) }
+
+var (
+	// what an escape leaves before a cut that runs through it, and after one
+	reCutEnd   = regexp.MustCompile(`(?:\\+(?:u[0-9a-fA-F]{0,3}|x[0-9a-fA-F]?)?|&#?[0-9A-Za-z]{0,31}|%[0-9a-fA-F]?)$`)
+	reCutStart = regexp.MustCompile(`^\\*(?:(?:#?[0-9A-Za-z]{0,31};){1,5}|u?[0-9a-fA-F]{1,4}|x[0-9a-fA-F]{2}|[nrtux])?`)
+)
+
+// cutWindow is how much of a text beside a cut is unescaped.
+const cutWindow = 16 << 10
+
+// CutEnd is where the longest first part of a value starts that s, cut there, ends with (at least
+// least bytes of it), however it's escaped; len(s) when none does.
+func CutEnd(s string, vals []string, least int) int {
+	vals = asInViews(vals)
+	off := max(0, len(s)-cutWindow)
+	first := len(s)
+	Views(s[off:], func(v View) {
+		for end, more := v.S, true; more; {
+			for _, x := range vals {
+				for k := min(len(x)-1, len(end)); k >= least; k-- {
+					if strings.HasSuffix(end, x[:k]) {
+						first = min(first, off+v.Source(len(end)-k))
+						break
+					}
+				}
+			}
+			part := reCutEnd.FindString(end)
+			end, more = end[:len(end)-len(part)], part != ""
+		}
+	})
+	return first
+}
+
+// CutStart is where the longest last part of a value ends that s, cut there, starts with.
+func CutStart(s string, vals []string, least int) int {
+	vals = asInViews(vals)
+	last := 0
+	Views(s[:min(len(s), cutWindow)], func(v View) {
+		split := len(reCutStart.FindString(v.S))
+		for skip := 0; skip <= split; skip++ {
+			for _, x := range vals {
+				for k := min(len(x)-1, len(v.S)-skip); k >= least; k-- {
+					if strings.HasPrefix(v.S[skip:], x[len(x)-k:]) {
+						last = max(last, v.Source(skip+k))
+						break
+					}
+				}
+			}
+		}
+	})
+	return last
+}
 
 // Replace puts mark for each [from, to) of s, and one for those that overlap.
 func Replace(s string, found [][2]int, mark string) string {

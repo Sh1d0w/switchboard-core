@@ -8,6 +8,9 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"unicode/utf8"
+
+	"github.com/Sh1d0w/switchboard-core/internal/escaped"
 )
 
 // maskMayMatch never says no where decoding finds a value: payloads with the values written
@@ -105,15 +108,53 @@ func TestEventsMaskEscapedSecrets(t *testing.T) {
 			t.Errorf("%s: %q, want %q (%v)", name, got.Output, text(secretMark), err)
 		}
 	}
-	// the runner's cut through an escaped one
-	cut := js(secret)[:9]
-	if got := maskString("x "+cut+"\n…(90 more chars)", vals); strings.Contains(got, cut[:6]) {
-		t.Errorf("a cut one: %q", got)
-	}
 	// nothing else changes, and the payload is the same bytes
 	raw := json.RawMessage(`{"output":"{\"path\":\"C:\\\\new\",\"q\":\"a%20b &amp; \\u017c\"}", "n":1}`)
 	if got := maskPayload(raw, vals); string(got) != string(raw) {
 		t.Errorf("%s became %s", raw, got)
+	}
+}
+
+// The runner's cut through an escaped secret, at any of its bytes: no four characters of it in a
+// row are left, and what's around it is.
+func TestMaskEscapedAtCuts(t *testing.T) {
+	for _, secret := range []string{`Kq'w/lf&r"m+żółw9==`, `Kq%41w&amp;lf\nr"m/x+y`} {
+		t.Run(secret[:4], func(t *testing.T) { testEscapedCuts(t, secret) })
+	}
+	vals := secretForms("Kq'w/lf9x")
+	for _, s := range []string{"ordinary text\n…(90 more chars)…\nand more of it", `a \"b\` + "\n…(90 more chars)…\n" + `n and 017c more`} {
+		if got := maskString(s, vals); got != s {
+			t.Errorf("%q became %q", s, got)
+		}
+	}
+}
+
+func testEscapedCuts(t *testing.T, secret string) {
+	vals := sortForms(secretForms(secret))
+	node := strings.NewReplacer(`\`, `\\`, `"`, `\"`)
+	python := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "ż", `\u017c`, "ó", `\u00f3`, "ł", `\u0142`)
+	php := strings.NewReplacer(`\`, `\\`, `"`, `\"`, "/", `\/`, "ż", `\u017c`, "ó", `\u00f3`, "ł", `\u0142`)
+	named := strings.NewReplacer("&", "&amp;", "'", "&#39;", `"`, "&quot;", "+", "&plus;", "ó", "&oacute;", "ż", "&#x17c;")
+	goJSON := func(s string) string { b, _ := json.Marshal(s); return string(b[1 : len(b)-1]) }
+	for name, write := range map[string]func(string) string{"node": node.Replace, "python": python.Replace, "php": php.Replace, "go": goJSON,
+		"html": html.EscapeString, "named": named.Replace, "url": url.QueryEscape, "path": url.PathEscape,
+		"python in go": func(s string) string { return goJSON(python.Replace(s)) }, "html in php": func(s string) string { return php.Replace(named.Replace(s)) }} {
+		text := write(secret)
+		for i := 1; i < len(text); i++ {
+			if !utf8.RuneStart(text[i]) {
+				continue
+			}
+			got := maskString("the start: "+text[:i]+"\n…(90 more chars)…\n"+text[i:]+" and the end", vals)
+			if !strings.HasPrefix(got, "the start: ") || !strings.HasSuffix(got, " and the end") {
+				t.Errorf("%s cut at %d: %q", name, i, got)
+			}
+			bare := escaped.All(got)
+			for r := []rune(escaped.All(secret)); len(r) >= 6; r = r[1:] {
+				if part := string(r[:6]); strings.Contains(bare, part) || strings.Contains(bare, strings.ReplaceAll(part, "+", " ")) {
+					t.Errorf("%s cut at %d leaves %q: %q", name, i, part, got)
+				}
+			}
+		}
 	}
 }
 
@@ -123,6 +164,8 @@ func TestScrubEscaped(t *testing.T) {
 		`{\"password\":\"hunter22\",\"n\":1}`:       `{\"password\":\"•••\",\"n\":1}`,
 		`{\\\"api_key\\\": \\\"hunter22\\\"}`:       `{\\\"api_key\\\": \\\"•••\\\"}`,
 		`A=1\n` + token + `\n`:                      `A=1\nghp_•••\n`,
+		`{"password": "\nS3cretwolf99"}`:            `{"password": "•••"}`,
+		`postgres://app:\tS3cretwolf99@db/x`:        `postgres://app:•••@db/x`,
 		`:password =\u003e \"x\"`:                   `:password =\u003e \"x\"`,
 		`{\"password\":\"expired\",\"token\":5000}`: `{\"password\":\"expired\",\"token\":5000}`,
 	} {
