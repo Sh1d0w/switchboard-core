@@ -26,7 +26,7 @@ and the models are the ones xAI lists for your account.
 
 1. Make a **personal** API key at [grok.com/dashboard/api-keys](https://grok.com/dashboard/api-keys)
    with only **Run agents** and **Sign in to the Grok Build CLI and SDK**, and an expiry date.
-2. **Settings → Models** → **Add a provider** → **xAI** → **Grok plan**, and paste the key. The
+2. **Settings → Models** → **Add a provider** → **Grok plan**, and paste the key. The
    server checks it with xAI and lists your account's models.
 3. Confirm **You're using your Grok plan**. No chat uses the plan before that.
 
