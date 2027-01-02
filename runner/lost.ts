@@ -8,7 +8,7 @@ import { stripVTControlCharacters } from "node:util";
 export const EXIT_WAIT_MS = 1000;
 const DRAIN_MS = 200; // after the exit: a process it left may hold its stderr open for good
 
-const clean = (s: string) => stripVTControlCharacters(s).replace(/[^\P{Cc}\n\t]/gu, "");
+const clean = (s: string) => stripVTControlCharacters(s).replace(/\r+\n?/g, "\n").replace(/(?![\n\t])[\p{Cc}\p{Cf}]/gu, "");
 
 function within(p: Promise<void>, ms: number): Promise<void> {
   return new Promise((resolve) => {
@@ -60,7 +60,7 @@ export class ExitWatch {
     const before = this.seen;
     await this.settled(ms);
     const text = this.exit !== null ? this.err : this.seen > before ? this.err.slice(before - this.seen) : "";
-    const last = clean(text).split("\n").findLast((l) => /^\S/.test(l))?.trimEnd().slice(0, 500);
+    const last = clean(text).split("\n").findLast((l) => /^\S.*[\p{L}\p{N}]/u.test(l))?.trimEnd().slice(0, 500);
     return (this.exit !== null ? `opencode exited (${this.exit})` : "opencode is still running") + (last ? `; its last line: ${last}` : "");
   }
 }

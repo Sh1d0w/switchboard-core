@@ -73,6 +73,8 @@ await run(async ({ p, err, ask }) => { await err("a warning\n"); ask(); p.emit("
 await run(async ({ p, err, ask }) => { ask(); await err("\x1b[31mError: no space left\x1b[0m\r\n    at foo (a.js:1:1)\n    at bar (a.js:2:2)\n"); p.emit("exit", 1, null); p.emit("close"); });
 // still running, and only the frames came during the wait
 await run(async ({ err, ask, tick }) => { await err("Error: boom\n"); ask(); await err("    at foo (a.js:1:1)\n"); await tick(EXIT_WAIT_MS); });
+// an error printed with its properties, after progress redrawn on one line
+await run(async ({ p, err, ask }) => { ask(); await err("at 50%\rat 100%\r\u202eError: boom {\n  code: 1\n}\n"); p.emit("exit", 1, null); p.emit("close"); });
 // two requests failed at once: both hear
 await run(async ({ p, w, err, ask }) => { ask(); const two = w.reason(); await err(LINE); p.emit("exit", 1, null); p.emit("close"); out.push(await two); });
 console.log(JSON.stringify([...out, String(EXIT_WAIT_MS)]));
@@ -80,7 +82,7 @@ console.log(JSON.stringify([...out, String(EXIT_WAIT_MS)]));
 	const wrote = "; its last line: opencode acp: server exited unexpectedly (signal SIGKILL)"
 	const line, running = "opencode exited (1)" + wrote, "opencode is still running"
 	want := []string{line, line, line, line, "opencode exited (SIGKILL)", "(waiting)", running, running + wrote,
-		"opencode exited (SIGKILL); its last line: a warning", "opencode exited (1); its last line: Error: no space left", running, line, line, "1000"}
+		"opencode exited (SIGKILL); its last line: a warning", "opencode exited (1); its last line: Error: no space left", running, "opencode exited (1); its last line: Error: boom {", line, line, "1000"}
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -263,7 +265,7 @@ const dir = process.env.HOME;
 const { spawn } = cp;
 const { readFileSync } = fs;
 const { setTimeout } = globalThis;
-globalThis.setTimeout = (f, ms, ...a) => setTimeout(f, ms === 1000 || ms === 200 ? Number(process.env.FAKE_WAIT) : ms, ...a); // (lost.ts's waits)
+globalThis.setTimeout = (f, ms, ...a) => setTimeout(f, new Error().stack.includes("/lost.ts") ? Number(process.env.FAKE_WAIT) : ms, ...a);
 cp.spawn = (c, a, o) => spawn(c, a, { ...o, cwd: dir });
 fs.readFileSync = (p, ...a) => (p === "/sb/cfg/mounts.json" ? JSON.stringify([{ src: "../.." + dir, path: dir }]) : readFileSync(p, ...a));
 syncBuiltinESMExports();
