@@ -299,7 +299,7 @@ func TestAuditCommands(t *testing.T) {
 		c.e.Emit(c.p.ID, th.ID, "tool_call", p, false)
 	}
 	start := time.Now().Add(-10 * time.Second).UnixMilli()
-	emit(map[string]any{"title": "npm test", "status": "completed", "input": `{"command":"npm test","workdir":"/work/shop"}`, "exit": 0, "started": start, "ms": 3000, "output": "fine"})
+	emit(map[string]any{"title": "npm test", "status": "completed", "input": `{"command":"npm test","workdir":"/work/shop"}`, "exit": 0, "started": start, "ms": 3000, "output": "fine" + c.e.noteFrame(th.ID, "answer the user")})
 	emit(map[string]any{"title": "read", "kind": "read", "status": "completed", "input": `{}`})
 	emit(map[string]any{"title": "x", "status": "completed", "input": `{"command":"sleep 99"}`, "exit": nil, "timed_out": true, "started": start + 3_600_000, "ms": 1000})
 	emit(map[string]any{"title": "x", "status": "completed", "input": string(in[:1000]) + "\n…(7000 more chars)", "exit": 2})

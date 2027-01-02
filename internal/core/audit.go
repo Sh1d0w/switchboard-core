@@ -143,7 +143,7 @@ func shellCall(ev store.Event) (AuditCommand, bool) {
 	if json.Unmarshal(ev.Payload, &p) != nil || p.Kind != "execute" {
 		return AuditCommand{}, false
 	}
-	c := AuditCommand{ID: ev.ID, Started: ev.TS, Output: p.Output, ExitCode: p.Exit, Result: "ok"}
+	c := AuditCommand{ID: ev.ID, Started: ev.TS, Output: withoutNote(p.Output), ExitCode: p.Exit, Result: "ok"}
 	if p.Started > 0 && p.MS != nil && *p.MS >= 0 {
 		c.Started, c.MS = p.Started, p.MS
 		if c.Started+*p.MS > ev.TS+maxNetSkew { // (a machine whose clock runs ahead)
