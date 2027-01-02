@@ -34,8 +34,8 @@ Requests past what your plan includes may cost extra: on
 [xAI's dashboard](https://grok.com/dashboard/usage), turn off automatic top-ups and set a low
 spending cap.
 
-A server has one Grok account at a time. **Replace key** takes a new key; one of another account
-asks for your confirmation again.
+A server has one Grok account at a time. **Replace key** takes a new key; one of another account,
+or one xAI gives no email address for, asks for your confirmation again.
 
 ## What it may be used for
 

@@ -21,6 +21,8 @@ const (
 	pathSignIn = "/auth/exchange_user_api_key"
 )
 
+var codes = map[int]string{429: "resource_exhausted", 401: "unauthenticated", 403: "permission_denied", 503: "unavailable"}
+
 // Call is a tool the model calls.
 type Call struct {
 	Tool string         `json:"tool"`
@@ -43,7 +45,10 @@ type Options struct {
 	NoSDK   bool   `json:"no_sdk"`  // the key may not sign in to the SDK
 	Models  string `json:"models"`  // GET /v1/models' items, as JSON
 	Fail    int    `json:"fail"`    // runs are refused with this HTTP status
-	Turns   []Turn `json:"turns"`   // what it does with the next messages, then the plain answer
+	// FailAppend refuses a tool's result with this HTTP status.
+	FailAppend int    `json:"fail_append"`
+	NoEmail    bool   `json:"no_email"` // the key's account isn't named, only the key
+	Turns      []Turn `json:"turns"`    // what it does with the next messages, then the plain answer
 }
 
 const defaultModels = `[
@@ -136,7 +141,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if account == "" {
 			account = "sam@example.com"
 		}
-		answer(w, 200, map[string]string{"apiKeyName": "Switchboard", "userEmail": account})
+		me := map[string]string{"apiKeyName": "Switchboard"}
+		if !o.NoEmail {
+			me["userEmail"] = account
+		}
+		answer(w, 200, me)
 	case "/v1/models":
 		if !keyOK {
 			refuse(w, http.StatusUnauthorized, "unauthenticated")
@@ -167,6 +176,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case pathRun:
 			s.run(w, r, o, body)
 		case pathAppend:
+			if o.FailAppend != 0 {
+				refuse(w, o.FailAppend, codes[o.FailAppend])
+				return
+			}
 			s.append(w, body)
 		default:
 			answer(w, 200, map[string]any{})
@@ -190,7 +203,7 @@ func (s *Server) append(w http.ResponseWriter, body []byte) {
 
 func (s *Server) run(w http.ResponseWriter, r *http.Request, o Options, body []byte) {
 	if o.Fail != 0 {
-		refuse(w, o.Fail, map[int]string{429: "resource_exhausted", 401: "unauthenticated", 403: "permission_denied"}[o.Fail])
+		refuse(w, o.Fail, codes[o.Fail])
 		return
 	}
 	var m struct {

@@ -155,7 +155,7 @@ func (e *Engine) ConnectGrokPlan(ctx context.Context, key string) (*store.Provid
 	e.grok.keep(key, token)
 	account := cleanLabel(cmp.Or(me.Email, me.Name), 200)
 	if err := e.updatePlanStateOf(KindGrokPlan, func(s *planState) {
-		if s.Account != account || account == "" { // (what one account's owner agreed to isn't another's)
+		if s.Account != account || me.Email == "" { // (what one account's owner agreed to isn't another's, and a key's name doesn't tell whose it is)
 			s.ConsentAt, s.AutomationsAt, s.LastLimitAt = 0, 0, 0
 		}
 		s.Account, s.State, s.Detail = account, planOK, ""

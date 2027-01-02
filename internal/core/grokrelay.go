@@ -59,9 +59,15 @@ type grokStep struct {
 	Side   bool               `json:"side,omitempty"` // a summary: no part of the conversation
 	Body   json.RawMessage    `json:"body,omitempty"`
 	Cancel bool               `json:"cancel,omitempty"` // the step is over: nobody reads its answer
+	Fail   *grokFailure       `json:"fail,omitempty"`   // the step can't be answered: xAI refused a call its run needs
 
 	answer   chan *http.Response
 	answered bool // (under the queue's lock)
+}
+
+type grokFailure struct {
+	Outcome string `json:"outcome"` // (as in grokOutcome)
+	Message string `json:"message"`
 }
 
 // grokQueue is what the gateway and a chat's bridge owe each other.
@@ -95,7 +101,7 @@ func (q *grokQueue) take() *grokStep {
 	}
 	s := q.todo[0]
 	q.todo = q.todo[1:]
-	if !s.Cancel {
+	if !s.Cancel && s.Fail == nil {
 		q.taken[s.ID] = s
 	}
 	return s
@@ -105,7 +111,7 @@ func (q *grokQueue) take() *grokStep {
 func (q *grokQueue) drop(id string) {
 	q.mu.Lock()
 	for i, s := range q.todo {
-		if s.ID == id {
+		if s.ID == id && s.Fail == nil {
 			q.todo = append(q.todo[:i:i], q.todo[i+1:]...)
 			q.mu.Unlock()
 			return
@@ -129,6 +135,20 @@ func (q *grokQueue) restarted() {
 		if !s.answered { // (answering already: that connection ended with the bridge)
 			s.answer <- grokAnswer(http.StatusServiceUnavailable, "the Grok SDK stopped in the middle of an answer")
 		}
+	}
+}
+
+// fail has the bridge end the steps it works on, so that a run whose call was refused isn't
+// waited for, whatever the SDK makes of the refusal.
+func (q *grokQueue) fail(f grokFailure) {
+	q.mu.Lock()
+	var ids []string
+	for id := range q.taken {
+		ids = append(ids, id)
+	}
+	q.mu.Unlock()
+	for _, id := range ids {
+		q.push(&grokStep{ID: id, Fail: &f})
 	}
 }
 
@@ -195,7 +215,7 @@ func (g *gateway) grokNext(w http.ResponseWriter, r *http.Request) {
 				}
 				return http.NewResponseController(w).Flush()
 			}
-			if err := writeBody(); err != nil && !s.Cancel {
+			if err := writeBody(); err != nil && !s.Cancel && s.Fail == nil {
 				g.grok.answer(s.ID, grokAnswer(http.StatusServiceUnavailable, "the Grok SDK went away"))
 			}
 			return
@@ -461,13 +481,25 @@ func (g *gateway) grokRelay(w http.ResponseWriter, r *http.Request, t *store.Thr
 		},
 		ModifyResponse: func(resp *http.Response) error {
 			resp.Header.Del("Set-Cookie")
-			if route == grokRun || route == grokAppend {
-				switch resp.StatusCode {
-				case http.StatusTooManyRequests, http.StatusPaymentRequired:
-					g.e.planStopped(t.ID, grokStopOf("limit", ""))
-				case http.StatusForbidden:
-					g.e.planStopped(t.ID, grokStopOf("refused", ""))
-				}
+			if route != grokRun && route != grokAppend {
+				return nil
+			}
+			why := ""
+			switch {
+			case resp.StatusCode == http.StatusTooManyRequests || resp.StatusCode == http.StatusPaymentRequired:
+				why = "limit"
+			case resp.StatusCode == http.StatusForbidden:
+				why = "refused"
+			case resp.StatusCode == http.StatusUnauthorized: // (grokSigned has stopped the chat)
+				why = "auth"
+			case resp.StatusCode >= 500:
+				why = "unavailable"
+			}
+			if why == "limit" || why == "refused" {
+				g.e.planStopped(t.ID, grokStopOf(why, ""))
+			}
+			if why != "" && route == grokAppend { // (a refused run ends by itself)
+				g.grok.fail(grokFailure{why, "xAI answered " + resp.Status})
 			}
 			return nil
 		},
@@ -476,11 +508,17 @@ func (g *gateway) grokRelay(w http.ResponseWriter, r *http.Request, t *store.Thr
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			if over := (errPlanSignIn{}); errors.As(err, &over) {
 				g.e.planStopped(t.ID, grokStopSignIn(over.why))
+				if route == grokAppend {
+					g.grok.fail(grokFailure{"auth", over.why})
+				}
 				http.Error(w, over.why, http.StatusUnauthorized)
 				return
 			}
 			if r.Context().Err() == nil {
 				log.Printf("gateway %s: Grok SDK: %v", g.threadID, err)
+				if route == grokAppend {
+					g.grok.fail(grokFailure{"unavailable", "xAI can't be reached: " + err.Error()})
+				}
 			}
 			http.Error(w, "xAI can't be reached: "+err.Error(), http.StatusServiceUnavailable)
 		},

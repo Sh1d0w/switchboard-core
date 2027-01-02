@@ -142,6 +142,13 @@ export class Conversation {
     if (this.step?.s.id === id) this.reset();
   }
 
+  // fail ends a step whose run can't go on: xAI refused a call the SDK may say nothing of.
+  fail(id: string, outcome: string, message: string): void {
+    if (this.step?.s.id !== id) return;
+    void this.run?.cancel().catch(() => {});
+    this.push(this.live, { type: "fail", outcome, message });
+  }
+
   // idle: OpenCode's turn is over, so a tool call still waited for never gets its result.
   idle(): void {
     if (!this.step && this.waiting.size) this.reset();

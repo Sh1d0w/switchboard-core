@@ -48,7 +48,7 @@ function answer(id: string): Sink {
   };
 }
 
-function next(first: boolean): Promise<(Step & { cancel?: boolean }) | null> {
+function next(first: boolean): Promise<(Step & { cancel?: boolean; fail?: { outcome: string; message: string } }) | null> {
   return new Promise((resolve, reject) => {
     const req = http.get(`${GATEWAY}/grok/next${first ? "?first=1" : ""}`, { agent: false }, (res) => {
       const chunks: Buffer[] = [];
@@ -95,6 +95,10 @@ async function main() {
       chat.cancel(step.id);
       sides.get(step.id)?.cancel(step.id);
       sides.delete(step.id);
+      continue;
+    }
+    if (step.fail) {
+      (sides.get(step.id) ?? chat).fail(step.id, step.fail.outcome, step.fail.message);
       continue;
     }
     let to = chat;

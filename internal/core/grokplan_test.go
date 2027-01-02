@@ -108,6 +108,15 @@ func TestGrokConnect(t *testing.T) {
 	if p = grokConnected(t, e); p.GrokPlan.Consent || p.GrokPlan.Account != "ana@example.com" {
 		t.Errorf("another account: %+v", p.GrokPlan)
 	}
+	// two keys of one name, without an email: nothing says they are the same account's
+	s.Set(func(o *grokstandin.Options) { o.NoEmail = true })
+	grokConnected(t, e)
+	if _, err := e.SetPlanConsent(KindGrokPlan, &yes, &yes); err != nil {
+		t.Fatal(err)
+	}
+	if p = grokConnected(t, e); p.GrokPlan.Consent || p.GrokPlan.Automations || p.GrokPlan.Account != "Switchboard" {
+		t.Errorf("a key without an email: %+v", p.GrokPlan)
+	}
 
 	// never for Switchboard's own calls or Operator, nor by the general routes
 	if ownCallsRefused(KindGrokPlan) == nil || operatorRefused(KindGrokPlan) == nil || e.planAutomationRefused(ms[i].ID) == nil {
@@ -323,6 +332,38 @@ func TestGrokLimitStopsTheChat(t *testing.T) {
 	s.Set(func(o *grokstandin.Options) { o.Fail = 0 })
 	if code, body := ask(); code != 200 || e.planStateOf(KindGrokPlan).State != planOK {
 		t.Errorf("after the limit: %d %s", code, body)
+	}
+}
+
+// xAI refuses a tool's result, and the SDK (the stand-in's) says nothing of it: the step ends all
+// the same, and the next message works.
+func TestGrokRefusedToolResultEndsTheStep(t *testing.T) {
+	for _, c := range []struct {
+		refused, code int
+		stop          string
+	}{{429, 400, planStopLimit}, {403, 400, planStopRefused}, {401, 400, planStopReconnect}, {503, 503, ""}} {
+		t.Run(http.StatusText(c.refused), func(t *testing.T) {
+			e, s := grokEngine(t, grokstandin.Options{Key: grokKey, FailAppend: c.refused, Turns: []grokstandin.Turn{
+				{Calls: []grokstandin.Call{{Tool: "shell", Args: map[string]any{"command": "ls"}}}, After: "Never said."},
+			}})
+			th := grokChat(t, e, grokConnected(t, e), true)
+			gateway, logs := grokBridge(t, e, th, standInSDK(t))
+			_, first := grokAsk(t, gateway, `{"role":"user","content":"What is here?"}`)
+			_, id, _ := strings.Cut(first, `"id":"call_`)
+			id, _, _ = strings.Cut(id, `"`)
+			code, body := grokAsk(t, gateway, `{"role":"user","content":"What is here?"},`+
+				`{"role":"assistant","content":"","tool_calls":[{"id":"call_`+id+`","type":"function","function":{"name":"shell","arguments":"{}"}}]},`+
+				`{"role":"tool","tool_call_id":"call_`+id+`","content":"a b"}`)
+			stop := e.planStopOfChat(th.ID)
+			if code != c.code || (stop == nil) != (c.stop == "") || stop != nil && stop.Kind != c.stop {
+				t.Fatalf("%d %s %+v\n%s", code, body, stop, logs)
+			}
+			e.takePlanStop(th.ID)
+			s.Set(func(o *grokstandin.Options) { o.FailAppend = 0 })
+			if code, body := grokAsk(t, gateway, `{"role":"user","content":"again"}`); code != 200 {
+				t.Errorf("the next message: %d %s\n%s", code, body, logs)
+			}
+		})
 	}
 }
 
