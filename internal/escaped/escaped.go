@@ -4,6 +4,7 @@
 package escaped
 
 import (
+	"fmt"
 	"html"
 	"regexp"
 	"slices"
@@ -56,14 +57,14 @@ var reEntity = regexp.MustCompile(`^&(?:#[0-9]{1,10};?|#[xX][0-9a-fA-F]{1,8};?|[
 // At is what s begins with, and how many bytes it takes there: a string's escapes, HTML's
 // and a URL's.
 func At(s string) (string, int) {
-	if s[0] == '%' && len(s) > 2 {
+	if s[0] == '%' && len(s) > 2 && isHex(s[1:3]) {
 		if n, err := strconv.ParseUint(s[1:3], 16, 8); err == nil {
 			return string([]byte{byte(n)}), 3
 		}
 	}
 	if s[0] == '&' {
 		if e := reEntity.FindString(s[:min(len(s), 34)]); e != "" && (strings.HasSuffix(e, ";") || len(e) < len(s)) { // (a number at the end may be cut)
-			if out := html.UnescapeString(e); out != e && (e == "&semi;" || !strings.HasSuffix(out, ";")) { // ("&notit;" is "¬it;")
+			if out := html.UnescapeString(e); out != e && (e[1] == '#' || e == "&semi;" || !strings.HasSuffix(out, ";")) { // ("&notit;" is "¬it;")
 				return out, len(e)
 			}
 		}
@@ -81,7 +82,7 @@ func At(s string) (string, int) {
 	case '"', '\'', '`', '/', '\\':
 		return s[1:2], 2
 	case 'x':
-		if len(s) > 3 {
+		if len(s) > 3 && isHex(s[2:4]) {
 			if n, err := strconv.ParseUint(s[2:4], 16, 7); err == nil { // (beyond ASCII, languages differ)
 				return string([]byte{byte(n)}), 4
 			}
@@ -104,9 +105,18 @@ func At(s string) (string, int) {
 	return s[:1], 1
 }
 
+func isHex(s string) bool {
+	for i := range len(s) {
+		if c := s[i]; !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+			return false
+		}
+	}
+	return true
+}
+
 // hex4 reads \uXXXX.
 func hex4(s string) (rune, bool) {
-	if len(s) < 6 || s[0] != '\\' || s[1] != 'u' {
+	if len(s) < 6 || s[0] != '\\' || s[1] != 'u' || !isHex(s[2:6]) {
 		return 0, false
 	}
 	n, err := strconv.ParseUint(s[2:6], 16, 16)
@@ -181,56 +191,151 @@ func Find(s string, vals []string) [][2]int {
 // Mask puts mark where Find finds the values.
 func Mask(s string, vals []string, mark string) string { return Replace(s, Find(s, vals), mark) }
 
-var (
-	// what an escape leaves before a cut that runs through it, and after one
-	reCutEnd   = regexp.MustCompile(`(?:\\+(?:u[0-9a-fA-F]{0,3}|x[0-9a-fA-F]?)?|&#?[0-9A-Za-z]{0,31}|%[0-9a-fA-F]?)$`)
-	reCutStart = regexp.MustCompile(`^\\*(?:(?:#?[0-9A-Za-z]{0,31};){1,5}|u?[0-9a-fA-F]{1,4}|x[0-9a-fA-F]{2}|[nrtux])?`)
+// reCutEnd is what an escape leaves before a cut that runs through it, also half an emoji.
+var reCutEnd = regexp.MustCompile(`(?:\\+u[dD][89abAB][0-9a-fA-F]{2}(?:\\+(?:u[0-9a-fA-F]{0,3})?)?|\\+(?:u[0-9a-fA-F]{0,3}|x[0-9a-fA-F]?)?|&#?[0-9A-Za-z]{0,31}|%[0-9a-fA-F]?)$`)
+
+const (
+	cutEscape = 80 // no escape a cut runs through is longer
+	cutSkip   = 5  // the shortest part of a value taken for one after the rest of an escape
 )
 
-// cutWindow is how much of a text beside a cut is unescaped.
-const cutWindow = 16 << 10
+// Cuts finds the parts of values that stand beside a cut, at least least bytes long.
+type Cuts struct {
+	vals   []string
+	least  int
+	window int // how much of a text beside a cut can hold a part of a value
+}
 
-// CutEnd is where the longest first part of a value starts that s, cut there, ends with (at least
-// least bytes of it), however it's escaped; len(s) when none does.
-func CutEnd(s string, vals []string, least int) int {
-	vals = asInViews(vals)
-	off := max(0, len(s)-cutWindow)
+func NewCuts(vals []string, least int) Cuts {
+	c := Cuts{vals: asInViews(vals), least: least}
+	for _, x := range c.vals {
+		c.window = max(c.window, len(x))
+	}
+	c.window = min(64*c.window+256, 16<<10)
+	return c
+}
+
+// End is where the longest first part of a value starts that s, cut there, ends with, however
+// it's escaped; len(s) when none does.
+func (c Cuts) End(s string) int {
+	off := max(0, len(s)-c.window)
 	first := len(s)
 	Views(s[off:], func(v View) {
-		for end, more := v.S, true; more; {
-			for _, x := range vals {
-				for k := min(len(x)-1, len(end)); k >= least; k-- {
-					if strings.HasSuffix(end, x[:k]) {
+		end := v.S
+		for range maxDepth + 1 { // (an escape split on each level)
+			for _, x := range c.vals {
+				for k := min(len(x)-1, len(end)); k >= c.least; k-- {
+					if x[k-1] == end[len(end)-1] && strings.HasSuffix(end, x[:k]) {
 						first = min(first, off+v.Source(len(end)-k))
 						break
 					}
 				}
 			}
-			part := reCutEnd.FindString(end)
-			end, more = end[:len(end)-len(part)], part != ""
+			last := end[max(0, len(end)-cutEscape):]
+			if !strings.ContainsAny(last, `\%&`) {
+				break
+			}
+			part := reCutEnd.FindString(last)
+			if part == "" {
+				break
+			}
+			end = end[:len(end)-len(part)]
 		}
 	})
 	return first
 }
 
-// CutStart is where the longest last part of a value ends that s, cut there, starts with.
-func CutStart(s string, vals []string, least int) int {
-	vals = asInViews(vals)
+// Start is where the longest last part of a value ends that s, cut there, starts with, also
+// after the rest of an escape the cut runs through.
+func (c Cuts) Start(s string) int {
 	last := 0
-	Views(s[:min(len(s), cutWindow)], func(v View) {
-		split := len(reCutStart.FindString(v.S))
-		for skip := 0; skip <= split; skip++ {
-			for _, x := range vals {
-				for k := min(len(x)-1, len(v.S)-skip); k >= least; k-- {
-					if strings.HasPrefix(v.S[skip:], x[len(x)-k:]) {
-						last = max(last, v.Source(skip+k))
-						break
+	Views(s[:min(len(s), c.window)], func(v View) {
+		for skip := 0; skip < min(len(v.S), cutEscape); skip++ {
+			for _, x := range c.vals {
+				for k := min(len(x)-1, len(v.S)-skip); k >= c.least; k-- {
+					if x[len(x)-k] != v.S[skip] || !strings.HasPrefix(v.S[skip:], x[len(x)-k:]) {
+						continue
 					}
+					if skip == 0 || k >= cutSkip && splitEscape(s[:v.Source(skip)], x[:len(x)-k]) {
+						last = max(last, v.Source(skip+k))
+					}
+					break
 				}
+			}
+			if b := v.S[skip]; b < 0x80 && !isAlnum(b) && !strings.ContainsRune(`\%#;`, rune(b)) {
+				break
 			}
 		}
 	})
 	return last
+}
+
+func isAlnum(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
+}
+
+var (
+	reEntityEnd = regexp.MustCompile(`^[0-9A-Za-z]*#?[0-9A-Za-z]*;`)
+	reSlashes   = regexp.MustCompile(`\\+`)
+)
+
+// splitEscape: rest can be the end of an escape of the last character of before, on whatever
+// level the cut ran through it.
+func splitEscape(rest, before string) bool {
+	rest = strings.ToLower(strings.TrimLeft(reSlashes.ReplaceAllString(rest, `\`), `\`))
+	if rest == "" {
+		return true
+	}
+	_, size := utf8.DecodeLastRuneInString(before)
+	last := before[len(before)-size:]
+	if size > 0 && endsEscape(rest, last) {
+		return true
+	}
+	for _, sign := range []string{";", `\`, "%", "&"} { // (cut in the sign that ends or begins it)
+		for i := 1; i <= min(len(rest), 5); i++ {
+			if endsEscape(rest[:i], sign) && (i == len(rest) || size > 0 && endsEscape(rest[i:], last)) {
+				return true
+			}
+		}
+	}
+	if e := reEntityEnd.FindString(rest); e != "" { // ("&#39;", and "&percnt;3a")
+		return splitEscape(rest[len(e):], before)
+	}
+	v, more := View{S: rest}.unescape()
+	return more && splitEscape(v.S, before)
+}
+
+// endsEscape: a \u, \x or URL escape of char, itself escaped again or not, ends with rest.
+func endsEscape(rest, char string) bool {
+	c, _ := utf8.DecodeRuneInString(char)
+	var forms []string
+	switch {
+	case c == '\n':
+		forms = append(forms, `\n`)
+	case c == '\r':
+		forms = append(forms, `\r`)
+	case c == '\t':
+		forms = append(forms, `\t`)
+	}
+	if a, b := utf16.EncodeRune(c); a != utf8.RuneError {
+		forms = append(forms, fmt.Sprintf(`\u%04x\u%04x`, a, b))
+	} else {
+		forms = append(forms, fmt.Sprintf(`\u%04x`, c), fmt.Sprintf(`\x%02x`, c))
+	}
+	percent := ""
+	for _, b := range []byte(char) {
+		percent += fmt.Sprintf("%%%02x", b)
+	}
+	forms = append(forms, percent)
+	for range maxDepth {
+		for i, f := range forms {
+			if strings.HasSuffix(f, rest) {
+				return true
+			}
+			forms[i] = strings.ReplaceAll(strings.ReplaceAll(f, "%", "%25"), `\`, "%5c") // (in a URL)
+		}
+	}
+	return false
 }
 
 // Replace puts mark for each [from, to) of s, and one for those that overlap.

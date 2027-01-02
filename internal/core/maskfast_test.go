@@ -118,11 +118,12 @@ func TestEventsMaskEscapedSecrets(t *testing.T) {
 // The runner's cut through an escaped secret, at any of its bytes: no four characters of it in a
 // row are left, and what's around it is.
 func TestMaskEscapedAtCuts(t *testing.T) {
-	for _, secret := range []string{`Kq'w/lf&r"m+żółw9==`, `Kq%41w&amp;lf\nr"m/x+y`} {
+	for _, secret := range []string{`Kq'w/lf&r"m+żółw9==`, `Kq%41w&amp;lf\nr"m/x+y`, "Kq;jom😀ekV;urf😀82x"} {
 		t.Run(secret[:4], func(t *testing.T) { testEscapedCuts(t, secret) })
 	}
 	vals := secretForms("Kq'w/lf9x")
-	for _, s := range []string{"ordinary text\n…(90 more chars)…\nand more of it", `a \"b\` + "\n…(90 more chars)…\n" + `n and 017c more`} {
+	vals = append(vals, "postgres://u:p@localhost/test", "my-production")
+	for _, s := range []string{"ordinary text\n…(90 more chars)…\nand more of it", "the\n…(90 more chars)…\natest report", "the\n…(90 more chars)…\nections", `a \"b\` + "\n…(90 more chars)…\n" + `n and 017c more`} {
 		if got := maskString(s, vals); got != s {
 			t.Errorf("%q became %q", s, got)
 		}
@@ -138,7 +139,8 @@ func testEscapedCuts(t *testing.T, secret string) {
 	goJSON := func(s string) string { b, _ := json.Marshal(s); return string(b[1 : len(b)-1]) }
 	for name, write := range map[string]func(string) string{"node": node.Replace, "python": python.Replace, "php": php.Replace, "go": goJSON,
 		"html": html.EscapeString, "named": named.Replace, "url": url.QueryEscape, "path": url.PathEscape,
-		"python in go": func(s string) string { return goJSON(python.Replace(s)) }, "html in php": func(s string) string { return php.Replace(named.Replace(s)) }} {
+		"python in go": func(s string) string { return goJSON(python.Replace(s)) }, "url in html": func(s string) string { return strings.ReplaceAll(url.QueryEscape(s), "%", "&percnt;") }, "html in url": func(s string) string { return url.QueryEscape(named.Replace(s)) },
+		"html in php": func(s string) string { return php.Replace(named.Replace(s)) }} {
 		text := write(secret)
 		for i := 1; i < len(text); i++ {
 			if !utf8.RuneStart(text[i]) {

@@ -630,18 +630,29 @@ const minCutPart = 4
 // maskAtCuts masks the parts of secret values that end just before a cut mark in s, or start
 // just after it, escaped ones too.
 func maskAtCuts(s string, vals []string) string {
-	locs := cutMark.FindAllStringIndex(s, -1)
-	for i := len(locs) - 1; i >= 0; i-- {
-		before, mark, after := s[:locs[i][0]], s[locs[i][0]:locs[i][1]], s[locs[i][1]:]
-		if n := escaped.CutEnd(before, vals, minCutPart); n < len(before) {
-			before = before[:n] + secretMark
+	var b strings.Builder
+	cuts := escaped.NewCuts(vals, minCutPart)
+	at, cut := 0, false
+	part := func(s string, more bool) { // (what stands between two marks)
+		if more {
+			if n := cuts.End(s); n < len(s) {
+				s = s[:n] + secretMark
+			}
 		}
-		if n := escaped.CutStart(after, vals, minCutPart); n > 0 {
-			after = secretMark + after[n:]
+		if cut {
+			if n := cuts.Start(s); n > 0 {
+				s = secretMark + s[n:]
+			}
 		}
-		s = before + mark + after
+		b.WriteString(s)
 	}
-	return s
+	for _, l := range cutMark.FindAllStringIndex(s, -1) {
+		part(s[at:l[0]], true)
+		b.WriteString(s[l[0]:l[1]])
+		at, cut = l[1], true
+	}
+	part(s[at:], false)
+	return b.String()
 }
 
 // maskMayMatch tells whether a string in the JSON can hold one of the values, without
