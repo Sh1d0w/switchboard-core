@@ -87,7 +87,7 @@ func (e *Engine) vmConfig() (chatvm.Config, error) {
 		Hide: []string{e.cfg.DataDir, e.cfg.RunDir}, // (the compose tier's engines: every chat's workspace, sockets and secrets are the same user's)
 		Egress: func(t string) http.Handler { // (the chat's own: one transport, one refusal throttle)
 			if rt := e.liveRuntime(t); rt != nil && rt.egress != nil {
-				return rt.egress
+				return EgressVia(rt.egress, ViaDocker)
 			}
 			return nil
 		},

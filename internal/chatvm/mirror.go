@@ -42,7 +42,7 @@ import (
 // UpstreamDialer is what a chat's egress handler (Config.Egress) offers the cache: its policy
 // applied to a host, and connections out under it.
 type UpstreamDialer interface {
-	Allowed(host string) error
+	Allowed(host string) error // host, or host:port
 	DialUpstream(ctx context.Context, network, addr string) (net.Conn, error)
 }
 
@@ -213,7 +213,7 @@ func (mr *mirror) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if rq.noLogins = tier == TierCompose; !rq.noLogins { // (the compose tier's socket is the chats' shared user's: logins.go)
 		rq.login = mr.loginFor(project, ns)
 	}
-	if err := rq.d.Allowed(strings.Split(rq.host, ":")[0]); err != nil {
+	if err := rq.d.Allowed(rq.host); err != nil {
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}

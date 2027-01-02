@@ -103,6 +103,9 @@ func init() {
                                                      asks it as a consult agent; the server adds the @token`, plain(sendCmd)},
 		{"chats", "Chats and agents", `swbctl chats <project-id>                           tree of chats and agents`, plain(chatsCmd)},
 		{"log", "Chats and agents", `swbctl log <chat-id>                                transcript`, plain(logCmd)},
+		{"audit", "Chats and agents", `swbctl audit <chat-id> [--network] [--failed] [--find TEXT] [--json]
+                                                     the commands its agent ran; --network: the hosts
+                                                     it reached; --json: JSON Lines`, plain(auditCmd)},
 		{"mail", "Chats and agents", `swbctl mail <chat-id> [<mail-id>] [--limit N] [--offset N]
                                                      stored messages and reports of a chat (ids, kinds,
                                                      sizes; default 50 newest, at most 200); with

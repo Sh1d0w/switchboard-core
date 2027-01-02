@@ -175,7 +175,7 @@ func (b *capBuf) Write(p []byte) (int, error) {
 // right after a restart too) — refusals reported as the device's (the platform's own
 // background hosts not at all).
 func (e *Engine) deviceEgress(threadID string) http.Handler {
-	return NewEgressProxy(func() (NetPolicy, error) {
+	h := NewEgressProxy(func() (NetPolicy, error) {
 		t, err := e.st.Thread(threadID)
 		if err != nil {
 			return NetPolicy{}, err
@@ -190,6 +190,8 @@ func (e *Engine) deviceEgress(threadID string) http.Handler {
 			e.egressBlockedVia(threadID, host, reason, "device")
 		}
 	})
+	LogEgress(h, ViaDevice, e.netLogger(threadID))
+	return h
 }
 
 // egressBlockedVia tells a chat its network policy refused a host its device asked for. A

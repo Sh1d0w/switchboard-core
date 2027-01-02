@@ -422,6 +422,20 @@ Client-side rules to copy exactly (folding, card states, local preferences) are 
 - **Android:** `WorkTab`, `WorkBeside`, `WorkCardScreen`; side by side from 840 dp, the activity beside the report from a 600 dp piece. On a phone the one request ready to merge has **Review and merge** in a bar at the bottom, hidden while the keyboard is up.
 - **Parity:** Desktop ✅ · Android ✅ · swbctl n/a
 
+### CHAT-023 · A chat's activity log
+
+- **Behaviour:** **Activity log**, first under "This chat" in the chat's ••• menu, shows what the agent did: **Commands** (every shell command: when, how long, how it ended, its output when opened) and **Network** (every host it reached or was refused: from its container, browser, Android device or Docker; connections, time open, bytes). Both have a search, **All** / **Failed**, days, totals, and **Copy as JSON Lines**. Commands are as the agent's harness reported them from inside the container; the network is recorded outside it, so the agent can't change it, and holds hosts only, never a page or its content.
+- **Acceptance:**
+  - a path, query, header or body never reaches the log, for plain HTTP either; a project secret in a host name or a command is masked;
+  - traffic of the container, browser, Android device and Docker is told apart, on pool machines too, and a refused host says why;
+  - connections to a host less than a minute apart are one stretch, a host is one row, and totals and filters are the server's;
+  - the log stays when the chat is archived or done; deleting the chat or the project leaves none of it, and usage totals stay as they were;
+  - a consult agent's Network says which chat its traffic is logged with.
+- **API / events / tools:** API level 7: `GET /threads/{id}/audit/commands`, `GET /threads/{id}/audit/network`; events: `tool_call` (`started`, `ms`); an export's `net` lines; Operator's `chat_commands`, `chat_network`.
+- **Desktop:** `ActivityLog.qml`, from the ••• menu.
+- **Android:** `ActivityLogPage`, from the chat sheet.
+- **Parity:** Desktop ✅ · Android ✅ · swbctl ✅ (`audit`)
+
 ## TRANS: transcript
 
 
@@ -2807,7 +2821,7 @@ See [Operator](../concepts/operator.md) (the guide) and [the Operator contract](
 
 ### OPS-004 · Operator's tools
 
-- **Behaviour:** Operator reads the server through typed tools, each a view of only the fields it shows: health_check, server_log, list_chats, chat_info, read_transcript, chat_stats, chat_build_log, agent_tree, list_providers, list_models, test_model, list_projects, project_settings, project_memory, project_bootstrap, project_bootstrap_save, list_machines, machine_usage, machine_storage, list_automations, automation_runs, usage_report, waiting_on_you, docs (the embedded user guide), backup_status, network_mode, list_feed, read_feed_item, feed_post, feed_dismiss, read_file (OPS-010), propose.
+- **Behaviour:** Operator reads the server through typed tools, each a view of only the fields it shows: health_check, server_log, list_chats, chat_info, read_transcript, chat_commands, chat_network, chat_stats, chat_build_log, agent_tree, list_providers, list_models, test_model, list_projects, project_settings, project_memory, project_bootstrap, project_bootstrap_save, list_machines, machine_usage, machine_storage, list_automations, automation_runs, usage_report, waiting_on_you, docs (the embedded user guide), backup_status, network_mode, list_feed, read_feed_item, feed_post, feed_dismiss, read_file (OPS-010), propose.
 - **Acceptance:**
   - every result is masked (every project's secrets, every server credential), scrubbed, clipped and framed as untrusted data, hidden characters stripped; so is every stored event;
   - every tool reads every project; one about a single project (settings, memory, bootstrap, feed) needs its id, and each result is recorded with the projects it shows, so a delete reaches it;

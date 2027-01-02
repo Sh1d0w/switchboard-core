@@ -19,7 +19,8 @@ import (
 //   - "event": one stored event as the store holds it: id, ts, type and payload (the same as
 //     GET /threads/{id}/events), every type, in id order;
 //   - "usage": one model request as the gateway metered it: id (the usage row), ts, model_id
-//     and the tokens and cost, merged in by time (after the events of the same millisecond).
+//     and the tokens and cost, merged in by time (after the events of the same millisecond);
+//   - "net": one stretch of connections to a host (store.NetLine), after all of those.
 //
 // The events are written as the store has them: secrets were masked when they were recorded,
 // and nothing else is changed.
@@ -80,6 +81,11 @@ type exportEvent struct {
 type exportUsage struct {
 	Record string `json:"record"`
 	store.ExportUsage
+}
+
+type exportNet struct {
+	Record string `json:"record"`
+	store.NetLine
 }
 
 type exportChat struct {
@@ -213,6 +219,16 @@ func (e *Engine) writeEvents(w io.Writer, c ExportEntry) error {
 		if len(evs) < exportPageSize {
 			if err := flushUsage(-1); err != nil {
 				return err
+			}
+			e.flushNetChat(c.ID)
+			lines, err := e.st.NetLog(c.ID)
+			if err != nil {
+				return err
+			}
+			for i := len(lines) - 1; i >= 0; i-- {
+				if err := enc.Encode(exportNet{Record: "net", NetLine: lines[i]}); err != nil {
+					return err
+				}
 			}
 		}
 		if _, err := w.Write(b.Bytes()); err != nil {

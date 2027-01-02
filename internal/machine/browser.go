@@ -110,7 +110,7 @@ func (a *Agent) browserEgress(thread string) http.Handler {
 	if a.webs != nil {
 		report = a.webs.Refusals(thread)
 	}
-	return core.NewEgressProxy(func() (core.NetPolicy, error) {
+	h := core.NewEgressProxy(func() (core.NetPolicy, error) {
 		a.mu.Lock()
 		ch := a.chats[thread]
 		a.mu.Unlock()
@@ -121,6 +121,8 @@ func (a *Agent) browserEgress(thread string) http.Handler {
 		defer ch.mu.Unlock()
 		return ch.saved.Policy, nil
 	}, report)
+	core.LogEgress(h, core.ViaBrowser, a.netLogger(thread))
+	return h
 }
 
 // browserRefused tells the control plane what a chat's browser was refused (coalesced).

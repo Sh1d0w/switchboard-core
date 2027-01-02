@@ -60,8 +60,8 @@ Things to know:
 - **Chat** secrets reach the machine that runs the chat and are visible to `docker inspect`
   there, like any container environment. A **Chat** secret is readable by the agent, and so
   by anything that prompt-injects it: give agents test credentials, not production ones.
-- Masking replaces exact values. A secret the agent transforms (base64, split) isn't
-  recognised.
+- Masking replaces exact values. Its base64, URL and JSON forms are recognised too;
+  one the agent transforms in another way (split, say) isn't.
 - Agents are told never to store secrets in memory.
 
 <!-- source: docs/STATUS.md "Worth knowing"; internal/store/vault.go -->

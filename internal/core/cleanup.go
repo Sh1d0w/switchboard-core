@@ -85,6 +85,7 @@ func (e *Engine) forgetChatMemos(id string) {
 	e.archive.forget(id)
 	e.changesMemo.forget(id)
 	forgetNotices(id)
+	e.netlog.Forget(id)
 }
 
 // removeChatFiles removes a chat's files on this computer (its Docker's disk too).

@@ -290,6 +290,7 @@ function onUpdate(u: any) {
     case "tool_call_update": {
       closeBuf();
       const t = { ...(tools.get(u.toolCallId) ?? {}), ...u };
+      if (t.status === "in_progress") t.startedAt ??= Date.now();
       tools.set(u.toolCallId, t);
       const todos = t.rawInput?.todos;
       if (Array.isArray(todos) && /todo/i.test(String(t.title ?? ""))) {
@@ -302,9 +303,10 @@ function onUpdate(u: any) {
         title: String(t.title ?? ""),
         kind: t.kind ?? "other",
         status: t.status,
-        input: clip(JSON.stringify(t.rawInput ?? {}), 2000),
+        input: clip(JSON.stringify(t.rawInput ?? {}), done && t.kind === "execute" ? 16000 : 2000), // (a command whole: the activity log)
         output: done ? recordOutput(toolText(t.content) || String(t.rawOutput?.output ?? ""), 4000) : undefined,
         ...(done && t.kind === "execute" ? shellResult(t.rawOutput) : {}), // exit, timed_out
+        ...(done && t.startedAt ? { started: t.startedAt, ms: Date.now() - t.startedAt } : {}),
       };
       if (done) {
         // (after a call that may have changed files: the work tree's fingerprint, tree.ts)
